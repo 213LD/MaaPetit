@@ -296,5 +296,78 @@
       "tag": "screen"
     },
     "timeout": 30000
+  },
+  "MaaPetit_IslandForage": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.island_forage",
+    "custom_action_param": {
+      "patrol_mode": "auto_map",
+      "route_name": "default",
+      "chop_trees": true,
+      "pull_weeds": true,
+      "pull_wildflowers": false,
+      "catch_bugs": false,
+      "protect_flowerbeds": true,
+      "flower_blacklist": "",
+      "ignore_daily_memory": false,
+      "max_trees": 0,
+      "max_duration_minutes": 0,
+      "auto_eat": true,
+      "wait_for_0600": false
+    },
+    "timeout": 14400000
+  },
+  "MaaPetit_RiverFishing": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.river_fishing",
+    "custom_action_param": {
+      "max_catches": 0,
+      "max_duration_minutes": 0,
+      "bite_timeout": 18.0,
+      "reel_timeout": 45.0,
+      "target_quality": "all",
+      "auto_eat": true,
+      "record_harvest": true,
+      "river_offset_px": 175.0,
+      "wait_for_0600": false
+    },
+    "timeout": 14400000
+  },
+  "MaaPetit_BugPatrol": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.bug_patrol",
+    "custom_action_param": {
+      "patrol_mode": "auto_map",
+      "route_name": "default",
+      "max_catches": 0,
+      "max_duration_minutes": 0,
+      "auto_eat": true,
+      "wait_for_0600": false
+    },
+    "timeout": 14400000
+  },
+  "MaaPetit_RecordIslandRoute": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.record_island_route",
+    "custom_action_param": {
+      "route_name": "default",
+      "sample_interval_s": 4.5
+    },
+    "timeout": 7200000
+  },
+  "MaaPetit_ManageIslandMemory": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.manage_island_memory",
+    "custom_action_param": {
+      "operation": "mark_flowerbed",
+      "flowerbed_radius": 48.0,
+      "clear_cliffs": false
+    },
+    "timeout": 120000
   }
 }

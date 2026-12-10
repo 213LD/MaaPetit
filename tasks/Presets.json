@@ -75,6 +75,54 @@
           "enabled": false
         }
       ]
+    },
+    {
+      "name": "DailyFullSuite",
+      "label": "$preset.DailyFullSuite.label",
+      "description": "$preset.DailyFullSuite.description",
+      "icon": "Calendar",
+      "task": [
+        {
+          "name": "claim_mail",
+          "enabled": true
+        },
+        {
+          "name": "claim_events",
+          "enabled": true
+        },
+        {
+          "name": "claim_footprints",
+          "enabled": true
+        },
+        {
+          "name": "claim_encyclopedia",
+          "enabled": true
+        },
+        {
+          "name": "island_forage",
+          "enabled": true
+        },
+        {
+          "name": "bug_patrol",
+          "enabled": true
+        },
+        {
+          "name": "river_fishing",
+          "enabled": true
+        },
+        {
+          "name": "fishing_coastal",
+          "enabled": false
+        },
+        {
+          "name": "auto_cook",
+          "enabled": false
+        },
+        {
+          "name": "close_game",
+          "enabled": false
+        }
+      ]
     }
   ]
 }

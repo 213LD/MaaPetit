@@ -144,6 +144,7 @@
     "options/Runtime.json",
     "tasks/StartGame.json",
     "tasks/Routine.json",
+    "tasks/IslandPatrol.json",
     "tasks/Fishing.json",
     "tasks/Cooking.json",
     "tasks/CloseGame.json",

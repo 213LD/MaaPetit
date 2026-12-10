@@ -1,0 +1,879 @@
+{
+  "option": {
+    "IslandForage_PatrolMode": {
+      "type": "select",
+      "label": "$option.IslandPatrol_Mode.label",
+      "description": "$option.IslandForage_PatrolMode.description",
+      "default_case": "auto_map",
+      "cases": [
+        {
+          "name": "auto_map",
+          "label": "$option.IslandPatrol_Mode.case.auto_map",
+          "pipeline_override": {
+            "MaaPetit_IslandForage": {
+              "custom_action_param": {
+                "patrol_mode": "auto_map"
+              }
+            }
+          }
+        },
+        {
+          "name": "recorded_route",
+          "label": "$option.IslandPatrol_Mode.case.recorded_route",
+          "pipeline_override": {
+            "MaaPetit_IslandForage": {
+              "custom_action_param": {
+                "patrol_mode": "recorded_route"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "IslandForage_RouteName": {
+      "type": "input",
+      "label": "$option.IslandPatrol_RouteName.label",
+      "description": "$option.IslandPatrol_RouteName.description",
+      "inputs": [
+        {
+          "name": "route_name",
+          "label": "$option.IslandPatrol_RouteName.input.route_name.label",
+          "default": "default"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_IslandForage": {
+          "custom_action_param": {
+            "route_name": "{route_name}"
+          }
+        }
+      }
+    },
+    "IslandForage_ChopTrees": {
+      "type": "switch",
+      "label": "$option.IslandForage_ChopTrees.label",
+      "description": "$option.IslandForage_ChopTrees.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on_recommended",
+          "pipeline_override": {
+            "MaaPetit_IslandForage": {
+              "custom_action_param": {
+                "chop_trees": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_IslandForage": {
+              "custom_action_param": {
+                "chop_trees": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "IslandForage_PullWeeds": {
+      "type": "switch",
+      "label": "$option.IslandForage_PullWeeds.label",
+      "description": "$option.IslandForage_PullWeeds.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on_recommended",
+          "pipeline_override": {
+            "MaaPetit_IslandForage": {
+              "custom_action_param": {
+                "pull_weeds": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_IslandForage": {
+              "custom_action_param": {
+                "pull_weeds": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "IslandForage_PullFlowers": {
+      "type": "switch",
+      "label": "$option.IslandForage_PullFlowers.label",
+      "description": "$option.IslandForage_PullFlowers.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_IslandForage": {
+              "custom_action_param": {
+                "pull_wildflowers": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_IslandForage": {
+              "custom_action_param": {
+                "pull_wildflowers": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "IslandForage_ProtectFlowerbeds": {
+      "type": "switch",
+      "label": "$option.IslandForage_ProtectFlowerbeds.label",
+      "description": "$option.IslandForage_ProtectFlowerbeds.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on_recommended",
+          "pipeline_override": {
+            "MaaPetit_IslandForage": {
+              "custom_action_param": {
+                "protect_flowerbeds": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_IslandForage": {
+              "custom_action_param": {
+                "protect_flowerbeds": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "IslandForage_FlowerBlacklist": {
+      "type": "input",
+      "label": "$option.IslandForage_FlowerBlacklist.label",
+      "description": "$option.IslandForage_FlowerBlacklist.description",
+      "inputs": [
+        {
+          "name": "flower_blacklist",
+          "label": "$option.AssistDialogueChoiceBlacklist.input.keywords.label",
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_IslandForage": {
+          "custom_action_param": {
+            "flower_blacklist": "{flower_blacklist}"
+          }
+        }
+      }
+    },
+    "IslandForage_CatchBugs": {
+      "type": "switch",
+      "label": "$option.IslandForage_CatchBugs.label",
+      "description": "$option.IslandForage_CatchBugs.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_IslandForage": {
+              "custom_action_param": {
+                "catch_bugs": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_IslandForage": {
+              "custom_action_param": {
+                "catch_bugs": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "IslandForage_MaxTrees": {
+      "type": "select",
+      "label": "$option.IslandForage_MaxTrees.label",
+      "description": "$option.IslandForage_MaxTrees.description",
+      "default_case": "unlimited",
+      "cases": [
+        {
+          "name": "unlimited",
+          "label": "$option.IslandForage_MaxTrees.case.unlimited",
+          "pipeline_override": {
+            "MaaPetit_IslandForage": {
+              "custom_action_param": {
+                "max_trees": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "15",
+          "label": "$option.IslandForage_MaxTrees.case.15",
+          "pipeline_override": {
+            "MaaPetit_IslandForage": {
+              "custom_action_param": {
+                "max_trees": 15
+              }
+            }
+          }
+        },
+        {
+          "name": "30",
+          "label": "$option.IslandForage_MaxTrees.case.30",
+          "pipeline_override": {
+            "MaaPetit_IslandForage": {
+              "custom_action_param": {
+                "max_trees": 30
+              }
+            }
+          }
+        },
+        {
+          "name": "60",
+          "label": "$option.IslandForage_MaxTrees.case.60",
+          "pipeline_override": {
+            "MaaPetit_IslandForage": {
+              "custom_action_param": {
+                "max_trees": 60
+              }
+            }
+          }
+        }
+      ]
+    },
+    "IslandForage_IgnoreMemory": {
+      "type": "switch",
+      "label": "$option.IslandForage_IgnoreMemory.label",
+      "description": "$option.IslandForage_IgnoreMemory.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_IslandForage": {
+              "custom_action_param": {
+                "ignore_daily_memory": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_IslandForage": {
+              "custom_action_param": {
+                "ignore_daily_memory": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "IslandForage_AutoEat": {
+      "type": "switch",
+      "label": "$option.Fishing_AutoEat.label",
+      "description": "$option.IslandPatrol_AutoEat.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on_recommended",
+          "pipeline_override": {
+            "MaaPetit_IslandForage": {
+              "custom_action_param": {
+                "auto_eat": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_IslandForage": {
+              "custom_action_param": {
+                "auto_eat": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "IslandForage_Wait0600": {
+      "type": "switch",
+      "label": "$option.IslandPatrol_Wait0600.label",
+      "description": "$option.IslandPatrol_Wait0600.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_IslandForage": {
+              "custom_action_param": {
+                "wait_for_0600": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_IslandForage": {
+              "custom_action_param": {
+                "wait_for_0600": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "BugPatrol_PatrolMode": {
+      "type": "select",
+      "label": "$option.IslandPatrol_Mode.label",
+      "description": "$option.BugPatrol_PatrolMode.description",
+      "default_case": "auto_map",
+      "cases": [
+        {
+          "name": "auto_map",
+          "label": "$option.IslandPatrol_Mode.case.auto_map",
+          "pipeline_override": {
+            "MaaPetit_BugPatrol": {
+              "custom_action_param": {
+                "patrol_mode": "auto_map"
+              }
+            }
+          }
+        },
+        {
+          "name": "recorded_route",
+          "label": "$option.IslandPatrol_Mode.case.recorded_route",
+          "pipeline_override": {
+            "MaaPetit_BugPatrol": {
+              "custom_action_param": {
+                "patrol_mode": "recorded_route"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "BugPatrol_RouteName": {
+      "type": "input",
+      "label": "$option.IslandPatrol_RouteName.label",
+      "description": "$option.IslandPatrol_RouteName.description",
+      "inputs": [
+        {
+          "name": "route_name",
+          "label": "$option.IslandPatrol_RouteName.input.route_name.label",
+          "default": "default"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_BugPatrol": {
+          "custom_action_param": {
+            "route_name": "{route_name}"
+          }
+        }
+      }
+    },
+    "BugPatrol_MaxCatches": {
+      "type": "select",
+      "label": "$option.BugPatrol_MaxCatches.label",
+      "description": "$option.BugPatrol_MaxCatches.description",
+      "default_case": "unlimited",
+      "cases": [
+        {
+          "name": "unlimited",
+          "label": "$option.BugPatrol_MaxCatches.case.unlimited",
+          "pipeline_override": {
+            "MaaPetit_BugPatrol": {
+              "custom_action_param": {
+                "max_catches": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "15",
+          "label": "$option.BugPatrol_MaxCatches.case.15",
+          "pipeline_override": {
+            "MaaPetit_BugPatrol": {
+              "custom_action_param": {
+                "max_catches": 15
+              }
+            }
+          }
+        },
+        {
+          "name": "30",
+          "label": "$option.BugPatrol_MaxCatches.case.30",
+          "pipeline_override": {
+            "MaaPetit_BugPatrol": {
+              "custom_action_param": {
+                "max_catches": 30
+              }
+            }
+          }
+        },
+        {
+          "name": "60",
+          "label": "$option.BugPatrol_MaxCatches.case.60",
+          "pipeline_override": {
+            "MaaPetit_BugPatrol": {
+              "custom_action_param": {
+                "max_catches": 60
+              }
+            }
+          }
+        }
+      ]
+    },
+    "BugPatrol_AutoEat": {
+      "type": "switch",
+      "label": "$option.Fishing_AutoEat.label",
+      "description": "$option.IslandPatrol_AutoEat.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on_recommended",
+          "pipeline_override": {
+            "MaaPetit_BugPatrol": {
+              "custom_action_param": {
+                "auto_eat": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_BugPatrol": {
+              "custom_action_param": {
+                "auto_eat": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "BugPatrol_Wait0600": {
+      "type": "switch",
+      "label": "$option.IslandPatrol_Wait0600.label",
+      "description": "$option.IslandPatrol_Wait0600.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_BugPatrol": {
+              "custom_action_param": {
+                "wait_for_0600": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_BugPatrol": {
+              "custom_action_param": {
+                "wait_for_0600": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RiverFishing_MaxCatches": {
+      "type": "select",
+      "label": "$option.CoastalFishing_MaxCatches.label",
+      "description": "$option.RiverFishing_MaxCatches.description",
+      "default_case": "unlimited",
+      "cases": [
+        {
+          "name": "unlimited",
+          "label": "$option.CoastalFishing_MaxCatches.case.unlimited",
+          "pipeline_override": {
+            "MaaPetit_RiverFishing": {
+              "custom_action_param": {
+                "max_catches": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "20",
+          "label": "$option.Fishing_Catches.case.20",
+          "pipeline_override": {
+            "MaaPetit_RiverFishing": {
+              "custom_action_param": {
+                "max_catches": 20
+              }
+            }
+          }
+        },
+        {
+          "name": "50",
+          "label": "$option.Fishing_Catches.case.50",
+          "pipeline_override": {
+            "MaaPetit_RiverFishing": {
+              "custom_action_param": {
+                "max_catches": 50
+              }
+            }
+          }
+        },
+        {
+          "name": "100",
+          "label": "$option.Fishing_Catches.case.100",
+          "pipeline_override": {
+            "MaaPetit_RiverFishing": {
+              "custom_action_param": {
+                "max_catches": 100
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RiverFishing_TargetQuality": {
+      "type": "select",
+      "label": "$option.Fishing_TargetQuality.label",
+      "description": "$option.RiverFishing_TargetQuality.description",
+      "default_case": "all",
+      "cases": [
+        {
+          "name": "all",
+          "label": "$option.Fishing_TargetQuality.case.all",
+          "pipeline_override": {
+            "MaaPetit_RiverFishing": {
+              "custom_action_param": {
+                "target_quality": "all"
+              }
+            }
+          }
+        },
+        {
+          "name": "gold_priority",
+          "label": "$option.Fishing_TargetQuality.case.gold_priority",
+          "pipeline_override": {
+            "MaaPetit_RiverFishing": {
+              "custom_action_param": {
+                "target_quality": "gold_priority"
+              }
+            }
+          }
+        },
+        {
+          "name": "gold_only",
+          "label": "$option.CoastalFishing_TargetQuality.case.gold_only",
+          "pipeline_override": {
+            "MaaPetit_RiverFishing": {
+              "custom_action_param": {
+                "target_quality": "gold_only"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RiverFishing_AutoEat": {
+      "type": "switch",
+      "label": "$option.Fishing_AutoEat.label",
+      "description": "$option.CoastalFishing_AutoEat.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on_recommended",
+          "pipeline_override": {
+            "MaaPetit_RiverFishing": {
+              "custom_action_param": {
+                "auto_eat": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_RiverFishing": {
+              "custom_action_param": {
+                "auto_eat": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RiverFishing_RecordHarvest": {
+      "type": "switch",
+      "label": "$option.Fishing_RecordHarvest.label",
+      "description": "$option.Fishing_RecordHarvest.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on_recommended",
+          "pipeline_override": {
+            "MaaPetit_RiverFishing": {
+              "custom_action_param": {
+                "record_harvest": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_RiverFishing": {
+              "custom_action_param": {
+                "record_harvest": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RiverFishing_Wait0600": {
+      "type": "switch",
+      "label": "$option.IslandPatrol_Wait0600.label",
+      "description": "$option.IslandPatrol_Wait0600.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_RiverFishing": {
+              "custom_action_param": {
+                "wait_for_0600": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_RiverFishing": {
+              "custom_action_param": {
+                "wait_for_0600": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "IslandMemory_Operation": {
+      "type": "select",
+      "label": "$option.IslandMemory_Operation.label",
+      "description": "$option.IslandMemory_Operation.description",
+      "default_case": "mark_flowerbed",
+      "cases": [
+        {
+          "name": "mark_flowerbed",
+          "label": "$option.IslandMemory_Operation.case.mark_flowerbed",
+          "pipeline_override": {
+            "MaaPetit_ManageIslandMemory": {
+              "custom_action_param": {
+                "operation": "mark_flowerbed"
+              }
+            }
+          }
+        },
+        {
+          "name": "reset_daily",
+          "label": "$option.IslandMemory_Operation.case.reset_daily",
+          "pipeline_override": {
+            "MaaPetit_ManageIslandMemory": {
+              "custom_action_param": {
+                "operation": "reset_daily"
+              }
+            }
+          }
+        },
+        {
+          "name": "clear_flowerbeds",
+          "label": "$option.IslandMemory_Operation.case.clear_flowerbeds",
+          "pipeline_override": {
+            "MaaPetit_ManageIslandMemory": {
+              "custom_action_param": {
+                "operation": "clear_flowerbeds"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RecordRoute_Name": {
+      "type": "input",
+      "label": "$option.RecordRoute_Name.label",
+      "description": "$option.RecordRoute_Name.description",
+      "inputs": [
+        {
+          "name": "route_name",
+          "label": "$option.IslandPatrol_RouteName.input.route_name.label",
+          "default": "default"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_RecordIslandRoute": {
+          "custom_action_param": {
+            "route_name": "{route_name}"
+          }
+        }
+      }
+    }
+  },
+  "task": [
+    {
+      "name": "island_forage",
+      "label": "$task.island_forage.label",
+      "description": "$task.island_forage.description",
+      "group": [
+        "periodic"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_IslandForage",
+      "controller": [
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal"
+      ],
+      "option": [
+        "IslandForage_PatrolMode",
+        "IslandForage_RouteName",
+        "IslandForage_ChopTrees",
+        "IslandForage_PullWeeds",
+        "IslandForage_PullFlowers",
+        "IslandForage_ProtectFlowerbeds",
+        "IslandForage_FlowerBlacklist",
+        "IslandForage_CatchBugs",
+        "IslandForage_MaxTrees",
+        "IslandForage_IgnoreMemory",
+        "IslandForage_AutoEat",
+        "IslandForage_Wait0600"
+      ]
+    },
+    {
+      "name": "bug_patrol",
+      "label": "$task.bug_patrol.label",
+      "description": "$task.bug_patrol.description",
+      "group": [
+        "periodic"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_BugPatrol",
+      "controller": [
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal"
+      ],
+      "option": [
+        "BugPatrol_PatrolMode",
+        "BugPatrol_RouteName",
+        "BugPatrol_MaxCatches",
+        "BugPatrol_AutoEat",
+        "BugPatrol_Wait0600"
+      ]
+    },
+    {
+      "name": "river_fishing",
+      "label": "$task.river_fishing.label",
+      "description": "$task.river_fishing.description",
+      "group": [
+        "periodic"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_RiverFishing",
+      "controller": [
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal"
+      ],
+      "option": [
+        "RiverFishing_MaxCatches",
+        "RiverFishing_TargetQuality",
+        "RiverFishing_AutoEat",
+        "RiverFishing_RecordHarvest",
+        "RiverFishing_Wait0600"
+      ]
+    },
+    {
+      "name": "manage_island_memory",
+      "label": "$task.manage_island_memory.label",
+      "description": "$task.manage_island_memory.description",
+      "group": [
+        "periodic"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_ManageIslandMemory",
+      "controller": [
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal"
+      ],
+      "option": [
+        "IslandMemory_Operation"
+      ]
+    },
+    {
+      "name": "record_island_route",
+      "label": "$task.record_island_route.label",
+      "description": "$task.record_island_route.description",
+      "group": [
+        "periodic"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_RecordIslandRoute",
+      "controller": [
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal"
+      ],
+      "option": [
+        "RecordRoute_Name"
+      ]
+    }
+  ]
+}

@@ -21,6 +21,7 @@ from maa.agent.agent_server import AgentServer
 from maa.tasker import Tasker
 
 import maapetit.agent.action.bazaar_bridge_fishing
+import maapetit.agent.action.bug_patrol
 import maapetit.agent.action.claim_tasks
 import maapetit.agent.action.close_game
 import maapetit.agent.action.coastal_fishing
@@ -30,6 +31,8 @@ import maapetit.agent.action.daily_tasks
 import maapetit.agent.action.exploration
 import maapetit.agent.action.fishing
 import maapetit.agent.action.game_key
+import maapetit.agent.action.island_forage
+import maapetit.agent.action.river_fishing
 import maapetit.agent.action.start_game
 import maapetit.agent.recognition.ui_template
 
