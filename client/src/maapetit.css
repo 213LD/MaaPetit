@@ -627,6 +627,38 @@ html.dark .mp-select-trigger:hover:not(:disabled) {
 .mp-rail-tab:not(.active):not(.is-active):hover {
   color: var(--color-text-primary);
 }
+.mp-rail-tab-closable {
+  position: relative;
+  padding: 0 28px 0 12px;
+}
+.mp-rail-tab-closable > .mp-rail-tab-label {
+  display: block;
+  min-width: 0;
+  transform: translateX(8px);
+  transition: transform 150ms var(--mp-ease);
+}
+.mp-rail-tab-closable:is(:hover, :focus-within) > .mp-rail-tab-label {
+  transform: translateX(0);
+}
+.mp-rail-tab-closable > .mp-rail-tab-close {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms var(--mp-ease), color 120ms var(--mp-ease), background-color 120ms var(--mp-ease);
+}
+.mp-rail-tab-closable:is(:hover, :focus-within) > .mp-rail-tab-close {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mp-rail-tab-closable > .mp-rail-tab-label,
+  .mp-rail-tab-closable > .mp-rail-tab-close {
+    transition: none;
+  }
+}
 .mp-rail-tab:is(.active, .is-active) {
   background: var(--color-bg-elevated, #ffffff);
   color: var(--color-text-primary);
