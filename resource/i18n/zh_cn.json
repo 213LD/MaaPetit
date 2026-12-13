@@ -52,6 +52,8 @@
   "preset.AutoCook.description": "连续烹饪普通食材，遇到紫/金高品质食材自动停机保护。",
   "preset.BazaarBridgeFishing.label": "星空街市绕桥自动钓鱼",
   "preset.BazaarBridgeFishing.description": "站在星空街市拱桥入口或任一桥角附近启动：自动切钓竿并按 H 形路线在四个桥角间巡航钓鱼。",
+  "preset.InlandLakeFishing.label": "鱼塘自动钓鱼",
+  "preset.InlandLakeFishing.description": "站在鱼塘岸边的白线上，让白线朝屏幕上方延伸。启动后自动沿线巡逻，发现鱼影后靠岸抛竿。",
   "setting.game_keys.label": "游戏键位与对话辅助",
   "setting.runtime_behavior.label": "运行行为",
   "setting.pickup_assist.label": "自动拾取过滤",

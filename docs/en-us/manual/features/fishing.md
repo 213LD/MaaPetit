@@ -1,6 +1,6 @@
 # Auto-Fishing
 
-MaaPetit includes four dedicated auto-fishing tasks tailored to shoreline geometry, water color, and camera behavior. Spot, Coastal Patrol, and Bazaar Bridge are preconfigured as top preset tabs, while **Pond Auto-Fishing** can be added from **Add Task → Fishing, Cooking & Chopping** (see the dedicated [Pond Auto-Fishing guide](pond-fishing.md)).
+All four fishing modes have built-in presets. Click `+` on the top bar and choose Spot Auto-Fishing, Coastal Patrol Fishing, Bazaar Bridge Fishing, or [Pond Auto-Fishing](pond-fishing.md).
 
 ![Coastal Patrol Auto-Fishing preset and options](../../../images/fishing-coastal.png)
 

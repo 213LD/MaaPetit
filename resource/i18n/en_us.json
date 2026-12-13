@@ -52,6 +52,8 @@
   "preset.AutoCook.description": "Continuously cooks common ingredients and stops automatically before consuming purple/gold ingredients.",
   "preset.BazaarBridgeFishing.label": "Bazaar Bridge Fishing",
   "preset.BazaarBridgeFishing.description": "Start near the Galactic Bazaar arch bridge entrance or any bridge corner: equips the rod and patrols all four bridge corners in an H-shaped route.",
+  "preset.InlandLakeFishing.label": "Pond Auto-Fishing",
+  "preset.InlandLakeFishing.description": "Stand on the white line along the pond bank with the line pointing up the screen. The character follows the line and moves to the bank to cast at fish shadows.",
   "setting.game_keys.label": "Game Keybinds & Dialogue Assist",
   "setting.runtime_behavior.label": "Runtime Behavior",
   "setting.pickup_assist.label": "Auto-Pickup Filter",

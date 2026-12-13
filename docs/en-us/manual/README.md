@@ -1,6 +1,6 @@
 # Overview & Main Interface
 
-MaaPetit is a desktop automation and planning assistant for the *Petit Planet* PC client on Windows. It brings daily reward claims, 3D beacon navigation, three auto-fishing modes, auto-cooking, 11 background exploration helpers, and three offline planning workbenches into a single portable app.
+MaaPetit is a desktop automation and planning assistant for the *Petit Planet* PC client on Windows. It brings daily reward claims, 3D beacon navigation, four auto-fishing modes, auto-cooking, 11 background exploration helpers, and three offline planning workbenches into a single portable app.
 
 > [!IMPORTANT]
 > **Free & Open-Source Statement**: MaaPetit is 100% free and open-source under `AGPL-3.0-only`. The authors never sell it on any marketplace or charge for activation keys. If you paid a third-party seller for this software, request a refund immediately and report the listing. MirrorChyan is only an optional third-party high-speed download mirror; MaaPetit itself is completely free.
@@ -12,7 +12,7 @@ MaaPetit is a desktop automation and planning assistant for the *Petit Planet* P
 The desktop window is split into a top bar and two main columns:
 
 - **Top Tab Bar & Title Bar**:
-  - The left side holds configuration tabs, preloaded with four presets: **Daily Claims**, **Spot Auto-Fishing**, **Coastal Patrol Fishing**, and **Bazaar Bridge Fishing**. Click `+` (**New Tab**) to create custom profiles or right-click a tab to duplicate, export, or import configurations.
+  - The left side holds configuration tabs. Click `+` to create a blank tab or use a preset such as **Daily Claims** or **Pond Auto-Fishing**. Right-click a tab to duplicate, export, or import configurations.
   - The top-right corner provides **Statistics & Fishing Report** (bar-chart icon), a one-click Light/Dark theme toggle, and **Settings** (gear icon).
 - **Left Column (Task Queue)**:
   - Displays the active tab's task list and inline option previews. Drag the handle on the left of any row to change execution order, or click `>` on the right to edit task options.

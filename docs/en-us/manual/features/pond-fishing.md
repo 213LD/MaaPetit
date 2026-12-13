@@ -129,7 +129,7 @@ When fishing from only one bank, fish more than ~5 tiles out may exceed cast ran
 
 ## Starting the Task
 
-1. At the bottom of the MaaPetit left sidebar, click **Add Task → Fishing, Cooking & Chopping**, then add and check **Pond Auto-Fishing**.
+1. Click `+` on the top bar and select the **Pond Auto-Fishing** preset. To use an existing tab instead, choose **Add Task → Fishing, Cooking & Chopping**, then add and check **Pond Auto-Fishing**.
 2. Make sure you have a fishing rod in your inventory and portable food in the quick bar.
 3. In game, stand on the white line (at the start of an open line, or any straight stretch of a closed loop), turn the camera so the line runs roughly up the screen, and keep the stretch ahead clear of tree crowns.
 4. Click **Start Tasks** (or press `F10`). Do not touch the mouse or keyboard afterwards.

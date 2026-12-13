@@ -4,14 +4,16 @@ MaaPetit organizes automation into independent tasks grouped inside preset tabs.
 
 ## Built-in Presets
 
-New installations open with four preset tabs on the top bar:
+Click `+` on the top bar to create a tab from any of these built-in presets:
 
 | Preset Tab | Default Tasks Included | Typical Use |
 | --- | --- | --- |
 | **Daily Claims** | `Claim Mailbox`, `Event Center Check-In & Rewards`, `Claim Loomi Footprints`, `Claim Encyclopedia`, plus `Close Game` (unchecked by default) | One-click daily check-ins after the `06:00` server reset |
 | **Spot Auto-Fishing** | `Spot Auto-Fishing` | Fixed-spot fishing at freshwater rivers, ponds, or Galactic Bazaar pools |
 | **Coastal Patrol Fishing** | `Coastal Patrol Auto-Fishing` | Hands-free shoreline patrol along home-planet or island beaches |
+| **Auto-Cooking** | `Auto-Cooking` | Cook common ingredients in batches |
 | **Bazaar Bridge Fishing** | `Galactic Bazaar Bridge Auto-Fishing` | Four-corner H-route patrol on the Galactic Bazaar canal arch bridge |
+| **Pond Auto-Fishing** | `Pond Auto-Fishing` | Follow a [white line along the pond bank](pond-fishing.md) and cast at fish shadows |
 
 Click `+` (**New Tab**) on the tab bar to create additional tabs for separate routines. Right-click any tab to rename, duplicate, reorder, or share it via **Export Config** and **Import Config** (clipboard text or `.txt` file).
 

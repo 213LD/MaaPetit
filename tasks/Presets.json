@@ -91,6 +91,22 @@
           "enabled": false
         }
       ]
+    },
+    {
+      "name": "InlandLakeFishing",
+      "label": "$preset.InlandLakeFishing.label",
+      "description": "$preset.InlandLakeFishing.description",
+      "icon": "Compass",
+      "task": [
+        {
+          "name": "fishing_inland_lake",
+          "enabled": true
+        },
+        {
+          "name": "close_game",
+          "enabled": false
+        }
+      ]
     }
   ]
 }
