@@ -456,16 +456,50 @@ pub fn apply_physical_size_if_needed(
     }
 }
 
-pub fn resolve_anchor_rect(window: Option<&WebviewWindow>) -> (ScreenRect, bool) {
-    if let Some(game) = win32_overlay::probe_game_window() {
-        if game.minimized {
-            return (win32_overlay::work_area_for_window(window), true);
-        }
-        if let Some(rect) = game.client_rect {
-            return (rect, false);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverlayAnchor {
+    GameActive(ScreenRect),
+    GameMinimized(ScreenRect),
+    GameNotReady(ScreenRect),
+    NoGameWindow(ScreenRect),
+}
+
+impl OverlayAnchor {
+    pub fn rect(self) -> ScreenRect {
+        match self {
+            Self::GameActive(rect)
+            | Self::GameMinimized(rect)
+            | Self::GameNotReady(rect)
+            | Self::NoGameWindow(rect) => rect,
         }
     }
-    (win32_overlay::work_area_for_window(window), false)
+}
+
+pub fn resolve_overlay_anchor(window: Option<&WebviewWindow>) -> OverlayAnchor {
+    if let Some(game) = win32_overlay::probe_game_window() {
+        if game.minimized {
+            return OverlayAnchor::GameMinimized(win32_overlay::work_area_for_window(window));
+        }
+        if let Some(rect) = game.client_rect {
+            return OverlayAnchor::GameActive(rect);
+        }
+        // 游戏窗口存在但客户区尚未就绪（如启动过渡期 < 320x200），单独标记以便钓鱼窗隐藏而调试窗保留工作区回退
+        return OverlayAnchor::GameNotReady(win32_overlay::work_area_for_window(window));
+    }
+    OverlayAnchor::NoGameWindow(win32_overlay::work_area_for_window(window))
+}
+
+pub fn anchor_to_debug_rect(anchor: OverlayAnchor) -> (ScreenRect, bool) {
+    match anchor {
+        OverlayAnchor::GameActive(rect) => (rect, false),
+        OverlayAnchor::GameMinimized(work) => (work, true),
+        OverlayAnchor::GameNotReady(work) => (work, false),
+        OverlayAnchor::NoGameWindow(work) => (work, false),
+    }
+}
+
+pub fn resolve_anchor_rect(window: Option<&WebviewWindow>) -> (ScreenRect, bool) {
+    anchor_to_debug_rect(resolve_overlay_anchor(window))
 }
 
 pub fn window_origin_px(window: &WebviewWindow) -> Result<(i32, i32), String> {
@@ -743,12 +777,20 @@ pub mod win32_overlay {
         }
     }
 
-    pub fn show_no_activate(window: &WebviewWindow) {
-        let _ = window.show();
+    /// 返回 `true` 表示窗口当前已可见，或显示请求已成功提交给事件循环（实际显隐由后续 `is_visible()` 持续校验）。
+    pub fn show_no_activate(window: &WebviewWindow) -> bool {
+        if window.is_visible().unwrap_or(false) {
+            return true;
+        }
+        window.show().is_ok()
     }
 
-    pub fn hide_window(window: &WebviewWindow) {
-        let _ = window.hide();
+    /// 返回 `true` 表示窗口当前已隐藏，或隐藏请求已成功提交给事件循环（实际显隐由后续 `is_visible()` 持续校验）。
+    pub fn hide_window(window: &WebviewWindow) -> bool {
+        if !window.is_visible().unwrap_or(true) {
+            return true;
+        }
+        window.hide().is_ok()
     }
 
     pub fn window_rect(window: &WebviewWindow) -> Option<ScreenRect> {
@@ -846,12 +888,20 @@ pub mod win32_overlay {
 
     pub fn configure_overlay_window(_window: &WebviewWindow, _log_prefix: &str) {}
 
-    pub fn show_no_activate(window: &WebviewWindow) {
-        let _ = window.show();
+    /// 返回 `true` 表示窗口当前已可见，或显示请求已成功提交给事件循环（实际显隐由后续 `is_visible()` 持续校验）。
+    pub fn show_no_activate(window: &WebviewWindow) -> bool {
+        if window.is_visible().unwrap_or(false) {
+            return true;
+        }
+        window.show().is_ok()
     }
 
-    pub fn hide_window(window: &WebviewWindow) {
-        let _ = window.hide();
+    /// 返回 `true` 表示窗口当前已隐藏，或隐藏请求已成功提交给事件循环（实际显隐由后续 `is_visible()` 持续校验）。
+    pub fn hide_window(window: &WebviewWindow) -> bool {
+        if !window.is_visible().unwrap_or(true) {
+            return true;
+        }
+        window.hide().is_ok()
     }
 
     pub fn window_rect(_window: &WebviewWindow) -> Option<ScreenRect> {
@@ -1058,5 +1108,38 @@ mod tests {
 
         let moved_monitor = geom.recompute_for_anchor(TEST_LIMITS, area, 1.5);
         assert!(moved_monitor.scale_factor_changed);
+    }
+
+    #[test]
+    fn debug_anchor_mapping_preserves_work_area_fallback_for_not_ready_and_absent_game() {
+        let game_rect = ScreenRect {
+            left: 100,
+            top: 80,
+            right: 1380,
+            bottom: 800,
+        };
+        let work_rect = ScreenRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+
+        assert_eq!(
+            anchor_to_debug_rect(OverlayAnchor::GameActive(game_rect)),
+            (game_rect, false)
+        );
+        assert_eq!(
+            anchor_to_debug_rect(OverlayAnchor::GameMinimized(work_rect)),
+            (work_rect, true)
+        );
+        assert_eq!(
+            anchor_to_debug_rect(OverlayAnchor::GameNotReady(work_rect)),
+            (work_rect, false)
+        );
+        assert_eq!(
+            anchor_to_debug_rect(OverlayAnchor::NoGameWindow(work_rect)),
+            (work_rect, false)
+        );
     }
 }

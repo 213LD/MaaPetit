@@ -436,6 +436,7 @@ pub fn run() {
             commands::core_bridge::get_harvest_stats,
             commands::core_bridge::clear_harvest_stats,
             commands::fishing_overlay::sync_fishing_overlay,
+            commands::fishing_overlay::begin_fishing_overlay_sync_session,
             commands::fishing_overlay::get_fishing_overlay_config,
             commands::fishing_overlay::fishing_overlay_set_size,
             commands::fishing_overlay::fishing_overlay_begin_drag,

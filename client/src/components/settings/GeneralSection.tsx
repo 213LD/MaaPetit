@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertCircle } from 'lucide-react';
+import { AlertCircle, Eye, EyeOff } from 'lucide-react';
 import clsx from 'clsx';
 
 import { useAppStore } from '@/stores/appStore';
@@ -29,7 +29,10 @@ export function GeneralSection() {
     setHdrCaptureMode,
     setHdrBrightness,
     fishingOverlay,
+    fishingOverlayPreview,
     setFishingOverlay,
+    setFishingOverlayPreview,
+    bumpFishingOverlayPreviewReset,
     resetFishingOverlayPosition,
     setRightPanelWidth,
     setRightPanelCollapsed,
@@ -65,7 +68,10 @@ export function GeneralSection() {
       setHdrCaptureMode: state.setHdrCaptureMode,
       setHdrBrightness: state.setHdrBrightness,
       fishingOverlay: state.fishingOverlay,
+      fishingOverlayPreview: state.fishingOverlayPreview,
       setFishingOverlay: state.setFishingOverlay,
+      setFishingOverlayPreview: state.setFishingOverlayPreview,
+      bumpFishingOverlayPreviewReset: state.bumpFishingOverlayPreviewReset,
       resetFishingOverlayPosition: state.resetFishingOverlayPosition,
       setRightPanelWidth: state.setRightPanelWidth,
       setRightPanelCollapsed: state.setRightPanelCollapsed,
@@ -88,6 +94,13 @@ export function GeneralSection() {
       backendOS: state.backendOS,
     })),
   );
+
+  // 离开设置页时自动结束临时桌面预览，避免遗忘导致悬浮窗常驻在桌面
+  useEffect(() => {
+    return () => {
+      setFishingOverlayPreview(false);
+    };
+  }, [setFishingOverlayPreview]);
 
   // 调试 / 开发版本禁用遥测开关（不可开启）
   const telemetryBlocked = isTelemetryBlockedByBuild(projectInterface);
@@ -394,6 +407,7 @@ export function GeneralSection() {
       </div>
 
       {/* Windows HDR、钓鱼数据悬浮窗与窗口布局 */}
+      {(isTauri() || isWindowsOS(backendOS)) && (
       <div className="mp-card">
         <DesktopOnlyWrapper embedded>
           {/* HDR 截取与色调映射只在 Windows WGC 采集链路上存在，
@@ -474,48 +488,78 @@ export function GeneralSection() {
             </>
           )}
 
-          {/* 钓鱼数据悬浮窗（#183 桌面端专属） */}
-          <div className="mp-set-row">
-            <div className="mp-set-row-left">
-              <div className="mp-set-row-label">
-                <span>{t('settings.fishingOverlay')}</span>
-                <HelpTip alwaysVisible content={t('settings.fishingOverlayHint')} />
+          {/* 钓鱼数据悬浮窗（#183 Windows 桌面端专属，与调试悬浮窗保持一致平台边界） */}
+          {isWindowsOS(backendOS) && (
+            <>
+              <div className="mp-set-row">
+                <div className="mp-set-row-left">
+                  <div className="mp-set-row-label">
+                    <span>{t('settings.fishingOverlay')}</span>
+                    <HelpTip alwaysVisible content={t('settings.fishingOverlayHint')} />
+                  </div>
+                </div>
+                <div className="mp-set-row-right">
+                  <SwitchButton
+                    value={fishingOverlay.enabled}
+                    onChange={(v) => setFishingOverlay({ enabled: v })}
+                  />
+                </div>
               </div>
-            </div>
-            <div className="mp-set-row-right">
-              <SwitchButton
-                value={fishingOverlay.enabled}
-                onChange={(v) => setFishingOverlay({ enabled: v })}
-              />
-            </div>
-          </div>
 
-          {fishingOverlay.enabled && (
+              {fishingOverlay.enabled && (
             <div className="px-4 py-4 border-t border-border bg-bg-canvas space-y-4">
               {/* 1. 显示时机 */}
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <span className="text-xs font-semibold text-text-primary">
-                  {t('settings.fishingOverlayShowMode')}
-                </span>
-                <div className="mp-segmented">
-                  {(
-                    [
-                      { value: 'fishing', label: t('settings.fishingOverlayShowWhenFishing') },
-                      { value: 'always', label: t('settings.fishingOverlayShowAlways') },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => setFishingOverlay({ showMode: opt.value })}
-                      className={clsx(
-                        'mp-segmented-item',
-                        fishingOverlay.showMode === opt.value && 'is-active',
-                      )}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-xs font-semibold text-text-primary">
+                    {t('settings.fishingOverlayShowMode')}
+                  </span>
+                  <div className="mp-segmented">
+                    {(
+                      [
+                        { value: 'fishing', label: t('settings.fishingOverlayShowWhenFishing') },
+                        { value: 'always', label: t('settings.fishingOverlayShowAlways') },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setFishingOverlay({ showMode: opt.value })}
+                        className={clsx(
+                          'mp-segmented-item',
+                          fishingOverlay.showMode === opt.value && 'is-active',
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[11px] leading-relaxed text-text-secondary">
+                    {t('settings.fishingOverlayGameOnlyHint')}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setFishingOverlayPreview(!fishingOverlayPreview)}
+                    className={clsx(
+                      'mp-btn mp-btn-sm shrink-0',
+                      fishingOverlayPreview
+                        ? 'border-accent bg-[var(--mp-selected-bg)] text-accent'
+                        : 'mp-btn-ghost',
+                    )}
+                  >
+                    {fishingOverlayPreview ? (
+                      <EyeOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Eye className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {fishingOverlayPreview
+                        ? t('settings.fishingOverlayStopPreview')
+                        : t('settings.fishingOverlayStartPreview')}
+                    </span>
+                  </button>
                 </div>
               </div>
 
@@ -551,13 +595,16 @@ export function GeneralSection() {
                       <button
                         key={opt.value}
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
                           setFishingOverlay({
                             position: opt.value,
                             customX: undefined,
                             customY: undefined,
-                          })
-                        }
+                          });
+                          if (fishingOverlayPreview) {
+                            bumpFishingOverlayPreviewReset();
+                          }
+                        }}
                         className={clsx(
                           'px-2.5 py-1.5 text-xs font-medium rounded-[8px] border transition-colors text-center',
                           active
@@ -679,6 +726,8 @@ export function GeneralSection() {
                 </div>
               </div>
             </div>
+              )}
+            </>
           )}
 
           {/* 重置窗口布局 */}
@@ -703,6 +752,7 @@ export function GeneralSection() {
           )}
         </DesktopOnlyWrapper>
       </div>
+      )}
     </section>
   );
 }

@@ -541,7 +541,11 @@ export interface AppState {
 
   // 钓鱼数据悬浮窗设置（屏幕半透明 HUD）
   fishingOverlay: FishingOverlaySettings;
+  fishingOverlayPreview: boolean;
+  fishingOverlayPreviewResetNonce: number;
   setFishingOverlay: (patch: Partial<FishingOverlaySettings>) => void;
+  setFishingOverlayPreview: (preview: boolean) => void;
+  bumpFishingOverlayPreviewReset: () => void;
   resetFishingOverlayPosition: () => void;
 
   // 是否为开机自启动模式（无人值守，跳过阻塞式弹窗）

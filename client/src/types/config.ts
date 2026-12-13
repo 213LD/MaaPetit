@@ -326,7 +326,7 @@ export type FishingOverlayShowMode = 'fishing' | 'always';
 export interface FishingOverlaySettings {
   /** 是否启用屏幕钓鱼数据悬浮窗（默认关闭） */
   enabled: boolean;
-  /** 显示时机：仅钓鱼挂机时显示 / 常驻显示 */
+  /** 显示时机：仅钓鱼挂机时显示 / 游戏运行时常驻 */
   showMode: FishingOverlayShowMode;
   /** 停靠位置预设或自由拖动自定义位置 */
   position: FishingOverlayPosition;

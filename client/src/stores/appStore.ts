@@ -2335,12 +2335,26 @@ export const useAppStore = create<AppState>()(
 
     // 钓鱼数据悬浮窗设置
     fishingOverlay: { ...defaultFishingOverlaySettings },
+    fishingOverlayPreview: false,
+    fishingOverlayPreviewResetNonce: 0,
     setFishingOverlay: (patch) =>
-      set((state) => ({
-        fishingOverlay: normalizeFishingOverlaySettings({
+      set((state) => {
+        const next = normalizeFishingOverlaySettings({
           ...state.fishingOverlay,
           ...patch,
-        }),
+        });
+        return {
+          fishingOverlay: next,
+          fishingOverlayPreview: next.enabled ? state.fishingOverlayPreview : false,
+        };
+      }),
+    setFishingOverlayPreview: (preview) =>
+      set((state) => ({
+        fishingOverlayPreview: state.fishingOverlay.enabled && Boolean(preview),
+      })),
+    bumpFishingOverlayPreviewReset: () =>
+      set((state) => ({
+        fishingOverlayPreviewResetNonce: state.fishingOverlayPreviewResetNonce + 1,
       })),
     resetFishingOverlayPosition: () =>
       set((state) => ({
@@ -2350,6 +2364,7 @@ export const useAppStore = create<AppState>()(
           customX: undefined,
           customY: undefined,
         }),
+        fishingOverlayPreviewResetNonce: state.fishingOverlayPreviewResetNonce + 1,
       })),
 
     // 新用户引导
