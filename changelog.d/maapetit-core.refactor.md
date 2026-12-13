@@ -1,1 +1,0 @@
-- (后端架构) 将 Rust 后端拆分为独立的 maapetit-core 核心库和 Tauri 桌面端，统一事件分发，并为无头运行提供 maapetitd 守护进程骨架。 @sssxks
