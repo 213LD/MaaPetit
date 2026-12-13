@@ -271,6 +271,25 @@
     },
     "timeout": 7200000
   },
+  "MaaPetit_InlandLakeFishing": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.inland_lake_fishing",
+    "custom_action_param": {
+      "max_catches": 0,
+      "bite_timeout": 20.0,
+      "reel_timeout": 45.0,
+      "auto_eat": true,
+      "target_quality": "all",
+      "cast_strategy": "center_recheck",
+      "route_end_mode": "turnaround",
+      "sunrise": "07:00",
+      "sunset": "16:00",
+      "record_harvest": true,
+      "align_camera": true
+    },
+    "timeout": 7200000
+  },
   "MaaPetit_RecipeExplore": {
     "recognition": "DirectHit",
     "action": "Custom",

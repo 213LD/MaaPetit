@@ -33,7 +33,7 @@ def _parse_non_negative_int(raw: object, default: int = 0) -> int:
 class FishingStopPolicy:
     """Resolved stop limits for a single fishing run."""
 
-    mode: Literal["spot", "coastal"]
+    mode: Literal["spot", "coastal", "inland_lake"]
     custom_enabled: bool = False
     target_catches: int = 0
     max_duration_minutes: int = 0
@@ -49,7 +49,7 @@ class FishingStopPolicy:
     def effective_target_catches(self) -> int:
         if self.custom_enabled:
             return self.target_catches
-        if self.mode == "coastal" and self.legacy_max_catches:
+        if self.mode in ("coastal", "inland_lake") and self.legacy_max_catches:
             return self.legacy_max_catches
         return 0
 
@@ -85,7 +85,7 @@ class FishingStopPolicy:
 def parse_fishing_stop_policy(
     params: dict[str, object],
     *,
-    mode: Literal["spot", "coastal"],
+    mode: Literal["spot", "coastal", "inland_lake"],
     patrol_only: bool = False,
 ) -> FishingStopPolicy:
     """Parse stop conditions from `custom_action_param` with full legacy compatibility."""
@@ -108,7 +108,7 @@ def parse_fishing_stop_policy(
 
     legacy_max_catches = max(0, min(500, _parse_non_negative_int(params.get("max_catches"), 0)))
     return FishingStopPolicy(
-        mode="coastal",
+        mode=mode,
         custom_enabled=custom_enabled,
         target_catches=target_catches if custom_enabled else 0,
         max_duration_minutes=max_duration_minutes if custom_enabled else 0,

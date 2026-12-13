@@ -72,8 +72,17 @@
               "file": "manual/features/fishing.md",
               "title": { "zh-cn": "自动钓鱼", "en-us": "Auto-Fishing" },
               "description": {
-                "zh-cn": "海岸巡逻、星空街市绕桥与定点钓鱼三种模式，以及鱼影筛选、焕彩鱼获与自动进食。",
-                "en-us": "Coastal patrol, Bazaar bridge, and spot fishing modes, plus target filters, radiant catches, and auto-eat."
+                "zh-cn": "海岸巡逻、鱼塘沿线、星空街市绕桥与定点钓鱼四种模式，以及鱼影筛选、焕彩鱼获与自动进食。",
+                "en-us": "Coastal patrol, pond line-route, Bazaar bridge, and spot fishing modes, plus target filters, radiant catches, and auto-eat."
+              }
+            },
+            {
+              "slug": "manual/features/pond-fishing",
+              "file": "manual/features/pond-fishing.md",
+              "title": { "zh-cn": "鱼塘自动钓鱼", "en-us": "Pond Auto-Fishing" },
+              "description": {
+                "zh-cn": "沿鱼塘岸边白线路线自动巡逻钓鱼：路线铺法、环形闭环最佳实践、参数选项与排障。",
+                "en-us": "Pondside white-line auto-fishing: track layout, closed-loop best practices, options, and troubleshooting."
               }
             },
             {

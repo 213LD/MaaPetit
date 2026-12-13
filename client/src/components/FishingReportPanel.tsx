@@ -39,7 +39,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { FishingProfitCard } from './FishingProfitCard';
 import { Segmented } from './ui/FeaturePage';
 
-export type FishingMode = 'spot' | 'coastal' | 'bazaar_bridge' | 'assist';
+export type FishingMode = 'spot' | 'coastal' | 'bazaar_bridge' | 'inland_lake' | 'assist';
 
 export interface FishingModeBucket {
   sessions: number;
@@ -237,6 +237,12 @@ export const MODE_META: Record<
     shortLabel: '街市绕桥',
     desc: '拱桥四点位自动巡游、抢鱼回避与闭环垂钓',
     tone: 'bg-purple-500/15 text-purple-700 dark:text-purple-300',
+  },
+  inland_lake: {
+    label: '鱼塘自动钓鱼',
+    shortLabel: '鱼塘钓鱼',
+    desc: '沿白线 2D 巡逻、轻量语义分割鱼塘水体并自动靠岸抛竿垂钓',
+    tone: 'bg-teal-500/15 text-teal-700 dark:text-teal-300',
   },
   assist: {
     label: '常驻辅助自动提竿',
@@ -1206,6 +1212,7 @@ export function FishingReportPanel({
                     ['all', '全部'],
                     ['coastal', '海岸巡逻'],
                     ['bazaar_bridge', '街市绕桥'],
+                    ['inland_lake', '鱼塘钓鱼'],
                     ['spot', '定点钓鱼'],
                     ['assist', '常驻提竿'],
                   ] as const

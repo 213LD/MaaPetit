@@ -80,7 +80,7 @@ import {
   type StatsReportKind,
 } from '@/utils/harvestStats';
 
-const MODE_ORDER: readonly FishingMode[] = ['coastal', 'bazaar_bridge', 'spot', 'assist'];
+const MODE_ORDER: readonly FishingMode[] = ['coastal', 'bazaar_bridge', 'inland_lake', 'spot', 'assist'];
 type SpeciesRarityFilter = 'all' | 'rare' | 'gold' | 'purple' | 'radiant';
 
 function companionDays(firstIso?: string | null, activeDaysCount = 0): number {

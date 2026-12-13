@@ -1,0 +1,870 @@
+from __future__ import annotations
+
+import contextlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+from maapetit.agent.action import inland_lake_fishing as ilf
+from maapetit.agent.action.inland_lake_fishing import (
+    InlandLakeFishingAction,
+    run_inland_lake_fishing,
+)
+from maapetit.agent.coastal_ai import FishDetection
+from maapetit.agent.coastal_vision import AimResult, CastReticle, FishShadow, aim_and_cast_reticle
+from maapetit.agent.fishing_shared import CastCaught, CastEscaped
+from maapetit.agent.fishing_stats import VALID_MODES, FishingSessionTracker
+from maapetit.agent.fishing_stop import parse_fishing_stop_policy
+from maapetit.agent.inland_ai import InlandSegResult, extract_soil_sandwich_white_line
+from maapetit.agent.inland_fishing_vision import (
+    detect_inland_bobber,
+    detect_inland_fish_shadows,
+    filter_castable_inland_fishes,
+    infer_cancel_hint,
+    inland_cancel_cooldown_s,
+    is_fish_separated_by_land_barrier,
+    is_ready_to_cast_inland,
+    shift_skip_zones,
+)
+from maapetit.agent.navigation.line_contour import (
+    LineContour2DPlan,
+    plan_white_line_contour_2d,
+    should_white_line_sprint,
+    white_line_steer_step,
+)
+from maapetit.agent.tree_chopping_vision import PLAYER_TILE_CENTER_XY
+
+from .test_tree_chopping import _VirtualTileWorld
+
+ROOT = Path(__file__).resolve().parents[1]
+OX, OY = PLAYER_TILE_CENTER_XY
+
+
+class _DummyFishingVision:
+    bite_ready = True
+    tool_tab_ready = False
+    rod_action_ready = False
+
+    def is_tool_visible(self, _frame, _runtime=None, **_kw) -> bool:
+        return True
+
+    def is_fishing_rod_equipped(self, _frame, _runtime=None) -> bool:
+        return True
+
+
+class _DummyCoastalVision:
+    reticle_ready = True
+
+
+class _DummyFoodVision:
+    ready = False
+
+
+class _DummyDialogueDetector:
+    def detect(self, _frame):
+        return None
+
+
+class _DummyNetworkGuard:
+    def check_and_recover(self, _runtime, frame, **_kwargs):
+        from maapetit.agent.network_recovery import NetworkOk
+
+        return NetworkOk(frame=frame)
+
+
+class _FakeFishAI:
+    def __init__(self, detections: list[FishDetection]) -> None:
+        self.detections = detections
+        self.calls: list[dict[str, object]] = []
+
+    def detect(self, bgr, **kwargs) -> list[FishDetection]:
+        self.calls.append({"shape": bgr.shape, **kwargs})
+        hud = kwargs.get("hud_mask")
+        out: list[FishDetection] = []
+        for det in self.detections:
+            ix, iy = int(round(det.cx)), int(round(det.cy))
+            if hud is not None and hud[iy, ix] > 0:
+                continue
+            out.append(det)
+        return out
+
+
+class InlandFishingVisionTests(unittest.TestCase):
+    def test_detect_inland_fish_runs_without_ocean_mask_and_excludes_player_and_line(self) -> None:
+        world = _VirtualTileWorld(
+            {(0, y): "path" for y in range(0, -6, -1)},
+            start_xy=(0.0, -2.0),
+            axe_equipped=True,
+            route_style="line",
+        )
+        frame = world.capture()
+        fake_ai = _FakeFishAI(
+            [
+                # Real lake fish on the left side -> kept.
+                FishDetection(cx=340.0, cy=320.0, box=(310, 300, 60, 40), area_px=1320, confidence=0.72, is_gold=False, dist_to_player=316.2),
+                # False positive right on the player's body -> masked out.
+                FishDetection(cx=640.0, cy=410.0, box=(620, 390, 40, 40), area_px=880, confidence=0.80, is_gold=False, dist_to_player=10.0),
+                # False positive right on the white line ahead -> masked out.
+                FishDetection(cx=float(OX), cy=220.0, box=(OX - 15, 205, 30, 30), area_px=495, confidence=0.65, is_gold=False, dist_to_player=200.0),
+            ]
+        )
+        with patch("maapetit.agent.inland_fishing_vision.get_fish_detector", return_value=fake_ai):
+            found = detect_inland_fish_shadows(frame, use_inland_seg=False)
+
+        self.assertEqual(len(fake_ai.calls), 1)
+        self.assertIsNone(fake_ai.calls[0]["water_mask"])
+        self.assertEqual([(round(f.cx), round(f.cy)) for f in found], [(340, 320)])
+
+        # Also verify white aiming reticle / fishing line pixels INSIDE water_mask are NOT masked as route line,
+        # and warm olive sunset water automatically triggers the daylight-normalized dual pass.
+        sunset_frame = np.full((720, 1280, 3), (35, 67, 64), dtype=np.uint8)
+        import cv2
+        cv2.circle(sunset_frame, (860, 360), 28, (245, 245, 245), 3)  # bright white reticle ring on water
+        wm = np.zeros((720, 1280), dtype=np.uint8)
+        wm[150:650, 700:1200] = 255
+        dual_calls: list[float] = []
+
+        class _SunsetFishAI:
+            def detect(self, bgr, **kwargs):
+                mean_b = float(bgr[300:420, 800:920, 0].mean())
+                dual_calls.append(mean_b)
+                hud = kwargs.get("hud_mask")
+                # Verify reticle center in water is NOT masked out!
+                assert hud is None or hud[360, 860] == 0
+                # Simulate sunset fish only being detected on the daylight-normalized pass (higher blue channel).
+                if mean_b > 80.0:
+                    return [
+                        FishDetection(
+                            cx=860.0, cy=360.0, box=(835, 340, 50, 40), area_px=1000,
+                            confidence=0.88, is_gold=False, dist_to_player=228.0,
+                        )
+                    ]
+                return []
+
+        with patch("maapetit.agent.inland_fishing_vision.get_fish_detector", return_value=_SunsetFishAI()):
+            sunset_found = detect_inland_fish_shadows(sunset_frame, water_mask=wm)
+        self.assertEqual(len(dual_calls), 2)
+        self.assertGreater(dual_calls[1], dual_calls[0] + 40.0)
+        self.assertEqual([(round(f.cx), round(f.cy)) for f in sunset_found], [(860, 360)])
+
+    def test_land_barrier_detects_grass_bridge_and_wide_peninsula_but_allows_adjacent_pond(self) -> None:
+        # 1. Adjacent pond right next to player on the right (x >= 710): reachable!
+        adj_mask = np.zeros((720, 1280), dtype=np.uint8)
+        adj_mask[180:600, 710:1220] = 255
+        adj_fish = FishShadow(
+            cx=920.0, cy=420.0, area_px=900, peak_contrast=75.0,
+            box=(890, 400, 60, 40), dist_to_player=280.0, is_gold=False, source="ai_fish",
+        )
+        self.assertFalse(is_fish_separated_by_land_barrier(adj_fish, adj_mask))
+        self.assertTrue(is_ready_to_cast_inland(adj_fish, water_mask=adj_mask))
+
+        # 2. Grass land bridge separating south pond (y=360..600) and north pond (y=120..260).
+        bridge_mask = np.zeros((720, 1280), dtype=np.uint8)
+        bridge_mask[360:600, 710:1200] = 255
+        bridge_mask[120:260, 710:1200] = 255
+        north_fish = FishShadow(
+            cx=900.0, cy=210.0, area_px=900, peak_contrast=75.0,
+            box=(870, 190, 60, 40), dist_to_player=354.0, is_gold=False, source="ai_fish",
+        )
+        self.assertTrue(is_fish_separated_by_land_barrier(north_fish, bridge_mask))
+        self.assertFalse(is_ready_to_cast_inland(north_fish, water_mask=bridge_mask))
+
+        # 3. Wide grass peninsula (> 180px of solid land before water ahead-right).
+        peninsula_mask = np.zeros((720, 1280), dtype=np.uint8)
+        peninsula_mask[80:230, 720:1200] = 255
+        self.assertTrue(is_fish_separated_by_land_barrier(north_fish, peninsula_mask))
+        self.assertFalse(is_ready_to_cast_inland(north_fish, water_mask=peninsula_mask))
+
+    def test_aim_unhides_reticle_upward_when_occluded_by_grass_edge(self) -> None:
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        world = _VirtualTileWorld({}, start_xy=(0.0, 0.0), axe_equipped=True, route_style="line")
+        moves: list[tuple[int, int]] = []
+        calls = [0]
+
+        def _fake_move(_ctrl, dx: int, dy: int = 0, **_kw) -> bool:
+            moves.append((int(dx), int(dy)))
+            return True
+
+        def _fake_detect(_coastal, _rt, _img, **_kw):
+            calls[0] += 1
+            # Hidden beneath grass lip until first upward nudge pulls it into view!
+            if not any(dy < 0 for _, dy in moves):
+                return None
+            return CastReticle(
+                cx=820, cy=360, state="hit", score=0.95, coverage=0.95, transitions=0, inner_bright=0.85,
+            )
+
+        target = FishShadow(
+            cx=820.0, cy=360.0, area_px=900, peak_contrast=75.0,
+            box=(790, 340, 60, 40), dist_to_player=190.0, is_gold=False, source="ai_fish",
+        )
+        with (
+            patch.object(world, "capture", return_value=frame),
+            patch("maapetit.agent.navigation.controller.relative_camera", side_effect=_fake_move),
+            patch("maapetit.agent.coastal_vision.detect_runtime_reticle", side_effect=_fake_detect),
+            patch("maapetit.agent.fishing_vision.set_left_hold"),
+        ):
+            res = aim_and_cast_reticle(
+                world,
+                world,
+                _DummyCoastalVision(),
+                _DummyFishingVision(),
+                mode="strict",
+                initial_target=target,
+                ocean_side="right",
+                fish_detector=lambda _f: [target],
+                unhide_upward_on_miss=True,
+            )
+
+        self.assertEqual(res.status, "hit_cast")
+        self.assertTrue(any(dx == 0 and dy < 0 for dx, dy in moves))
+
+    def test_filter_castable_quality_skip_zones_and_cancel_hint(self) -> None:
+        normal_left = FishShadow(cx=350.0, cy=340.0, area_px=900, peak_contrast=62.0, box=(320, 320, 60, 40), dist_to_player=300.0, is_gold=False, source="ai_fish")
+        gold_right = FishShadow(cx=900.0, cy=300.0, area_px=1000, peak_contrast=74.0, box=(870, 280, 60, 40), dist_to_player=286.0, is_gold=True, source="ai_gold")
+        far_ahead = FishShadow(cx=640.0, cy=140.0, area_px=800, peak_contrast=55.0, box=(620, 125, 40, 30), dist_to_player=280.0, is_gold=False, source="ai_fish")
+        too_far = FishShadow(cx=90.0, cy=300.0, area_px=800, peak_contrast=60.0, box=(70, 280, 40, 40), dist_to_player=564.0, is_gold=False, source="ai_fish")
+
+        self.assertEqual(
+            [f.is_gold for f in filter_castable_inland_fishes([normal_left, gold_right, too_far], target_quality="gold_priority")],
+            [True, False],
+        )
+        self.assertEqual(
+            len(filter_castable_inland_fishes([normal_left, gold_right], target_quality="gold_only")),
+            1,
+        )
+        self.assertEqual(
+            len(filter_castable_inland_fishes([normal_left], skip_zones=[(355.0, 345.0, 100.0)], now=50.0)),
+            0,
+        )
+        self.assertTrue(is_ready_to_cast_inland(normal_left))
+        self.assertFalse(is_ready_to_cast_inland(far_ahead))
+        # Asymmetric vertical band: high-up sunken pond fish (y=215) stays rejected, while
+        # lower-half fish (y=659, dist=463) are reachable via downward camera pan!
+        sunken_high = FishShadow(cx=840.0, cy=215.0, area_px=900, peak_contrast=70.0, box=(810, 195, 60, 40), dist_to_player=286.0, is_gold=False, source="ai_fish")
+        lower_reachable = FishShadow(cx=1036.0, cy=710.0, area_px=1200, peak_contrast=68.0, box=(980, 650, 112, 70), dist_to_player=491.0, is_gold=False, source="ai_fish")
+        lower_too_far = FishShadow(cx=1110.0, cy=700.0, area_px=1200, peak_contrast=68.0, box=(1060, 650, 100, 70), dist_to_player=547.0, is_gold=False, source="ai_fish")
+        self.assertFalse(is_ready_to_cast_inland(sunken_high))
+        self.assertTrue(is_ready_to_cast_inland(lower_reachable))
+        self.assertFalse(is_ready_to_cast_inland(lower_too_far))
+        self.assertEqual(infer_cancel_hint(normal_left), ("left", None))
+        self.assertEqual(infer_cancel_hint(gold_right), ("right", None))
+        self.assertEqual(infer_cancel_hint(far_ahead), (None, "down"))
+        self.assertGreaterEqual(inland_cancel_cooldown_s("out_of_range"), 2.0)
+        self.assertGreaterEqual(inland_cancel_cooldown_s("no_reticle"), 1.0)
+
+        shifted = shift_skip_zones([(350.0, 300.0, 100.0), (200.0, 200.0, 10.0)], shift_dx=10.0, shift_dy=80.0, now=50.0)
+        self.assertEqual(shifted, [(360.0, 380.0, 100.0)])
+
+    def test_sprint_and_steering_rules_for_white_line_contour(self) -> None:
+        straight = LineContour2DPlan(
+            found=True, at_dead_end=False, bearing_deg=3.0, preview_bearing_deg=5.0,
+            dist_to_line_px=12.0, reach_px=310.0, rear_px=1200, mask_px=12000,
+        )
+        bending = LineContour2DPlan(
+            found=True, at_dead_end=False, bearing_deg=24.0, preview_bearing_deg=36.0,
+            dist_to_line_px=20.0, reach_px=320.0, rear_px=1200, mask_px=12000,
+        )
+        near_end = LineContour2DPlan(
+            found=True, at_dead_end=False, bearing_deg=2.0, preview_bearing_deg=2.0,
+            dist_to_line_px=10.0, reach_px=150.0, rear_px=1200, mask_px=12000,
+        )
+        self.assertTrue(should_white_line_sprint(walking=True, plan=straight, straight_ticks=4))
+        self.assertFalse(should_white_line_sprint(walking=True, plan=straight, straight_ticks=4, has_fish_candidate=True))
+        self.assertFalse(should_white_line_sprint(walking=True, plan=bending, straight_ticks=4))
+        self.assertFalse(should_white_line_sprint(walking=True, plan=near_end, straight_ticks=4))
+        self.assertEqual(white_line_steer_step(2.0, 0.0), (False, 0))
+        need_pivot, dx = white_line_steer_step(75.0, 20.0)
+        self.assertTrue(need_pivot)
+        self.assertGreater(dx, 200)
+
+    def test_soil_sandwich_white_line_extracts_zbend_and_rejects_black_and_water(self) -> None:
+        # Pure black frame must emit zero pixels.
+        blk = np.zeros((720, 1280, 3), dtype=np.uint8)
+        self.assertEqual(int(np.count_nonzero(extract_soil_sandwich_white_line(blk))), 0)
+
+        # Synthetic 90-degree Z-bend brown soil road on green grass with a bright white line in the middle,
+        # plus an adjacent water pond containing a bright white aiming circle that must be ignored.
+        frame = np.full((720, 1280, 3), (45, 130, 55), dtype=np.uint8)  # green grass (BGR)
+        water = np.zeros((720, 1280), dtype=np.uint8)
+        water[180:600, 740:1200] = 255
+        frame[water > 0] = (120, 115, 65)  # pond water
+        import cv2
+
+        # Bright reticle over water (must NOT be labeled as white line!)
+        cv2.circle(frame, (920, 360), 32, (240, 245, 245), 3)
+
+        # L/Z-bend tilled brown soil corridor + 18px white center line on the left side of the pond
+        pts = np.array([(340, 680), (340, 480), (490, 480), (490, 220), (340, 220), (340, 80)], dtype=np.int32)
+        cv2.polylines(frame, [pts], False, (35, 80, 145), 76)  # warm brown tilled soil (BGR)
+        cv2.polylines(frame, [pts], False, (225, 232, 238), 16)  # white route ribbon
+
+        wl = extract_soil_sandwich_white_line(frame, water_mask=water)
+        self.assertGreater(int(np.count_nonzero(wl)), 5000)
+        # Both vertical and horizontal corner segments must be recovered
+        self.assertGreater(int(np.count_nonzero(wl[465:495, 380:460])), 200)
+        self.assertGreater(int(np.count_nonzero(wl[205:235, 380:460])), 200)
+        # Zero leakage into water/reticle
+        self.assertEqual(int(np.count_nonzero(wl[water > 0])), 0)
+
+    def test_preferred_side_sign_prevents_horizontal_zbend_oscillation(self) -> None:
+        # Symmetric horizontal line passing across the player's feet (split by player sprite mask into
+        # left & right arms) where the left arm is slightly closer to the forward anchor point.
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        line_mask = np.zeros((720, 1280), dtype=np.uint8)
+        # Left arm slightly higher/closer to (640, 426), right arm slightly lower/further
+        line_mask[395:415, 220:565] = 255
+        line_mask[415:435, 725:1060] = 255
+        neutral = plan_white_line_contour_2d(frame, line_mask=line_mask, preferred_side_sign=0)
+        locked_right = plan_white_line_contour_2d(frame, line_mask=line_mask, preferred_side_sign=1)
+        locked_left = plan_white_line_contour_2d(frame, line_mask=line_mask, preferred_side_sign=-1)
+        self.assertTrue(neutral.found)
+        self.assertTrue(locked_right.found)
+        self.assertTrue(locked_left.found)
+        self.assertLess(neutral.bearing_deg, -45.0)
+        self.assertGreater(locked_right.bearing_deg, 45.0)
+        self.assertLess(locked_left.bearing_deg, -45.0)
+
+
+class InlandLakeFishingLoopTests(unittest.TestCase):
+    def _run_world(
+        self,
+        world: _VirtualTileWorld,
+        *,
+        params: dict[str, object],
+        fish_detector_fn,
+        aim_side_effect,
+        reel_side_effect=None,
+    ):
+        def _rot_cam(_ctrl, dx: int, dy: int = 0, **_kw):
+            del dy
+            if dx != 0:
+                world.camera_yaw_deg += float(dx) / 17.2
+            return True
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tracker = FishingSessionTracker("inland_lake", record_harvest=True, root=Path(tmpdir), min_flush_interval_s=999.0)
+            stack = contextlib.ExitStack()
+            with stack:
+                stack.enter_context(patch("maapetit.agent.navigation.controller.relative_camera", side_effect=_rot_cam))
+                stack.enter_context(patch("maapetit.agent.action.inland_lake_fishing.relative_camera", side_effect=_rot_cam))
+                stack.enter_context(patch("maapetit.agent.action.inland_lake_fishing.ensure_fishing_rod_equipped", return_value=True))
+                stack.enter_context(patch("maapetit.agent.action.inland_lake_fishing.aim_and_cast_reticle", side_effect=aim_side_effect))
+                if reel_side_effect is not None:
+                    stack.enter_context(
+                        patch("maapetit.agent.action.inland_lake_fishing.finish_cast_and_reel", side_effect=reel_side_effect)
+                    )
+                return run_inland_lake_fishing(
+                    world,
+                    world,
+                    dict(params),
+                    fishing_vision=_DummyFishingVision(),
+                    coastal_vision=_DummyCoastalVision(),
+                    food_vision=_DummyFoodVision(),
+                    dialogue_detector=_DummyDialogueDetector(),
+                    network_guard=_DummyNetworkGuard(),
+                    fish_detector_fn=fish_detector_fn,
+                    stats_tracker=tracker,
+                )
+
+    def test_follows_l_shaped_white_line_fishes_both_legs_and_stops_at_end(self) -> None:
+        cells = {
+            **{(0, y): "path" for y in range(0, -6, -1)},
+            **{(x, -5): "path" for x in range(1, 5)},
+        }
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        caught_spots: set[str] = set()
+        aim_calls: list[dict[str, object]] = []
+
+        def _detect_fish(_frame) -> list[FishShadow]:
+            # Spawn one fish on leg 1 (left side) around y=-2..-3, and one on leg 2 (right side) around x=2..3.
+            if "leg1" not in caught_spots and -2.5 <= world.wx <= 0.8 and -3.6 <= world.wy <= -1.4:
+                return [
+                    FishShadow(
+                        cx=360.0, cy=360.0, area_px=950, peak_contrast=72.0,
+                        box=(330, 340, 60, 40), dist_to_player=286.0, is_gold=False, source="ai_fish",
+                    )
+                ]
+            if "leg2" not in caught_spots and world.wx >= 1.5 and -5.8 <= world.wy <= -2.5:
+                return [
+                    FishShadow(
+                        cx=910.0, cy=350.0, area_px=1100, peak_contrast=81.0,
+                        box=(880, 330, 60, 40), dist_to_player=279.0, is_gold=True, source="ai_gold",
+                    )
+                ]
+            return []
+
+        def _fake_aim(_rt, _ad, _cv, _fv, **kwargs) -> AimResult:
+            aim_calls.append(kwargs)
+            return AimResult("hit_cast", world.capture(), drop_xy=(int(kwargs["initial_target"].cx), int(kwargs["initial_target"].cy)))
+
+        def _fake_reel(*_args, **_kwargs):
+            if "leg1" not in caught_spots and world.wx < 1.0:
+                caught_spots.add("leg1")
+                return CastCaught(name="鲤鱼", rarity="blue")
+            caught_spots.add("leg2")
+            return CastCaught(name="锦鲤", rarity="gold", is_new=True)
+
+        result = self._run_world(
+            world,
+            params={"route_end_mode": "stop", "max_grid_steps": 80, "no_catch_stop_minutes": 0},
+            fish_detector_fn=_detect_fish,
+            aim_side_effect=_fake_aim,
+            reel_side_effect=_fake_reel,
+        )
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(result.stop_reason, "到达路线终点")
+        self.assertEqual(result.catches, 2)
+        self.assertEqual(result.casts, 2)
+        self.assertEqual(caught_spots, {"leg1", "leg2"})
+        # First fish was on the left -> cancel hint ocean_side="left"; second on the right -> "right".
+        self.assertEqual(aim_calls[0]["ocean_side"], "left")
+        self.assertEqual(aim_calls[1]["ocean_side"], "right")
+
+    def test_dead_end_turnaround_mode_rotates_180_and_catches_on_return_pass(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -5, -1)}
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, -1.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        turned_180 = False
+
+        def _detect_fish(_frame) -> list[FishShadow]:
+            nonlocal turned_180
+            if abs((world.camera_yaw_deg % 360.0) - 180.0) < 25.0:
+                turned_180 = True
+            # Only spawn a fish AFTER the character has turned 180° at the dead end and started walking back!
+            if turned_180 and -3.5 <= world.wy <= -1.0:
+                return [
+                    FishShadow(
+                        cx=380.0, cy=360.0, area_px=900, peak_contrast=68.0,
+                        box=(350, 340, 60, 40), dist_to_player=266.0, is_gold=False, source="ai_fish",
+                    )
+                ]
+            return []
+
+        def _fake_aim(_rt, _ad, _cv, _fv, **kwargs) -> AimResult:
+            return AimResult("hit_cast", world.capture(), drop_xy=(380, 360))
+
+        def _fake_reel(*_args, **_kwargs):
+            return CastCaught(name="鲈鱼")
+
+        result = self._run_world(
+            world,
+            params={"route_end_mode": "turnaround", "max_catches": 1, "max_grid_steps": 80, "no_catch_stop_minutes": 0},
+            fish_detector_fn=_detect_fish,
+            aim_side_effect=_fake_aim,
+            reel_side_effect=_fake_reel,
+        )
+
+        self.assertTrue(result.succeeded)
+        self.assertTrue(turned_180)
+        self.assertEqual(result.catches, 1)
+
+    def test_cancelled_false_positive_is_skipped_and_walk_continues_to_end(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -5, -1)}
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        aim_count = 0
+
+        def _detect_static_rock(_frame) -> list[FishShadow]:
+            # A rock at world (x=+2.2, y=-2.0) projects onto screen based on player's wy.
+            screen_y = float(OY) + (-2.0 - world.wy) * 75.0
+            if 120.0 <= screen_y <= 600.0:
+                return [
+                    FishShadow(
+                        cx=860.0, cy=screen_y, area_px=800, peak_contrast=52.0,
+                        box=(835, int(screen_y) - 20, 50, 40),
+                        dist_to_player=((860.0 - 640.0) ** 2 + (screen_y - 420.0) ** 2) ** 0.5,
+                        is_gold=False, source="ai_fish",
+                    )
+                ]
+            return []
+
+        def _cancel_aim(_rt, _ad, _cv, _fv, **_kwargs) -> AimResult:
+            nonlocal aim_count
+            aim_count += 1
+            return AimResult("cancelled", world.capture(), cancel_reason="on_target_miss")
+
+        result = self._run_world(
+            world,
+            params={"route_end_mode": "stop", "max_grid_steps": 50, "no_catch_stop_minutes": 0},
+            fish_detector_fn=_detect_static_rock,
+            aim_side_effect=_cancel_aim,
+        )
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(result.stop_reason, "到达路线终点")
+        self.assertEqual(result.catches, 0)
+        # Skip zone shifts with walking so the static rock is attempted only once, not on every step!
+        self.assertEqual(aim_count, 1)
+
+    def test_staircase_diagonal_white_line_glides_smoothly_to_end(self) -> None:
+        # 3-step diagonal shoreline staircase matching the real lakeside layout.
+        cells = {
+            (0, 0): "path",
+            (0, -1): "path",
+            (1, -1): "path",
+            (1, -2): "path",
+            (2, -2): "path",
+            (2, -3): "path",
+            (3, -3): "path",
+            (3, -4): "path",
+        }
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        first_plan = plan_white_line_contour_2d(world.capture())
+        self.assertTrue(first_plan.found)
+        self.assertGreater(first_plan.bearing_deg, 10.0)
+        self.assertLess(first_plan.bearing_deg, 65.0)
+
+        result = self._run_world(
+            world,
+            params={"route_end_mode": "stop", "max_grid_steps": 60, "no_catch_stop_minutes": 0},
+            fish_detector_fn=lambda _f: [],
+            aim_side_effect=lambda *_a, **_kw: AimResult("cancelled", None),
+        )
+        self.assertTrue(result.succeeded)
+        self.assertEqual(result.stop_reason, "到达路线终点")
+        self.assertGreaterEqual(world.wx, 2.0)
+        self.assertLessEqual(world.wy, -2.5)
+
+    def test_nearby_school_chaining_catches_two_fish_without_resuming_walk(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -6, -1)}
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        remaining_school = [
+            FishShadow(cx=380.0, cy=330.0, area_px=900, peak_contrast=75.0, box=(350, 310, 60, 40), dist_to_player=275.0, is_gold=False, source="ai_fish"),
+            FishShadow(cx=430.0, cy=300.0, area_px=920, peak_contrast=78.0, box=(400, 280, 60, 40), dist_to_player=242.0, is_gold=True, source="ai_gold"),
+        ]
+        wy_at_casts: list[float] = []
+
+        def _detect_school(_frame) -> list[FishShadow]:
+            if world.wy <= -0.8 and remaining_school:
+                return list(remaining_school)
+            return []
+
+        def _fake_aim(_rt, _ad, _cv, _fv, **kwargs) -> AimResult:
+            wy_at_casts.append(world.wy)
+            t = kwargs["initial_target"]
+            return AimResult("hit_cast", world.capture(), drop_xy=(int(t.cx), int(t.cy)))
+
+        def _fake_reel(*_args, **_kwargs):
+            remaining_school.pop(0)
+            return CastCaught(name="鲫鱼")
+
+        result = self._run_world(
+            world,
+            params={"route_end_mode": "stop", "max_catches": 2, "max_grid_steps": 50, "no_catch_stop_minutes": 0},
+            fish_detector_fn=_detect_school,
+            aim_side_effect=_fake_aim,
+            reel_side_effect=_fake_reel,
+        )
+        self.assertTrue(result.succeeded)
+        self.assertEqual(result.catches, 2)
+        self.assertEqual(len(wy_at_casts), 2)
+        # Both catches happened at the exact same spot via school chaining!
+        self.assertAlmostEqual(wy_at_casts[0], wy_at_casts[1], places=3)
+
+    def test_approach_shore_airwall_stops_on_stall_and_returns_to_white_line(self) -> None:
+        # 1. Verify air-wall stall stops immediately after 1 pulse when frame stops shifting.
+        cells = {(0, y): "path" for y in range(0, -6, -1)}
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, -2.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        static_frame = world.capture()
+        fish = FishShadow(
+            cx=340.0, cy=360.0, area_px=900, peak_contrast=74.0,
+            box=(310, 340, 60, 40), dist_to_player=316.0, is_gold=False, source="ai_fish",
+        )
+        with patch.object(world, "capture", return_value=static_frame):
+            res = ilf._approach_shore_airwall(
+                world,
+                world,
+                fish,
+                static_frame,
+                detect_fish=lambda _f: [fish],
+                plan_line_fn=plan_white_line_contour_2d,
+                target_quality="all",
+                skip_zones=[],
+            )
+        self.assertTrue(res.hit_airwall)
+        self.assertEqual(res.moved_pulses, 0)
+        self.assertEqual(res.keys, ("left",))
+        self.assertIsNotNone(res.target)
+
+        # 2. Verify free shore step moves left off the white line and `_return_to_white_line` steps back.
+        world2 = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, -2.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        res2 = ilf._approach_shore_airwall(
+            world2,
+            world2,
+            fish,
+            world2.capture(),
+            detect_fish=lambda _f: [fish],
+            plan_line_fn=plan_white_line_contour_2d,
+            target_quality="all",
+            skip_zones=[],
+        )
+        self.assertGreater(res2.moved_pulses, 0)
+        self.assertLess(world2.wx, -0.3)
+        ilf._return_to_white_line(
+            world2,
+            world2,
+            res2,
+            plan_line_fn=plan_white_line_contour_2d,
+            skip_zones=[],
+        )
+        self.assertGreater(world2.wx, -0.5)
+
+        # 3. Verify a single turn-in-place zero-shift pulse (pulse 0) does NOT falsely abort shore approach.
+        world3 = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, -2.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        pulse_shifts = iter([(0.0, 0.0), (55.0, 0.0), (0.0, 0.0), (0.0, 0.0)])
+        with patch.object(ilf, "_measure_ground_shift_px", side_effect=lambda _a, _b: next(pulse_shifts, (0.0, 0.0))):
+            res3 = ilf._approach_shore_airwall(
+                world3,
+                world3,
+                fish,
+                world3.capture(),
+                detect_fish=lambda _f: [fish],
+                plan_line_fn=plan_white_line_contour_2d,
+                target_quality="all",
+                skip_zones=[],
+            )
+        self.assertTrue(res3.hit_airwall)
+        self.assertEqual(res3.moved_pulses, 1)
+        self.assertGreaterEqual(abs(res3.cum_dx), 50.0)
+
+    def test_grazed_cast_escape_checker_triggers_fast_and_recasts_once(self) -> None:
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        drop_xy = (850, 400)
+
+        # 1. Fish visibly grazed and swimming away (144px -> 150px -> 157px) triggers fast escape (~3.3s).
+        drifting_seq = iter([
+            [FishShadow(cx=992.0, cy=425.0, area_px=900, peak_contrast=75.0, box=(950, 400, 80, 50), dist_to_player=352.0, is_gold=False, source="ai_fish")],
+            [FishShadow(cx=980.0, cy=475.0, area_px=900, peak_contrast=75.0, box=(940, 450, 80, 50), dist_to_player=340.0, is_gold=False, source="ai_fish")],
+            [FishShadow(cx=955.0, cy=517.0, area_px=900, peak_contrast=75.0, box=(915, 492, 80, 50), dist_to_player=329.0, is_gold=False, source="ai_fish")],
+        ])
+        chk, _ = ilf._make_inland_escape_checker(lambda _f: next(drifting_seq), drop_xy)
+        self.assertFalse(chk(frame, 102.7, 100.0))
+        self.assertFalse(chk(frame, 103.1, 100.0))
+        self.assertTrue(chk(frame, 103.5, 100.0))
+
+        # 2. Fish actively swimming closer toward bobber (155px -> 130px -> 105px) must NOT falsely escape.
+        approaching_seq = iter([
+            [FishShadow(cx=1005.0, cy=400.0, area_px=900, peak_contrast=75.0, box=(965, 375, 80, 50), dist_to_player=365.0, is_gold=False, source="ai_fish")],
+            [FishShadow(cx=980.0, cy=400.0, area_px=900, peak_contrast=75.0, box=(940, 375, 80, 50), dist_to_player=340.0, is_gold=False, source="ai_fish")],
+            [FishShadow(cx=955.0, cy=400.0, area_px=900, peak_contrast=75.0, box=(915, 375, 80, 50), dist_to_player=315.0, is_gold=False, source="ai_fish")],
+        ])
+        chk2, _ = ilf._make_inland_escape_checker(lambda _f: next(approaching_seq), drop_xy)
+        self.assertFalse(chk2(frame, 102.7, 100.0))
+        self.assertFalse(chk2(frame, 103.1, 100.0))
+        self.assertFalse(chk2(frame, 103.5, 100.0))
+
+        # 3. Empty detection frame respects extended grace period (11.5s + 5 streaks) so biting fish aren't yanked early,
+        #    and skips empty retraction completely if water segmentation collapsed.
+        chk3, _ = ilf._make_inland_escape_checker(lambda _f: [], drop_xy)
+        self.assertFalse(chk3(frame, 105.5, 100.0))
+        self.assertFalse(chk3(frame, 110.0, 100.0))
+        self.assertFalse(chk3(frame, 111.6, 100.0))
+        self.assertFalse(chk3(frame, 112.0, 100.0))
+        self.assertFalse(chk3(frame, 112.4, 100.0))
+        self.assertFalse(chk3(frame, 112.8, 100.0))
+        self.assertTrue(chk3(frame, 113.2, 100.0))
+
+        collapsed_seg = InlandSegResult(
+            white_line_mask=np.zeros((720, 1280), dtype=np.uint8),
+            water_mask=np.zeros((720, 1280), dtype=np.uint8),
+            white_line_px=0,
+            water_px=3000,
+        )
+        chk_col, _ = ilf._make_inland_escape_checker(
+            lambda _f: [],
+            drop_xy,
+            segment_frame=lambda _f: collapsed_seg,
+            detect_fish_with_water=lambda _f, _w: [],
+        )
+        for t in (112.0, 112.5, 113.0, 113.5, 114.0, 114.5):
+            self.assertFalse(chk_col(frame, t, 100.0))
+
+        # 4. Bogus drifted drop_xy on top of a far fish is overridden by the real floating bobber in water_mask,
+        #    while a pinkish sleeve cuff sitting on the shore edge (water only on one side) is rejected.
+        bobber_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        bobber_frame[180:600, 620:1150] = (90, 120, 50)  # green pond water
+        wm = np.zeros((720, 1280), dtype=np.uint8)
+        wm[180:600, 620:1150] = 255
+        import cv2
+        # Sleeve cuff on left bank edge (x=622, water only on right side) -> rejected!
+        sleeve_only = bobber_frame.copy()
+        cv2.circle(sleeve_only, (622, 360), 14, (225, 225, 225), 2)
+        cv2.circle(sleeve_only, (622, 360), 7, (50, 75, 195), -1)
+        self.assertIsNone(detect_inland_bobber(sleeve_only, wm))
+        # Draw white water ripple + red bobber cap surrounded by water at (748, 332) -> detected!
+        cv2.circle(bobber_frame, (748, 332), 14, (225, 225, 225), 2)
+        cv2.circle(bobber_frame, (748, 332), 7, (50, 75, 195), -1)
+        self.assertIsNotNone(detect_inland_bobber(bobber_frame, wm))
+        self.assertIsNone(detect_inland_bobber(frame, wm))
+
+        fake_seg = InlandSegResult(
+            white_line_mask=np.zeros((720, 1280), dtype=np.uint8),
+            water_mask=wm,
+            white_line_px=0,
+            water_px=int(np.count_nonzero(wm)),
+        )
+        far_fish = [FishShadow(cx=1118.0, cy=427.0, area_px=2000, peak_contrast=87.0, box=(1075, 406, 86, 43), dist_to_player=480.0, is_gold=False, source="ai_fish")]
+        chk_bob, _ = ilf._make_inland_escape_checker(
+            lambda _f: far_fish,
+            (1115, 425),  # bogus false-positive drop_xy right on top of the far fish!
+            segment_frame=lambda _f: fake_seg,
+            detect_fish_with_water=lambda _f, _w: far_fish,
+        )
+        # Check 1 records pending bobber (still on drop_xy); Check 2 confirms static bobber -> switches to (748, 332);
+        # Checks 2, 3, 4 see far_fish 382px away from real bobber -> triggers escape!
+        self.assertFalse(chk_bob(bobber_frame, 102.7, 100.0))
+        self.assertFalse(chk_bob(bobber_frame, 103.1, 100.0))
+        self.assertFalse(chk_bob(bobber_frame, 103.5, 100.0))
+        self.assertTrue(chk_bob(bobber_frame, 103.9, 100.0))
+
+        # 5. Stale fish lingering at 90px away retracts after ESCAPE_STALE_CHECK_AFTER_S (7.5s).
+        lingering = [FishShadow(cx=940.0, cy=400.0, area_px=900, peak_contrast=75.0, box=(910, 380, 60, 40), dist_to_player=300.0, is_gold=False, source="ai_fish")]
+        chk_stale, _ = ilf._make_inland_escape_checker(lambda _f: lingering, drop_xy)
+        self.assertFalse(chk_stale(frame, 103.0, 100.0))
+        self.assertFalse(chk_stale(frame, 107.6, 100.0))
+        self.assertFalse(chk_stale(frame, 108.0, 100.0))
+        self.assertTrue(chk_stale(frame, 108.4, 100.0))
+
+        # 6. End-to-end: CastEscaped triggers an immediate recast and catches on the 2nd cast.
+        cells = {(0, y): "path" for y in range(0, -5, -1)}
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        cast_count = [0]
+        caught_once = [False]
+
+        def _detect(_f) -> list[FishShadow]:
+            if caught_once[0]:
+                return []
+            if -2.5 <= world.wy <= -0.8:
+                # Fish swam ~120px away after grazed cast but remains inside recast search radius.
+                cx = 920.0 if cast_count[0] == 0 else 960.0
+                cy = 360.0 if cast_count[0] == 0 else 440.0
+                return [
+                    FishShadow(
+                        cx=cx, cy=cy, area_px=950, peak_contrast=74.0,
+                        box=(int(cx - 30), int(cy - 20), 60, 40), dist_to_player=300.0, is_gold=False, source="ai_fish",
+                    )
+                ]
+            return []
+
+        def _fake_reel(*_a, **_kw):
+            cast_count[0] += 1
+            if cast_count[0] == 1:
+                return CastEscaped(frame=None)
+            caught_once[0] = True
+            return CastCaught(name="青鱼", rarity="green")
+
+        res = self._run_world(
+            world,
+            params={"route_end_mode": "stop", "max_grid_steps": 50, "approach_shore": False},
+            fish_detector_fn=_detect,
+            aim_side_effect=lambda *_a, **_kw: AimResult("hit_cast", world.capture(), drop_xy=(850, 400)),
+            reel_side_effect=_fake_reel,
+        )
+        self.assertTrue(res.succeeded)
+        self.assertEqual(res.casts, 2)
+        self.assertEqual(res.catches, 1)
+
+    def test_no_start_line_stops_cleanly(self) -> None:
+        world = _VirtualTileWorld({}, start_xy=(0.0, 0.0), axe_equipped=True, route_style="line")
+        result = self._run_world(
+            world,
+            params={"route_end_mode": "stop"},
+            fish_detector_fn=lambda _f: [],
+            aim_side_effect=lambda *_a, **_kw: AimResult("cancelled", None),
+        )
+        self.assertFalse(result.succeeded)
+        self.assertEqual(result.stop_reason, "no_start_line")
+
+    def test_task_pipeline_and_action_wiring(self) -> None:
+        fishing_cfg = json.loads((ROOT / "tasks" / "Fishing.json").read_text(encoding="utf-8"))
+        tasks_by_name = {t["name"]: t for t in fishing_cfg["task"]}
+        self.assertIn("fishing_inland_lake", tasks_by_name)
+        self.assertEqual(tasks_by_name["fishing_inland_lake"]["entry"], "MaaPetit_InlandLakeFishing")
+        self.assertIn("InlandLakeFishing_SunHours", tasks_by_name["fishing_inland_lake"]["option"])
+
+        common_pipe = json.loads((ROOT / "resource" / "pipeline" / "common.json").read_text(encoding="utf-8"))
+        self.assertIn("MaaPetit_InlandLakeFishing", common_pipe)
+        param = common_pipe["MaaPetit_InlandLakeFishing"]["custom_action_param"]
+        self.assertEqual(common_pipe["MaaPetit_InlandLakeFishing"]["custom_action"], "maapetit.inland_lake_fishing")
+        self.assertEqual((param["sunrise"], param["sunset"]), ("07:00", "16:00"))
+
+        main_src = (ROOT / "src" / "maapetit" / "agent" / "main.py").read_text(encoding="utf-8")
+        self.assertIn("import maapetit.agent.action.inland_lake_fishing", main_src)
+        self.assertTrue(issubclass(InlandLakeFishingAction, object))
+        self.assertEqual(ilf._normalize_route_end_mode("stop"), "stop")
+        self.assertEqual(ilf._normalize_route_end_mode("anything_else"), "turnaround")
+        self.assertIn("inland_lake", VALID_MODES)
+        stop_pol = parse_fishing_stop_policy({"max_catches": 12}, mode="inland_lake")
+        self.assertEqual(stop_pol.mode, "inland_lake")
+        self.assertEqual(stop_pol.effective_target_catches, 12)
+
+
+if __name__ == "__main__":
+    unittest.main()

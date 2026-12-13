@@ -4739,6 +4739,7 @@ def aim_and_cast_reticle(
     verify_fish_before_release: bool = False,
     predictive_lead: bool = True,
     direct_first_move: bool = False,
+    unhide_upward_on_miss: bool = False,
 ) -> AimResult:
     """Hold Left Mouse Button and closed-loop steer the cast reticle onto a fish until solid HIT.
 
@@ -4830,7 +4831,7 @@ def aim_and_cast_reticle(
             evidence.last_frame = frame
             evidence.last_aim_frame = frame
 
-            ret = _detect_reticle(frame, servo.predict_hint())
+            ret = _detect_reticle(frame, None if missing_ret_streak > 0 else servo.predict_hint())
             evidence.last_ret = ret
             if abort_check is not None:
                 abort_reason = abort_check(frame, ret)
@@ -4843,7 +4844,7 @@ def aim_and_cast_reticle(
                     break
             if ret is None:
                 missing_ret_streak += 1
-                max_missing = 6 if strict else 3
+                max_missing = (7 if unhide_upward_on_miss else 6) if strict else 3
                 if debug_hud.is_active():
                     debug_hud.update_fishing(
                         phase="aiming",
@@ -4863,6 +4864,14 @@ def aim_and_cast_reticle(
                     if runtime.find_text(NO_STAMINA_KEYWORDS, roi=CENTER_TOAST_ROI, frame=frame, ignore_case=True) is not None:
                         loop_exit = _ExitStaminaExhausted(frame=frame)
                         break
+                # On sunken inland ponds, the initial reticle can spawn tucked beneath the overhanging
+                # grass cliff lip at the bottom edge of the pond; nudging the reticle upward reveals it.
+                if unhide_upward_on_miss and missing_ret_streak in (2, 3, 4):
+                    if missing_ret_streak == 2:
+                        runtime.log("未识别到抛竿落点，疑似被岸边草地遮挡，尝试上移落点显露。", detail=True)
+                    relative_camera(runtime.controller, 0, -240, humanize=False)
+                    runtime.sleep(0.09)
+                    continue
                 if missing_ret_streak >= max_missing:
                     if strict:
                         runtime.log("按住抛竿后未识别到抛竿落点指示器，取消本次瞄准。", detail=True)
