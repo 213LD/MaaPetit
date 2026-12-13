@@ -26,6 +26,7 @@ beforeEach(() => {
 it.each([
   ['Cooking', 'AutoCook_MiracleFeastScreenshotDir', 'config/cooking_screenshots/miracle_feast'],
   ['Fishing', 'CoastalFishing_RadiantScreenshotDir', 'config/fishing_screenshots'],
+  ['Fishing', 'InlandLakeFishing_RadiantScreenshotDir', 'config/fishing_screenshots'],
 ])('opens the default %s screenshot folder when blank', async (file, key, folder) => {
   const data = JSON.parse(readFileSync(new URL(`../../tasks/${file}.json`, import.meta.url), 'utf8'));
   const input = data.option[key].inputs[0];

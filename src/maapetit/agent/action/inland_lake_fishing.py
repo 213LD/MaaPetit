@@ -19,6 +19,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 import math
+from pathlib import Path
 from typing import Any, Literal, assert_never
 import time as wall_time
 
@@ -91,6 +92,7 @@ from maapetit.agent.fishing_vision import (
     is_idle_hud,
     make_idle_hud_ready_fn,
     make_pre_eat_ready_fn,
+    radiant_screenshot_dir,
     recognize_catch_info,
     retract_cast_and_wait,
     retract_if_line_still_active,
@@ -993,6 +995,8 @@ def _fish_confirmed_target(
     reel_timeout: float,
     auto_eat: bool,
     record_harvest: bool,
+    screenshot_dir: Path | None = None,
+    mask_screenshot_uid: bool = True,
     footprints_vision: CollectionAssistVision | None,
     footprints_state: HudFootprintsClaimState,
 ) -> _FishAttemptOutcome:
@@ -1082,6 +1086,8 @@ def _fish_confirmed_target(
                 reel_timeout=reel_timeout,
                 record_harvest=record_harvest,
                 cast_idx=counters.casts + 1,
+                screenshot_dir=screenshot_dir,
+                mask_screenshot_uid=mask_screenshot_uid,
                 detect_reticle=(
                     (lambda img: detect_runtime_reticle(coastal_vision, runtime, img))
                     if coastal_vision.reticle_ready
@@ -1317,6 +1323,8 @@ def _run_confirmed_school_session(
     reel_timeout: float,
     auto_eat: bool,
     record_harvest: bool,
+    screenshot_dir: Path | None = None,
+    mask_screenshot_uid: bool = True,
     footprints_vision: CollectionAssistVision | None,
     footprints_state: HudFootprintsClaimState,
 ) -> tuple[Literal["continue", "stop", "stopped", "network_disconnected", "rod_equip_failed"], float]:
@@ -1377,6 +1385,8 @@ def _run_confirmed_school_session(
             reel_timeout=reel_timeout,
             auto_eat=auto_eat,
             record_harvest=record_harvest,
+            screenshot_dir=screenshot_dir,
+            mask_screenshot_uid=mask_screenshot_uid,
             footprints_vision=footprints_vision,
             footprints_state=footprints_state,
         )
@@ -1539,6 +1549,13 @@ def run_inland_lake_fishing(
     reel_timeout = max(15.0, min(60.0, float(params.get("reel_timeout", 45.0))))
     auto_eat = bool(params.get("auto_eat", True))
     record_harvest = bool(params.get("record_harvest", True))
+    screenshot_dir: Path | None = None
+    mask_screenshot_uid = params.get("radiant_screenshot_mask_uid") is not False
+    if params.get("auto_radiant_screenshot") is True:
+        try:
+            screenshot_dir = radiant_screenshot_dir(params.get("radiant_screenshot_dir"))
+        except (ValueError, RuntimeError) as exc:
+            runtime.log(f"焕彩截图目录无效，本次不保存截图：{exc}")
     align_camera = bool(params.get("align_camera", True))
     enable_sprint = bool(params.get("enable_sprint", True))
     approach_shore = bool(params.get("approach_shore", True))
@@ -1749,6 +1766,8 @@ def run_inland_lake_fishing(
                             reel_timeout=reel_timeout,
                             auto_eat=auto_eat,
                             record_harvest=record_harvest,
+                            screenshot_dir=screenshot_dir,
+                            mask_screenshot_uid=mask_screenshot_uid,
                             footprints_vision=footprints_vision,
                             footprints_state=footprints_state,
                         )

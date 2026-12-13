@@ -27,6 +27,7 @@ from maapetit.agent.coastal_vision import (
 from maapetit.agent.fishing_shared import CastCaught, CastEscaped
 from maapetit.agent.fishing_stats import VALID_MODES, FishingSessionTracker
 from maapetit.agent.fishing_stop import parse_fishing_stop_policy
+from maapetit.agent.fishing_vision import radiant_screenshot_dir
 from maapetit.agent.inland_ai import InlandSegResult, extract_soil_sandwich_white_line
 from maapetit.agent.inland_fishing_vision import (
     detect_inland_bobber,
@@ -564,6 +565,95 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
                 self.assertFalse(aim_calls[0]["predictive_lead"])
                 self.assertTrue(any(f"抛竿策略：{expected_label}" in msg for msg in world.logs))
 
+    def test_auto_radiant_screenshot_option_forwards_directory_uid_mask_and_invalid_dir(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -5, -1)}
+
+        def _run_case(
+            extra_params: dict[str, object],
+            *,
+            bad_dir_error: bool = False,
+        ) -> tuple[list[dict[str, object]], list[str]]:
+            world = _VirtualTileWorld(
+                cells,
+                start_xy=(0.0, 0.0),
+                axe_equipped=True,
+                enable_camera_yaw=True,
+                camera_yaw_deg=0.0,
+                route_style="line",
+            )
+            reel_calls: list[dict[str, object]] = []
+            caught = [False]
+
+            def _detect_fish(_frame) -> list[FishShadow]:
+                if caught[0]:
+                    return []
+                if -2.5 <= world.wy <= -0.8:
+                    return [
+                        FishShadow(
+                            cx=360.0, cy=360.0, area_px=950, peak_contrast=72.0,
+                            box=(330, 340, 60, 40), dist_to_player=286.0, is_gold=False, source="ai_fish",
+                        )
+                    ]
+                return []
+
+            def _fake_reel(*_args, **kwargs):
+                reel_calls.append(kwargs)
+                caught[0] = True
+                return CastCaught(name="鲤鱼" if kwargs["record_harvest"] else None, rarity="blue", is_radiant=True)
+
+            params: dict[str, object] = {
+                "route_end_mode": "stop",
+                "max_grid_steps": 40,
+                "no_catch_stop_minutes": 0,
+                "approach_shore": False,
+                **extra_params,
+            }
+            ctx = (
+                patch.object(ilf, "radiant_screenshot_dir", side_effect=ValueError("bad path"))
+                if bad_dir_error
+                else contextlib.nullcontext()
+            )
+            with ctx:
+                res = self._run_world(
+                    world,
+                    params=params,
+                    fish_detector_fn=_detect_fish,
+                    aim_side_effect=lambda *_a, **_kw: AimResult("hit_cast", world.capture(), drop_xy=(360, 360)),
+                    reel_side_effect=_fake_reel,
+                )
+            self.assertTrue(res.succeeded)
+            self.assertEqual(res.catches, 1)
+            return reel_calls, world.logs
+
+        # 1. Disabled by default: screenshot_dir is None, UID mask defaults to True.
+        calls, _ = _run_case({})
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(calls[0]["screenshot_dir"])
+        self.assertTrue(calls[0]["mask_screenshot_uid"])
+
+        # 2. Enabled with blank path: resolves to default radiant screenshot dir.
+        calls, _ = _run_case({"auto_radiant_screenshot": True, "radiant_screenshot_dir": "  "})
+        self.assertEqual(calls[0]["screenshot_dir"], radiant_screenshot_dir(""))
+        self.assertTrue(calls[0]["mask_screenshot_uid"])
+
+        # 3. Enabled with custom path, UID mask off, and harvest recording off.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            custom_dir = Path(tmpdir) / "pond_radiant"
+            calls, _ = _run_case({
+                "auto_radiant_screenshot": True,
+                "radiant_screenshot_dir": str(custom_dir),
+                "radiant_screenshot_mask_uid": False,
+                "record_harvest": False,
+            })
+            self.assertEqual(calls[0]["screenshot_dir"], custom_dir)
+            self.assertFalse(calls[0]["mask_screenshot_uid"])
+            self.assertFalse(calls[0]["record_harvest"])
+
+        # 4. Invalid directory logs warning and keeps fishing without screenshots.
+        calls, logs = _run_case({"auto_radiant_screenshot": True, "radiant_screenshot_dir": "bad"}, bad_dir_error=True)
+        self.assertIsNone(calls[0]["screenshot_dir"])
+        self.assertTrue(any("焕彩截图目录无效，本次不保存截图" in msg for msg in logs))
+
     def test_dead_end_turnaround_mode_rotates_180_and_catches_on_return_pass(self) -> None:
         cells = {(0, y): "path" for y in range(0, -5, -1)}
         world = _VirtualTileWorld(
@@ -982,6 +1072,53 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
         self.assertEqual(tasks_by_name["fishing_inland_lake"]["entry"], "MaaPetit_InlandLakeFishing")
         self.assertIn("InlandLakeFishing_CastStrategy", tasks_by_name["fishing_inland_lake"]["option"])
         self.assertIn("InlandLakeFishing_SunHours", tasks_by_name["fishing_inland_lake"]["option"])
+        self.assertIn("InlandLakeFishing_AutoRadiantScreenshot", tasks_by_name["fishing_inland_lake"]["option"])
+
+        shot_opt = fishing_cfg["option"]["InlandLakeFishing_AutoRadiantScreenshot"]
+        self.assertEqual(shot_opt["type"], "switch")
+        self.assertEqual(shot_opt["default_case"], "No")
+        shot_cases = {c["name"]: c for c in shot_opt["cases"]}
+        self.assertEqual(
+            shot_cases["Yes"]["option"],
+            ["InlandLakeFishing_RadiantScreenshotDir", "InlandLakeFishing_RadiantScreenshotMaskUid"],
+        )
+        self.assertIs(
+            shot_cases["Yes"]["pipeline_override"]["MaaPetit_InlandLakeFishing"]["custom_action_param"]["auto_radiant_screenshot"],
+            True,
+        )
+        self.assertIs(
+            shot_cases["No"]["pipeline_override"]["MaaPetit_InlandLakeFishing"]["custom_action_param"]["auto_radiant_screenshot"],
+            False,
+        )
+
+        dir_opt = fishing_cfg["option"]["InlandLakeFishing_RadiantScreenshotDir"]
+        self.assertEqual(dir_opt["type"], "input")
+        self.assertEqual(dir_opt["inputs"][0]["input_type"], "directory")
+        self.assertEqual(dir_opt["inputs"][0]["placeholder"], "config/fishing_screenshots")
+        self.assertEqual(
+            dir_opt["pipeline_override"]["MaaPetit_InlandLakeFishing"]["custom_action_param"]["radiant_screenshot_dir"],
+            "{directory}",
+        )
+
+        mask_opt = fishing_cfg["option"]["InlandLakeFishing_RadiantScreenshotMaskUid"]
+        self.assertEqual(mask_opt["type"], "switch")
+        self.assertEqual(mask_opt["default_case"], "Yes")
+        mask_cases = {c["name"]: c for c in mask_opt["cases"]}
+        self.assertIs(
+            mask_cases["Yes"]["pipeline_override"]["MaaPetit_InlandLakeFishing"]["custom_action_param"]["radiant_screenshot_mask_uid"],
+            True,
+        )
+        self.assertIs(
+            mask_cases["No"]["pipeline_override"]["MaaPetit_InlandLakeFishing"]["custom_action_param"]["radiant_screenshot_mask_uid"],
+            False,
+        )
+
+        for opt in (shot_opt, dir_opt, mask_opt):
+            for ref in (opt["label"], opt["description"]):
+                self.assertTrue(ref.startswith("$"))
+                key = ref[1:]
+                self.assertIn(key, zh_i18n)
+                self.assertIn(key, en_i18n)
 
         cast_opt = fishing_cfg["option"]["InlandLakeFishing_CastStrategy"]
         self.assertEqual(cast_opt["type"], "select")

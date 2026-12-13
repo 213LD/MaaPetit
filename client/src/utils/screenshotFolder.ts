@@ -6,6 +6,7 @@ import { openDirectory } from './paths';
 export const screenshotDirectories = new Map([
   ['AutoCook_MiracleFeastScreenshotDir', 'config/cooking_screenshots/miracle_feast'],
   ['CoastalFishing_RadiantScreenshotDir', 'config/fishing_screenshots'],
+  ['InlandLakeFishing_RadiantScreenshotDir', 'config/fishing_screenshots'],
 ]);
 
 /** Match the agent's project-relative defaults and user-selected paths. */
