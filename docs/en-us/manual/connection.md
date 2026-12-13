@@ -11,7 +11,7 @@ Keep two Windows rules in mind during any run:
 - **Never minimize the game window**: Minimizing *Petit Planet* to the taskbar stops Windows from rendering new frames, causing frozen or black captures. In **Background Mode**, other normal windows can sit in front of the game, as long as the game window itself stays unminimized on the current virtual desktop.
 - **Match Administrator privileges**: When the game client runs elevated (as Administrator), a standard-privilege `MaaPetit.exe` can still capture frames, but Windows User Interface Privilege Isolation (UIPI) silently drops simulated clicks and keystrokes. Right-click `MaaPetit.exe` and choose **Run as administrator** to restore input control.
 
-## Game Display Profiles (16:9 & 16:10)
+## Game Display Profiles (16:9 / 16:10 / 21:9)
 
 Set **Settings -> Task Settings -> Runtime Behavior -> Game Display Profile** to match your current in-game aspect ratio:
 
@@ -19,6 +19,15 @@ Set **Settings -> Task Settings -> Runtime Behavior -> Game Display Profile** to
 | --- | --- | --- |
 | `16:9 Windowed (default)` | `1920x1080`, `1600x900`, `1280x720`, and other 16:9 windowed or borderless modes | Baseline profile for all UI templates and coastal camera geometry |
 | `16:10 Fullscreen` | `2560x1600`, `1920x1200`, and other 16:10 displays (native fullscreen or top/bottom letterboxed) | Adjusts HUD offsets and crops letterbox bars automatically |
+| `21:9 Ultrawide` | `3440x1440`, `2560x1080`, `3840x1600`, and other ultrawide displays | Centred panels map to the 16:9 band while edge-anchored UI (sidebars and bottom-right buttons) maps to the screen edges; UI templates are rescaled by the horizontal squeeze |
+
+Notes for ultrawide screens:
+
+- The game must **render natively at 21:9** (the picture fills the screen and the HUD is pinned to the left and right edges). Do not use a stretched 16:9 mode.
+- If the game renders at 16:9 with dark side bars, any display profile detects and crops those bars automatically; no manual switch is needed.
+- OCR and template recognition undo the horizontal squeeze automatically, so text accuracy stays close to 16:9.
+- 32:9 and wider displays are not supported yet; use 21:9 or 16:9 instead.
+- Connecting to the game window and every automated flow start capture one frame to detect the resolution and sync the profile dropdown. A wrong manual choice never stops a task.
 
 Queued tasks apply display profile changes on their next run. If **Resident Assist** is active when you switch profiles, it restarts automatically with the updated coordinate mapping.
 
@@ -85,7 +94,7 @@ On Linux, MaaPetit uses pure vision recognition and standard desktop protocols (
 Uses `xdg-desktop-portal` ScreenCast for PipeWire frame capture and `/dev/uinput` for mouse/keyboard input. It requires no nested compositor and works directly with community launchers such as `anime-games-launcher` on a native GNOME Wayland session.
 
 1. **Verify `/dev/uinput` permissions**: Ensure your user has read/write access to `/dev/uinput`; otherwise connection fails with a permission error.
-2. **Use fullscreen or borderless fullscreen**: `/dev/uinput` injects absolute coordinates across the entire monitor, so window borders or offsets shift clicks. Match **Settings -> Task Settings -> Runtime Behavior -> Game Display Profile** to your display (`16:9 Windowed (default)` or `16:10 Fullscreen`; e.g., `1920x1200` / `2560x1600` normalizes to `1152x720` and requires `16:10 Fullscreen`).
+2. **Use fullscreen or borderless fullscreen**: `/dev/uinput` injects absolute coordinates across the entire monitor, so window borders or offsets shift clicks. Confirm **Settings -> Task Settings -> Runtime Behavior -> Game Display Profile** (`16:9 Windowed (default)`, `16:10 Fullscreen`, or `21:9 Ultrawide`; the client detects and syncs it on connect, so manual selection is normally unnecessary). For example, `1920x1200` / `2560x1600` normalizes to `1152x720` and requires `16:10 Fullscreen`.
 3. **Share the entire monitor in the Portal dialog**: Enter your monitor's pixel width and height in **Connection Settings** (for example `1920 x 1080` or `2560 x 1600`), click refresh/connect, and choose **Entire Screen / Monitor** (not a single window) in GNOME's ScreenCast prompt so captured coordinates align 1:1 with `/dev/uinput`.
 4. **Keep the game focused while running**: Wayland does not allow external processes to query the global foreground window. Under `Portal + UInput`, switching away from the game will not auto-pause the task, and simulated input goes to whichever window is currently focused.
 

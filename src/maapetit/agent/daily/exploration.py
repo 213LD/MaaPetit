@@ -29,13 +29,20 @@ from maapetit.agent.img_types import F32Array, Frame, I16Array, MaskBool
 from maapetit.agent.client_config import node_action_params
 from maapetit.agent.daily.runtime import OCRHit, RESOURCE, Runtime
 from maapetit.agent.game_keys import Binding
-from maapetit.agent.game_view import DisplayProfile, GameFrameSizeError, require_game_frame, scale_bottom_anchored_roi
+from maapetit.agent.game_view import (
+    DisplayProfile,
+    GameFrameSizeError,
+    panel_x,
+    require_game_frame,
+    scale_bottom_anchored_roi,
+)
 from maapetit.agent.mouse_guard import has_unmodified_key_down, is_any_key_down
 from maapetit.agent.navigation.beacon_nav import VK_LSHIFT, sprint_button_state
 from maapetit.agent.navigation.controller import ForegroundInput, scroll_controller, swipe_controller
 from maapetit.agent.navigation.models import GameWindowClosed
 from maapetit.agent.scheduling import PeriodicSchedule
 from maapetit.agent.task_control import TaskStopped, active_session
+from maapetit.agent.vision import anisotropic_scale
 
 if TYPE_CHECKING:
     from maapetit.agent.claim_assist import CollectionAssistVision
@@ -375,10 +382,13 @@ class PickupDetector:
         exact_labels: Iterable[str] = DEFAULT_PICKUP_EXACT_LABELS,
         blacklist: Iterable[str] = (),
         extra_whitelist: Iterable[str] = (),
+        horizontal_scale_fn: Callable[[], float] | None = None,
     ):
         self._image_root = image_root
         self._f_tpl = self._load_bgr("interact_f.png")
         self._pickup_tpl = self._load_bgr("pickup_text.png")
+        self._horizontal_scale_fn = horizontal_scale_fn
+        self._scaled_templates: dict[float, tuple[Frame | None, Frame | None]] = {}
         self._exact_labels: tuple[str, ...] = ()
         self._blacklist: tuple[str, ...] = ()
         self._extra_whitelist: tuple[str, ...] = ()
@@ -389,6 +399,27 @@ class PickupDetector:
             blacklist=blacklist,
             extra_whitelist=extra_whitelist,
         )
+
+    def _horizontal_scale(self) -> float:
+        if self._horizontal_scale_fn is None:
+            return 1.0
+        try:
+            return min(1.0, max(0.4, float(self._horizontal_scale_fn())))
+        except Exception:
+            return 1.0
+
+    def _templates(self) -> tuple[Frame | None, Frame | None]:
+        """Templates re-baked for the current horizontal squeeze."""
+        scale = self._horizontal_scale()
+        cached = self._scaled_templates.get(scale)
+        if cached is not None:
+            return cached
+        pair = (
+            anisotropic_scale(self._f_tpl, scale_x=scale) if self._f_tpl is not None else None,
+            anisotropic_scale(self._pickup_tpl, scale_x=scale) if self._pickup_tpl is not None else None,
+        )
+        self._scaled_templates[scale] = pair
+        return pair
 
     def configure_filter(
         self,
@@ -449,15 +480,20 @@ class PickupDetector:
         return (1.0 - sq_val, float(cc_val), lx, ly)
 
     @staticmethod
-    def _has_trailing_pill_text(crop: Frame, lx: int, ly: int, th: int) -> bool:
+    def _has_trailing_pill_text(
+        crop: Frame, lx: int, ly: int, th: int, *, horizontal_scale: float = 1.0,
+    ) -> bool:
         """Return True if the charcoal interact pill continues with text after `拾取`.
 
         In `pickup_text.png` (80x34), `拾取` spans x=17..55 and x=56..79 is dark charcoal
         fill (~BGR [43, 46, 54]). Checking in-pill columns beyond x=58 distinguishes bare
         `[F] 拾取` (even on bright snow backgrounds) from extended prompts like `[F] 拾取雪球`.
+        The column offsets are scaled by `horizontal_scale` because ultrawide narrows the
+        pill (and therefore the template) horizontally.
         """
-        x1 = lx + 58
-        x2 = min(crop.shape[1], lx + 124)
+        scale = min(1.0, max(0.4, float(horizontal_scale)))
+        x1 = lx + max(1, round(58 * scale))
+        x2 = min(crop.shape[1], lx + max(2, round(124 * scale)))
         if x2 - x1 < 8:
             return False
         top = crop[max(0, ly + 1) : min(crop.shape[0], ly + 5), x1:x2]
@@ -484,11 +520,13 @@ class PickupDetector:
         )
         return int(cream_ink.sum()) >= 12
 
-    @staticmethod
-    def _pill_sig(frame: Frame, fy: int) -> I16Array:
+    def _pill_sig(self, frame: Frame, fy: int) -> I16Array:
         y1 = max(0, fy - 20)
         y2 = min(720, fy + 20)
-        crop = frame[y1:y2, 875:1055]
+        h_scale = self._horizontal_scale()
+        x1 = panel_x(875, h_scale)
+        x2 = max(x1 + 1, panel_x(1055, h_scale))
+        crop = frame[y1:y2, x1:x2]
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
         return cv2.resize(gray, (36, 10), interpolation=cv2.INTER_AREA).astype(np.int16)
 
@@ -520,26 +558,34 @@ class PickupDetector:
 
         fy = 445
         f_matched = False
-        if self._f_tpl is not None:
+        h_scale = self._horizontal_scale()
+        f_tpl, pickup_tpl = self._templates()
+        if f_tpl is not None:
             fx, fy0, fw, fh = INTERACT_F_ROI
-            sq_f, cc_f, _, ly = self._match_bgr(frame[fy0 : fy0 + fh, fx : fx + fw], self._f_tpl)
+            fx0 = panel_x(fx, h_scale)
+            fx1 = max(fx0 + 1, panel_x(fx + fw, h_scale))
+            sq_f, cc_f, _, ly = self._match_bgr(frame[fy0 : fy0 + fh, fx0:fx1], f_tpl)
             if cc_f < INTERACT_F_CC_THRESHOLD or sq_f < INTERACT_F_SQ_THRESHOLD:
                 self.reset_cache()
                 return None
-            fy = fy0 + ly + self._f_tpl.shape[0] // 2
+            fy = fy0 + ly + f_tpl.shape[0] // 2
             f_matched = True
 
         # Fast template path (<0.4ms) for bare `[F] 拾取` only; extended labels like `[F] 拾取雪球`
         # carry trailing cream ink inside the pill and must fall through to exact OCR evaluation.
-        if self._pickup_tpl is not None and self.is_whitelisted(PICKUP_LABEL_PICK):
+        if pickup_tpl is not None and self.is_whitelisted(PICKUP_LABEL_PICK):
             ry = max(0, fy - 26)
             rh = min(52, 720 - ry)
-            crop = frame[ry : ry + rh, PICKUP_PILL_X : PICKUP_PILL_X + PICKUP_PILL_W]
-            sq_p, cc_p, lx_p, ly_p = self._match_bgr(crop, self._pickup_tpl)
+            px0 = panel_x(PICKUP_PILL_X, h_scale)
+            px1 = max(px0 + 1, panel_x(PICKUP_PILL_X + PICKUP_PILL_W, h_scale))
+            crop = frame[ry : ry + rh, px0:px1]
+            sq_p, cc_p, lx_p, ly_p = self._match_bgr(crop, pickup_tpl)
             if (
                 cc_p >= PICKUP_TEXT_CC_THRESHOLD
                 and sq_p >= PICKUP_TEXT_SQ_THRESHOLD
-                and not self._has_trailing_pill_text(crop, lx_p, ly_p, self._pickup_tpl.shape[0])
+                and not self._has_trailing_pill_text(
+                    crop, lx_p, ly_p, pickup_tpl.shape[0], horizontal_scale=h_scale
+                )
             ):
                 self.reset_cache()
                 return PickupHit("template", PICKUP_LABEL_PICK)
@@ -599,16 +645,18 @@ class DialogueDetector:
         image_root: Path = RESOURCE / "image" / "dialogue",
         *,
         vertical_scale_fn: Callable[[], float] | None = None,
+        horizontal_scale_fn: Callable[[], float] | None = None,
     ):
         self._image_root = image_root
         self._vertical_scale_fn = vertical_scale_fn
+        self._horizontal_scale_fn = horizontal_scale_fn
         self._quote_template: tuple[str, Frame, Frame] | None = None
         self._arrow_templates: list[tuple[str, Frame, Frame]] = []
         self._dots_templates: list[tuple[str, Frame, Frame]] = []
         self._interact_f_template: Frame | None = None
         self._scaled_interact_f: dict[float, Frame] = {}
         self._scaled_templates: dict[
-            float,
+            tuple[float, float],
             tuple[
                 tuple[str, Frame, Frame] | None,
                 list[tuple[str, Frame, Frame]],
@@ -654,24 +702,34 @@ class DialogueDetector:
         v = max(0.5, min(1.5, float(vertical_scale)))
         return 1.0 if abs(v - 1.0) < 1e-4 else round(v, 4)
 
+    def _resolve_horizontal_scale(self) -> float:
+        scale_fn = self._horizontal_scale_fn
+        try:
+            value = float(scale_fn()) if scale_fn is not None else 1.0
+        except Exception:
+            return 1.0
+        return value if 0.2 <= value <= 1.0 else 1.0
+
     @staticmethod
     def _scale_template_vertical(
         item: tuple[str, Frame, Frame],
         vertical_scale: float,
+        horizontal_scale: float = 1.0,
     ) -> tuple[str, Frame, Frame]:
         name, bgr, alpha = item
-        if abs(vertical_scale - 1.0) < 1e-6:
+        if abs(vertical_scale - 1.0) < 1e-6 and abs(horizontal_scale - 1.0) < 1e-6:
             return item
         th, tw = bgr.shape[:2]
         sh = max(2, int(round(th * vertical_scale)))
-        if sh == th:
+        sw = max(2, int(round(tw * horizontal_scale)))
+        if sh == th and sw == tw:
             return item
-        interp = cv2.INTER_AREA if sh < th else cv2.INTER_LINEAR
-        # Premultiply BGR by alpha before vertical resizing so unmasked transparent border
+        interp = cv2.INTER_AREA if (sh < th or sw < tw) else cv2.INTER_LINEAR
+        # Premultiply BGR by alpha before resizing so unmasked transparent border
         # pixels cannot bleed into edge weights of subtle watermarks like `bubble_quote.png`.
         af = (alpha.astype(np.float32) / 255.0)[:, :, None]
-        premul = cv2.resize(bgr.astype(np.float32) * af, (tw, sh), interpolation=interp)
-        ra_f = cv2.resize(af[:, :, 0], (tw, sh), interpolation=interp)
+        premul = cv2.resize(bgr.astype(np.float32) * af, (sw, sh), interpolation=interp)
+        ra_f = cv2.resize(af[:, :, 0], (sw, sh), interpolation=interp)
         safe_a = np.where(ra_f > 1e-4, ra_f, 1.0)[:, :, None]
         sbgr = np.clip(np.round(premul / safe_a), 0, 255).astype(np.uint8)
         salpha = np.where(ra_f >= 0.75, 255, 0).astype(np.uint8)
@@ -687,23 +745,31 @@ class DialogueDetector:
         list[tuple[str, Frame, Frame]],
         list[tuple[str, Frame, Frame]],
     ]:
-        if abs(vertical_scale - 1.0) < 1e-6:
+        horizontal_scale = self._resolve_horizontal_scale()
+        if abs(vertical_scale - 1.0) < 1e-6 and abs(horizontal_scale - 1.0) < 1e-6:
             return (self._quote_template, self._arrow_templates, self._dots_templates)
+        key = (vertical_scale, round(horizontal_scale, 4))
         cache = self._scaled_templates
-        cached = cache.get(vertical_scale)
+        cached = cache.get(key)
         if cached is not None:
             return cached
         quote = (
-            self._scale_template_vertical(self._quote_template, vertical_scale)
+            self._scale_template_vertical(self._quote_template, vertical_scale, horizontal_scale)
             if self._quote_template is not None
             else None
         )
-        arrows = [self._scale_template_vertical(item, vertical_scale) for item in self._arrow_templates]
-        dots = [self._scale_template_vertical(item, vertical_scale) for item in self._dots_templates]
+        arrows = [
+            self._scale_template_vertical(item, vertical_scale, horizontal_scale)
+            for item in self._arrow_templates
+        ]
+        dots = [
+            self._scale_template_vertical(item, vertical_scale, horizontal_scale)
+            for item in self._dots_templates
+        ]
         scaled = (quote, arrows, dots)
         if len(cache) >= 8:
             cache.clear()
-        cache[vertical_scale] = scaled
+        cache[key] = scaled
         return scaled
 
     @property
@@ -1080,8 +1146,13 @@ class Exploration(Runtime):
 
     def __init__(self, context):
         super().__init__(context)
-        self._detector = DialogueDetector(vertical_scale_fn=lambda: self.capture_vertical_scale)
-        self._pickup = PickupDetector()
+        self._detector = DialogueDetector(
+            vertical_scale_fn=lambda: self.capture_vertical_scale,
+            horizontal_scale_fn=lambda: self.capture_horizontal_scale,
+        )
+        self._pickup = PickupDetector(
+            horizontal_scale_fn=lambda: self.capture_horizontal_scale,
+        )
         self._fishing_vision: FishingVision | None = None
         self._food_vision: FoodVision | None = None
         self._tongs_vision: TongsVision | None = None
@@ -1091,6 +1162,7 @@ class Exploration(Runtime):
         self._crafting_vision: CraftingVision | None = None
         self._collection_vision: CollectionAssistVision | None = None
         self._tool_tab_tpl: Frame | None = None
+        self._scaled_tool_tab_tpl: dict[float, Frame] = {}
         self._last_frame_size_error: str | None = None
         self._coastal_reticle_checked: bool = False
         self._coastal_reticle_vision: CoastalVision | None = None
@@ -1389,6 +1461,20 @@ class Exploration(Runtime):
             self._tool_tab_tpl = np.ascontiguousarray(raw)
         return self._tool_tab_tpl
 
+    def _scaled_tool_tab_template(self, scale: float) -> Frame | None:
+        """Cache the horizontally squeezed fallback Tab template per capture scale."""
+        tpl = self._tool_tab_tpl
+        if tpl is None:
+            return None
+        key = round(min(1.0, max(0.4, float(scale))), 3)
+        if key >= 0.999:
+            return tpl
+        cached = self._scaled_tool_tab_tpl.get(key)
+        if cached is None:
+            cached = np.ascontiguousarray(anisotropic_scale(tpl, scale_x=key))
+            self._scaled_tool_tab_tpl[key] = cached
+        return cached
+
     def _is_tab_hud_visible(self, frame: Frame) -> bool | None:
         """Fast (<0.08ms) check for whether the 3D idle HUD (`Tab` tool badge) is visible.
 
@@ -1398,12 +1484,16 @@ class Exploration(Runtime):
             return None
         if self._fishing_vision is not None and self._fishing_vision.tool_tab_ready:
             return self._fishing_vision.is_tool_visible(frame)
-        tpl = self._tool_tab_tpl
+        scale = self.capture_horizontal_scale
+        tpl = self._scaled_tool_tab_template(scale)
         if tpl is None:
             return None
-        from maapetit.agent.fishing_vision import TOOL_TAB_CC_THRESHOLD, TOOL_TAB_SQ_THRESHOLD, tool_tab_match_scores
+        from maapetit.agent.fishing_vision import (
+            TOOL_TAB_CC_THRESHOLD, TOOL_TAB_ROI, TOOL_TAB_SQ_THRESHOLD, tool_tab_match_scores,
+        )
+        from maapetit.agent.game_view import hud_roi
 
-        cc, sq = tool_tab_match_scores(frame, tpl)
+        cc, sq = tool_tab_match_scores(frame, tpl, roi=hud_roi(TOOL_TAB_ROI, scale))
         return cc >= TOOL_TAB_CC_THRESHOLD and sq >= TOOL_TAB_SQ_THRESHOLD
 
     def _is_auto_eat_hud_clear(self, frame: Frame, *, tab_visible: bool | None) -> bool:
@@ -1688,13 +1778,18 @@ class Exploration(Runtime):
                     pickup_on = False
         if fishing_on:
             from maapetit.agent.fishing_vision import FishingVision
-            self._fishing_vision = FishingVision(fullscreen=self.display_profile == DisplayProfile.FULLSCREEN)
+            self._fishing_vision = FishingVision(
+                fullscreen=self.display_profile == DisplayProfile.FULLSCREEN,
+                horizontal_scale_fn=lambda: self.capture_horizontal_scale,
+            )
             if not self._fishing_vision.bite_ready:
                 self.log("缺少咬钩图标模板（resource/image/fishing/bite_icon.png），自动提竿将跳过。")
                 fishing_on = False
         if auto_eat_on:
             from maapetit.agent.food_vision import FoodVision, VK_Z, dismiss_overeat_confirm
-            self._food_vision = FoodVision()
+            self._food_vision = FoodVision(
+                horizontal_scale_fn=lambda: getattr(self, "capture_horizontal_scale", 1.0)
+            )
             if not self._food_vision.ready:
                 self.log("缺少食物状态识别模板（resource/image/exploration/food_*.png），自动吃食物将跳过。")
                 auto_eat_on = False
@@ -1733,7 +1828,9 @@ class Exploration(Runtime):
         if cooking_on:
             from maapetit.agent.cooking_vision import CookingSkipController, CookingVision, SAFE_CONTINUE_CLICK
             cook_continue_pt = SAFE_CONTINUE_CLICK
-            self._cooking_vision = CookingVision()
+            self._cooking_vision = CookingVision(
+                horizontal_scale_fn=lambda: self.capture_horizontal_scale,
+            )
             if not self._cooking_vision.ready:
                 self.log("缺少辅助做菜识别模板（resource/image/exploration/cook_*.png），辅助做菜将跳过。")
                 cooking_on = False
@@ -1751,7 +1848,10 @@ class Exploration(Runtime):
         craft_ctrl = None
         if crafting_on:
             from maapetit.agent.crafting_vision import CraftingSkipController, CraftingVision
-            self._crafting_vision = CraftingVision(skip_vision=self._cooking_vision)
+            self._crafting_vision = CraftingVision(
+                skip_vision=self._cooking_vision,
+                horizontal_scale_fn=lambda: self.capture_horizontal_scale,
+            )
             if not self._crafting_vision.ready:
                 self.log("缺少辅助制作识别模板（resource/image/exploration/craft_*.png），辅助制作将跳过。")
                 crafting_on = False
@@ -1767,7 +1867,9 @@ class Exploration(Runtime):
         claim_helpers = None
         if footprints_on or encyclopedia_on:
             from maapetit.agent import claim_assist as claim_helpers
-            self._collection_vision = claim_helpers.CollectionAssistVision()
+            self._collection_vision = claim_helpers.CollectionAssistVision(
+                horizontal_scale_fn=lambda: self.capture_horizontal_scale
+            )
             if not self._collection_vision.ready:
                 self.log("缺少橙色礼物角标模板（resource/image/ui/gift_badge.png），足迹手册/万象收藏自动领取将跳过。")
                 footprints_on = False
@@ -2380,7 +2482,11 @@ class Exploration(Runtime):
                     if (
                         frame is not None
                         and not in_dialogue_guard
-                        and sprint_button_state(frame, vertical_scale=self.capture_vertical_scale) is False
+                        and sprint_button_state(
+                            frame,
+                            vertical_scale=self.capture_vertical_scale,
+                            horizontal_scale=self.capture_horizontal_scale,
+                        ) is False
                         and adapter.foreground()
                         and not self.stopped
                     ):
@@ -2861,7 +2967,11 @@ class Exploration(Runtime):
                         and frame is not None
                         and adapter.foreground()
                         and not self.stopped
-                        and self._collection_vision.has_footprints_cue(frame, badges=shared_badges)
+                        and self._collection_vision.has_footprints_cue(
+                            frame,
+                            badges=shared_badges,
+                            horizontal_scale=self.capture_horizontal_scale,
+                        )
                     ):
                         hdr_sig = self._collection_vision.header_signature(
                             frame, claim_helpers.FOOTPRINTS_HEADER_ROI

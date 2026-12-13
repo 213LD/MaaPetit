@@ -40,7 +40,7 @@ def _decode(path, revision, grayscale):
 
 
 @lru_cache(maxsize=128)
-def _prepare(path, revision, scale, gray, color, grayscale):
+def _prepare(path, revision, scale, scale_x, gray, color, grayscale):
     with measure("template.prepare"):
         count("template.preparations")
         image = _decode(path, revision, grayscale)
@@ -51,10 +51,12 @@ def _prepare(path, revision, scale, gray, color, grayscale):
             if image.shape[2] == 4:
                 mask = (image[:, :, 3] > 128).astype(np.uint8)*255
             image = image[:, :, :3]
-        if scale != 1:
-            image = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
+        if scale != 1 or scale_x != 1:
+            height, width = image.shape[:2]
+            target = (max(1, round(width * scale * scale_x)), max(1, round(height * scale)))
+            image = cv2.resize(image, target, interpolation=cv2.INTER_LINEAR)
             if mask is not None:
-                mask = cv2.resize(mask, (image.shape[1], image.shape[0]), interpolation=cv2.INTER_NEAREST)
+                mask = cv2.resize(mask, target, interpolation=cv2.INTER_NEAREST)
         if color:
             image = cv2.inRange(cv2.cvtColor(image, cv2.COLOR_BGR2HSV),
                                 np.array(color[0]), np.array(color[1]))
@@ -72,11 +74,18 @@ def _prepare(path, revision, scale, gray, color, grayscale):
         return Template(image, mask)
 
 
-def prepared_template(path, *, scale=1, gray=None, color=None, grayscale=False):
+def prepared_template(path, *, scale=1, scale_x=1, gray=None, color=None, grayscale=False):
+    """Prepare a template for matching.
+
+    `scale` is uniform, `scale_x` only stretches/squeezes the horizontal axis. Ultrawide
+    captures are normalized by squeezing the full frame width into 1280, which leaves UI
+    glyphs `horizontal_scale < 1` narrower than the 16:9 templates, so `scale_x` restores
+    their proportions before matching.
+    """
     path = Path(path)
     count("template.requests")
     stat = path.stat()
-    return _prepare(str(path), (stat.st_mtime_ns, stat.st_size), scale,
+    return _prepare(str(path), (stat.st_mtime_ns, stat.st_size), scale, scale_x,
                     tuple(gray) if gray else None,
                     tuple(tuple(bound) for bound in color) if color else None, grayscale)
 
@@ -84,3 +93,18 @@ def prepared_template(path, *, scale=1, gray=None, color=None, grayscale=False):
 def clear_template_cache():
     _prepare.cache_clear()
     _decode.cache_clear()
+
+
+def anisotropic_scale(image: Frame, scale: float = 1.0, scale_x: float = 1.0) -> Frame:
+    """Resize a template by `scale` on both axes and by `scale_x` horizontally only.
+
+    Used to bake the ultrawide horizontal squeeze into 1280x720-calibrated templates.
+    """
+    if abs(scale - 1.0) < 1e-6 and abs(scale_x - 1.0) < 1e-6:
+        return image
+    height, width = image.shape[:2]
+    target = (max(1, round(width * scale * scale_x)), max(1, round(height * scale)))
+    if target == (width, height):
+        return image
+    interpolation = cv2.INTER_AREA if scale < 1.0 or scale_x < 1.0 else cv2.INTER_CUBIC
+    return np.ascontiguousarray(cv2.resize(image, target, interpolation=interpolation))

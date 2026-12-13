@@ -41,6 +41,7 @@ from maapetit.agent.cooking_vision import (
 )
 from maapetit.agent.daily.runtime import Runtime, capture_original_frame
 from maapetit.agent.diagnostics import save_image
+from maapetit.agent.game_view import click_panel
 from maapetit.agent.img_types import Frame
 from maapetit.agent.registration import agent_action
 from maapetit.agent.task_control import task_time
@@ -287,7 +288,7 @@ def run_auto_cook_loop(
                     runtime.press_key(VK_ESCAPE, post_delay=0.08)
                 else:
                     post_delay = 0.02 if decision.kind == "stage2" else 0.08
-                    runtime.click(SAFE_CONTINUE_CLICK[0], SAFE_CONTINUE_CLICK[1], post_delay=post_delay)
+                    click_panel(runtime, *SAFE_CONTINUE_CLICK, post_delay=post_delay)
                 esc_presses += 1
                 now_done = task_time.monotonic()
                 preflight_ctrl.on_acted(decision, now_done)
@@ -553,9 +554,9 @@ def run_auto_cook_loop(
                             runtime.press_key(VK_ESCAPE, post_delay=0.08)
                         else:
                             post_delay = 0.02 if decision.kind == "stage2" else 0.08
-                            runtime.click(
-                                SAFE_CONTINUE_CLICK[0],
-                                SAFE_CONTINUE_CLICK[1],
+                            click_panel(
+                                runtime,
+                                *SAFE_CONTINUE_CLICK,
                                 post_delay=post_delay,
                             )
                         esc_presses += 1
@@ -679,7 +680,7 @@ class AutoCookAction(CustomAction):
                 screenshot_dir = directory if directory.is_absolute() else app_root() / directory
             except (ValueError, RuntimeError) as exc:
                 runtime.log(f"奇迹盛宴截图目录无效，继续烹饪（{type(exc).__name__}）。")
-        vision = CookingVision()
+        vision = CookingVision(horizontal_scale_fn=lambda: runtime.capture_horizontal_scale)
         result = run_auto_cook_loop(
             runtime,
             vision,

@@ -19,6 +19,13 @@ import cv2
 import numpy as np
 
 from maapetit.agent.daily.runtime import RESOURCE
+from maapetit.agent.game_view import (
+    REFERENCE_VIEWPORT,
+    GameViewport,
+    anchor_roi as _anchor_roi,
+    hud_roi as _hud_roi,
+    anchor_roi as _anchor_roi,
+)
 from maapetit.agent.img_types import Frame
 
 # Calibrated 1280x720 ROIs for 足迹手册 (Loomi Footprints).
@@ -112,7 +119,7 @@ _ORANGE_JUMP_UPPER = np.array([16, 255, 255], dtype=np.uint8)
 _BadgeCore = tuple[int, int, Frame]
 _BadgeVariant = tuple[int, int, Frame, Frame, Frame, int]
 _BADGE_MATCHER_CACHE: dict[
-    tuple[int, tuple[int, ...], int, int],
+    tuple[int, tuple[int, ...], int, int, float],
     tuple[tuple[_BadgeCore, ...], tuple[_BadgeVariant, ...]],
 ] = {}
 _GROUP_GIFT_VARIANTS_CACHE: dict[
@@ -161,8 +168,20 @@ def _get_group_gift_variants(tpl: Frame) -> tuple[_BadgeVariant, ...]:
     return built
 
 
+def _hud_horizontal_scale(runtime: object) -> float:
+    """Horizontal squeeze of the normalized frame the runtime is acting on (1.0 when unknown)."""
+    viewport = getattr(runtime, "frame_viewport", None)
+    if not isinstance(viewport, GameViewport):
+        return 1.0
+    return viewport.horizontal_scale
+
+
 def _encyclopedia_group_gift_roi(frame: Frame) -> tuple[int, int, int, int]:
-    """Return the right-column scan ROI for per-group reward chests & floating jump buttons."""
+    """Return the right-column scan ROI for per-group reward chests & floating jump buttons.
+
+    ROIs are matched on the normalized 1280x720 frame, so the wide capture case that used
+    to need a live-frame right-edge anchor is already covered by `hud_roi()` callers.
+    """
     fh, fw = frame.shape[:2]
     rx, ry, rw, rh = ENCYCLOPEDIA_GROUP_GIFT_ROI
     if fw > 1280:
@@ -170,11 +189,11 @@ def _encyclopedia_group_gift_roi(frame: Frame) -> tuple[int, int, int, int]:
         nw = max(1, min(fw - nx, max(rw, fw - nx - 50)))
         nh = min(rh, max(0, fh - ry))
         return (nx, ry, nw, nh)
-    return _right_anchored_roi(frame, ENCYCLOPEDIA_GROUP_GIFT_ROI)
+    return ENCYCLOPEDIA_GROUP_GIFT_ROI
 
 
 def _get_badge_matcher(
-    tpl: Frame,
+    tpl: Frame, horizontal_scale: float = 1.0,
 ) -> tuple[tuple[_BadgeCore, ...], tuple[_BadgeVariant, ...]]:
     """Build cached corner-free core templates and circular-masked 16:9 / 16:10 badge variants.
 
@@ -185,7 +204,8 @@ def _get_badge_matcher(
     from both corner mismatch and vertical compression.
     """
     th, tw = tpl.shape[:2]
-    key = (id(tpl), tpl.shape, int(tpl[0, 0, 0]), int(tpl[th // 2, tw // 2, 0]))
+    hx = min(1.0, max(0.4, float(horizontal_scale)))
+    key = (id(tpl), tpl.shape, int(tpl[0, 0, 0]), int(tpl[th // 2, tw // 2, 0]), round(hx, 3))
     cached = _BADGE_MATCHER_CACHE.get(key)
     if cached is not None:
         return cached
@@ -196,7 +216,15 @@ def _get_badge_matcher(
     ch, cw = core.shape[:2]
     cores: list[_BadgeCore] = []
     seen_cores: set[tuple[int, int]] = set()
-    for sx, sy in ((1.0, 1.0), (1.0, 0.86), (0.86, 0.78)):
+    # The badge is matched on the normalized 1280x720 frame, where a wide capture leaves
+    # glyphs horizontally squeezed (`horizontal_scale` 0.74 on 21:9) and a
+    # 16:10 capture leaves them vertically squeezed. Cover the ladder instead of plumbing
+    # the live scale through every in-menu call site.
+    # Only build templates for the current squeeze (plus 16:10's vertical squeeze),
+    # cached per scale. The old fixed 5x4 ladder matched 40 variants on every scan.
+    h_scales = list(dict.fromkeys((1.0, hx, (1.0 + hx) / 2 if hx < 0.95 else 1.0)))
+    core_scales = [(sx, sy) for sy in (1.0, 0.9) for sx in h_scales]
+    for sx, sy in core_scales:
         ncw = max(8, int(round(cw * sx)))
         nch = max(8, int(round(ch * sy)))
         if (ncw, nch) not in seen_cores:
@@ -212,18 +240,19 @@ def _get_badge_matcher(
     seen_variants: set[tuple[int, int]] = set()
     for base_scale in (0.85, 0.92, 1.00, 1.10):
         for v_aspect in (1.0, 0.9):
-            nw = max(12, int(round(tw * base_scale)))
-            nh = max(12, int(round(th * base_scale * v_aspect)))
-            if (nw, nh) in seen_variants:
-                continue
-            seen_variants.add((nw, nh))
-            interp = cv2.INTER_AREA if (nw <= tw and nh <= th) else cv2.INTER_LINEAR
-            t_s = tpl if (nw, nh) == (tw, th) else cv2.resize(tpl, (nw, nh), interpolation=interp)
-            m_s = base_mask if (nw, nh) == (tw, th) else cv2.resize(base_mask, (nw, nh), interpolation=cv2.INTER_NEAREST)
-            m_bool = m_s > 0
-            m_count = max(1, int(np.count_nonzero(m_bool)))
-            m3 = cv2.merge([m_s, m_s, m_s])
-            variants.append((nw, nh, np.ascontiguousarray(t_s), np.ascontiguousarray(m3), m_bool, m_count))
+            for h_aspect in h_scales:
+                nw = max(12, int(round(tw * base_scale * h_aspect)))
+                nh = max(12, int(round(th * base_scale * v_aspect)))
+                if (nw, nh) in seen_variants:
+                    continue
+                seen_variants.add((nw, nh))
+                interp = cv2.INTER_AREA if (nw <= tw and nh <= th) else cv2.INTER_LINEAR
+                t_s = tpl if (nw, nh) == (tw, th) else cv2.resize(tpl, (nw, nh), interpolation=interp)
+                m_s = base_mask if (nw, nh) == (tw, th) else cv2.resize(base_mask, (nw, nh), interpolation=cv2.INTER_NEAREST)
+                m_bool = m_s > 0
+                m_count = max(1, int(np.count_nonzero(m_bool)))
+                m3 = cv2.merge([m_s, m_s, m_s])
+                variants.append((nw, nh, np.ascontiguousarray(t_s), np.ascontiguousarray(m3), m_bool, m_count))
 
     built = (tuple(cores), tuple(variants))
     if len(_BADGE_MATCHER_CACHE) >= 8:
@@ -259,6 +288,7 @@ def find_gift_badges_roi(
     *,
     threshold: float = 0.76,
     prioritize_sub_x: int | None = None,
+    horizontal_scale: float = 1.0,
 ) -> list[tuple[int, int]]:
     """Detect deduplicated orange gift badges inside `roi` across 16:9 and 16:10 aspect scales."""
     if frame is None or tpl is None or frame.ndim != 3:
@@ -297,7 +327,7 @@ def find_gift_badges_roi(
         if num <= 1:
             return []
 
-        cores, variants = _get_badge_matcher(tpl)
+        cores, variants = _get_badge_matcher(tpl, horizontal_scale)
         crop_h, crop_w = crop.shape[:2]
         coarse_thresh = max(0.50, threshold - 0.24)
         seed_hits: list[tuple[float, int, int]] = []
@@ -673,6 +703,36 @@ class _ClaimDriver:
     def click(self, x: int, y: int, delay: float) -> bool:
         return bool(self._click(x, y, delay))
 
+    def viewport(self) -> GameViewport:
+        """Geometry of the last capture, or the 16:9 reference when unknown."""
+        viewport = getattr(self.runtime, "frame_viewport", None)
+        return viewport if isinstance(viewport, GameViewport) else REFERENCE_VIEWPORT
+
+    def horizontal_scale(self) -> float:
+        """Horizontal squeeze of the normalized frame this driver is acting on."""
+        return self.viewport().horizontal_scale
+
+    def anchor_roi(self, roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+        return _anchor_roi(roi, self.horizontal_scale())
+
+    def hud_roi(self, roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+        return _hud_roi(roi, self.horizontal_scale())
+
+    def hud_x(self, x: int) -> int:
+        return self.viewport().hud_x(x)
+
+    def scaled_dx(self, dx: int) -> int:
+        """A reference-pixel horizontal offset measured on a squeezed frame."""
+        return round(dx * self.horizontal_scale())
+
+    def click_panel(self, x: int, y: int, delay: float) -> bool:
+        """Click a hard-coded point inside the centred 16:9 panel band."""
+        return self.click(self.viewport().panel_x(x), y, delay)
+
+    def click_hud(self, x: int, y: int, delay: float) -> bool:
+        """Click a hard-coded point anchored to the nearest screen edge."""
+        return self.click(self.viewport().hud_x(x), y, delay)
+
     def click_box(self, box: tuple[int, int, int, int], delay: float) -> bool:
         x, y, w, h = box
         return self.click(x + w // 2, y + h // 2, delay)
@@ -763,9 +823,23 @@ def _pick_untried_badge(
 class CollectionAssistVision:
     """Cached zero-OCR pre-screen for 足迹手册 and 万象收藏 resident auto-claim."""
 
-    def __init__(self, image_root: Path = RESOURCE / "image" / "ui"):
+    def __init__(
+        self,
+        image_root: Path = RESOURCE / "image" / "ui",
+        *,
+        horizontal_scale_fn: Callable[[], float] | None = None,
+    ):
         self._image_root = image_root
+        self._horizontal_scale_fn = horizontal_scale_fn
         self._badge_tpl = self._load_bgr("gift_badge.png")
+
+    def horizontal_scale(self) -> float:
+        if self._horizontal_scale_fn is None:
+            return 1.0
+        try:
+            return min(1.0, max(0.4, float(self._horizontal_scale_fn())))
+        except (TypeError, ValueError):
+            return 1.0
 
     def _load_bgr(self, filename: str) -> Frame | None:
         return load_resource_bgr(filename, base_dir=self._image_root)
@@ -780,28 +854,33 @@ class CollectionAssistVision:
 
     def scan_gift_badges(self, frame: Frame | None, *, threshold: float = 0.76) -> list[tuple[int, int]]:
         """Run a single deduplicated orange gift-badge scan across the shared UI union ROI."""
-        return find_gift_badges_roi(frame, self._badge_tpl, BADGE_SCAN_ROI, threshold=threshold)
+        return find_gift_badges_roi(
+            frame, self._badge_tpl, BADGE_SCAN_ROI,
+            threshold=threshold, horizontal_scale=self.horizontal_scale(),
+        )
 
     def has_footprints_cue(
         self,
         frame: Frame | None,
         *,
         badges: list[tuple[int, int]] | None = None,
+        horizontal_scale: float | None = None,
     ) -> bool:
         """Fast zero-OCR pre-check for claimable 足迹手册 cues (jump arrows or sidebar/daily badges)."""
         if frame is None or frame.ndim != 3 or frame.shape[0] < 720 or frame.shape[1] < 1280:
             return False
-        if has_orange_jump_btn(frame, FOOTPRINTS_JUMP_UP_ROI) or has_orange_jump_btn(
-            frame, FOOTPRINTS_JUMP_DOWN_ROI
+        scale = self.horizontal_scale() if horizontal_scale is None else min(1.0, max(0.4, float(horizontal_scale)))
+        if has_orange_jump_btn(frame, _anchor_roi(FOOTPRINTS_JUMP_UP_ROI, scale)) or has_orange_jump_btn(
+            frame, _anchor_roi(FOOTPRINTS_JUMP_DOWN_ROI, scale)
         ):
             return True
         all_badges = self.scan_gift_badges(frame) if badges is None else badges
         if not all_badges:
             return False
         return bool(
-            filter_badges_in_roi(all_badges, FOOTPRINTS_SIDEBAR_ROI)
-            or filter_badges_in_roi(all_badges, FOOTPRINTS_DAILY_TAB_BADGE_ROI)
-            or filter_badges_in_roi(all_badges, FOOTPRINTS_DAILY_REWARD_ROI)
+            filter_badges_in_roi(all_badges, _anchor_roi(FOOTPRINTS_SIDEBAR_ROI, scale))
+            or filter_badges_in_roi(all_badges, _anchor_roi(FOOTPRINTS_DAILY_TAB_BADGE_ROI, scale))
+            or filter_badges_in_roi(all_badges, _anchor_roi(FOOTPRINTS_DAILY_REWARD_ROI, scale))
         )
 
     def has_encyclopedia_cue(
@@ -936,15 +1015,22 @@ def _wait_daily_orbit_badge(
     deadline = driver.now() + max_wait
     prev_frame: Frame | None = None
     quiet_polls = 0
+    reward_roi = driver.anchor_roi(FOOTPRINTS_DAILY_REWARD_ROI)
+    tab_roi = driver.anchor_roi(FOOTPRINTS_DAILY_TAB_BADGE_ROI)
+    anim_roi = driver.anchor_roi(FOOTPRINTS_DAILY_ANIM_ROI)
     frame = driver.capture()
     while not driver.stopped() and frame is not None:
-        badges = find_gift_badges_roi(frame, badge_tpl, FOOTPRINTS_DAILY_REWARD_ROI, threshold=0.78)
+        badges = find_gift_badges_roi(
+            frame, badge_tpl, reward_roi, threshold=0.78,
+            horizontal_scale=driver.horizontal_scale(),
+        )
         if badges:
             return (frame, badges)
-        tab_has_badge = bool(
-            find_gift_badges_roi(frame, badge_tpl, FOOTPRINTS_DAILY_TAB_BADGE_ROI, threshold=0.78)
-        )
-        animating = prev_frame is None or frame_changed(prev_frame, frame, FOOTPRINTS_DAILY_ANIM_ROI)
+        tab_has_badge = bool(find_gift_badges_roi(
+            frame, badge_tpl, tab_roi, threshold=0.78,
+            horizontal_scale=driver.horizontal_scale(),
+        ))
+        animating = prev_frame is None or frame_changed(prev_frame, frame, anim_roi)
         if tab_has_badge or animating:
             quiet_polls = 0
         else:
@@ -1002,7 +1088,10 @@ def _claim_footprints_daily_orbit(
     )
     if only_if_badged and not on_daily:
         has_tab_badge = bool(
-            find_gift_badges_roi(frame, badge_tpl, FOOTPRINTS_DAILY_TAB_BADGE_ROI, threshold=0.78)
+            find_gift_badges_roi(
+                frame, badge_tpl, driver.anchor_roi(FOOTPRINTS_DAILY_TAB_BADGE_ROI),
+                threshold=0.78, horizontal_scale=driver.horizontal_scale(),
+            )
         )
         if not has_tab_badge:
             return 0
@@ -1012,6 +1101,7 @@ def _claim_footprints_daily_orbit(
 
     claimed_daily = 0
     stall_count = 0
+    reward_roi = driver.anchor_roi(FOOTPRINTS_DAILY_REWARD_ROI)
     for round_idx in range(15):
         if driver.stopped():
             break
@@ -1022,13 +1112,17 @@ def _claim_footprints_daily_orbit(
         bx, by = badges[0]
         # Reward bubble sits centered to the lower-left of its top-right gift badge
         # (calibrated on 1280x720: badge=(1145, 484), bubble center~(1101, 520)).
-        driver.click(max(860, bx - 44), min(680, by + 36), 0.8)
+        # `bx` is already a squeezed-frame coordinate, so its offset must be squeezed too.
+        driver.click(max(driver.hud_x(860), bx - driver.scaled_dx(44)), min(680, by + 36), 0.8)
         dismissed = _dismiss_reward_popup(driver, FOOTPRINTS_HEADER_KEYWORDS, FOOTPRINTS_HEADER_ROI)
         after_frame = driver.capture()
         if after_frame is None:
             break
-        after_badges = find_gift_badges_roi(after_frame, badge_tpl, FOOTPRINTS_DAILY_REWARD_ROI, threshold=0.78)
-        if dismissed or not after_badges or frame_changed(frame, after_frame, FOOTPRINTS_DAILY_REWARD_ROI):
+        after_badges = find_gift_badges_roi(
+            after_frame, badge_tpl, reward_roi, threshold=0.78,
+            horizontal_scale=driver.horizontal_scale(),
+        )
+        if dismissed or not after_badges or frame_changed(frame, after_frame, reward_roi):
             claimed_daily += 1
             stall_count = 0
         else:
@@ -1092,6 +1186,10 @@ def _claim_footprints_current_page(
     last_jump_frame: Frame | None = None
     last_scroll_frame: Frame | None = None
     tried_badges: list[tuple[int, int]] = []
+    jump_up_roi = driver.anchor_roi(FOOTPRINTS_JUMP_UP_ROI)
+    jump_down_roi = driver.anchor_roi(FOOTPRINTS_JUMP_DOWN_ROI)
+    cards_roi = driver.anchor_roi(FOOTPRINTS_CARDS_ROI)
+    sidebar_roi = driver.anchor_roi(FOOTPRINTS_SIDEBAR_ROI)
 
     for _ in range(max_rounds):
         if driver.stopped():
@@ -1122,10 +1220,10 @@ def _claim_footprints_current_page(
             continue
 
         # 2. Primary navigation: click right-side floating orange gift jump button (up or down).
-        has_up = has_orange_jump_btn(frame, FOOTPRINTS_JUMP_UP_ROI)
-        has_down = has_orange_jump_btn(frame, FOOTPRINTS_JUMP_DOWN_ROI)
+        has_up = has_orange_jump_btn(frame, jump_up_roi)
+        has_down = has_orange_jump_btn(frame, jump_down_roi)
         jump_stalled = last_jump_frame is not None and not frame_changed(
-            last_jump_frame, frame, FOOTPRINTS_CARDS_ROI
+            last_jump_frame, frame, cards_roi
         )
         if (has_up or has_down) and consecutive_jumps < 5 and not jump_stalled:
             if just_scrolled and has_up:
@@ -1135,7 +1233,7 @@ def _claim_footprints_current_page(
             else:
                 pt = FOOTPRINTS_JUMP_UP_PT
             last_jump_frame = frame
-            driver.click(pt[0], pt[1], 0.75)
+            driver.click_hud(pt[0], pt[1], 0.75)
             consecutive_jumps += 1
             just_scrolled = False
             scroll_steps = 0
@@ -1143,14 +1241,16 @@ def _claim_footprints_current_page(
             continue
 
         badges = find_gift_badges_roi(
-            frame, badge_tpl, FOOTPRINTS_SIDEBAR_ROI, threshold=0.78, prioritize_sub_x=102
+            frame, badge_tpl, sidebar_roi, threshold=0.78,
+            prioritize_sub_x=driver.hud_x(102),
+            horizontal_scale=driver.horizontal_scale(),
         )
         if not badges and not (has_up or has_down):
             break
 
         # 3. Prefer instant zero-inertia mouse wheel scroll over the cards viewport;
         #    fall back to fast ease-out drag + end-hold only if wheel scroll is unavailable.
-        can_scroll = scroll_steps < 5 and frame_changed(last_scroll_frame, frame, FOOTPRINTS_CARDS_ROI)
+        can_scroll = scroll_steps < 5 and frame_changed(last_scroll_frame, frame, cards_roi)
         if can_scroll:
             last_scroll_frame = frame
             driver.scroll_viewport(_FOOTPRINTS_SCROLL)
@@ -1171,7 +1271,7 @@ def _claim_footprints_current_page(
         just_scrolled = False
         last_jump_frame = None
         last_scroll_frame = None
-        driver.click(max(30, bx - 32), min(690, by + 20), 0.75)
+        driver.click(max(driver.hud_x(30), bx - driver.scaled_dx(32)), min(690, by + 20), 0.75)
 
     if not driver.stopped():
         claimed_daily += _claim_footprints_daily_orbit(driver, badge_tpl, only_if_badged=resident_mode)
@@ -1261,21 +1361,21 @@ def _frame_animating(prev: Frame | None, curr: Frame) -> bool:
 def _find_encyclopedia_settle_confirm(runtime: ClaimOCRRuntime, frame: Frame | None) -> OCRHitLike | None:
     if frame is None or frame.ndim != 3:
         return None
-    confirm_roi = _right_anchored_roi(frame, ENCYCLOPEDIA_SETTLE_CONFIRM_ROI)
+    confirm_roi = ENCYCLOPEDIA_SETTLE_CONFIRM_ROI
     return runtime.find_text("确认", roi=confirm_roi, frame=frame, exact=True)
 
 
 def _find_encyclopedia_settle_skip(runtime: ClaimOCRRuntime, frame: Frame | None) -> OCRHitLike | None:
     if frame is None or frame.ndim != 3:
         return None
-    skip_roi = _right_anchored_roi(frame, ENCYCLOPEDIA_SETTLE_SKIP_ROI)
+    skip_roi = ENCYCLOPEDIA_SETTLE_SKIP_ROI
     return runtime.find_text(ENCYCLOPEDIA_SETTLE_SKIP_KEYWORDS, roi=skip_roi, frame=frame)
 
 
 def _find_encyclopedia_settle_card(runtime: ClaimOCRRuntime, frame: Frame | None) -> OCRHitLike | None:
     if frame is None or frame.ndim != 3:
         return None
-    card_roi = _center_anchored_roi(frame, ENCYCLOPEDIA_SETTLE_CARD_ROI)
+    card_roi = ENCYCLOPEDIA_SETTLE_CARD_ROI
     return runtime.find_text(ENCYCLOPEDIA_SETTLE_CARD_KEYWORDS, roi=card_roi, frame=frame)
 
 
@@ -1298,8 +1398,8 @@ def _skip_encyclopedia_settle_record(
         if attempt >= 3 and card_hit is not None and "下一个" in card_hit.text:
             driver.click_box(card_hit.box, 0.85)
             return "点击「下一个」"
-        sx, sy = _right_anchored_point(frame, ENCYCLOPEDIA_SETTLE_SKIP_PT)
-        driver.click(sx, sy, 0.85)
+        sx, sy = ENCYCLOPEDIA_SETTLE_SKIP_PT
+        driver.click_hud(sx, sy, 0.85)
         return "点击右上角跳过区域"
 
     # Background mode or callers without key-input support: prefer clicking 「跳过」 directly.
@@ -1311,8 +1411,8 @@ def _skip_encyclopedia_settle_record(
     if card_hit is not None and "下一个" in card_hit.text and attempt >= 2:
         driver.click_box(card_hit.box, 0.85)
         return "点击「下一个」"
-    sx, sy = _right_anchored_point(frame, ENCYCLOPEDIA_SETTLE_SKIP_PT)
-    driver.click(sx, sy, 0.85)
+    sx, sy = ENCYCLOPEDIA_SETTLE_SKIP_PT
+    driver.click_hud(sx, sy, 0.85)
     return "点击右上角跳过区域"
 
 
@@ -1367,7 +1467,7 @@ def _settle_encyclopedia_value_intro(driver: _ClaimDriver, *, max_wait: float = 
             frame = driver.capture()
             continue
 
-        splash_roi = _center_anchored_roi(frame, ENCYCLOPEDIA_SETTLE_TEXT_ROI)
+        splash_roi = ENCYCLOPEDIA_SETTLE_TEXT_ROI
         splash_hit = driver.find_text(
             ENCYCLOPEDIA_SETTLE_KEYWORDS,
             roi=splash_roi,
@@ -1445,8 +1545,8 @@ def _return_to_encyclopedia_main(
                 esc_tried = True
                 if driver.press_key(27, return_delay):
                     continue
-        rx, ry = _right_anchored_point(frame, ENCYCLOPEDIA_RETURN_PT)
-        driver.click(rx, ry, return_delay)
+        rx, ry = ENCYCLOPEDIA_RETURN_PT
+        driver.click_hud(rx, ry, return_delay)
 
 
 def _claim_encyclopedia_collection_value_page(
@@ -1492,7 +1592,7 @@ def _claim_encyclopedia_collection_value_page(
                 or _find_encyclopedia_settle_card(driver.runtime, frame) is not None
                 or driver.find_text(
                     ENCYCLOPEDIA_SETTLE_KEYWORDS,
-                    roi=_center_anchored_roi(frame, ENCYCLOPEDIA_SETTLE_TEXT_ROI),
+                    roi=ENCYCLOPEDIA_SETTLE_TEXT_ROI,
                     frame=frame,
                 )
                 is not None
@@ -1530,7 +1630,10 @@ def _claim_encyclopedia_collection_value_page(
             quiet_empty_polls = 0
             prev_frame = frame
             continue
-        badges = find_gift_badges_roi(frame, badge_tpl, badge_roi, threshold=0.76)
+        badges = find_gift_badges_roi(
+            frame, badge_tpl, badge_roi, threshold=0.76,
+            horizontal_scale=driver.horizontal_scale(),
+        )
         if badges:
             bx, by = badges[0]
             driver.click(max(60, bx - 24), min(fh - 35, by + 20), 0.75)
@@ -1667,8 +1770,13 @@ def _find_next_encyclopedia_top_tab(
     frame: Frame,
     badge_tpl: Frame | None,
     tried_tabs: Sequence[int],
+    *,
+    horizontal_scale: float = 1.0,
 ) -> tuple[bool, tuple[int, int] | None]:
-    top_badges = find_gift_badges_roi(frame, badge_tpl, ENCYCLOPEDIA_TOP_PILL_ROI, threshold=0.76)
+    top_badges = find_gift_badges_roi(
+        frame, badge_tpl, ENCYCLOPEDIA_TOP_PILL_ROI, threshold=0.76,
+        horizontal_scale=horizontal_scale,
+    )
     selected_has_badge = False
     next_tab: tuple[int, int] | None = None
     for bx, by in top_badges:
@@ -1713,7 +1821,10 @@ def _claim_encyclopedia_category_page(
         # 1. Expanded bottom milestone bar -> click golden ticket circle center (bottom-left of badge).
         bar_expanded = is_encyclopedia_bar_expanded(frame)
         if bar_expanded:
-            bar_badges = find_gift_badges_roi(frame, badge_tpl, ENCYCLOPEDIA_MILESTONE_BAR_ROI, threshold=0.76)
+            bar_badges = find_gift_badges_roi(
+                frame, badge_tpl, ENCYCLOPEDIA_MILESTONE_BAR_ROI, threshold=0.76,
+                horizontal_scale=driver.horizontal_scale(),
+            )
             untried_bar = next(
                 (pt for pt in bar_badges if bar_badge_attempts.get((pt[0] // 16, pt[1] // 16), 0) < 2),
                 None,
@@ -1752,17 +1863,23 @@ def _claim_encyclopedia_category_page(
                 continue
             # Only expand the collapsed bottom-left 收集度 capsule immediately when the capsule
             # itself displays an orange gift badge (avoids needlessly expanding an empty tab).
-            capsule_badges = find_gift_badges_roi(frame, badge_tpl, ENCYCLOPEDIA_CAPSULE_ROI, threshold=0.76)
+            capsule_badges = find_gift_badges_roi(
+                frame, badge_tpl, ENCYCLOPEDIA_CAPSULE_ROI, threshold=0.76,
+                horizontal_scale=driver.horizontal_scale(),
+            )
             if capsule_badges:
                 expanded_bar_this_tab = True
                 bar_settle_polls_left = 2
                 prev_bar_frame = frame
-                driver.click(ENCYCLOPEDIA_CAPSULE_PT[0], ENCYCLOPEDIA_CAPSULE_PT[1], 0.65)
+                driver.click_panel(ENCYCLOPEDIA_CAPSULE_PT[0], ENCYCLOPEDIA_CAPSULE_PT[1], 0.65)
                 continue
 
         # 2. Content-area gift icons carrying an orange gift badge (covers both far-right per-group
         #    chests at x~=1140 and multi-column grid cards such as 服饰->套装 across all 6 columns).
-        content_badges = find_gift_badges_roi(frame, badge_tpl, ENCYCLOPEDIA_CONTENT_GIFT_ROI, threshold=0.76)
+        content_badges = find_gift_badges_roi(
+            frame, badge_tpl, ENCYCLOPEDIA_CONTENT_GIFT_ROI, threshold=0.76,
+            horizontal_scale=driver.horizontal_scale(),
+        )
         untried_content = _pick_untried_badge(content_badges, tried_content_badges)
         if untried_content is not None:
             tried_content_badges.append(untried_content)
@@ -1798,7 +1915,9 @@ def _claim_encyclopedia_category_page(
             continue
 
         # 3. Top center sub-tab pill for sub-tabs carrying an orange gift badge.
-        selected_has_badge, next_tab = _find_next_encyclopedia_top_tab(frame, badge_tpl, tried_tabs)
+        selected_has_badge, next_tab = _find_next_encyclopedia_top_tab(
+            frame, badge_tpl, tried_tabs, horizontal_scale=driver.horizontal_scale(),
+        )
 
         # 4. If the currently active sub-tab itself still carries a badge (e.g., capsule badge
         #    missed or set/group reward lies below the fold or behind the bottom-left capsule),
@@ -1812,7 +1931,7 @@ def _claim_encyclopedia_category_page(
                 expanded_bar_this_tab = True
                 bar_settle_polls_left = 2
                 prev_bar_frame = frame
-                driver.click(ENCYCLOPEDIA_CAPSULE_PT[0], ENCYCLOPEDIA_CAPSULE_PT[1], 0.65)
+                driver.click_panel(ENCYCLOPEDIA_CAPSULE_PT[0], ENCYCLOPEDIA_CAPSULE_PT[1], 0.65)
                 continue
             if scroll_steps < ENCYCLOPEDIA_MAX_SCROLL_STEPS and frame_changed(
                 last_scroll_frame, frame, ENCYCLOPEDIA_SCROLL_DIFF_ROI
@@ -1890,7 +2009,10 @@ def _claim_encyclopedia_main_page(
                 break
             driver.click(ENCYCLOPEDIA_RETURN_PT[0], ENCYCLOPEDIA_RETURN_PT[1], 0.8)
             continue
-        badges = find_gift_badges_roi(frame, badge_tpl, ENCYCLOPEDIA_MAIN_BADGE_ROI, threshold=0.76)
+        badges = find_gift_badges_roi(
+            frame, badge_tpl, ENCYCLOPEDIA_MAIN_BADGE_ROI, threshold=0.76,
+            horizontal_scale=driver.horizontal_scale(),
+        )
         next_target: tuple[str, int, int] | None = None
         for bx, by in badges:
             name, tx, ty = encyclopedia_main_target(bx, by)
@@ -1969,40 +2091,6 @@ class HudFootprintsClaimResult:
         return self.claimed_perm + self.claimed_daily
 
 
-def _right_anchored_roi(frame: Frame, roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
-    """Anchor a 1280x720 right-edge ROI to the live frame's right edge (supports 16:9 / 16:10 / 21:9)."""
-    fh, fw = frame.shape[:2]
-    rx, ry, rw, rh = roi
-    right_margin = max(0, 1280 - (rx + rw))
-    nx = max(0, fw - right_margin - rw)
-    nw = min(rw, fw - nx)
-    nh = min(rh, max(0, fh - ry))
-    return (nx, ry, nw, nh)
-
-
-def _center_anchored_roi(frame: Frame, roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
-    """Keep a centered 1280x720 ROI horizontally centered on ultrawide/narrow frames."""
-    fh, fw = frame.shape[:2]
-    rx, ry, rw, rh = roi
-    if fw == 1280 and fh >= ry + rh:
-        return roi
-    nx = max(0, min(fw - 1, rx + (fw - 1280) // 2))
-    nw = max(1, min(rw, fw - nx))
-    nh = max(1, min(rh, max(1, fh - ry)))
-    return (nx, ry, nw, nh)
-
-
-def _right_anchored_point(frame: Frame, pt: tuple[int, int]) -> tuple[int, int]:
-    """Anchor a 1280x720 right-edge click point to the live frame's right edge."""
-    fh, fw = frame.shape[:2]
-    px, py = pt
-    if fw == 1280:
-        return (px, min(max(0, fh - 1), py))
-    right_margin = max(0, 1280 - px)
-    nx = max(20, min(fw - 1, fw - right_margin))
-    ny = max(0, min(fh - 1, py))
-    return (nx, ny)
-
 
 def find_hud_footprints_badge(
     runtime: ClaimOCRRuntime,
@@ -2027,15 +2115,19 @@ def find_hud_footprints_badge(
     fh, fw = frame.shape[:2]
     if fh < 90 or fw < 420:
         return None
-    badge_roi = _right_anchored_roi(frame, FOOTPRINTS_HUD_BADGE_ROI)
-    badges = find_gift_badges_roi(frame, badge_tpl, badge_roi, threshold=threshold)
+    viewport = getattr(runtime, "frame_viewport", None)
+    h = min(1.0, max(0.4, float(getattr(viewport, "horizontal_scale", 1.0) or 1.0)))
+    badge_roi = _hud_roi(FOOTPRINTS_HUD_BADGE_ROI, h)
+    badges = find_gift_badges_roi(
+        frame, badge_tpl, badge_roi, threshold=threshold, horizontal_scale=h,
+    )
     if not badges:
         return None
 
     for bx, by in badges:
-        lx = max(0, bx - 60)
+        lx = max(0, bx - round(60 * h))
         ly = max(0, by + 24)
-        lw = min(76, fw - lx)
+        lw = min(round(76 * h), fw - lx)
         lh = min(44, fh - ly)
         if lw < 24 or lh < 16:
             continue
@@ -2045,7 +2137,7 @@ def find_hud_footprints_badge(
         matched_text = hit.text
         if any(bad in matched_text for bad in FOOTPRINTS_HUD_FORBID_KEYWORDS):
             continue
-        click_x = max(20, min(fw - 20, bx - 24))
+        click_x = max(20, min(fw - 20, bx - round(24 * h)))
         click_y = max(20, min(fh - 20, by + 22))
         return (click_x, click_y)
     return None
@@ -2069,7 +2161,7 @@ def _close_footprints_to_main_hud(runtime: _HudClaimRuntime) -> bool:
         header = runtime.find_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, frame=frame)
         if header is None:
             header_streak = 0
-            hud_roi = _right_anchored_roi(frame, FOOTPRINTS_HUD_ENTRY_ROI)
+            hud_roi = _anchor_roi(FOOTPRINTS_HUD_ENTRY_ROI, _hud_horizontal_scale(runtime))
             if runtime.find_text(FOOTPRINTS_HUD_MAIN_KEYWORDS, roi=hud_roi, frame=frame) is not None:
                 return True
         elif not esc_sent:
@@ -2082,8 +2174,12 @@ def _close_footprints_to_main_hud(runtime: _HudClaimRuntime) -> bool:
                 # A missed HUD OCR is not proof that Footprints is still open. Only
                 # retry after two positive title reads, and use X instead of another Esc.
                 close_clicked = True
-                x, y = _right_anchored_point(frame, FOOTPRINTS_HUD_CLOSE_X_FALLBACK)
-                runtime.click(x, y, post_delay=0.7)
+                close_hud = getattr(runtime, "click_hud", None)
+                if callable(close_hud):
+                    close_hud(*FOOTPRINTS_HUD_CLOSE_X_FALLBACK, post_delay=0.7)
+                else:
+                    x = _hud_roi((FOOTPRINTS_HUD_CLOSE_X_FALLBACK[0], 0, 1, 1), _hud_horizontal_scale(runtime))[0]
+                    runtime.click(x, FOOTPRINTS_HUD_CLOSE_X_FALLBACK[1], post_delay=0.7)
                 continue
         runtime.sleep(0.2)
     return False

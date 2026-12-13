@@ -21,6 +21,7 @@ import {
   isTaskCompatible,
 } from '@/stores/helpers';
 import { maaService } from '@/services/maaService';
+import { syncDisplayProfile } from '@/services/displayProfileService';
 import { buildTaskOptionSummary } from '@/services/telemetryService';
 import { collectPasswordPlaintextsFromRunnableTasks } from '@/utils/passwordOptionValues';
 import clsx from 'clsx';
@@ -1138,6 +1139,7 @@ export function Toolbar({
                 unlistenCb?.();
                 unlistenState?.();
                 setInstanceConnectionStatus(targetId, 'Connected');
+                void syncDisplayProfile(targetId);
                 resolve(true);
               };
 
@@ -1332,6 +1334,10 @@ export function Toolbar({
         }
 
         log.info(`实例 ${targetInstance.name}: 开始执行任务, 数量: ${runnableTasks.length}`);
+
+        // 每个自动流开始时识别一次画面比例并写入设置；下面的 pipeline override
+        // 会读取更新后的设置，Agent 侧只读取不再反复回写配置。
+        await syncDisplayProfile(targetId);
 
         const taskConfigs: TaskConfig[] = runnableTasks.map(
           ({ selectedTask, taskDef, specialTask }) => {

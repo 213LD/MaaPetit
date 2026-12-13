@@ -118,7 +118,7 @@
   "option.CloseGame_Mode.case.graceful_then_force": "Graceful close, force kill on timeout (Recommended)",
   "option.CloseGame_Mode.case.graceful_only": "Graceful close only",
   "option.GameDisplayProfile.label": "Game Display Profile",
-  "option.GameDisplayProfile.description": "Match the current game display. 16:9 Windowed is the default. 16:10 Fullscreen supports native and letterboxed 16:10 captures. Queued tasks use the setting at their next launch. Running resident assist restarts automatically.",
+  "option.GameDisplayProfile.description": "Match the current game display. 16:9 Windowed is the default. 16:10 Fullscreen supports native and letterboxed 16:10 captures. 21:9 Ultrawide maps centred panels inside the 16:9 band and edge-anchored UI against the screen edges, and crops dark side bars automatically. Queued tasks use the setting at their next launch. Running resident assist restarts automatically. The option is detected from the window resolution on connect and at each flow start, so a wrong choice never blocks a task.",
   "option.GameDisplayProfile.case.Windowed16x9": "16:9 Windowed (default)",
   "option.GameDisplayProfile.case.Fullscreen16x10": "16:10 Fullscreen",
   "option.FocusLostBehavior.label": "When Game Loses Focus",
@@ -476,5 +476,6 @@
   "option.ShopBuy_Loops.case.custom": "Custom Loop Count",
   "option.ShopBuy_CustomLoops.label": "Custom Loop Count",
   "option.ShopBuy_CustomLoops.input.custom_loops.label": "Loop Count",
-  "option.ShopBuy_CustomLoops.input.custom_loops.pattern_msg": "Please enter a positive integer between 1 and 999."
+  "option.ShopBuy_CustomLoops.input.custom_loops.pattern_msg": "Please enter a positive integer between 1 and 999.",
+  "option.GameDisplayProfile.case.Ultrawide": "21:9 Ultrawide"
 }

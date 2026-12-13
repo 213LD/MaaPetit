@@ -458,6 +458,21 @@ pub fn maa_get_cached_image(
 }
 
 #[tauri::command]
+pub async fn maa_capture_frame_size(
+    state: State<'_, Arc<MaaState>>,
+    instance_id: String,
+) -> Result<[u32; 2], String> {
+    // Screenshot + wait is blocking FFI work. Keep it off the Tauri async thread and
+    // let `capture_frame_size_impl` release the instances lock before waiting.
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        maa_core::capture_frame_size_impl(&state, &instance_id)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 pub async fn maa_screenshot_subscribe(
     state: State<'_, Arc<MaaState>>,
     instance_id: String,

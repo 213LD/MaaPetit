@@ -131,11 +131,19 @@ class FishingAction(CustomAction):
 
     def run(self, context, argv):
         runtime = Runtime(context)
-        vision = FishingVision(fullscreen=runtime.display_profile == DisplayProfile.FULLSCREEN)
+        vision = FishingVision(
+            fullscreen=runtime.display_profile == DisplayProfile.FULLSCREEN,
+            horizontal_scale_fn=lambda: runtime.capture_horizontal_scale,
+        )
         coastal_vision = CoastalVision()
         adaptive_tracker = CoastalAdaptiveTracker()
-        detector = DialogueDetector(vertical_scale_fn=lambda: runtime.capture_vertical_scale)
-        food_vision = FoodVision()
+        detector = DialogueDetector(
+            vertical_scale_fn=lambda: runtime.capture_vertical_scale,
+            horizontal_scale_fn=lambda: runtime.capture_horizontal_scale,
+        )
+        food_vision = FoodVision(
+            horizontal_scale_fn=lambda: getattr(runtime, "capture_horizontal_scale", 1.0)
+        )
         sampler = CoastalSampleCollector(mode="spot", controller=runtime.controller)
         adapter = runtime._foreground_input()
 
@@ -152,7 +160,7 @@ class FishingAction(CustomAction):
         auto_aim = bool(params.get("auto_aim", True))
         record_harvest = bool(params.get("record_harvest", True))
         footprints_vision = (
-            CollectionAssistVision()
+            CollectionAssistVision(horizontal_scale_fn=lambda: runtime.capture_horizontal_scale)
             if bool(params.get("auto_claim_footprints", False))
             else None
         )

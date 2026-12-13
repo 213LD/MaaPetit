@@ -17,6 +17,7 @@ import { isTauri } from '@/utils/paths';
 import { loggers } from '@/utils/logger';
 import { startGlobalCallbackListener, waitForCtrlResult, waitForResResult } from '@/components/connection/callbackCache';
 import { maaService } from './maaService';
+import { syncDisplayProfile } from './displayProfileService';
 import { stopInstanceTasks } from './taskStopService';
 
 type Status = 'off' | 'starting' | 'running' | 'waiting' | 'paused' | 'stopping' | 'error';
@@ -182,6 +183,7 @@ async function reconcile() {
   const ctrlId = await maaService.connectController(instanceId, connection.config);
   state.registerCtrlIdName(instanceId, ctrlId, connection.deviceName, connection.targetType);
   if (await waitForCtrlResult(ctrlId) !== 'succeeded') throw new Error(i18n.t('residentAssist.error.connectFailed'));
+  await syncDisplayProfile(instanceId);
   check();
   const paths = computeResourcePaths(resource, controller, state.basePath);
   const nextResourceKey = JSON.stringify(paths);

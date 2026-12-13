@@ -5,13 +5,21 @@ import re
 import time as _wall_time
 from typing import TYPE_CHECKING, Iterable, Sequence
 
+import cv2
+
 from maa.define import OCRResult, RecognitionDetail, Rect
 
 from maapetit.agent.diagnostics import FailureEvidence
 from maapetit.agent.time_budget import timed as _budget_timed
 from maapetit.agent.img_types import Frame
 from maapetit.agent.game_keys import DEFAULTS, GameKeys, parse_key
-from maapetit.agent.game_view import DisplayProfile, GameViewport, REFERENCE_VIEWPORT, display_profile, parse_game_frame
+from maapetit.agent.game_view import (
+    DisplayProfile,
+    GameViewport,
+    REFERENCE_VIEWPORT,
+    display_profile,
+    parse_game_frame,
+)
 from maapetit.agent.message_log import write_message
 from maapetit.agent.navigation.controller import ForegroundInput, scroll_controller, swipe_controller
 from maapetit.agent.task_control import active_session, task_time
@@ -44,6 +52,36 @@ def _normalize_box(box: Rect | Sequence[int] | None) -> tuple[int, int, int, int
     if isinstance(box, (list, tuple)) and len(box) == 4:
         return (int(box[0]), int(box[1]), int(box[2]), int(box[3]))
     return None
+
+
+def _desquash_ocr_input(
+    image: Frame, roi: Sequence[int], horizontal_scale: float,
+) -> tuple[Frame, list[int], float]:
+    """Undo the ultrawide horizontal squeeze before OCR.
+
+    `GameViewport.normalize` squeezes the full ultrawide width into 1280, which leaves UI
+    glyphs `horizontal_scale` (< 1) narrower than their 16:9 proportions. PaddleOCR loses
+    accuracy on 25% horizontally compressed Chinese text, so the frame is stretched back
+    to its natural proportions for recognition only. Returns the image to recognize, the
+    ROI expressed in that image, and the factor mapping result boxes back to 1280x720.
+    """
+    if horizontal_scale >= 0.999 or image is None or image.size == 0:
+        return image, [int(v) for v in roi], 1.0
+    factor = 1.0 / horizontal_scale
+    height, width = image.shape[:2]
+    target_w = max(1, int(round(width * factor)))
+    expanded = cv2.resize(image, (target_w, height), interpolation=cv2.INTER_LINEAR)
+    x, y, w, h = (int(v) for v in roi)
+    x0 = max(0, min(target_w - 1, int(round(x * factor))))
+    w0 = max(1, min(target_w - x0, int(round(w * factor))))
+    y0 = max(0, min(height - 1, y))
+    h0 = max(1, min(height - y0, h))
+    return expanded, [x0, y0, w0, h0], horizontal_scale
+
+
+def _rescale_box(box: tuple[int, int, int, int], factor: float) -> tuple[int, int, int, int]:
+    x, y, w, h = box
+    return (int(round(x * factor)), y, max(1, int(round(w * factor))), h)
 
 
 def _extract_ocr_hits(detail: RecognitionDetail | None) -> list[OCRHit]:
@@ -225,17 +263,63 @@ class Runtime:
         return normalized
 
     @property
+    def viewport(self) -> GameViewport:
+        """The geometry of the most recent capture (reference viewport before any)."""
+        return self.frame_viewport or REFERENCE_VIEWPORT
+
+    def anchor_roi(self, roi: Sequence[int]) -> tuple[int, int, int, int]:
+        """Widen a reference ROI so panel, HUD and world layouts are all covered."""
+        x, y, w, h = (int(v) for v in roi)
+        return self.viewport.anchor_roi((x, y, w, h))
+
+    def panel_roi(self, roi: Sequence[int]) -> tuple[int, int, int, int]:
+        """Map a centred-panel reference ROI onto the normalized frame."""
+        x, y, w, h = (int(v) for v in roi)
+        return self.viewport.panel_roi((x, y, w, h))
+
+    def hud_roi(self, roi: Sequence[int]) -> tuple[int, int, int, int]:
+        """Map an edge-anchored HUD reference ROI onto the normalized frame."""
+        x, y, w, h = (int(v) for v in roi)
+        return self.viewport.hud_roi((x, y, w, h))
+
+    def _search_roi(self, roi: Sequence[int], anchor: str) -> list[int]:
+        """Resolve a reference ROI to the region searched in the normalized frame.
+
+        `anchor="auto"` (the default) unions the panel, HUD and world interpretations,
+        which is safe for every layout: a wrong guess only widens the search. Pass
+        `"panel"`, `"hud"` or `"world"` to pin an exact interpretation.
+        """
+        x, y, w, h = (int(v) for v in roi)
+        box = (x, y, w, h)
+        if anchor == "world":
+            resolved = box
+        elif anchor == "panel":
+            resolved = self.viewport.panel_roi(box)
+        elif anchor == "hud":
+            resolved = self.viewport.hud_roi(box)
+        else:
+            resolved = self.viewport.anchor_roi(box)
+        return [int(v) for v in resolved]
+
+    @property
     def capture_vertical_scale(self) -> float:
         return self.frame_viewport.vertical_scale if self.frame_viewport is not None else 1.0
 
+    @property
+    def capture_horizontal_scale(self) -> float:
+        return self.frame_viewport.horizontal_scale if self.frame_viewport is not None else 1.0
+
     def _input_viewport(self) -> GameViewport:
+        # Prefer the geometry of the most recent capture: it is the only description of
+        # the window we have actually measured, and a stale one still beats assuming 16:9
+        # on an ultrawide screen. The task loop's own `capture()` refreshes it.
+        if self.frame_viewport is not None:
+            return self.frame_viewport
         if self.display_profile == DisplayProfile.WINDOWED:
+            # Nothing captured yet and the option says 16:9: skip the extra screencap.
             return REFERENCE_VIEWPORT
-        session = active_session()
-        if self.frame_viewport is None or (session is not None and self._viewport_generation != session.generation):
-            self.capture()
-        assert self.frame_viewport is not None
-        return self.frame_viewport
+        self.capture()
+        return self.frame_viewport or REFERENCE_VIEWPORT
 
     def move(self, x: int, y: int) -> bool:
         self._foreground_guard(require_foreground=True)
@@ -282,6 +366,40 @@ class Runtime:
     def click_box(self, box: tuple[int, int, int, int], *, post_delay: float = 0.45) -> bool:
         x, y, w, h = box
         return self.click(x + w // 2, y + h // 2, post_delay=post_delay)
+
+    def click_panel(self, x: int, y: int, *, post_delay: float = 0.45) -> bool:
+        """Click a hard-coded reference point that lives in the centred 16:9 panel band.
+
+        Detected boxes do not need this: they already sit in the normalized frame and
+        `click` maps them back exactly. Hard-coded points are the ones that must declare
+        which layout they belong to, otherwise ultrawide shifts them by hundreds of
+        pixels (the phone's mail icon at 368 lands at 1176, not 989).
+        """
+        viewport = self._input_viewport()
+        cx, cy = viewport.to_capture_panel(x, y)
+        return self._click_capture(cx, cy, viewport, post_delay=post_delay)
+
+    def click_hud(self, x: int, y: int, *, post_delay: float = 0.45) -> bool:
+        """Click a hard-coded reference point anchored to the nearest screen edge."""
+        viewport = self._input_viewport()
+        cx, cy = viewport.to_capture_hud(x, y)
+        return self._click_capture(cx, cy, viewport, post_delay=post_delay)
+
+    def _click_capture(
+        self, cx: int, cy: int, viewport: GameViewport, *, post_delay: float = 0.45,
+    ) -> bool:
+        self._foreground_guard()
+        if self._use_background_input():
+            succeeded = bool(
+                self._foreground_input().click_window_pos(
+                    cx, cy, with_cursor_pos=True, hold_alt=False, ref_size=viewport.frame_size,
+                )
+            )
+        else:
+            succeeded = bool(self.controller.post_click(cx, cy).wait().succeeded)
+        if succeeded and post_delay > 0:
+            self.sleep(post_delay)
+        return succeeded
 
     def swipe(
         self,
@@ -440,18 +558,24 @@ class Runtime:
         *,
         roi: Sequence[int] = FULL_ROI,
         frame: Frame | None = None,
+        anchor: str = "auto",
     ) -> list[OCRHit]:
         image = self.capture() if frame is None else frame
+        search = self._search_roi(roi, anchor)
+        image, ocr_roi, scale_back = _desquash_ocr_input(image, search, self.capture_horizontal_scale)
         override = {
             "MaaPetit_Daily_OCR": {
-                "roi": [int(v) for v in roi],
+                "roi": ocr_roi,
                 "expected": [".*"],
             }
         }
         t0 = _wall_time.perf_counter()
         detail = self.context.run_recognition("MaaPetit_Daily_OCR", image, override)
         record_perf_sample("ocr", (_wall_time.perf_counter() - t0) * 1000.0)
-        return _extract_ocr_hits(detail)
+        hits = _extract_ocr_hits(detail)
+        if scale_back != 1.0:
+            hits = [OCRHit(h.text, _rescale_box(h.box, scale_back), h.score) for h in hits]
+        return hits
 
     def find_text(
         self,
@@ -462,11 +586,12 @@ class Runtime:
         exact: bool = False,
         regex: bool = False,
         ignore_case: bool = False,
+        anchor: str = "auto",
     ) -> OCRHit | None:
         pattern_list = [patterns] if isinstance(patterns, str) else list(patterns)
         if not pattern_list:
             return None
-        hits = self.ocr(roi=roi, frame=frame)
+        hits = self.ocr(roi=roi, frame=frame, anchor=anchor)
         flags = re.IGNORECASE if ignore_case else 0
         for pattern in pattern_list:
             if ignore_case and not regex:
@@ -491,8 +616,9 @@ class Runtime:
         frame: Frame | None = None,
         exact: bool = False,
         regex: bool = False,
+        anchor: str = "auto",
     ) -> OCRHit | None:
-        hit = self.find_text(patterns, roi=roi, frame=frame, exact=exact, regex=regex)
+        hit = self.find_text(patterns, roi=roi, frame=frame, exact=exact, regex=regex, anchor=anchor)
         if hit is None:
             return None
         if self.click_box(hit.box, post_delay=post_delay):
@@ -508,11 +634,12 @@ class Runtime:
         interval: float = 0.45,
         exact: bool = False,
         regex: bool = False,
+        anchor: str = "auto",
     ) -> OCRHit | None:
         self._sync_session_background()
         deadline = task_time.monotonic() + max(0.1, float(timeout))
         while not self.stopped:
-            hit = self.find_text(patterns, roi=roi, exact=exact, regex=regex)
+            hit = self.find_text(patterns, roi=roi, exact=exact, regex=regex, anchor=anchor)
             if hit is not None:
                 return hit
             self._sync_session_background()
@@ -528,6 +655,7 @@ class Runtime:
         roi: Sequence[int] = FULL_ROI,
         threshold: float = 0.8,
         frame: Frame | None = None,
+        anchor: str = "auto",
     ) -> tuple[int, int, int, int] | None:
         self._sync_session_background()
         tpl_list = [templates] if isinstance(templates, str) else list(templates)
@@ -539,9 +667,10 @@ class Runtime:
         override = {
             "MaaPetit_UITemplate": {
                 "custom_recognition_param": {
-                    "roi": [int(v) for v in roi],
+                    "roi": [int(v) for v in self._search_roi(roi, anchor)],
                     "template": existing,
                     "threshold": threshold,
+                    "scale_x": round(self.capture_horizontal_scale, 4),
                 }
             }
         }

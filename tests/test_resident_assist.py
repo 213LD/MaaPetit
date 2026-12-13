@@ -10,7 +10,9 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
+from maapetit.agent.game_view import GameViewport, hud_x, panel_x
 from maapetit.agent.claim_assist import (
+    _get_badge_matcher,
     CollectionAssistVision,
     ENCYCLOPEDIA_CAPSULE_ROI,
     ENCYCLOPEDIA_HEADER_ROI,
@@ -21,6 +23,9 @@ from maapetit.agent.claim_assist import (
     ENCYCLOPEDIA_SCROLL_PT,
     ENCYCLOPEDIA_SCROLL_WHEEL_DELTA,
     ENCYCLOPEDIA_SCROLL_WHEEL_STEPS,
+    ENCYCLOPEDIA_SETTLE_CARD_ROI,
+    ENCYCLOPEDIA_SETTLE_SKIP_PT,
+    ENCYCLOPEDIA_SETTLE_SKIP_ROI,
     FOOTPRINTS_CARDS_ROI,
     FOOTPRINTS_HEADER_KEYWORDS,
     FOOTPRINTS_HEADER_ROI,
@@ -114,6 +119,42 @@ class TestResidentAssistSchedulingAndPerf(unittest.TestCase):
 
 
 class TestResidentCollectionClaimAssist(unittest.TestCase):
+    def test_badge_detection_uses_current_horizontal_scale(self):
+        from maapetit.agent.vision import anisotropic_scale
+
+        tpl = cv2.imdecode(
+            np.fromfile(str(ROOT / "resource" / "image" / "ui" / "gift_badge.png"), np.uint8),
+            cv2.IMREAD_COLOR,
+        )
+        self.assertIsNotNone(tpl)
+        scale = 0.5
+        squeezed = anisotropic_scale(tpl, scale_x=scale)
+        frame = np.full((720, 1280, 3), (232, 244, 245), dtype=np.uint8)
+        x, y = 200, 100
+        frame[y:y + squeezed.shape[0], x:x + squeezed.shape[1]] = squeezed
+        roi = (180, 80, 80, 60)
+        self.assertEqual(find_gift_badges_roi(frame, tpl, roi, threshold=0.72), [])
+        hits = find_gift_badges_roi(
+            frame, tpl, roi, threshold=0.72, horizontal_scale=scale,
+        )
+        self.assertEqual(len(hits), 1)
+        self.assertAlmostEqual(hits[0][0], x + squeezed.shape[1] / 2, delta=3)
+        self.assertAlmostEqual(hits[0][1], y + squeezed.shape[0] / 2, delta=3)
+
+    def test_badge_matcher_is_cached_per_horizontal_scale_and_stays_small(self):
+        tpl = cv2.imdecode(
+            np.fromfile(str(ROOT / "resource" / "image" / "ui" / "gift_badge.png"), np.uint8),
+            cv2.IMREAD_COLOR,
+        )
+        self.assertIsNotNone(tpl)
+        normal = _get_badge_matcher(tpl, 1.0)
+        ultrawide = _get_badge_matcher(tpl, 0.744)
+        self.assertIs(normal, _get_badge_matcher(tpl, 1.0))
+        self.assertIs(ultrawide, _get_badge_matcher(tpl, 0.744))
+        self.assertIsNot(normal, ultrawide)
+        # The old fixed ladder built 11 cores and 40 variants for every scale.
+        self.assertLessEqual(len(ultrawide[0]), 6)
+        self.assertLessEqual(len(ultrawide[1]), 24)
     @classmethod
     def setUpClass(cls) -> None:
         cls.vision = CollectionAssistVision()
@@ -497,23 +538,23 @@ class TestResidentCollectionClaimAssist(unittest.TestCase):
         self.assertEqual(len(clicks), 4)
         self.assertTrue(any("确认" in msg for msg in logs))
 
-    def test_collection_value_settle_confirm_right_anchored_on_ultrawide_and_exits_quiet_screen(self) -> None:
-        # 21:9 normalized frame (1680x720): bottom-right confirm pill shifts right by +400px.
-        wide = np.full((720, 1680, 3), (225, 240, 238), dtype=np.uint8)
+    def test_collection_value_settle_confirm_clicked_and_ultrawide_return_uses_hud_anchor(self) -> None:
+        """The return X is edge-anchored: on 21:9 it lands at hud_x(1222) = 1237, not 1222."""
+        frame = np.full((720, 1280, 3), (225, 240, 238), dtype=np.uint8)
+        viewport = GameViewport((3440, 1440), 0, 1440)
         state = ["confirm"]
         clock = [0.0]
         clicks: list[tuple[int, int]] = []
 
-        class _WideRuntime:
+        class _UltrawideRuntime:
             stopped = False
+            frame_viewport = viewport
 
             def find_text(self, keywords, *, roi=None, frame=None, exact=False):
                 del frame, exact
                 kws = (keywords,) if isinstance(keywords, str) else tuple(keywords)
                 if state[0] == "confirm" and "确认" in kws and roi is not None:
-                    # Right-anchored ROI on 1680px width starts at x=1260 (1680 - 60 - 360).
-                    if roi[0] == 1260 and roi[2] == 360:
-                        return SimpleNamespace(text="确认", box=(1410, 650, 52, 26))
+                    return SimpleNamespace(text="确认", box=(1010, 650, 52, 26))
                 if state[0] == "value_done" and roi == ENCYCLOPEDIA_HEADER_ROI and "万象收藏" in kws:
                     return SimpleNamespace(text="万象收藏值", box=(72, 29, 107, 23))
                 return None
@@ -521,22 +562,25 @@ class TestResidentCollectionClaimAssist(unittest.TestCase):
         def _click(x: int, y: int, delay: float) -> bool:
             clock[0] += delay
             clicks.append((x, y))
-            if state[0] == "confirm" and x == 1436 and y == 663:
+            if state[0] == "confirm" and (x, y) == (1036, 663):
                 state[0] = "value_done"
             return True
 
         got = claim_encyclopedia_collection_value_page(
-            _WideRuntime(),
+            _UltrawideRuntime(),
             None,
-            return_to_main=False,
-            capture_fn=lambda: wide,
+            return_to_main=True,
+            capture_fn=lambda: frame,
             click_fn=_click,
             sleep_fn=lambda s: (clock.__setitem__(0, clock[0] + s), True)[1],
             now_fn=lambda: clock[0],
             is_stopped=lambda: False,
         )
         self.assertEqual(got, 0)
-        self.assertEqual(clicks, [(1436, 663)])
+        # Detected confirm box -> its own centre; the return X goes through the HUD anchor.
+        self.assertEqual(clicks[0], (1036, 663))
+        self.assertEqual(clicks[-1], (viewport.hud_x(ENCYCLOPEDIA_RETURN_PT[0]), ENCYCLOPEDIA_RETURN_PT[1]))
+        self.assertGreater(clicks[-1][0], ENCYCLOPEDIA_RETURN_PT[0])
 
         # Static unrecognized screen (no header, no splash, no confirm): exits promptly without hanging.
         static_clock = [0.0]
@@ -551,7 +595,7 @@ class TestResidentCollectionClaimAssist(unittest.TestCase):
             _EmptyRuntime(),
             None,
             return_to_main=False,
-            capture_fn=lambda: wide,
+            capture_fn=lambda: frame,
             click_fn=lambda *_a: True,
             sleep_fn=lambda s: (static_clock.__setitem__(0, static_clock[0] + s), True)[1],
             now_fn=lambda: static_clock[0],
@@ -696,16 +740,22 @@ class TestResidentCollectionClaimAssist(unittest.TestCase):
         self.assertTrue(any("Esc" in msg for msg in logs))
 
     def test_collection_value_page_skips_record_card_via_click_fallback_and_ultrawide_return(self) -> None:
-        # 21:9 normalized frame (1680x720) without key-input callback:
-        # 1st card exposes OCR "跳过" at right-anchored ROI; 2nd card exposes only "总计收藏值"
-        # and clicks right-anchored skip fallback; return clicks right-anchored close X.
-        wide = np.full((720, 1680, 3), (85, 200, 235), dtype=np.uint8)
+        """Without key input, the record card falls back to the top-right skip point.
+
+        Both the skip fallback and the return X are HUD-anchored, so on 21:9 they shift
+        outwards to hud_x(1195) and hud_x(1222) instead of staying at their 16:9 x.
+        """
+        frame = np.full((720, 1280, 3), (85, 200, 235), dtype=np.uint8)
+        viewport = GameViewport((3440, 1440), 0, 1440)
         stage = ["card_with_skip"]
         clock = [0.0]
         clicks: list[tuple[int, int]] = []
+        skip_pt = (viewport.hud_x(ENCYCLOPEDIA_SETTLE_SKIP_PT[0]), ENCYCLOPEDIA_SETTLE_SKIP_PT[1])
+        return_pt = (viewport.hud_x(ENCYCLOPEDIA_RETURN_PT[0]), ENCYCLOPEDIA_RETURN_PT[1])
 
-        class _WideCardRuntime:
+        class _UltrawideCardRuntime:
             stopped = False
+            frame_viewport = viewport
 
             def find_text(self, keywords, *, roi=None, frame=None, exact=False):
                 del frame, exact
@@ -717,28 +767,28 @@ class TestResidentCollectionClaimAssist(unittest.TestCase):
                     if st == "main":
                         return SimpleNamespace(text="万象收藏", box=(60, 23, 89, 23))
                     return None
-                if st == "card_with_skip" and "跳过" in kws and roi == (1480, 0, 200, 90):
-                    return SimpleNamespace(text="跳过", box=(1577, 22, 75, 24))
-                if st == "card_only" and "总计收藏值" in kws and roi == (700, 350, 380, 260):
-                    return SimpleNamespace(text="总计收藏值", box=(837, 401, 133, 31))
+                if st == "card_with_skip" and "跳过" in kws and roi == ENCYCLOPEDIA_SETTLE_SKIP_ROI:
+                    return SimpleNamespace(text="跳过", box=(1085, 22, 75, 24))
+                if st == "card_only" and "总计收藏值" in kws and roi == ENCYCLOPEDIA_SETTLE_CARD_ROI:
+                    return SimpleNamespace(text="总计收藏值", box=(700, 350, 133, 31))
                 return None
 
         def _click(x: int, y: int, delay: float) -> bool:
             clock[0] += delay
             clicks.append((x, y))
-            if stage[0] == "card_with_skip" and (x, y) == (1614, 34):
+            if stage[0] == "card_with_skip" and (x, y) == (1122, 34):
                 stage[0] = "card_only"
-            elif stage[0] == "card_only" and (x, y) == (1595, 34):
+            elif stage[0] == "card_only" and (x, y) == skip_pt:
                 stage[0] = "value_done"
-            elif stage[0] == "value_done" and (x, y) == (1622, 40):
+            elif stage[0] == "value_done" and (x, y) == return_pt:
                 stage[0] = "main"
             return True
 
         got = claim_encyclopedia_collection_value_page(
-            _WideCardRuntime(),
+            _UltrawideCardRuntime(),
             None,
             return_to_main=True,
-            capture_fn=lambda: wide,
+            capture_fn=lambda: frame,
             click_fn=_click,
             sleep_fn=lambda s: (clock.__setitem__(0, clock[0] + s), True)[1],
             now_fn=lambda: clock[0],
@@ -746,7 +796,7 @@ class TestResidentCollectionClaimAssist(unittest.TestCase):
         )
         self.assertEqual(got, 0)
         self.assertEqual(stage[0], "main")
-        self.assertEqual(clicks, [(1614, 34), (1595, 34), (1622, 40)])
+        self.assertEqual(clicks, [(1122, 34), skip_pt, return_pt])
 
     def test_collection_value_page_waits_for_milestone_cards_after_header_appears(self) -> None:
         from maapetit.agent.claim_assist import (
@@ -1611,6 +1661,27 @@ class TestResidentCollectionClaimAssist(unittest.TestCase):
         )
         self.assertEqual(got_stuck_group, 0)
         self.assertEqual(len(stuck_clicks), 1)
+
+
+    def test_footprints_sidebar_cue_covers_every_anchor(self) -> None:
+        """A badge at any of the three plausible layouts must still be seen."""
+        if not self.vision.ready:
+            self.skipTest("gift_badge template missing")
+        tpl = self.vision.badge_template
+        assert tpl is not None
+        th, tw = tpl.shape[:2]
+        scale = 0.7442  # 3440x1440
+        ref_x = FOOTPRINTS_SIDEBAR_ROI[0] + 20
+        sy = FOOTPRINTS_SIDEBAR_ROI[1] + 50
+        for sx in (ref_x, panel_x(ref_x, scale), hud_x(ref_x, scale)):
+            frame = np.full((720, 1280, 3), (60, 70, 80), dtype=np.uint8)
+            frame[sy : sy + th, sx : sx + tw] = tpl
+            badges = self.vision.scan_gift_badges(frame)
+            self.assertTrue(badges, f"badge not detected at x={sx}")
+            self.assertTrue(
+                self.vision.has_footprints_cue(frame, badges=badges, horizontal_scale=scale),
+                f"anchor-union ROI missed badge at x={sx}",
+            )
 
 
 def _make_dialogue_text_frame(seed: int) -> np.ndarray:

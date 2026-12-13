@@ -254,7 +254,7 @@ def _ahead_horizon_ocean_ratio(ocean_mask: Frame) -> float:
     return float(np.mean(ocean_mask[:y1, x0:x1] > 0))
 
 
-def _safe_is_sprinting(frame: Frame) -> bool:
+def _safe_is_sprinting(frame: Frame, *, horizontal_scale: float = 1.0) -> bool:
     """复用 `beacon_nav._is_sprinting`，补齐空帧/小图尺寸边界保护。"""
     if frame.ndim != 3 or frame.size == 0:
         return False
@@ -263,7 +263,7 @@ def _safe_is_sprinting(frame: Frame) -> bool:
     rx, ry, rw, rh = SPRINT_GLOW_ROI
     if frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
         return False
-    return bool(_is_sprinting(frame))
+    return bool(_is_sprinting(frame, horizontal_scale=horizontal_scale))
 
 
 _VALID_PATROL_PROFILES = ("contour_2d", "contour_2d_walk", "current", "no_sprint", "v0118", "v0117")
@@ -786,6 +786,9 @@ class _PatrolSprintSync:
     def __init__(self, runtime: Runtime, adapter: ForegroundInput) -> None:
         self._runtime = runtime
         self._adapter = adapter
+        self._scale_aware_is_sprinting = lambda frame: _safe_is_sprinting(
+            frame, horizontal_scale=getattr(self._runtime, "capture_horizontal_scale", 1.0)
+        )
         self.last_toggle_at: float = -999.0
         self.last_stop_at: float = -999.0
         # 记住“上一次命令后的目标状态”，不要每个 frame 都拿光晕重判。
@@ -813,6 +816,8 @@ class _PatrolSprintSync:
     ) -> bool:
         if cur_frame is self.last_toggled_frame:
             return False
+        if is_sprinting_fn is _safe_is_sprinting:
+            is_sprinting_fn = self._scale_aware_is_sprinting
         observed = bool(is_sprinting_fn(cur_frame))
         if self.commanded_sprinting is None:
             self.commanded_sprinting = observed
@@ -871,6 +876,8 @@ class _PatrolSprintSync:
         """重新抓取实时画面并按需刹车，避免复用绕行/钓鱼前的过期旧截图。"""
         if self._runtime.stopped:
             return False
+        if is_sprinting_fn is _safe_is_sprinting:
+            is_sprinting_fn = self._scale_aware_is_sprinting
         fresh = self._runtime.capture()
         return self.sync(fresh, cur_now, want=False, is_sprinting_fn=is_sprinting_fn, sleep_fn=sleep_fn)
 
@@ -3277,11 +3284,19 @@ class CoastalFishingAction(CustomAction):
 
     def run(self, context, argv):
         runtime = Runtime(context)
-        fishing_vision = FishingVision(fullscreen=runtime.display_profile == DisplayProfile.FULLSCREEN)
+        fishing_vision = FishingVision(
+            fullscreen=runtime.display_profile == DisplayProfile.FULLSCREEN,
+            horizontal_scale_fn=lambda: runtime.capture_horizontal_scale,
+        )
         coastal_vision = CoastalVision()
         adaptive_tracker = CoastalAdaptiveTracker()
-        detector = DialogueDetector(vertical_scale_fn=lambda: runtime.capture_vertical_scale)
-        food_vision = FoodVision()
+        detector = DialogueDetector(
+            vertical_scale_fn=lambda: runtime.capture_vertical_scale,
+            horizontal_scale_fn=lambda: runtime.capture_horizontal_scale,
+        )
+        food_vision = FoodVision(
+            horizontal_scale_fn=lambda: getattr(runtime, "capture_horizontal_scale", 1.0)
+        )
         sampler = CoastalSampleCollector(controller=runtime.controller)
         adapter = runtime._foreground_input()
 
@@ -3318,7 +3333,7 @@ class CoastalFishingAction(CustomAction):
             except (ValueError, RuntimeError) as exc:
                 runtime.log(f"焕彩截图目录无效，本次不保存截图：{exc}")
         footprints_vision = (
-            CollectionAssistVision()
+            CollectionAssistVision(horizontal_scale_fn=lambda: runtime.capture_horizontal_scale)
             if (not patrol_only and bool(params.get("auto_claim_footprints", False)))
             else None
         )
@@ -5749,7 +5764,10 @@ class CoastalFishingAction(CustomAction):
                                 fish_confirm_streak=fish_confirm_streak,
                                 turn_in_place=False,
                                 stall_ticks=stall_ticks,
-                                currently_sprinting=_safe_is_sprinting(frame),
+                                currently_sprinting=_safe_is_sprinting(
+                                    frame,
+                                    horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0),
+                                ),
                                 straight_patrol_ticks=straight_patrol_ticks,
                             )
                             and (not sprint_hold_active)
@@ -5778,7 +5796,10 @@ class CoastalFishingAction(CustomAction):
                             pier_seen_ticks=pier_seen_ticks,
                             turn_in_place=False,
                             stall_ticks=stall_ticks,
-                            currently_sprinting=_safe_is_sprinting(frame),
+                            currently_sprinting=_safe_is_sprinting(
+                                frame,
+                                horizontal_scale=getattr(self, "capture_horizontal_scale", 1.0),
+                            ),
                             straight_patrol_ticks=straight_patrol_ticks,
                         )
                 if always_sprint:

@@ -22,6 +22,7 @@ import {
 import clsx from 'clsx';
 import { maaService } from '@/services/maaService';
 import { queueWindowWork } from '@/services/explorationService';
+import { syncDisplayProfile } from '@/services/displayProfileService';
 import { useAppStore } from '@/stores/appStore';
 import { isControllerAllowed } from '@/stores/helpers';
 import { useShallow } from 'zustand/react/shallow';
@@ -774,6 +775,8 @@ export function ConnectionPanel({
     const stillActive = isActiveInstance(instanceId);
 
     if (result === 'succeeded') {
+      // 连接到游戏窗口后立即识别画面比例，并把结果写回应用设置。
+      await syncDisplayProfile(instanceId);
       if (stillActive) {
         setIsConnected(true);
         setIsConnecting(false);

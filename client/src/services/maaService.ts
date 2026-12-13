@@ -574,6 +574,31 @@ export const maaService = {
   },
 
   /**
+   * 抓取一帧并返回原始画面宽高，用于自动识别游戏画面比例。
+   */
+  async captureFrameSize(instanceId: string): Promise<{ width: number; height: number } | null> {
+    try {
+      if (isTauri()) {
+        const [width, height] = await invoke<[number, number]>('maa_capture_frame_size', { instanceId });
+        return { width, height };
+      }
+      // 浏览器模式：后端截图循环已维护缓存，直接读取 PNG 头。
+      const resp = await fetch(`${getApiBase()}/maa/instances/${instanceId}/screenshot`);
+      if (!resp.ok) return null;
+      const buffer = await resp.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      if (bytes.length < 24) return null;
+      const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+      if (!signature.every((value, index) => bytes[index] === value)) return null;
+      const view = new DataView(buffer);
+      return { width: view.getUint32(16), height: view.getUint32(20) };
+    } catch (error) {
+      log.warn('读取游戏画面尺寸失败:', error);
+      return null;
+    }
+  },
+
+  /**
    * 启动任务（支持 Agent）
    * @param instanceId 实例 ID
    * @param tasks 任务列表

@@ -22,9 +22,11 @@ if TYPE_CHECKING:
 import cv2
 import numpy as np
 
+from maapetit.agent.game_view import hud_roi, panel_roi
 from maapetit.agent.img_types import Frame
 from maapetit.agent.daily.runtime import RESOURCE
 from maapetit.agent.task_control import task_time
+from maapetit.agent.vision import anisotropic_scale
 
 
 VK_Z = ord("Z")
@@ -190,6 +192,11 @@ class _ModalOvereatDismissed:
 
 
 _ModalCheckOutcome = _ModalNone | _ModalMiracleConfirmed | _ModalOvereatDismissed
+
+
+def _min_zero_pixels(scale: float) -> int:
+    """Minimum orange pixels for a hollow zero, shrunk with the ultrawide x squeeze."""
+    return max(20, round(45 * min(1.0, max(0.4, float(scale)))))
 
 
 def _matches_any_keyword(text: str, keywords: Iterable[str]) -> bool:
@@ -842,6 +849,29 @@ class FoodStatus:
         )
 
 
+@dataclass(frozen=True)
+class _SqueezedFood:
+    """Templates and ROIs for one horizontal squeeze of the normalized frame.
+
+    On 21:9 `normalize()` squeezes the whole content width into 1280 px, so the bottom-right
+    quick-eat HUD arrives `horizontal_scale` narrower (0.744) and shifted towards the screen
+    edge. Every template and every x offset has to follow that squeeze; otherwise the `[Z]`
+    keycap never matches, `hud_visible` stays False and `food_configured` collapses to False,
+    which reads as "快捷栏没食物了" on a slot that is actually full.
+    """
+
+    scale: float
+    z_templates: tuple[Frame, ...]
+    empty_templates: tuple[Frame, ...]
+    zero_shape: Frame | None
+    no_stamina: Frame | None
+    ui_blocked: Frame | None
+    key_search_roi: tuple[int, int, int, int]
+    hunger_zero_roi: tuple[int, int, int, int]
+    toast_roi: tuple[int, int, int, int]
+    toast_strip_roi: tuple[int, int, int, int]
+
+
 class FoodVision:
     """Fast (<0.2ms, zero-OCR) dual-track detector for auto-eating (`Z`).
 
@@ -851,8 +881,15 @@ class FoodVision:
        but insufficient for a tool action like multi-tile watering (`low_stamina_toast`).
     """
 
-    def __init__(self, image_root: Path = RESOURCE / "image" / "exploration"):
+    def __init__(
+        self,
+        image_root: Path = RESOURCE / "image" / "exploration",
+        *,
+        horizontal_scale_fn: Callable[[], float] | None = None,
+    ):
         self._image_root = image_root
+        self._horizontal_scale_fn = horizontal_scale_fn
+        self._squeezed_cache: dict[float, _SqueezedFood] = {}
         self._idle_zero_at: float | None = None
         self._z_tpl = self._load_bgr("food_z_key.png")
         self._empty_gray = self._load_gray("food_empty.png")
@@ -866,6 +903,52 @@ class FoodVision:
             self._zero_shape = self._zero_mask[y:y + h, x:x + w]
         else:
             self._zero_shape = None
+
+    def horizontal_scale(self) -> float:
+        """Horizontal squeeze of the normalized frame this detector is reading."""
+        if self._horizontal_scale_fn is None:
+            return 1.0
+        try:
+            return min(1.0, max(0.4, float(self._horizontal_scale_fn())))
+        except (TypeError, ValueError):
+            return 1.0
+
+    def _squeezed(self) -> _SqueezedFood:
+        scale = round(self.horizontal_scale(), 3)
+        cached = self._squeezed_cache.get(scale)
+        if cached is None:
+            cached = self._build_squeezed(scale)
+            self._squeezed_cache[scale] = cached
+        return cached
+
+    def _build_squeezed(self, scale: float) -> _SqueezedFood:
+        def squeeze(image: Frame, *, y_scale: float = 1.0) -> Frame:
+            return anisotropic_scale(image, y_scale, scale)
+
+        z_templates = (
+            tuple(squeeze(t) for t in self._scaled_hud_templates(self._z_tpl))
+            if self._z_tpl is not None
+            else ()
+        )
+        empty_templates = (
+            tuple(squeeze(t) for t in self._scaled_hud_templates(self._empty_gray))
+            if self._empty_gray is not None
+            else ()
+        )
+        return _SqueezedFood(
+            scale=scale,
+            z_templates=z_templates,
+            empty_templates=empty_templates,
+            zero_shape=None if self._zero_shape is None else squeeze(self._zero_shape),
+            no_stamina=None if self._no_stamina_gray is None else squeeze(self._no_stamina_gray),
+            ui_blocked=None if self._ui_blocked_gray is None else squeeze(self._ui_blocked_gray),
+            # The [Z] widget is pinned to the bottom-right corner -> edge anchored.
+            key_search_roi=hud_roi(_FOOD_KEY_SEARCH_ROI, scale),
+            hunger_zero_roi=hud_roi(HUNGER_ZERO_ROI, scale),
+            # The stamina toast is a centred pill -> it shrinks inside the 16:9 band.
+            toast_roi=panel_roi(LOW_STAMINA_TOAST_ROI, scale),
+            toast_strip_roi=panel_roi(LOW_STAMINA_STRIP_ROI, scale),
+        )
 
     @staticmethod
     def _scaled_hud_templates(image: Frame) -> tuple[Frame, ...]:
@@ -898,21 +981,36 @@ class FoodVision:
     def toast_ready(self) -> bool:
         return self._no_stamina_gray is not None
 
-    def _match_low_stamina_toast(self, frame: Frame) -> float:
-        return self._match_tool_toast(frame, self._no_stamina_gray)
+    def _zero_threshold(self, sq: _SqueezedFood) -> float:
+        """NCC floor for the hollow zero, relaxed for quantization-limited squeezed glyphs.
+
+        At 21:9 the digit arrives ~8 px wide. Losing a single column there costs ~0.2 NCC
+        without changing what the glyph is, so the structural gates (single hollow
+        component, no adjacent digit, no filled centre) carry the decision instead.
+        """
+        template = sq.zero_shape
+        if template is not None and template.shape[1] < 10:
+            return _IDLE_ZERO_CC_THRESHOLD
+        return ZERO_MASK_CC_THRESHOLD
+
+    def _match_low_stamina_toast(self, frame: Frame, sq: _SqueezedFood) -> float:
+        return self._match_tool_toast(frame, sq.no_stamina, sq)
 
     def eat_rejected(self, frame: Frame) -> bool:
         """Recognize 当前状态无法打开界面, which can follow a rejected Z during a tool swing."""
-        return self._match_tool_toast(frame, self._ui_blocked_gray) >= LOW_STAMINA_TOAST_CC_THRESHOLD
+        sq = self._squeezed()
+        return self._match_tool_toast(frame, sq.ui_blocked, sq) >= LOW_STAMINA_TOAST_CC_THRESHOLD
 
     @staticmethod
-    def _match_tool_toast(frame: Frame, reference: Frame | None) -> float:
+    def _match_tool_toast(frame: Frame, reference: Frame | None, sq: _SqueezedFood) -> float:
         """Match the text and confirm the charcoal pill at the same height."""
         if reference is None:
             return 0.0
 
-        sx, sy, sw, sh = LOW_STAMINA_STRIP_ROI
+        sx, sy, sw, sh = sq.toast_strip_roi
         strip = frame[sy:sy + sh, sx:sx + sw]
+        if strip.ndim != 3 or strip.size == 0:
+            return 0.0
         b = strip[:, :, 0].astype(np.int16)
         g = strip[:, :, 1].astype(np.int16)
         r = strip[:, :, 2].astype(np.int16)
@@ -920,8 +1018,11 @@ class FoodVision:
         if float(dark.mean()) < 0.16:
             return 0.0
 
-        rx, ry, rw, rh = LOW_STAMINA_TOAST_ROI
-        crop_gray = cv2.cvtColor(frame[ry:ry + rh, rx:rx + rw], cv2.COLOR_BGR2GRAY)
+        rx, ry, rw, rh = sq.toast_roi
+        crop = frame[ry:ry + rh, rx:rx + rw]
+        if crop.ndim != 3 or crop.size == 0:
+            return 0.0
+        crop_gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
         height, width = reference.shape
         compact = cv2.resize(reference, (width, round(height * 0.90)), interpolation=cv2.INTER_LINEAR)
         best = 0.0
@@ -945,26 +1046,36 @@ class FoodVision:
         return best
 
     def _match_hunger_zero(
-        self, frame: Frame, key_xy: tuple[int, int] | None, *, adaptive: bool = False,
+        self,
+        frame: Frame,
+        key_xy: tuple[int, int] | None,
+        sq: _SqueezedFood,
+        *,
+        adaptive: bool = False,
     ) -> float:
         """Require a single hollow zero in the short band to the left of the food key."""
-        template = self._zero_shape
+        template = sq.zero_shape
         if template is None or not template.size:
             return 0.0
 
+        scale = sq.scale
         if key_xy is None:
-            x, y, w, h = HUNGER_ZERO_ROI
+            x, y, w, h = sq.hunger_zero_roi
         else:
             kx, ky = key_xy
-            x, y, w, h = kx - 87, ky - 51, 48, 39
+            x, y = kx - round(87 * scale), ky - 51
+            w, h = max(1, round(48 * scale)), 39
+        x, y = max(0, x), max(0, y)
         patch = frame[y:y + h, x:x + w]
+        if patch.ndim != 3 or patch.shape[0] < h or patch.shape[1] < w:
+            return 0.0
         hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
         if not adaptive:
             orange = cv2.inRange(hsv, _HUNGER_ORANGE_LOWER, _HUNGER_ORANGE_UPPER)
-            return self._score_zero_mask(orange, template, adaptive=False)
+            return self._score_zero_mask(orange, template, adaptive=False, scale=scale)
 
         orange = cv2.inRange(hsv, _IDLE_ORANGE_LOWER, _IDLE_ORANGE_UPPER)
-        if cv2.countNonZero(orange) < 45:
+        if cv2.countNonZero(orange) < _min_zero_pixels(scale):
             return 0.0
         # Keep the dim-digit detector. On yellow grass the red-blue difference
         # can be as strong as the digit, so retry with red-green contrast.
@@ -972,7 +1083,7 @@ class FoodVision:
         chroma[orange == 0] = 0
         threshold, _ = cv2.threshold(chroma, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
         _, strokes = cv2.threshold(chroma, max(48, threshold), 255, cv2.THRESH_BINARY)
-        score = self._score_zero_mask(strokes, template, adaptive=True)
+        score = self._score_zero_mask(strokes, template, adaptive=True, scale=scale)
         if score >= _IDLE_ZERO_CC_THRESHOLD:
             return score
 
@@ -980,30 +1091,42 @@ class FoodVision:
         # can add a column to the 11 px glyph. Keep only its orange core.
         red_green = cv2.subtract(patch[:, :, 2], patch[:, :, 1])
         orange[red_green < 64] = 0
-        return max(score, self._score_zero_mask(orange, template, adaptive=True))
+        return max(score, self._score_zero_mask(orange, template, adaptive=True, scale=scale))
 
     @staticmethod
-    def _score_zero_mask(orange: Frame, template: Frame, *, adaptive: bool) -> float:
+    def _score_zero_mask(
+        orange: Frame, template: Frame, *, adaptive: bool, scale: float = 1.0,
+    ) -> float:
         """Both color passes must isolate a single hollow digit in the same HUD band."""
-        if cv2.countNonZero(orange) < 45:
+        scale = min(1.0, max(0.4, float(scale)))
+        if cv2.countNonZero(orange) < _min_zero_pixels(scale):
             return 0.0
 
+        # Glyph bounds are reference pixels; on ultrawide the digit arrives `scale` narrower.
+        min_w = max(3, round(7 * scale))
+        max_w = max(min_w + 1, round(16 * scale))
+        max_area = max(1, round((165 if adaptive else 135) * scale))
+        min_area = max(1, round(45 * scale))
+        neighbour = max(3, round(7 * scale))
         _, labels, stats, _ = cv2.connectedComponentsWithStats(orange)
         best = 0.0
-        max_area = 165 if adaptive else 135
         for idx, (sx, sy, sw, sh, area) in enumerate(stats[1:], start=1):
-            if not (45 <= area <= max_area and 7 <= sw <= 16 and 11 <= sh <= 21):
+            if not (min_area <= area <= max_area and min_w <= sw <= max_w and 11 <= sh <= 21):
                 continue
             # Reject the zero in a multi-digit number. Ignore orange objects elsewhere in the ROI.
             row = orange[sy:sy + sh]
-            if cv2.countNonZero(row[:, max(0, sx - 7):sx]) + cv2.countNonZero(row[:, sx + sw:sx + sw + 7]) > 8:
+            if (
+                cv2.countNonZero(row[:, max(0, sx - neighbour):sx])
+                + cv2.countNonZero(row[:, sx + sw:sx + sw + neighbour])
+                > 8
+            ):
                 continue
             glyph = labels[sy:sy + sh, sx:sx + sw] == idx
             if float(np.mean(glyph[sh // 3:2 * sh // 3, sw // 3:2 * sw // 3])) > 0.35:
                 continue
             if adaptive:
                 # Reject open digits, 6/9 and the two smaller holes of an 8.
-                if abs(sx + sw / 2 - 26) > 9 or abs(sy + sh / 2 - 21) > 9:
+                if abs(sx + sw / 2 - 26 * scale) > 9 or abs(sy + sh / 2 - 21) > 9:
                     continue
                 holes = cv2.connectedComponentsWithStats((~np.pad(glyph, 1)).astype(np.uint8))[2][2:]
                 if len(holes) != 1:
@@ -1016,10 +1139,10 @@ class FoodVision:
             best = max(best, score)
         return best
 
-    def _locate_z_keycap(self, frame: Frame) -> tuple[int, int] | None:
-        x, y, w, h = _FOOD_KEY_SEARCH_ROI
+    def _locate_z_keycap(self, frame: Frame, sq: _SqueezedFood) -> tuple[int, int] | None:
+        x, y, w, h = sq.key_search_roi
         crop = frame[y:y + h, x:x + w]
-        for template in self._z_templates:
+        for template in sq.z_templates:
             th, tw = template.shape[:2]
             if crop.shape[0] < th or crop.shape[1] < tw:
                 continue
@@ -1039,15 +1162,19 @@ class FoodVision:
             frame.ndim == 3
             and frame.shape[0] >= 720
             and frame.shape[1] >= 1280
-            and self._locate_z_keycap(frame) is not None
+            and self._locate_z_keycap(frame, self._squeezed()) is not None
         )
 
-    def _empty_slot_score(self, frame: Frame, key_xy: tuple[int, int]) -> float:
+    def _empty_slot_score(self, frame: Frame, key_xy: tuple[int, int], sq: _SqueezedFood) -> float:
         """Grayscale NCC against the crossed spoon-and-fork placeholder above the key."""
         x, y = key_xy
-        crop = cv2.cvtColor(frame[y - 54:y - 4, x - 33:x + 33], cv2.COLOR_BGR2GRAY)
+        dx = max(1, round(33 * sq.scale))
+        top, bottom = max(0, y - 54), max(0, y - 4)
+        if bottom <= top:
+            return 0.0
+        crop = cv2.cvtColor(frame[top:bottom, max(0, x - dx):x + dx], cv2.COLOR_BGR2GRAY)
         best = 0.0
-        for template in self._empty_templates:
+        for template in sq.empty_templates:
             th, tw = template.shape[:2]
             if crop.shape[0] < th or crop.shape[1] < tw:
                 continue
@@ -1063,7 +1190,7 @@ class FoodVision:
         self._idle_zero_at = None
         if not hud_clear or status.should_eat or not status.food_configured:
             return status
-        if key is None or self._match_hunger_zero(frame, key, adaptive=True) < _IDLE_ZERO_CC_THRESHOLD:
+        if key is None or self._match_hunger_zero(frame, key, self._squeezed(), adaptive=True) < _IDLE_ZERO_CC_THRESHOLD:
             return status
         self._idle_zero_at = now
         if previous is not None and 0.0 < now - previous <= 1.5:
@@ -1078,11 +1205,12 @@ class FoodVision:
         if frame.ndim != 3 or frame.shape[0] < 720 or frame.shape[1] < 1280 or not self.ready:
             return FoodStatus(False, False, False), None
 
-        key = self._locate_z_keycap(frame)
-        zero_score = self._match_hunger_zero(frame, key)
-        hunger_zero = zero_score >= ZERO_MASK_CC_THRESHOLD
-        toast_score = 0.0 if hunger_zero else self._match_low_stamina_toast(frame)
-        empty_score = self._empty_slot_score(frame, key) if key is not None else 0.0
+        sq = self._squeezed()
+        key = self._locate_z_keycap(frame, sq)
+        zero_score = self._match_hunger_zero(frame, key, sq)
+        hunger_zero = zero_score >= self._zero_threshold(sq)
+        toast_score = 0.0 if hunger_zero else self._match_low_stamina_toast(frame, sq)
+        empty_score = self._empty_slot_score(frame, key, sq) if key is not None else 0.0
         return FoodStatus(
             hud_visible=key is not None,
             hunger_zero=hunger_zero,

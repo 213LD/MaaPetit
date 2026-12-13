@@ -482,6 +482,7 @@ pub fn run() {
             commands::core_bridge::maa_post_click,
             commands::core_bridge::maa_post_screencap,
             commands::core_bridge::maa_get_cached_image,
+            commands::core_bridge::maa_capture_frame_size,
             commands::core_bridge::maa_screenshot_subscribe,
             commands::core_bridge::maa_screenshot_unsubscribe,
             commands::core_bridge::set_hdr_capture_settings,

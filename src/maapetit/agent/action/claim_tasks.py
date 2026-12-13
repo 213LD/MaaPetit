@@ -54,9 +54,17 @@ from maapetit.agent.claim_assist import (
     load_resource_bgr,
 )
 from maapetit.agent.client_config import parse_custom_param
-from maapetit.agent.daily.runtime import Runtime
+from maapetit.agent.daily.runtime import RESOURCE, Runtime
+from maapetit.agent.game_view import (
+    click_hud,
+    click_panel,
+    horizontal_scale_of,
+    panel_point,
+    search_roi,
+)
 from maapetit.agent.registration import agent_action
 from maapetit.agent.task_control import task_time
+from maapetit.agent.vision import anisotropic_scale
 
 
 # Calibrated 1280x720 ROIs & fallback points.
@@ -123,12 +131,18 @@ def _match_template_center(
     template: Frame | None,
     roi: tuple[int, int, int, int],
     threshold: float = 0.78,
+    *,
+    scale_x: float = 1.0,
 ) -> tuple[int, int] | None:
     if frame is None or template is None or frame.ndim != 3:
         return None
     rx, ry, rw, rh = roi
     if rw <= 0 or rh <= 0 or frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
         return None
+    if abs(scale_x - 1.0) > 1e-3:
+        # Ultrawide squeezes glyphs horizontally, so the 1280x720 template must be
+        # narrowed by the same factor before it can match the normalized frame.
+        template = anisotropic_scale(template, scale_x=scale_x)
     crop = frame[ry : ry + rh, rx : rx + rw]
     th, tw = template.shape[:2]
     if crop.shape[0] < th or crop.shape[1] < tw:
@@ -183,7 +197,13 @@ def _is_main_hud(runtime: ClaimOCRRuntime, frame: Frame | None) -> bool:
     if frame is None:
         return False
     tool_tpl = load_resource_bgr("fishing/tool_tab.png")
-    if _match_template_center(frame, tool_tpl, (1175, 570, 90, 60), threshold=0.75) is not None:
+    if _match_template_center(
+        frame,
+        tool_tpl,
+        search_roi(runtime, (1175, 570, 90, 60)),
+        threshold=0.75,
+        scale_x=horizontal_scale_of(runtime),
+    ) is not None:
         return True
     return runtime.find_text(MAIN_HUD_KEYWORDS, roi=(950, 0, 330, 120), frame=frame) is not None
 
@@ -192,10 +212,22 @@ def _is_phone_open(runtime: ClaimOCRRuntime, frame: Frame | None) -> bool:
     if frame is None:
         return False
     mail_tpl = load_resource_bgr("ui/phone_mail.png")
-    if _match_template_center(frame, mail_tpl, PHONE_DOCK_ROI, threshold=0.78) is not None:
+    if _match_template_center(
+        frame,
+        mail_tpl,
+        search_roi(runtime, PHONE_DOCK_ROI),
+        threshold=0.78,
+        scale_x=horizontal_scale_of(runtime),
+    ) is not None:
         return True
     gear_tpl = load_resource_bgr("ui/phone_settings.png")
-    if _match_template_center(frame, gear_tpl, PHONE_DOCK_ROI, threshold=0.78) is not None:
+    if _match_template_center(
+        frame,
+        gear_tpl,
+        search_roi(runtime, PHONE_DOCK_ROI),
+        threshold=0.78,
+        scale_x=horizontal_scale_of(runtime),
+    ) is not None:
         return True
     return runtime.find_text(PHONE_APP_KEYWORDS, roi=PHONE_APPS_ROI, frame=frame, exact=True) is not None
 
@@ -250,7 +282,13 @@ def _ensure_phone_open(runtime: ClaimTaskRuntime) -> bool:
         if runtime.stopped:
             return False
         # Some other sub-page is open: close via top-right X or Esc.
-        pt = _match_template_center(frame, close_tpl, CLOSE_X_ROI, threshold=0.78)
+        pt = _match_template_center(
+            frame,
+            close_tpl,
+            search_roi(runtime, CLOSE_X_ROI),
+            threshold=0.78,
+            scale_x=horizontal_scale_of(runtime),
+        )
         if pt is not None:
             runtime.click(pt[0], pt[1], post_delay=0.7)
         else:
@@ -273,11 +311,17 @@ def _return_to_main_hud(runtime: ClaimTaskRuntime) -> bool:
         if _is_phone_open(runtime, frame):
             # Phone overlay has a top-left close X at (58, 128) which works even in background.
             if runtime._use_background_input():
-                runtime.click(58, 128, post_delay=0.65)
+                click_panel(runtime, 58, 128, post_delay=0.65)
             else:
                 runtime.press_key(27, post_delay=0.65)
             continue
-        pt = _match_template_center(frame, close_tpl, CLOSE_X_ROI, threshold=0.78)
+        pt = _match_template_center(
+            frame,
+            close_tpl,
+            search_roi(runtime, CLOSE_X_ROI),
+            threshold=0.78,
+            scale_x=horizontal_scale_of(runtime),
+        )
         if pt is not None:
             runtime.click(pt[0], pt[1], post_delay=0.65)
         else:
@@ -296,11 +340,17 @@ def _finish_phone_subpage(runtime: ClaimTaskRuntime) -> bool:
         frame = runtime.capture()
         if _is_phone_open(runtime, frame) or _is_main_hud(runtime, frame):
             return True
-        pt = _match_template_center(frame, close_tpl, CLOSE_X_ROI, threshold=0.78)
+        pt = _match_template_center(
+            frame,
+            close_tpl,
+            search_roi(runtime, CLOSE_X_ROI),
+            threshold=0.78,
+            scale_x=horizontal_scale_of(runtime),
+        )
         if pt is not None:
             runtime.click(pt[0], pt[1], post_delay=0.65)
         else:
-            runtime.click(CLOSE_X_FALLBACK[0], CLOSE_X_FALLBACK[1], post_delay=0.65)
+            click_hud(runtime, *CLOSE_X_FALLBACK, post_delay=0.65)
     frame = runtime.capture()
     return _is_phone_open(runtime, frame) or _is_main_hud(runtime, frame)
 
@@ -348,8 +398,17 @@ class ClaimMailAction(CustomAction):
                 runtime.log("未能打开手机界面，跳过领取飞件箱。")
                 return False
             frame = runtime.capture()
-            mail_pt = _match_template_center(frame, mail_tpl, PHONE_DOCK_ROI, threshold=0.74) or PHONE_MAIL_FALLBACK
-            runtime.click(mail_pt[0], mail_pt[1], post_delay=0.9)
+            mail_pt = _match_template_center(
+                frame,
+                mail_tpl,
+                search_roi(runtime, PHONE_DOCK_ROI),
+                threshold=0.74,
+                scale_x=horizontal_scale_of(runtime),
+            )
+            if mail_pt is not None:
+                runtime.click(mail_pt[0], mail_pt[1], post_delay=0.9)
+            else:
+                click_panel(runtime, *PHONE_MAIL_FALLBACK, post_delay=0.9)
             if runtime.wait_for_text(("飞件箱", "日常飞件", "系统飞件"), roi=(20, 15, 480, 120), timeout=4.0) is None:
                 runtime.log("未检测到飞件箱界面，已安全返回。")
                 _finish_phone_subpage(runtime)
@@ -360,17 +419,17 @@ class ClaimMailAction(CustomAction):
             if runtime.stopped:
                 return False
             if runtime.click_text(tab_name, roi=MAIL_TABS_ROI, post_delay=0.6) is None:
-                runtime.click(tab_fallback[0], tab_fallback[1], post_delay=0.6)
+                click_panel(runtime, *tab_fallback, post_delay=0.6)
 
             # Click 领取全部
             if runtime.click_text(("领取全部", "一键领取"), roi=MAIL_CLAIM_ALL_ROI, post_delay=0.8) is None:
-                runtime.click(MAIL_CLAIM_ALL_FALLBACK[0], MAIL_CLAIM_ALL_FALLBACK[1], post_delay=0.8)
+                click_panel(runtime, *MAIL_CLAIM_ALL_FALLBACK, post_delay=0.8)
             dismiss_reward_popup(runtime, ("飞件箱", "日常飞件", "系统飞件"), (20, 15, 480, 120))
             claimed_tabs.append(tab_name)
 
             if delete_read:
                 if runtime.click_text("删除已读", roi=MAIL_DELETE_READ_ROI, post_delay=0.6) is None:
-                    runtime.click(MAIL_DELETE_READ_FALLBACK[0], MAIL_DELETE_READ_FALLBACK[1], post_delay=0.6)
+                    click_panel(runtime, *MAIL_DELETE_READ_FALLBACK, post_delay=0.6)
                 # Confirm deletion dialog if present
                 runtime.click_text(("确认", "确定"), roi=(380, 320, 520, 260), post_delay=0.5)
 
@@ -420,9 +479,10 @@ class ClaimEventsAction(CustomAction):
         for cx, cy in SEVEN_TEA_CARDS:
             if runtime.stopped:
                 break
-            if _is_card_claimed(frame, cx, cy):
+            probe_x, probe_y = panel_point(runtime, cx, cy)
+            if _is_card_claimed(frame, probe_x, probe_y):
                 continue
-            runtime.click(cx, cy, post_delay=0.75)
+            click_panel(runtime, cx, cy, post_delay=0.75)
             if dismiss_reward_popup(runtime, ("活动中心",), EVENTS_HEADER_ROI):
                 clicked += 1
                 frame = runtime.capture()
@@ -464,7 +524,7 @@ class ClaimEventsAction(CustomAction):
             if runtime.stopped:
                 return False
             if cat_idx > 0:
-                runtime.click(cat_x, cat_y, post_delay=0.65)
+                click_panel(runtime, cat_x, cat_y, post_delay=0.65)
             frame = runtime.capture()
             pill_hits = runtime.ocr(roi=EVENTS_PILLS_ROI, frame=frame)
             # Filter out tiny non-pill fragments and deduplicate by vertical row.
@@ -544,7 +604,7 @@ class ClaimBazaarDailyAction(CustomAction):
 
         # Ensure first tab (每日交游) is active
         if runtime.find_text("每日交游", roi=(170, 130, 260, 100), frame=frame) is None:
-            runtime.click(BAZAAR_TAB_DAILY[0], BAZAAR_TAB_DAILY[1], post_delay=0.6)
+            click_panel(runtime, *BAZAAR_TAB_DAILY, post_delay=0.6)
             frame = runtime.capture()
 
         cap_hit = runtime.find_text("上限", roi=BAZAAR_CAP_ROI, frame=frame)
@@ -568,7 +628,13 @@ class ClaimBazaarDailyAction(CustomAction):
 
         # Close 街市导览 cleanly
         close_tpl = load_resource_bgr("ui/close_x.png")
-        pt = _match_template_center(after_frame, close_tpl, CLOSE_X_ROI, threshold=0.75)
+        pt = _match_template_center(
+            after_frame,
+            close_tpl,
+            search_roi(runtime, CLOSE_X_ROI),
+            threshold=0.75,
+            scale_x=horizontal_scale_of(runtime),
+        )
         if pt is not None:
             runtime.click(pt[0], pt[1], post_delay=0.6)
         else:
@@ -878,7 +944,13 @@ class RedeemCodesAction(CustomAction):
                 while not runtime.stopped and task_time.monotonic() < load_deadline:
                     frame = runtime.capture()
                     if frame is not None:
-                        gear_pt = _match_template_center(frame, gear_tpl, PHONE_DOCK_ROI, threshold=0.74)
+                        gear_pt = _match_template_center(
+                            frame,
+                            gear_tpl,
+                            search_roi(runtime, PHONE_DOCK_ROI),
+                            threshold=0.74,
+                            scale_x=horizontal_scale_of(runtime),
+                        )
                         if gear_pt is not None:
                             break
                         if _is_main_hud(runtime, frame) and not _ensure_phone_open(runtime):
@@ -893,7 +965,7 @@ class RedeemCodesAction(CustomAction):
                         runtime.log("手机界面未渲染出内容（空白加载帧），已安全返回。")
                         _finish_phone_subpage(runtime)
                         return False
-                    gear_pt = PHONE_SETTINGS_FALLBACK
+                    gear_pt = panel_point(runtime, *PHONE_SETTINGS_FALLBACK)
                 runtime.click(gear_pt[0], gear_pt[1], post_delay=0.9)
                 if runtime.wait_for_text("设置", roi=SETTINGS_HEADER_ROI, timeout=4.0) is None:
                     runtime.log("未能进入设置界面，已安全返回。")
@@ -903,8 +975,17 @@ class RedeemCodesAction(CustomAction):
             # Click Account tab (5th icon in top-center pill)
             frame = runtime.capture()
             if runtime.find_text("前往兑换", roi=REDEEM_GO_ROI, frame=frame) is None:
-                acct_pt = _match_template_center(frame, acct_tpl, SETTINGS_TOP_PILL_ROI, threshold=0.72) or SETTINGS_ACCOUNT_FALLBACK
-                runtime.click(acct_pt[0], acct_pt[1], post_delay=0.75)
+                acct_pt = _match_template_center(
+                    frame,
+                    acct_tpl,
+                    search_roi(runtime, SETTINGS_TOP_PILL_ROI),
+                    threshold=0.72,
+                    scale_x=horizontal_scale_of(runtime),
+                )
+                if acct_pt is not None:
+                    runtime.click(acct_pt[0], acct_pt[1], post_delay=0.75)
+                else:
+                    click_panel(runtime, *SETTINGS_ACCOUNT_FALLBACK, post_delay=0.75)
                 if runtime.wait_for_text("前往兑换", roi=REDEEM_GO_ROI, timeout=3.5) is None:
                     runtime.log("未在设置→账号页找到「前往兑换」，已安全返回。")
                     _finish_phone_subpage(runtime)
@@ -961,24 +1042,24 @@ class RedeemCodesAction(CustomAction):
                         modal_open = True
                     else:
                         if runtime.click_text("前往兑换", roi=REDEEM_GO_ROI, post_delay=0.65) is None:
-                            runtime.click(REDEEM_GO_FALLBACK[0], REDEEM_GO_FALLBACK[1], post_delay=0.65)
+                            click_panel(runtime, *REDEEM_GO_FALLBACK, post_delay=0.65)
                         if runtime.wait_for_text(("请输入兑换码", "输入兑换码"), roi=REDEEM_MODAL_TITLE_ROI, timeout=3.5) is None:
                             runtime.log(f"第 {idx} 个兑换码（{code}）未弹出输入框，跳过。")
                             continue
                         modal_open = True
                 else:
                     # Modal stayed open after an inline error: click input-box × clear button first.
-                    runtime.click(REDEEM_CLEAR_PT[0], REDEEM_CLEAR_PT[1], post_delay=0.25)
+                    click_panel(runtime, *REDEEM_CLEAR_PT, post_delay=0.25)
 
                 prior_clip = _get_clipboard_text()
                 pasted = _set_clipboard_text(code)
                 if pasted:
                     borrowed_clip_prior = prior_clip
                     borrowed_clip_code = code
-                    runtime.click(REDEEM_PASTE_PT[0], REDEEM_PASTE_PT[1], post_delay=0.4)
+                    click_panel(runtime, *REDEEM_PASTE_PT, post_delay=0.4)
                     _restore_borrowed_clipboard()
                 else:
-                    runtime.click(REDEEM_INPUT_PT[0], REDEEM_INPUT_PT[1], post_delay=0.25)
+                    click_panel(runtime, *REDEEM_INPUT_PT, post_delay=0.25)
                     runtime.controller.post_input_text(code).wait()
                     runtime.sleep(0.35)
 
@@ -987,7 +1068,7 @@ class RedeemCodesAction(CustomAction):
 
                 # Click 兑换
                 if runtime.click_text("兑换", roi=REDEEM_SUBMIT_ROI, post_delay=0.6, exact=True) is None:
-                    runtime.click(REDEEM_SUBMIT_FALLBACK[0], REDEEM_SUBMIT_FALLBACK[1], post_delay=0.6)
+                    click_panel(runtime, *REDEEM_SUBMIT_FALLBACK, post_delay=0.6)
 
                 # Poll for either the 兑换提示 confirmation dialog (success) OR the inline red toast (already used / invalid).
                 outcome_deadline = task_time.monotonic() + 4.5
@@ -1009,7 +1090,7 @@ class RedeemCodesAction(CustomAction):
                             )
                         runtime.log(f"兑换码 {code}：{msg_text or '已提交'}", detail=True)
                         if runtime.click_text("确认", roi=REDEEM_CONFIRM_ROI, post_delay=0.65, exact=True) is None:
-                            runtime.click(REDEEM_CONFIRM_FALLBACK[0], REDEEM_CONFIRM_FALLBACK[1], post_delay=0.65)
+                            click_panel(runtime, *REDEEM_CONFIRM_FALLBACK, post_delay=0.65)
                         modal_open = False
                         resolved = True
                         break
@@ -1038,7 +1119,7 @@ class RedeemCodesAction(CustomAction):
 
         # Close redeem modal if it remained open after the last inline error.
         if modal_open:
-            runtime.click(REDEEM_MODAL_CLOSE_PT[0], REDEEM_MODAL_CLOSE_PT[1], post_delay=0.5)
+            click_panel(runtime, *REDEEM_MODAL_CLOSE_PT, post_delay=0.5)
 
         _finish_phone_subpage(runtime)
         runtime.log(f"【兑换码兑换】完成：共提交 {len(codes)} 个，成功 {succeeded} 个（奖励请前往飞件箱领取）。")

@@ -246,5 +246,46 @@ class TestCraftingVision(unittest.TestCase):
         self.assertIn("option.AssistCrafting.description", en)
 
 
+class TestCraftingUltrawideAnchors(unittest.TestCase):
+    """The confirm button is right-edge anchored; missing it blocks the ESC skip gate."""
+
+    SCALE = 0.75  # 5120x2160
+
+    def test_right_edge_confirm_arms_skip(self) -> None:
+        from maapetit.agent.game_view import hud_x
+        from maapetit.agent.vision import anisotropic_scale
+
+        vision = CraftingVision(horizontal_scale_fn=lambda: self.SCALE)
+        confirm = cv2.imdecode(
+            np.fromfile(
+                str(ROOT / "resource" / "image" / "exploration" / "craft_confirm_btn.png"),
+                dtype=np.uint8,
+            ),
+            cv2.IMREAD_COLOR,
+        )
+        squeezed = anisotropic_scale(confirm, scale_x=self.SCALE)
+        detail = np.full((720, 1280, 3), (217, 238, 240), dtype=np.uint8)
+        x0 = hud_x(1021, self.SCALE)
+        detail[647 : 647 + squeezed.shape[0], x0 : x0 + squeezed.shape[1]] = squeezed
+        self.assertIsNotNone(vision.detect_confirm_button(detail))
+
+        esc = cv2.imdecode(
+            np.fromfile(str(ROOT / "resource" / "image" / "exploration" / "cook_skip_esc.png"), dtype=np.uint8),
+            cv2.IMREAD_UNCHANGED,
+        )
+        icon = cv2.imdecode(
+            np.fromfile(str(ROOT / "resource" / "image" / "exploration" / "cook_skip_icon.png"), dtype=np.uint8),
+            cv2.IMREAD_UNCHANGED,
+        )
+        skip = np.full((720, 1280, 3), (70, 95, 115), dtype=np.uint8)
+        _paste_rgba(skip, anisotropic_scale(esc, scale_x=self.SCALE), hud_x(1127, self.SCALE), 31)
+        _paste_rgba(skip, anisotropic_scale(icon, scale_x=self.SCALE), hud_x(1229, self.SCALE), 30)
+
+        ctrl = CraftingSkipController(vision, require_menu_gate=True)
+        self.assertEqual(ctrl.step(detail, 1.0).kind, "craft_menu")
+        decision = ctrl.step(skip, 1.2)
+        self.assertEqual((decision.action, decision.kind), ("esc", "skip"))
+
+
 if __name__ == "__main__":
     unittest.main()

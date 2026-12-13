@@ -1282,7 +1282,9 @@ class ShopBulkBuyAction(CustomAction):
         params = parse_custom_param(getattr(argv, "custom_action_param", None), "商店批量购买参数")
         runtime = Runtime(context, allow_background=False)
         vision = ShopBulkBuyVision()
-        cooking_vision = CookingVision()
+        cooking_vision = CookingVision(
+            horizontal_scale_fn=lambda: runtime.capture_horizontal_scale,
+        )
         network_guard = NetworkReconnectGuard.from_context(getattr(runtime, "context", context), params=params)
         result = run_shop_bulk_buy(
             runtime,

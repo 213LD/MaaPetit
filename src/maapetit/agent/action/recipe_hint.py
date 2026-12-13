@@ -13,7 +13,7 @@ from maa.custom_action import CustomAction
 
 from maapetit.agent.cooking_vision import CookingVision
 from maapetit.agent.daily.runtime import RESOURCE, Runtime
-from maapetit.agent.game_view import DisplayProfile, parse_game_frame
+from maapetit.agent.game_view import DisplayProfile, hud_x, panel_x, parse_game_frame
 from maapetit.agent.navigation.models import NavigationError
 from maapetit.agent.navigation.controller import is_win32_controller_info
 from maapetit.agent.recipe_survey import read_exploration_picker
@@ -47,11 +47,13 @@ def recipe_card(recipe: dict[str, Any]) -> str:
 def overlay_frame(frame, profile):
     if frame is None or frame.ndim != 3 or not frame.size:
         return None
-    if profile == DisplayProfile.FULLSCREEN:
-        try:
-            viewport, valid = parse_game_frame(frame, profile)
-        except NavigationError:
-            return None
+    try:
+        viewport, valid = parse_game_frame(frame, profile)
+    except NavigationError:
+        return None
+    if profile == DisplayProfile.FULLSCREEN or viewport.is_ultrawide or viewport.left > 0:
+        # 21:9 frames are squeezed into the 1280x720 reference frame just like
+        # 16:10 ones; a plain aspect check would reject them outright.
         return viewport.normalize(valid)
     height, width = frame.shape[:2]
     if abs(width / height - 16 / 9) > 0.025:
@@ -61,13 +63,17 @@ def overlay_frame(frame, profile):
     return cv2.resize(frame, (1280, 720), interpolation=cv2.INTER_AREA)
 
 
-def read_dish(runtime: Runtime, vision: CookingVision, frame) -> str:
+def read_dish(
+    runtime: Runtime, vision: CookingVision, frame, *, horizontal_scale: float = 1.0,
+) -> str:
     normalized = overlay_frame(frame, runtime.display_profile)
     if normalized is None:
         return ""
 
     def read_roi(roi):
         x, y, width, height = roi
+        x = panel_x(x, horizontal_scale)
+        width = max(1, round(width * horizontal_scale))
         title = normalized[y:y + height, x:x + width]
         title = cv2.resize(title, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
         hits = runtime.ocr(frame=title, roi=(0, 0, title.shape[1], title.shape[0]))
@@ -100,7 +106,8 @@ class RecipeHintAction(CustomAction):
         recipes_path = RESOURCE / "data" / "cuisine_recipes.json"
         data = json.loads(recipes_path.read_text(encoding="utf-8"))
         recipes = {recipe_key(recipe["name"]): recipe for recipe in data}
-        vision = CookingVision()
+        scale = {"value": 1.0}
+        vision = CookingVision(horizontal_scale_fn=lambda: scale["value"])
 
         def read_text(crop):
             image = cv2.resize(crop, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
@@ -123,12 +130,23 @@ class RecipeHintAction(CustomAction):
                     runtime.sleep(0.15)
                     continue
                 captured = controller.post_screencap().wait()
-                frame = overlay_frame(controller.cached_image, runtime.display_profile) if captured.succeeded else None
-                text = read_dish(runtime, vision, frame)
+                raw = controller.cached_image if captured.succeeded else None
+                if raw is not None:
+                    try:
+                        from maapetit.agent.game_view import require_game_frame
+                        scale["value"] = require_game_frame(raw, runtime.display_profile).horizontal_scale
+                    except NavigationError:
+                        scale["value"] = 1.0
+                frame = overlay_frame(raw, runtime.display_profile) if raw is not None else None
+                text = read_dish(runtime, vision, frame, horizontal_scale=scale["value"])
                 if waiting and not text and frame is not None and frame.size:
                     view = frame
+                    capability_x = hud_x(1038, scale["value"])
+                    capability_w = max(1, round((1153 - 1038) * scale["value"]))
                     if (vision.detect_cook_button(view) or vision.detect_explore_button(view)
-                            or "烹饪能力" in recipe_key(read_text(view[12:47, 1038:1153]))):
+                            or "烹饪能力" in recipe_key(read_text(
+                                view[12:47, capability_x:capability_x + capability_w]
+                            ))):
                         waiting = False
                     elif game_is_foreground(hwnd) and not runtime.stopped:
                         overlay.display(hwnd, "等待进入烹饪界面\n请打开烹饪界面并选择待掌握菜谱")

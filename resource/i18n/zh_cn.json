@@ -118,7 +118,7 @@
   "option.CloseGame_Mode.case.graceful_then_force": "正常关闭，超时强退（推荐）",
   "option.CloseGame_Mode.case.graceful_only": "仅正常关闭",
   "option.GameDisplayProfile.label": "游戏画面配置",
-  "option.GameDisplayProfile.description": "请按游戏当前的画面比例选择。16:9 窗口是默认配置。16:10 全屏支持原生全屏以及上下有黑边的画面。普通任务下次启动时使用所选配置，运行中的常驻辅助会自动重启。",
+  "option.GameDisplayProfile.description": "请按游戏当前的画面比例选择。16:9 窗口是默认配置。16:10 全屏支持原生全屏以及上下有黑边的画面。21:9 超宽屏用于带鱼屏画面：居中面板与贴边 UI（如开始烹饪、侧栏）分别映射坐标，左右有黑边时会自动裁掉。普通任务下次启动时使用所选配置，运行中的常驻辅助会自动重启。连接游戏窗口及每次启动自动流时会按窗口分辨率自动识别并同步该选项，选错也不会中断任务。",
   "option.GameDisplayProfile.case.Windowed16x9": "16:9 窗口（默认）",
   "option.GameDisplayProfile.case.Fullscreen16x10": "16:10 全屏",
   "option.FocusLostBehavior.label": "游戏离开前台时",
@@ -476,5 +476,6 @@
   "option.ShopBuy_Loops.case.custom": "自定义循环次数",
   "option.ShopBuy_CustomLoops.label": "自定义循环次数",
   "option.ShopBuy_CustomLoops.input.custom_loops.label": "循环次数",
-  "option.ShopBuy_CustomLoops.input.custom_loops.pattern_msg": "请输入 1 到 999 之间的正整数。"
+  "option.ShopBuy_CustomLoops.input.custom_loops.pattern_msg": "请输入 1 到 999 之间的正整数。",
+  "option.GameDisplayProfile.case.Ultrawide": "21:9 超宽屏"
 }

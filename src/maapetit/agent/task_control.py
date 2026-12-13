@@ -647,6 +647,10 @@ def task_session(context, task_id):
     else:
         _SESSIONS.move_to_end(key)
         session.bind_context(context)
+        # A fresh pipeline reads the option the client just saved. Session objects are
+        # cached across nodes, so refresh it once at the start of every automation flow
+        # instead of re-detecting (and re-writing config) on every capture.
+        session.display_profile = display_profile(context)
     token = _ACTIVE.set(session)
     _RUNNING[tasker_key] = session
     try:

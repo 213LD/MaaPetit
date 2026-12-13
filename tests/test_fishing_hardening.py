@@ -1247,7 +1247,7 @@ class TestManualStopSummary(unittest.TestCase):
             ),
             "CoastalVision": lambda: SimpleNamespace(reticle_ready=True),
             "DialogueDetector": lambda **_kw: SimpleNamespace(detect=lambda _frame: None),
-            "FoodVision": lambda: SimpleNamespace(ready=False),
+            "FoodVision": lambda **_kw: SimpleNamespace(ready=False),
             "CoastalSampleCollector": lambda **_kw: SimpleNamespace(
                 submit=lambda *_a, **_k: None, maybe_capture_lighting_shift=lambda _frame: None,
             ),

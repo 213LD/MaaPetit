@@ -25,6 +25,7 @@ from maapetit.agent.food_vision import (
     FoodVision,
     LOW_STAMINA_STRIP_ROI,
     LOW_STAMINA_TOAST_CC_THRESHOLD,
+    LOW_STAMINA_TOAST_ROI,
     OVEREAT_BUBBLE_ROI,
     OVEREAT_CHOICE_ROI,
     VK_ESCAPE,
@@ -38,6 +39,8 @@ from maapetit.agent.daily.exploration import (
     DEFAULT_DIALOGUE_CHOICE_BLACKLIST,
     match_dialogue_choice_blacklist,
 )
+from maapetit.agent.game_view import GameViewport, hud_roi, hud_x, panel_roi, panel_x
+from maapetit.agent.vision import anisotropic_scale
 
 
 class _LabeledFrame(np.ndarray):
@@ -410,6 +413,94 @@ class TestSafeEatingAndOvereatRecovery(unittest.TestCase):
         self.assertFalse(vision.inspect(frame).should_eat)
         self.assertFalse(vision.inspect_resident(frame, hud_clear=True, now=0.0).should_eat)
         self.assertTrue(vision.inspect_resident(frame, hud_clear=True, now=0.6).should_eat)
+
+    def test_ultrawide_squeeze_keeps_food_hud_and_empty_slot_judgement(self) -> None:
+        """21:9 squeezes the bottom-right [Z] HUD; `food_configured` must survive that.
+
+        `normalize()` squeezes the whole 21:9 width into 1280 px, so the quick-eat HUD
+        arrives `horizontal_scale` narrower (0.744) and shifted towards the right edge.
+        Before the squeeze-aware detector the keycap never matched, `hud_visible` stayed
+        False and every empty-slot check read as "快捷栏没食物了".
+        """
+        for size in ((1920, 1080), (3440, 1440), (2560, 1080), (3840, 1600)):
+            viewport = GameViewport(size, 0, size[1])
+            scale = viewport.horizontal_scale
+            with self.subTest(size=size, scale=round(scale, 3)):
+                vision = FoodVision(horizontal_scale_fn=lambda s=scale: s)
+
+                def render(*, configured: bool, zero: bool = False) -> np.ndarray:
+                    frame = np.full((720, 1280, 3), (210, 222, 220), dtype=np.uint8)
+                    slot_x, slot_y, _, _ = hud_roi(FOOD_SLOT_ROI, scale)
+                    if configured:
+                        right = hud_x(FOOD_SLOT_ROI[0] + FOOD_SLOT_ROI[2], scale)
+                        frame[slot_y + 4:slot_y + 48, slot_x + 4:right] = (40, 180, 210)
+                    else:
+                        icon = anisotropic_scale(vision._empty_gray, 1.0, scale)
+                        ih, iw = icon.shape
+                        frame[slot_y + 4:slot_y + 4 + ih, slot_x + 4:slot_x + 4 + iw] = icon[:, :, None]
+                    key = anisotropic_scale(vision._z_tpl, 1.0, scale)
+                    kh, kw = key.shape[:2]
+                    key_x, key_y, _, _ = hud_roi(FOOD_Z_ROI, scale)
+                    frame[key_y + 4:key_y + 4 + kh, key_x + 4:key_x + 4 + kw] = key
+                    if zero:
+                        glyph = anisotropic_scale(vision._zero_shape, 1.0, scale)
+                        gh, gw = glyph.shape[:2]
+                        zero_x = hud_x(FOOD_Z_ROI[0] + 4 - 61, scale)
+                        zero_y = FOOD_Z_ROI[1] + 4 - 31
+                        frame[zero_y:zero_y + gh, zero_x:zero_x + gw][glyph > 127] = (45, 125, 240)
+                    return frame
+
+                full = vision.inspect(render(configured=True))
+                self.assertTrue(full.hud_visible)
+                self.assertTrue(full.food_configured)
+                self.assertFalse(full.should_eat)
+
+                empty = vision.inspect(render(configured=False))
+                self.assertTrue(empty.hud_visible)
+                self.assertFalse(empty.food_configured)
+                self.assertFalse(empty.should_eat)
+
+                hungry = vision.inspect(render(configured=True, zero=True))
+                self.assertTrue(hungry.hud_visible)
+                self.assertTrue(hungry.food_configured)
+                self.assertTrue(hungry.hunger_zero)
+                self.assertTrue(hungry.should_eat)
+
+                starved = vision.inspect(render(configured=False, zero=True))
+                self.assertTrue(starved.hud_visible)
+                self.assertTrue(starved.hunger_zero)
+                self.assertFalse(starved.food_configured)
+                self.assertFalse(starved.should_eat)
+
+    def test_ultrawide_centred_stamina_toast_shrinks_into_the_16x9_band(self) -> None:
+        """The `没有力气` toast is centred, so 21:9 shrinks it around the centre, not the edge."""
+        for size in ((1920, 1080), (3440, 1440), (2560, 1080)):
+            viewport = GameViewport(size, 0, size[1])
+            scale = viewport.horizontal_scale
+            with self.subTest(size=size, scale=round(scale, 3)):
+                vision = FoodVision(horizontal_scale_fn=lambda s=scale: s)
+                frame = np.full((720, 1280, 3), (210, 222, 220), dtype=np.uint8)
+                slot_x, slot_y, _, _ = hud_roi(FOOD_SLOT_ROI, scale)
+                frame[slot_y + 4:slot_y + 48, slot_x + 4:slot_x + 44] = (40, 180, 210)
+                key = anisotropic_scale(vision._z_tpl, 1.0, scale)
+                key_x, key_y, _, _ = hud_roi(FOOD_Z_ROI, scale)
+                frame[key_y + 4:key_y + 4 + key.shape[0], key_x + 4:key_x + 4 + key.shape[1]] = key
+
+                toast_x, toast_y, toast_w, toast_h = panel_roi(LOW_STAMINA_TOAST_ROI, scale)
+                frame[toast_y + 26:toast_y + 72, toast_x:toast_x + toast_w] = (66, 72, 79)
+                glyph = anisotropic_scale(vision._no_stamina_gray, 1.0, scale)
+                gh, gw = glyph.shape
+                glyph_x = panel_x(LOW_STAMINA_TOAST_ROI[0] + 22, scale)
+                frame[toast_y + 37:toast_y + 37 + gh, glyph_x:glyph_x + gw] = np.repeat(
+                    glyph[:, :, None], 3, axis=2
+                )
+
+                status = vision.inspect(frame)
+                self.assertTrue(status.hud_visible)
+                self.assertTrue(status.food_configured)
+                self.assertTrue(status.low_stamina_toast)
+                self.assertGreaterEqual(status.toast_score, LOW_STAMINA_TOAST_CC_THRESHOLD)
+                self.assertTrue(status.should_eat)
 
     def test_perform_safe_eat_waits_for_slow_animation_without_double_z(self) -> None:
         # Hunger stays 0 for 3 polls while chewing (~1.5-2.0s), then updates to >0 on poll 4.

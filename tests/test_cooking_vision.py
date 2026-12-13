@@ -471,6 +471,30 @@ class TestCookingVision(unittest.TestCase):
         self.assertTrue(730 <= hit.confirm_point[0] <= 775)
         self.assertTrue(570 <= hit.confirm_point[1] <= 605)
 
+        # 21:9: the modal stays inside the centred 16:9 band, so both buttons and the
+        # inferred confirm offset must follow the same horizontal squeeze.
+        from maapetit.agent.game_view import panel_x
+        from maapetit.agent.vision import anisotropic_scale
+
+        scale = 0.75
+        ultrawide = CookingVision(horizontal_scale_fn=lambda: scale)
+        squeezed = np.zeros((720, 1280, 3), dtype=np.uint8)
+        squeezed[:] = (40, 42, 44)
+        px = lambda x: panel_x(x, scale)  # noqa: E731
+        cv2.rectangle(squeezed, (px(224), 128), (px(1058), 194), (61, 65, 67), -1)
+        cv2.rectangle(squeezed, (px(224), 194), (px(1058), 624), (212, 234, 236), -1)
+        cv2.rectangle(squeezed, (px(424), 563), (px(634), 613), (42, 46, 53), -1)
+        cv2.rectangle(squeezed, (px(648), 563), (px(858), 613), (42, 46, 53), -1)
+        title = anisotropic_scale(self.hq_title_bgr, scale_x=scale)
+        cancel = anisotropic_scale(self.hq_cancel_bgr, scale_x=scale)
+        squeezed[132:132 + title.shape[0], px(456):px(456) + title.shape[1]] = title
+        squeezed[568:568 + cancel.shape[0], px(430):px(430) + cancel.shape[1]] = cancel
+        hit = ultrawide.detect_high_quality_warning(squeezed)
+        self.assertIsNotNone(hit)
+        assert hit is not None
+        self.assertAlmostEqual(hit.confirm_point[0], panel_x(753, scale), delta=6)
+        self.assertLess(hit.confirm_point[0], 760)
+
         # Normal cooking main screen must never trigger HQ warning even with structural fallback enabled.
         normal_bgr = tuple(int(c) for c in SLOT_SWATCH_NORMAL_BGR)
         main_frame = self._make_main_screen([normal_bgr, normal_bgr])
@@ -1462,6 +1486,116 @@ class TestCookingVision(unittest.TestCase):
         self.assertEqual(res_off.rounds, 1)
         self.assertEqual(res_off.quantity_clicks, 0)
         self.assertGreater(rt_off.clicks[0][0], 1050)
+
+
+class TestCookingSkipMasksOnUltrawide(unittest.TestCase):
+    """Esc/icon masks must be resized with their templates on a squeezed frame."""
+
+    SCALE = 0.7442  # 3440x1440
+
+    def test_detect_skip_does_not_crash_with_a_squeezed_template(self):
+        vision = CookingVision(horizontal_scale_fn=lambda: self.SCALE)
+        self.assertTrue(vision.skip_ready)
+        frame = np.full((720, 1280, 3), 90, dtype=np.uint8)
+        # Before the fix this raised cv2.error: template size != mask size.
+        self.assertIsNone(vision.detect_skip(frame))
+        skip = vision._scaled_skip()
+        self.assertEqual(skip.esc_bgr.shape[:2], skip.esc_mask3.shape[:2])
+        self.assertEqual(skip.icon_gray.shape[:2], skip.icon_alpha.shape[:2])
+        if skip.icon_fill_mask is not None:
+            self.assertEqual(skip.icon_fill_mask.shape, skip.icon_gray.shape[:2])
+            self.assertEqual(skip.icon_outline_mask.shape, skip.icon_gray.shape[:2])
+
+    def test_skip_is_detected_on_a_squeezed_hud(self):
+        """The ESC prompt is HUD-anchored: position and template both scale horizontally."""
+        from maapetit.agent.game_view import hud_x
+        from maapetit.agent.vision import anisotropic_scale
+
+        vision = CookingVision(horizontal_scale_fn=lambda: self.SCALE)
+        tpl_dir = ROOT / "resource" / "image" / "exploration"
+        esc = cv2.imdecode(
+            np.fromfile(str(tpl_dir / "cook_skip_esc.png"), dtype=np.uint8), cv2.IMREAD_UNCHANGED
+        )
+        icon = cv2.imdecode(
+            np.fromfile(str(tpl_dir / "cook_skip_icon.png"), dtype=np.uint8), cv2.IMREAD_UNCHANGED
+        )
+        frame = np.full((720, 1280, 3), (45, 130, 65), dtype=np.uint8)
+        _paste_rgba(frame, anisotropic_scale(esc, scale_x=self.SCALE), hud_x(1127, self.SCALE), 31)
+        _paste_rgba(frame, anisotropic_scale(icon, scale_x=self.SCALE), hud_x(1229, self.SCALE), 30)
+        hit = vision.detect_skip(frame)
+        self.assertIsNotNone(hit)
+        assert hit is not None
+        self.assertEqual(hit.kind, "skip")
+        # A detector that ignores the squeeze cannot match either element.
+        self.assertIsNone(CookingVision().detect_skip(frame))
+
+    def test_menu_gate_arms_from_right_edge_button_then_allows_esc(self):
+        """Assist cooking never reached ESC because the bottom-right button was mapped as centred."""
+        from maapetit.agent.game_view import hud_x
+        from maapetit.agent.vision import anisotropic_scale
+
+        vision = CookingVision(horizontal_scale_fn=lambda: self.SCALE)
+        template = cv2.imdecode(
+            np.fromfile(
+                str(ROOT / "resource" / "image" / "exploration" / "cook_start_btn.png"),
+                dtype=np.uint8,
+            ),
+            cv2.IMREAD_COLOR,
+        )
+        cook_frame = np.full((720, 1280, 3), (210, 214, 218), dtype=np.uint8)
+        squeezed = anisotropic_scale(template, scale_x=self.SCALE)
+        cook_frame[658 : 658 + squeezed.shape[0], hud_x(1058, self.SCALE) : hud_x(1058, self.SCALE) + squeezed.shape[1]] = squeezed
+        self.assertIsNotNone(vision.detect_cook_button(cook_frame))
+
+        tpl_dir = ROOT / "resource" / "image" / "exploration"
+        esc = cv2.imdecode(np.fromfile(str(tpl_dir / "cook_skip_esc.png"), dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+        icon = cv2.imdecode(np.fromfile(str(tpl_dir / "cook_skip_icon.png"), dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+        skip_frame = np.full((720, 1280, 3), (45, 130, 65), dtype=np.uint8)
+        _paste_rgba(skip_frame, anisotropic_scale(esc, scale_x=self.SCALE), hud_x(1127, self.SCALE), 31)
+        _paste_rgba(skip_frame, anisotropic_scale(icon, scale_x=self.SCALE), hud_x(1229, self.SCALE), 30)
+
+        ctrl = CookingSkipController(vision, require_menu_gate=True)
+        armed = ctrl.step(cook_frame, 1.0)
+        self.assertEqual(armed.kind, "cook_menu")
+        decision = ctrl.step(skip_frame, 1.2)
+        self.assertEqual((decision.action, decision.kind), ("esc", "skip"))
+
+
+class TestIngredientSlotsOnUltrawide(unittest.TestCase):
+    """Right-column slots are edge-anchored and become squeezed ellipses on 21:9."""
+
+    SCALE = 0.75  # 5120x2160 normalized into 1280x720
+
+    def _make_frame(self, colors: list[tuple[int, int, int]]) -> np.ndarray:
+        from maapetit.agent.game_view import hud_x
+
+        frame = np.full((720, 1280, 3), (120, 130, 140), dtype=np.uint8)
+        cx = hud_x(1206, self.SCALE)
+        outer = (round(36 * self.SCALE), 36)
+        inner = (round(31 * self.SCALE), 31)
+        for idx, color in enumerate(colors):
+            cy = 322 + 93 * idx
+            cv2.ellipse(frame, (cx, cy), outer, 0, 0, 360, (230, 244, 246), -1)
+            cv2.ellipse(frame, (cx, cy), inner, 0, 0, 360, color, -1)
+            cv2.circle(frame, (cx, cy), round(17 * self.SCALE), (190, 110, 40), -1)
+        return frame
+
+    def test_squeezed_edge_slots_are_discovered_and_classified(self) -> None:
+        vision = CookingVision(horizontal_scale_fn=lambda: self.SCALE)
+        normal = tuple(int(c) for c in SLOT_SWATCH_NORMAL_BGR)
+        blue = tuple(int(c) for c in SLOT_SWATCH_BLUE_BGR)
+        purple = tuple(int(c) for c in SLOT_SWATCH_PURPLE_BGR)
+
+        report = vision.inspect_slots(self._make_frame([normal, blue]))
+        self.assertTrue(report.allowed, report.blocked_reason)
+        self.assertEqual([slot.rarity for slot in report.slots], ["normal", "blue"])
+
+        blocked = vision.inspect_slots(self._make_frame([normal, purple]))
+        self.assertFalse(blocked.allowed)
+        self.assertEqual(blocked.blocked_reason, "purple_slot")
+
+        # A 16:9 detector with no squeeze cannot find these edge-anchored ellipses.
+        self.assertEqual(CookingVision().inspect_slots(self._make_frame([normal, blue])).blocked_reason, "no_slots")
 
 
 if __name__ == "__main__":
