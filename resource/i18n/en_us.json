@@ -50,6 +50,8 @@
   "preset.CoastalFishing.description": "Start on a beach or shallow shore: patrols back and forth along the coast, aims at fish shadows, reels in, and turns around at reefs or piers.",
   "preset.AutoCook.label": "Auto-Cooking",
   "preset.AutoCook.description": "Continuously cooks common ingredients and stops automatically before consuming purple/gold ingredients.",
+  "preset.TreeChopping.label": "Auto Tree Chopping",
+  "preset.TreeChopping.description": "Start on the first tile of the white line. Your character follows the line and chops trees at marked spots on either side of the path.",
   "preset.BazaarBridgeFishing.label": "Bazaar Bridge Fishing",
   "preset.BazaarBridgeFishing.description": "Start near the Galactic Bazaar arch bridge entrance or any bridge corner: equips the rod and patrols all four bridge corners in an H-shaped route.",
   "preset.InlandLakeFishing.label": "Pond Auto-Fishing",

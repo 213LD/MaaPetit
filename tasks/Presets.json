@@ -77,6 +77,22 @@
       ]
     },
     {
+      "name": "TreeChopping",
+      "label": "$preset.TreeChopping.label",
+      "description": "$preset.TreeChopping.description",
+      "icon": "TreePine",
+      "task": [
+        {
+          "name": "tree_chopping",
+          "enabled": true
+        },
+        {
+          "name": "close_game",
+          "enabled": false
+        }
+      ]
+    },
+    {
       "name": "BazaarBridgeFishing",
       "label": "$preset.BazaarBridgeFishing.label",
       "description": "$preset.BazaarBridgeFishing.description",

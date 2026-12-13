@@ -124,7 +124,7 @@ White furniture such as loungers is mistaken for the white line at night. Keep f
 
 ## Starting the Task
 
-1. At the bottom of the MaaPetit left sidebar, click **Add Task → Fishing, Cooking & Chopping**, then add and check **Auto Tree Chopping**. Keep **Route Layout** at the default "Tilled Soil Road + Green Field Line (Recommended)".
+1. Click `+` on the top bar and select the **Auto Tree Chopping** preset. To use an existing tab instead, choose **Add Task → Fishing, Cooking & Chopping**, then add and check **Auto Tree Chopping**. Keep **Route Layout** at the default "Tilled Soil Road + Green Field Line (Recommended)".
 2. Make sure there is an axe in the inventory and portable food in the quick bar.
 3. In game, stand on the white line at the start tile, turn the camera roughly so the line runs up the screen, and keep the stretch ahead clear of tree crowns.
 4. Click **Start Tasks** (or press `F10`). Do not touch the mouse or keyboard afterwards.

@@ -50,6 +50,8 @@
   "preset.CoastalFishing.description": "站在海边沙滩或浅滩即可启动：自动沿海岸往返巡逻、瞄准鱼影抛竿收线并在遇礁石或栈桥尽头时掉头续跑。",
   "preset.AutoCook.label": "自动做菜",
   "preset.AutoCook.description": "连续烹饪普通食材，遇到紫/金高品质食材自动停机保护。",
+  "preset.TreeChopping.label": "自动砍树",
+  "preset.TreeChopping.description": "站在路线起点的白线上启动。角色会沿白线前进，在道路两侧标记的砍树点自动砍树。",
   "preset.BazaarBridgeFishing.label": "星空街市绕桥自动钓鱼",
   "preset.BazaarBridgeFishing.description": "站在星空街市拱桥入口或任一桥角附近启动：自动切钓竿并按 H 形路线在四个桥角间巡航钓鱼。",
   "preset.InlandLakeFishing.label": "鱼塘自动钓鱼",
