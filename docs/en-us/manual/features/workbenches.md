@@ -10,7 +10,7 @@ Open **Crop & Compost Workbench** from the Quick Assist card (or click the **Gle
 
 - **Crop Handbook**: Browse all 17 crops as illustrated cards, search, filter by collection status, and switch between grid and list. Open a crop to inspect seeds, seasons, growth stages, harvest rounds, and fruit counts, follow the three-step Dream King diagram, and mark normal fruit and Dream Kings as collected. Growth stages are not days. **Dishes You Can Cook** matches recipes using the crop directly or through an ingredient category; click a dish icon to open its cooking detail. The Radiant probability shortcut returns to the existing planner.
 
-![Crop & Compost Workbench: 68 Radiant King mutations and pity tracker](../../../images/crop-workbench.png)
+![Crop & Compost Workbench: 68 Radiant King mutations and pity tracker](../../../images/crop-workbench-en.png)
 
 - **Formations & Radiant Kings**:
   - Covers all **17 crops** and **68 Radiant King mutations** (4 variants per crop, including **17 rare material variants**).
@@ -20,7 +20,7 @@ Open **Crop & Compost Workbench** from the Quick Assist card (or click the **Gle
   - Calculates hidden Nitrogen (`N >= 8` for Superior), Phosphorus (`P >= 6` for Fast-Grow), and Potassium (`K >= 2` required) thresholds alongside total quantity points across all **12 planting levels** (`Lv. 1` to `Lv. 12`).
   - Offers one-click **Low-Cost Fertilizer Presets** (such as zero-rare normal crop + weed combos or withered-seedling fills) and shows the actual yield, fermentation time, and overflow points.
 
-![Compost N-P-K calculator and recommended presets](../../../images/crop-fertilizer.png)
+![Compost N-P-K calculator and recommended presets](../../../images/crop-fertilizer-en.png)
 
 - **Market Profit**:
   - Synced to **Glenn's Market** `12:00` and `20:00` server-time price refreshes across all 14 market crops.
@@ -34,7 +34,7 @@ Open **Flower Hybrid Workbench** to browse **14 flower families and 93 colors** 
 
 - **Flower Types & Details**: Use illustrated family tabs, category, Chinese/pinyin search, and collection filters; switch between grid and list or mark matching colors in bulk. The variety chart groups colors by quality and shows parent relationships. Open a color for its description, price, seed sources, growing guide, gift and DIY uses, and possible next hybrids. Send a known formula to the layout solver, or click a source islet or gift recipient to open Starsea or Neighbor details. Candidate or disputed formulas retain their source notes.
 
-![Flower Hybrid Workbench: dual-constraint layout solver](../../../images/flower-workbench.png)
+![Flower Hybrid Workbench: dual-constraint layout solver](../../../images/flower-workbench-en.png)
 
 - **Recipes & Lookup**:
   - Select any family and target color to inspect its multi-generation breeding tree, single-step parent formulas, byproduct colors, and friend/Neighbor watering bonus multipliers.
@@ -52,7 +52,7 @@ Open **Cooking Recipe Workbench** to search and match all **165 cooking recipes*
 
 - **Illustrated Cards & Recipe Details**: The three existing tabs and filters remain, with grid/list switching added. Open a recipe for its description, appliance, cooking level or unlock source, stamina, price, buff probability, and proficiency. Extended data covers 146 recipes; the other 19 retain their existing fields and notes. Concrete ingredients for each slot are sorted by price, with the first eight shown initially and an option to expand all. Click an ingredient to return to the cooking list and find recipes using it. Gift recipient portraits open Neighbor details, and related dishes switch directly to their recipe detail.
 
-![Cooking Recipe Workbench: all 165 dishes](../../../images/cooking-workbench.png)
+![Cooking Recipe Workbench: all 165 dishes](../../../images/cooking-workbench-en.png)
 
 - **Recipes & Buffs**:
   - Search by dish name, ingredient, buff, tag, Neighbor, or quest source, and filter across **4** appliances, **7** recipe categories (with live counts), quality tiers, and **8** buff groups (*Fishing Power*, *Light Stealth*, *Mighty Chop*, *Mighty Sow*, *Swift Tilling*, *Spreading Joy*, *Mysterious Flavor*, and stamina-only dishes).
@@ -61,7 +61,7 @@ Open **Cooking Recipe Workbench** to search and match all **165 cooking recipes*
   - Uses a wide two-column layout: pick ingredients or categories you have on the left and inspect cookable dishes live on the right.
   - Infers parent ingredient tags automatically (for example, *Sea Fish* satisfies *Fish* and *Savory*; *Blueberry* satisfies *Blue Fruit*, *Fruit*, and *Veggie*), provides four quick presets (*Fishing Loop*, *Beachcombing Loop*, *Fish + Common Crops*, and *Basic Farm Crops*), filters by `Normal Only (No Purple/Gold)` / `Up to Superior (Purple)` / `Any Quality`, and highlights **Missing Just 1 Ingredient** recipes.
 
-![Pantry Matcher: wide two-column real-time recipe matching](../../../images/cooking-pantry.png)
+![Pantry Matcher: wide two-column real-time recipe matching](../../../images/cooking-pantry-en.png)
 
 - **Collection**:
   - Tracks unlocked dishes by category and appliance, including a one-click **Select All Basic Recipes** helper stored locally.

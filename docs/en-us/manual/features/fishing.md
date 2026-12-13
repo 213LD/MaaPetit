@@ -2,7 +2,7 @@
 
 Choose Coastal Patrol, [Pond Auto-Fishing](pond-fishing.md), or Bazaar Bridge from the `+` menu on the top bar. To cast manually and reel in automatically, enable Auto-Reel Fishing in Resident Assist.
 
-![Coastal Patrol Auto-Fishing preset and options](../../../images/fishing-coastal.png)
+![Coastal Patrol Auto-Fishing preset and options](../../../images/fishing-coastal-en.png)
 
 ## Choosing the Right Fishing Mode
 

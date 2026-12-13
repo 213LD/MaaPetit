@@ -4,7 +4,7 @@
 
 This directory holds the English documentation for MaaPetit. Start with the **User Manual** for installation, HDR setup, task configuration, planning workbenches, and troubleshooting. See **Protocols** and **Development** if you are integrating MCP tools, editing task definitions, or contributing code.
 
-![MaaPetit main interface](../images/overview-light.png)
+![MaaPetit main interface](../images/overview-light-en.png)
 
 ## User Manual
 

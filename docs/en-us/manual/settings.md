@@ -4,7 +4,7 @@ Click the gear icon in the top-right title bar to configure appearance themes, i
 
 ## Appearance & 8 Accent Palettes
 
-![Appearance settings: languages, themes, and 8 built-in accent colors](../../images/settings-appearance.png)
+![Appearance settings: languages, themes, and 8 built-in accent colors](../../images/settings-appearance-en.png)
 
 - **Language**: Choose `System`, `简体中文`, `繁體中文`, `English`, `日本語`, or `한국어`. Both Simplified Chinese and English cover the full desktop interface, system tray menu, Fishing Report, and all three planning workbenches (note that in-game OCR templates still target the Simplified Chinese game client).
 - **Theme**: Switch between `System`, `Light`, and `Dark` modes (also accessible via the sun/moon button in the top-right bar). Rarity tags, Fishing Report calendar heatmaps, workbench chips, and active button foregrounds automatically adapt contrast to the active theme.

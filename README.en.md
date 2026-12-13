@@ -49,48 +49,48 @@ See [Quick Start & Install](docs/en-us/manual/quick-start.md) and [Connection, D
 - 📚 **Neighbors, Creatures & Starsea Handbooks**: Browse 10 neighbors, 317 creatures, and 45 Starsea islands offline with an interactive star map, cross-handbook links, and local collection progress tracking.
 - 🖥️ **HDR Capture, Themes & Local MCP**: Windows WGC FP16 + GPU tone-mapped HDR compatibility (`50%` to `150%` live brightness compensation), Light/Dark themes with 8 built-in accent presets, server-timezone `06:00` reset and market timers, local Web UI (`12701`), scheduled runs, webhooks, and a zero-cloud local stdio MCP server (`ai/mcp_server.py`) for Claude Code and Codex.
 
-![MaaPetit main interface: daily tasks, quick workbenches, resident assist, and live logs](docs/images/overview-light.png)
+![MaaPetit main interface: daily tasks, quick workbenches, resident assist, and live logs](docs/images/overview-light-en.png)
 
 <details>
 <summary>🎣 Preview Auto-Fishing & Resident Assist</summary>
 
-![Coastal Patrol Auto-Fishing: fish shadow strategy, auto-eat, and haul statistics](docs/images/fishing-coastal.png)
+![Coastal Patrol Auto-Fishing: fish shadow strategy, auto-eat, and haul statistics](docs/images/fishing-coastal-en.png)
 
-![Resident Assist: 11 exploration and life-sim assist switches with global hotkey toggle](docs/images/resident-assist.png)
+![Resident Assist: 11 exploration and life-sim assist switches with global hotkey toggle](docs/images/resident-assist-en.png)
 
 </details>
 
 <details>
 <summary>🌱 Preview Crop & Compost Workbench</summary>
 
-![Crop Workbench: 17 crops and 68 Radiant King 3x3 mutation lookup and pity counter](docs/images/crop-workbench.png)
+![Crop Workbench: 17 crops and 68 Radiant King 3x3 mutation lookup and pity counter](docs/images/crop-workbench-en.png)
 
-![Compost N-P-K Calculator: hidden ratios and one-click recommended recipes](docs/images/crop-fertilizer.png)
+![Compost N-P-K Calculator: hidden ratios and one-click recommended recipes](docs/images/crop-fertilizer-en.png)
 
 </details>
 
 <details>
 <summary>🌸 Preview Flower Hybrid Workbench</summary>
 
-![Flower Hybrid Workbench: dual-constraint space and count layout solver](docs/images/flower-workbench.png)
+![Flower Hybrid Workbench: dual-constraint space and count layout solver](docs/images/flower-workbench-en.png)
 
 </details>
 
 <details>
 <summary>🍳 Preview Cooking Recipe Workbench (All 165 Dishes)</summary>
 
-![Cooking Recipe Workbench: all 165 dishes with category counts, buff chance, and base Dough prices](docs/images/cooking-workbench.png)
+![Cooking Recipe Workbench: all 165 dishes with category counts, buff chance, and base Dough prices](docs/images/cooking-workbench-en.png)
 
-![Pantry Matcher: wide two-column ingredient picker showing cookable and 1-short dishes live](docs/images/cooking-pantry.png)
+![Pantry Matcher: wide two-column ingredient picker showing cookable and 1-short dishes live](docs/images/cooking-pantry-en.png)
 
 </details>
 
 <details>
 <summary>🌙 Preview Dark Theme & Accent Palettes</summary>
 
-![Dark theme main interface](docs/images/overview-dark.png)
+![Dark theme main interface](docs/images/overview-dark-en.png)
 
-![Appearance settings: languages, light/dark modes, and 8 built-in accent colors](docs/images/settings-appearance.png)
+![Appearance settings: languages, light/dark modes, and 8 built-in accent colors](docs/images/settings-appearance-en.png)
 
 </details>
 

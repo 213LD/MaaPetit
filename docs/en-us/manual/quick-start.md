@@ -29,7 +29,7 @@ Follow these steps to extract the portable package, verify display and permissio
 5. If you changed any in-game shortcuts, sync them under **Settings -> Task Settings -> Game Keybinds & Dialogue Assist** (`Phone Key`, `Map Key`, `Backpack Key`, `Interact Key`, and `Auto-Dialogue Advance Key`).
 6. Enter an interactive screen inside *Petit Planet* (not minimized to the taskbar), pick a preset tab such as **Daily Claims**, check the tasks you want, and click **Start Tasks** (or press `F10`).
 
-![First-run notice dialog](../../images/first-run-notice.png)
+![First-run notice dialog](../../images/first-run-notice-en.png)
 
 > [!NOTE]
 > MaaPetit is an unofficial open-source project unaffiliated with the game developer. It operates strictly via window screenshots and simulated keyboard/mouse input without modifying game files or reading/writing process memory. Third-party automation may still conflict with game terms of service; please evaluate the risk before use.

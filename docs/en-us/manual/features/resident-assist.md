@@ -2,7 +2,7 @@
 
 When you are playing *Petit Planet* manually instead of running a task queue, switch on **Resident Assist** on the right-hand **Petit Planet · Quick Assist** card to let lightweight helpers handle repetitive prompts in the background.
 
-![Expanded Resident Assist configuration panel](../../../images/resident-assist.png)
+![Expanded Resident Assist configuration panel](../../../images/resident-assist-en.png)
 
 ## Master Toggle & Manager
 

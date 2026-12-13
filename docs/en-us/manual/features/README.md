@@ -41,7 +41,7 @@ Once the main HUD is stable after returning home, the default route moves backwa
 
 Click **Add Task** on the bottom bar to append tasks from four feature groups (**Daily Claims**, **Game Control**, **Fishing, Cooking & Chopping**, and **Experimental Tasks**), **Pre-tasks**, or **Special Tasks**:
 
-![Add Task panel](../../../images/add-task.png)
+![Add Task panel](../../../images/add-task-en.png)
 
 Built-in **Special Tasks** let you chain custom workflow steps between game tasks:
 
