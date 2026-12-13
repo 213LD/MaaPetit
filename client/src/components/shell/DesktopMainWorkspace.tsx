@@ -3,6 +3,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -43,6 +44,12 @@ import { TaskList, AddTaskPanel, LogsPanel } from '@/components';
 import { EmptyInstanceGuide } from '@/components/TaskList';
 import { TaskDetailPanel } from '@/components/TaskItem';
 import { ContextMenu, useContextMenu, type MenuItem } from '@/components/ContextMenu';
+import {
+  FlowTabCloseController,
+  getFlowTabCloseVisualState,
+  INITIAL_FLOW_TAB_CLOSE_SNAPSHOT,
+  type FlowTabCloseSnapshot,
+} from '@/components/shell/flowTabCloseState';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { getInterfaceLangKey } from '@/i18n';
 import { resolveI18nText } from '@/services/contentResolver';
@@ -390,6 +397,64 @@ export function DesktopMainWorkspace() {
   const [mobileFlowSheetOpen, setMobileFlowSheetOpen] = useState(false);
   const [closeConfirm, setCloseConfirm] = useState<CloseConfirmData>(null);
   const { state: menuState, show: showMenu, hide: hideMenu } = useContextMenu();
+
+  const closableFlowTabIds = useMemo(() => {
+    if (isMobile) return new Set<string>();
+    const ids = new Set<string>();
+    for (const item of instances) {
+      if (
+        canCloseFlowTab({
+          openInstanceCount,
+          isRunning: item.isRunning,
+          isEditing: editingId === item.id,
+          isClosing: closingTabSet.has(item.id),
+        })
+      ) {
+        ids.add(item.id);
+      }
+    }
+    return ids;
+  }, [isMobile, instances, openInstanceCount, closingTabSet, editingId]);
+
+  const currentActiveFlowId = activeInstance?.id ?? null;
+  const flowTabCloseContextRef = useRef({
+    activeId: currentActiveFlowId,
+    closableIds: closableFlowTabIds,
+  });
+
+  const [flowTabCloseSnapshot, setFlowTabCloseSnapshot] = useState<FlowTabCloseSnapshot>(
+    INITIAL_FLOW_TAB_CLOSE_SNAPSHOT,
+  );
+  const flowTabCloseControllerRef = useRef<FlowTabCloseController | null>(null);
+  if (!flowTabCloseControllerRef.current) {
+    flowTabCloseControllerRef.current = new FlowTabCloseController(
+      () => flowTabCloseContextRef.current,
+      setFlowTabCloseSnapshot,
+    );
+  }
+  const prevActiveFlowIdRef = useRef<string | null>(currentActiveFlowId);
+
+  useLayoutEffect(() => {
+    flowTabCloseContextRef.current = {
+      activeId: currentActiveFlowId,
+      closableIds: closableFlowTabIds,
+    };
+    const controller = flowTabCloseControllerRef.current;
+    if (!controller) return;
+    const prevId = prevActiveFlowIdRef.current;
+    if (prevId !== currentActiveFlowId) {
+      prevActiveFlowIdRef.current = currentActiveFlowId;
+      controller.handleActiveChange(prevId, currentActiveFlowId);
+    }
+    controller.syncContext();
+  }, [currentActiveFlowId, closableFlowTabIds]);
+
+  useEffect(() => {
+    const controller = flowTabCloseControllerRef.current;
+    return () => {
+      controller?.dispose();
+    };
+  }, []);
 
   // Clear breakpoint-specific popovers/sheets/context menu/inline edit when crossing the 768px threshold
   useEffect(() => {
@@ -1064,17 +1129,25 @@ export function DesktopMainWorkspace() {
                   onScroll={updateRailFade}
                   role="tablist"
                   aria-label={t('redesign.nav.instances', '自动流')}
-                  className="mp-rail-scroll"
+                  className="mp-rail-scroll mp-flow-rail-scroll"
                 >
                   {instances.map((inst) => {
                     const isActive = inst.id === activeInstance?.id;
                     const isEditing = editingId === inst.id;
+                    const isClosing = closingTabSet.has(inst.id);
                     const canClose = canCloseFlowTab({
                       openInstanceCount,
                       isRunning: inst.isRunning,
                       isEditing,
-                      isClosing: closingTabSet.has(inst.id),
+                      isClosing,
                     });
+                    const isClosable = closableFlowTabIds.has(inst.id);
+                    const { isVisible: isCloseVisible, isArmed: isCloseArmed } =
+                      getFlowTabCloseVisualState(flowTabCloseSnapshot, {
+                        id: inst.id,
+                        isActive,
+                        isClosable,
+                      });
                     return (
                       <div
                         key={inst.id}
@@ -1097,19 +1170,39 @@ export function DesktopMainWorkspace() {
                           e.stopPropagation();
                           handleRequestCloseInstances([inst.id], inst.name);
                         }}
+                        onPointerEnter={() => {
+                          flowTabCloseControllerRef.current?.handlePointerEnter(inst.id);
+                        }}
+                        onPointerLeave={() => {
+                          flowTabCloseControllerRef.current?.handlePointerLeave(inst.id);
+                        }}
+                        onPointerDown={() => {
+                          flowTabCloseControllerRef.current?.handlePointerDown(inst.id);
+                        }}
                         onClick={() => {
-                          if (!isEditing) setActiveInstance(inst.id);
+                          if (isClosing || isEditing) return;
+                          setActiveInstance(inst.id);
                         }}
                         onDoubleClick={(e) => {
+                          if (isClosing) return;
+                          if ((e.target as HTMLElement | null)?.closest('.mp-rail-tab-close')) return;
                           e.stopPropagation();
                           setEditingId(inst.id);
                           setEditName(inst.name);
                         }}
-                        onContextMenu={(e) => openInstanceContextMenu(e, inst.id)}
+                        onContextMenu={(e) => {
+                          if (isClosing) {
+                            e.preventDefault();
+                            return;
+                          }
+                          openInstanceContextMenu(e, inst.id);
+                        }}
                         className={clsx(
                           'group mp-rail-tab max-w-[168px]',
                           isActive && 'active',
-                          canClose && 'mp-rail-tab-closable',
+                          !isEditing && (canClose || isClosing) && 'mp-rail-tab-closable',
+                          isCloseVisible && 'is-close-visible',
+                          isCloseArmed && 'is-close-armed',
                         )}
                       >
                         {isEditing ? (
@@ -1139,7 +1232,7 @@ export function DesktopMainWorkspace() {
                             <span
                               className={clsx(
                                 'truncate',
-                                instances.length > 1 && !inst.isRunning && 'mp-rail-tab-label',
+                                isClosable && 'mp-rail-tab-label',
                               )}
                             >
                               {inst.name}
@@ -1153,9 +1246,9 @@ export function DesktopMainWorkspace() {
                                 }}
                                 aria-label={t('common.close')}
                                 title={t('common.close')}
-                                className="mp-rail-tab-close w-4 h-4 inline-flex items-center justify-center rounded text-text-muted hover:text-error hover:bg-error/10"
+                                className="mp-rail-tab-close w-4 h-4 rounded text-text-muted"
                               >
-                                <X className="w-3 h-3" />
+                                <X className="w-3.5 h-3.5" strokeWidth={2} />
                               </button>
                             )}
                           </>
