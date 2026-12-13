@@ -19,7 +19,7 @@ from maapetit.agent.daily.runtime import Executors
 from maapetit.agent.diagnostics import save_image
 from maapetit.agent.file_io import write_json
 from maapetit.agent.registration import agent_action
-from maapetit.agent.telemetry import emit_event, record_task_metrics
+from maapetit.agent.telemetry import record_task_metrics
 from maapetit.paths import app_root
 
 ROOT = app_root()
@@ -96,16 +96,6 @@ class DailyRoutineAction(CustomAction):
                 runtime.log(f"【{result.label}】{result.summary}")
         finally:
             record_task_metrics(done=done_count, skipped=skipped_count, warn=warn_count, total=len(modules))
-            if module_statuses:
-                emit_event(
-                    "daily_summary",
-                    {
-                        "modules": module_statuses,
-                        "done": done_count,
-                        "skipped": skipped_count,
-                        "warn": warn_count,
-                    },
-                )
 
         runtime.log(
             f"《星布谷地》日常一条龙结束：完成 {done_count} 项，跳过 {skipped_count} 项，待校准/异常 {warn_count} 项。"

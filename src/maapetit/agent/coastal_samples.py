@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import datetime
 import json
 import os
+import random
 import struct
 import threading
 import time
@@ -50,12 +51,13 @@ class _AimSampler(Protocol):
     ) -> object: ...
 
 ROOT = app_root()
-DAILY_SAMPLE_LIMIT = 10
-DAILY_ROUTINE_LIMIT = 4
+DAILY_SAMPLE_LIMIT = 8
+DAILY_ROUTINE_LIMIT = 2
 JPEG_QUALITY = 82
 UPLOAD_TIMEOUT_SEC = 8.0
-LIGHTING_SHIFT_INTERVAL_SEC = 900.0
+LIGHTING_SHIFT_INTERVAL_SEC = 1800.0
 LIGHTING_CHECK_INTERVAL_SEC = 60.0
+_SATURATED_COASTAL_ROUTINE_RATE = 0.25
 _JPEG_META_PREFIX = b"MPGT1:"
 _MAX_META_BYTES = 2048
 _LOW_CONF_PRIORITY_MAX = 0.45
@@ -77,6 +79,11 @@ _VALID_EVENTS = frozenset(
         "reticle_hit",
         "reticle_miss",
         "reticle_timeout",
+        "inland_startup",
+        "inland_line_lost",
+        "inland_reticle_miss",
+        "tree_startup",
+        "tree_line_lost",
     }
 )
 
@@ -88,11 +95,17 @@ _PRIORITY_EVENTS = frozenset(
         "gold_fish",
         "bazaar_gold_fish",
         "bazaar_cast_escape",
+        "inland_line_lost",
+        "inland_reticle_miss",
+        "tree_line_lost",
     }
 )
-_RARE_LIGHTING_BUCKETS = frozenset({"sunset_warm", "night_dark", "night_bright"})
-_PRIORITY_FRAME_KINDS = frozenset({"reticle_solid", "reticle_red", "reticle_miss"})
-_PRIORITY_SUB_EVENTS = frozenset({"pier_bypass_ok", "pier_bypass_blocked", "no_fish_patrol"})
+# sunset_warm and night_bright are well-covered (>2000 samples each); reserve
+# lighting-based priority slots for truly scarce night_dark frames.
+_RARE_LIGHTING_BUCKETS = frozenset({"night_dark"})
+_PRIORITY_FRAME_KINDS = frozenset({"reticle_miss"})
+_PRIORITY_SUB_EVENTS = frozenset({"pier_bypass_blocked", "no_fish_patrol"})
+_SATURATED_ROUTINE_EVENTS = frozenset({"startup_ocean", "turnaround", "reticle_hit", "reticle_timeout"})
 _PROTECTED_META_KEYS = frozenset({"event", "lighting", "env", "scene", "gfx"})
 
 
@@ -408,17 +421,23 @@ def _is_priority_sample(
     explicit_priority: bool | None = None,
 ) -> bool:
     """Return True when a sample is high-value and allowed to use reserved daily quota slots."""
+    del hour  # Retained in signature for compatibility; lighting bucket drives scarcity now.
     if explicit_priority is not None:
         return bool(explicit_priority)
     if event in _PRIORITY_EVENTS:
         return True
-    cur_hour = datetime.datetime.now().hour if hour is None else int(hour)
-    if 5 <= cur_hour <= 8 or lighting in _RARE_LIGHTING_BUCKETS:
+    if lighting in _RARE_LIGHTING_BUCKETS:
         return True
     if meta:
         if meta.get("frame_kind") in _PRIORITY_FRAME_KINDS:
             return True
         if meta.get("sub_event") in _PRIORITY_SUB_EVENTS:
+            return True
+        if meta.get("mode") in ("inland_lake", "tree_chopping") and event not in (
+            "inland_startup",
+            "tree_startup",
+            "reticle_hit",
+        ):
             return True
         ai_conf = meta.get("ai_conf")
         if isinstance(ai_conf, (int, float)) and float(ai_conf) <= _LOW_CONF_PRIORITY_MAX:
@@ -430,15 +449,33 @@ def _is_priority_sample(
     return False
 
 
+def _routine_sample_rate(event: str, lighting: str, *, is_priority: bool) -> float:
+    """Downsample long-collected coastal routine frames while keeping priority & new scenes at 100%."""
+    if is_priority or lighting in _RARE_LIGHTING_BUCKETS:
+        return 1.0
+    if event in _SATURATED_ROUTINE_EVENTS:
+        return _SATURATED_COASTAL_ROUTINE_RATE
+    return 1.0
+
+
+def _sample_roll() -> float:
+    return random.random()
+
+
 def _throttle_policy(event: str, meta: Mapping[str, Any] | None) -> tuple[str, int, float]:
     """Return `(throttle_key, max_per_run, cooldown_sec)` for per-run rate limiting."""
     sub = str(meta.get("sub_event") or "").strip() if meta else ""
     fk = str(meta.get("frame_kind") or "").strip() if meta else ""
-    if fk in ("reticle_solid", "reticle_red", "reticle_miss"):
-        max_run = 2 if fk in ("reticle_solid", "reticle_red") else 1
-        return (f"{event}:{fk}", max_run, 45.0)
+    if fk == "reticle_miss":
+        return (f"{event}:{fk}", 1, 45.0)
+    if fk in ("reticle_solid", "reticle_red"):
+        return (f"{event}:{fk}", 1, 120.0)
     if sub in ("pier_bypass_ok", "pier_bypass_blocked", "no_fish_patrol"):
-        return (f"{event}:{sub}", 1, 60.0)
+        return (f"{event}:{sub}", 1, 120.0 if sub == "pier_bypass_ok" else 60.0)
+    if event == "lighting_shift":
+        return (event, 1, LIGHTING_SHIFT_INTERVAL_SEC)
+    if event == "reticle_hit":
+        return (event, 1, 120.0)
     max_run = (
         2
         if event
@@ -447,10 +484,12 @@ def _throttle_policy(event: str, meta: Mapping[str, Any] | None) -> tuple[str, i
             "bazaar_gold_fish",
             "bazaar_pose_lost",
             "bazaar_cast_escape",
-            "reticle_hit",
             "reticle_miss",
+            "inland_line_lost",
+            "inland_reticle_miss",
+            "tree_line_lost",
         )
-        else (3 if event == "lighting_shift" else 1)
+        else 1
     )
     cooldown = (
         45.0
@@ -460,9 +499,11 @@ def _throttle_policy(event: str, meta: Mapping[str, Any] | None) -> tuple[str, i
             "bazaar_gold_fish",
             "bazaar_pose_lost",
             "bazaar_cast_escape",
-            "reticle_hit",
             "reticle_miss",
             "reticle_timeout",
+            "inland_line_lost",
+            "inland_reticle_miss",
+            "tree_line_lost",
         )
         else 0.0
     )
@@ -605,7 +646,8 @@ class CoastalSampleCollector:
         throttle_key, max_per_run, cooldown_s = _throttle_policy(event, meta)
         if self._event_counts.get(throttle_key, 0) >= max_per_run:
             return False
-        if cooldown_s > 0.0 and now - self._last_event_at.get(throttle_key, 0.0) < cooldown_s:
+        last_at = self._last_event_at.get(throttle_key)
+        if cooldown_s > 0.0 and last_at is not None and now - last_at < cooldown_s:
             return False
 
         bucket, mean_v, warm_diff = _scene_lighting_metrics(frame)
@@ -618,6 +660,9 @@ class CoastalSampleCollector:
             explicit_priority=priority,
         )
         meta_copy["priority"] = is_priority
+        rate = _routine_sample_rate(event, bucket, is_priority=is_priority)
+        if rate < 1.0 and _sample_roll() >= rate:
+            return False
         slot_limit = DAILY_SAMPLE_LIMIT if is_priority else DAILY_ROUTINE_LIMIT
         client_id = _SAMPLE_QUOTA.reserve(
             self.quota_path,
@@ -629,7 +674,7 @@ class CoastalSampleCollector:
 
         self._event_counts[throttle_key] = self._event_counts.get(throttle_key, 0) + 1
         self._last_event_at[throttle_key] = now
-        if event in ("startup_ocean", "bazaar_startup", "lighting_shift") and meta_copy.get("sub_event") != "no_fish_patrol":
+        if event in ("startup_ocean", "bazaar_startup", "inland_startup", "tree_startup", "lighting_shift") and meta_copy.get("sub_event") != "no_fish_patrol":
             self._last_climate_at = now
             self._lighting_baseline = _LightingBaseline(
                 bucket=bucket,
@@ -686,6 +731,7 @@ def submit_aim_samples(
     catch_rarity: str | None = None,
     catch_badge_bgr: tuple[int, int, int] | list[int] | None = None,
     extra_meta: Mapping[str, Any] | None = None,
+    miss_event: str = "reticle_miss",
 ) -> None:
     """Submit paired pre-aim & reticle-state samples from an `AimResult` with unified metadata."""
     if aim_res.status in ("stamina", "stopped"):
@@ -764,7 +810,7 @@ def submit_aim_samples(
                 aim_res.aim_frame,
                 "reticle_hit",
                 meta={**meta, "frame_kind": "reticle_solid", "reticle": ret_info},
-                priority=True,
+                priority=True if meta.get("gold_mismatch") else None,
             )
     elif aim_res.status == "cancelled":
         cancel_reason = str(aim_res.cancel_reason or "timeout")
@@ -773,7 +819,7 @@ def submit_aim_samples(
             if pre_aim_frame is not None:
                 sampler.submit(
                     pre_aim_frame,
-                    "reticle_miss",
+                    miss_event,
                     meta={**cancel_meta, "frame_kind": "pre_aim"},
                     priority=True,
                 )
@@ -782,7 +828,7 @@ def submit_aim_samples(
             if miss_frame is not None and miss_xy is not None:
                 sampler.submit(
                     miss_frame,
-                    "reticle_miss",
+                    miss_event,
                     meta={
                         **cancel_meta,
                         "frame_kind": "reticle_miss",
@@ -811,7 +857,7 @@ def submit_aim_samples(
             if fk == "reticle_miss" and miss_xy is not None:
                 miss_meta["reticle"] = {"state": "miss", "xy": [int(miss_xy[0]), int(miss_xy[1])]}
             if src_frame is not None:
-                sampler.submit(src_frame, "reticle_miss", meta=miss_meta, priority=True)
+                sampler.submit(src_frame, miss_event, meta=miss_meta, priority=True)
 
     red_frame = aim_res.red_frame
     red_xy = aim_res.red_xy
@@ -824,5 +870,4 @@ def submit_aim_samples(
                 "frame_kind": "reticle_red",
                 "reticle": {"state": "red", "xy": [int(red_xy[0]), int(red_xy[1])]},
             },
-            priority=True,
         )

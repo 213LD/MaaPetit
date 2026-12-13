@@ -582,7 +582,7 @@ function App() {
         void initTelemetry({
           dsn: sentryCfg.dsn,
           enabled: config.settings.helpImproveSoftware ?? true,
-          routeTelemetryEnabled: config.settings.helpImproveRouteTelemetry ?? true,
+          routeTelemetryEnabled: false,
           release: `MXU@${mxuVersion}+${appName}@${appVersion}`,
           environment: sentryCfg.environment ?? channel,
           tracing: sentryCfg.tracing ?? true,

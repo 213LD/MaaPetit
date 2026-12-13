@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass
 from typing import assert_never
 
+from maapetit.agent.coastal_samples import CoastalSampleCollector
 from maapetit.agent.daily.exploration import DialogueDetector, PickupDetector
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.fishing_vision import dismiss_fishing_blocking_popup
@@ -180,6 +181,7 @@ def run_line_route(
 
     trees_chopped = 0
     food_eaten = 0
+    sampler = CoastalSampleCollector(mode="tree_chopping", controller=runtime.controller)
 
     try:
         if not ensure_axe_equipped(runtime, adapter, vision):
@@ -202,6 +204,13 @@ def run_line_route(
             if start.reason == "empty_frame":
                 runtime.log("未获取到游戏画面，自动砍树停止。")
             return TreeChoppingResult(False, 0, 0, 0, start.reason or "no_start_line")
+
+        if start.frame is not None:
+            sampler.submit(
+                start.frame,
+                "tree_startup",
+                meta={"frame_kind": "startup", "lighting_hint": str(start.view.lighting)},
+            )
 
         lighting_zh = lighting_label_zh(start.view.lighting)
         runtime.log(
@@ -302,6 +311,12 @@ def run_line_route(
             miss_res = nav.handle_missing_line(runtime, adapter, state, walk_step_s=walk_step_s)
             if miss_res == "lost":
                 tc._save_trace_snapshot("03_route_end", frame)
+                sampler.submit(
+                    frame,
+                    "tree_line_lost",
+                    meta={"frame_kind": "patrol", "grid_steps": nav.grid_steps, "trees_chopped": trees_chopped},
+                    priority=True,
+                )
                 runtime.log(
                     f"看不到脚下的白线，自动砍树停止（共完成 {trees_chopped} 处砍树点）。"
                     "请检查白线是否连续、有没有被物件挡住。"

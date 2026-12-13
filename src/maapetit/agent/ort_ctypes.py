@@ -729,6 +729,23 @@ def _dml_enabled() -> bool:
     return session is not None and session.directml_enabled
 
 
+def current_ort_provider() -> str:
+    """Return a compact, PII-free summary of the active ORT execution provider without loading DLLs."""
+    with _DML_LOCK:
+        logged = list(_BACKEND_LOGGED)
+        fatal = _DML_FATAL.get("reason")
+    if any(dev.startswith("dml") for _, dev in logged):
+        return "dml"
+    if any(req and dev == "cpu" for req, dev in logged) or fatal:
+        return "dml_fallback_cpu"
+    if any(dev == "cpu" for _, dev in logged):
+        return "cpu"
+    try:
+        return "dml_requested" if _dml_enabled() else "cpu_default"
+    except Exception:
+        return "unknown"
+
+
 def _dxgi_hardware_adapters() -> list[int]:
     """用 DXGI 枚举真实硬件适配器序号（排除 WARP / Basic Render Driver 软件适配器）。"""
     if os.name != "nt":

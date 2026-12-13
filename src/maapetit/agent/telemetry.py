@@ -1,11 +1,12 @@
 """Lightweight, PII-free structured JSON telemetry for MaaPetit tasks & modules.
 
 Registration-free module safe to import from task actions, resident assist, and
-navigation helpers. Strictly requires user opt-in (`PI_MAAPETIT_COASTAL_SAMPLES=1`),
-release build (`PI_MAAPETIT_DEV_MODE!=1`), and a valid HTTPS diagnostics endpoint
-(derived automatically from `PI_MAAPETIT_TELEMETRY_URL` or
-`PI_MAAPETIT_COASTAL_UPLOAD_URL`). Never collects UIDs, account names, file paths,
-or chat text, and silently ignores any network errors.
+navigation helpers. Strictly requires user opt-in (`PI_MAAPETIT_USAGE_TELEMETRY=1`,
+falling back to legacy `PI_MAAPETIT_COASTAL_SAMPLES=1` when unset), release build
+(`PI_MAAPETIT_DEV_MODE!=1`), and a valid HTTPS diagnostics endpoint (derived
+automatically from `PI_MAAPETIT_TELEMETRY_URL` or `PI_MAAPETIT_COASTAL_UPLOAD_URL`).
+Never collects UIDs, account names, file paths, or chat text, and silently ignores
+any network errors.
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import threading
 from typing import Final, Literal
 import urllib.request
@@ -53,7 +55,7 @@ ALLOWED_KINDS = frozenset(
         "env_profile",
         "rhythm_session",
         "navigate_route",
-        "daily_summary",
+        "daily_summary",  # legacy DailyRoutineAction; kept for schema compatibility
         "assist_summary",
     }
 )
@@ -82,9 +84,14 @@ def resolve_telemetry_url() -> str:
 
 
 def telemetry_enabled() -> bool:
-    enabled_env = os.environ.get("PI_MAAPETIT_COASTAL_SAMPLES", "0").strip()
     dev_env = os.environ.get("PI_MAAPETIT_DEV_MODE", "0").strip()
-    return enabled_env == "1" and dev_env != "1" and bool(resolve_telemetry_url())
+    if dev_env == "1" or not resolve_telemetry_url():
+        return False
+    usage_raw = os.environ.get("PI_MAAPETIT_USAGE_TELEMETRY")
+    if usage_raw is not None and usage_raw.strip() != "":
+        return usage_raw.strip() == "1"
+    # Backward compatibility with older MXU hosts that only inject PI_MAAPETIT_COASTAL_SAMPLES.
+    return os.environ.get("PI_MAAPETIT_COASTAL_SAMPLES", "0").strip() == "1"
 
 
 _WIN_DRIVE_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:[\\/]")
@@ -328,8 +335,17 @@ def emit_env_profile_once(
     env_meta = collect_environment_metadata(controller=controller)
     perf = get_perf_summary()
     disp = _read_display_metrics()
+    os_name = "windows" if os.name == "nt" else ("macos" if sys.platform == "darwin" else "linux")
+    try:
+        from maapetit.agent.ort_ctypes import current_ort_provider
+
+        ort_provider = current_ort_provider()
+    except Exception:
+        ort_provider = "unknown"
     payload: dict[str, object] = {
         "hour": int(datetime.datetime.now().hour),
+        "os": os_name,
+        "ort_provider": ort_provider,
         **disp,
         **perf,
     }

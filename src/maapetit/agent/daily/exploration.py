@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+import random
 import re
 import time as wall_time
 from typing import TYPE_CHECKING
@@ -2040,6 +2041,11 @@ class Exploration(Runtime):
         catches = 0
         bugs = 0
         rhythm_runs = 0
+        rhythm_rounds = 0
+        rhythm_notes = 0
+        rhythm_failures = 0
+        rhythm_bar_sum = 0.0
+        rhythm_bar_n = 0
         cooking_clicks = 0
         crafting_clicks = 0
         footprints_claims = 0
@@ -2076,6 +2082,7 @@ class Exploration(Runtime):
 
         def _loop() -> bool:
             nonlocal advances, choice_blocks, pickups, reels, eats, jumps, sprints, catches, bugs, rhythm_runs, cooking_clicks, crafting_clicks
+            nonlocal rhythm_rounds, rhythm_notes, rhythm_failures, rhythm_bar_sum, rhythm_bar_n
             nonlocal harvest_last_passive_sig
             nonlocal footprints_claims, encyclopedia_claims
             nonlocal eat_stall_streak, eat_pending_verify, eat_started_from_zero, eat_retry_armed
@@ -2219,21 +2226,34 @@ class Exploration(Runtime):
                                 log_fn=lambda msg: self.log(msg, detail=True),
                             )
                             rhythm_dur = round(max(0.0, wall_time.monotonic() - rhythm_t0), 1)
+                            rhythm_rounds += int(result.rounds)
+                            rhythm_notes += int(result.notes_played)
+                            if str(result.outcome) != "completed":
+                                rhythm_failures += 1
+                            if float(result.avg_bar_sec) > 0.0:
+                                rhythm_bar_sum += float(result.avg_bar_sec)
+                                rhythm_bar_n += 1
                             try:
                                 from maapetit.agent.telemetry import emit_event, get_perf_summary
 
-                                perf = get_perf_summary()
-                                r_payload = {
-                                    "outcome": str(result.outcome),
-                                    "rounds": int(result.rounds),
-                                    "notes_played": int(result.notes_played),
-                                    "avg_bar_sec": round(float(result.avg_bar_sec), 3),
-                                    "duration_s": rhythm_dur,
-                                }
-                                if "capture_ms_p50" in perf:
-                                    r_payload["capture_ms_p50"] = perf["capture_ms_p50"]
-                                    r_payload["capture_ms_p95"] = perf["capture_ms_p95"]
-                                emit_event("rhythm_session", r_payload)
+                                # Downsample completed rhythm sessions (10%) to avoid flooding
+                                # daily quotas; always emit non-completed outcomes for diagnosis.
+                                should_emit_rhythm = (
+                                    str(result.outcome) != "completed" or random.random() < 0.10
+                                )
+                                if should_emit_rhythm:
+                                    perf = get_perf_summary()
+                                    r_payload = {
+                                        "outcome": str(result.outcome),
+                                        "rounds": int(result.rounds),
+                                        "notes_played": int(result.notes_played),
+                                        "avg_bar_sec": round(float(result.avg_bar_sec), 3),
+                                        "duration_s": rhythm_dur,
+                                    }
+                                    if "capture_ms_p50" in perf:
+                                        r_payload["capture_ms_p50"] = perf["capture_ms_p50"]
+                                        r_payload["capture_ms_p95"] = perf["capture_ms_p95"]
+                                    emit_event("rhythm_session", r_payload)
                             except Exception:
                                 pass
                             bar_note = f"，平均小节 {result.avg_bar_sec:.2f}s" if result.avg_bar_sec > 0 else ""
@@ -3209,9 +3229,14 @@ class Exploration(Runtime):
                     "cooking_clicks": cooking_clicks,
                     "crafting_clicks": crafting_clicks,
                     "rhythm_runs": rhythm_runs,
+                    "rhythm_rounds": rhythm_rounds,
+                    "rhythm_notes": rhythm_notes,
+                    "rhythm_failures": rhythm_failures,
                     "footprints_claims": footprints_claims,
                     "encyclopedia_claims": encyclopedia_claims,
                 }
+                if rhythm_bar_n > 0:
+                    assist_counts["rhythm_avg_bar_sec"] = round(rhythm_bar_sum / rhythm_bar_n, 3)
                 record_task_metrics(**assist_counts)
                 if assist_dur >= 10.0:
                     emit_event(

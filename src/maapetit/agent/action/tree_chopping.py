@@ -2547,4 +2547,15 @@ class TreeChoppingAction(CustomAction):
             reconnect_guard=reconnect_guard,
             **line_kwargs,
         )
+        from maapetit.agent.telemetry import record_task_metrics
+
+        record_task_metrics(
+            route_style=route_style,
+            trees_chopped=int(getattr(result, "trees_chopped", 0)),
+            grid_steps=int(getattr(result, "grid_steps", 0)),
+            eats=int(getattr(result, "food_eaten", 0)),
+            align_camera=align_camera,
+            max_trees=max_trees,
+            stop_reason=str(getattr(result, "stop_reason", "")),
+        )
         return result.succeeded

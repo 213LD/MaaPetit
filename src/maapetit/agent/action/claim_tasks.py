@@ -434,6 +434,9 @@ class ClaimMailAction(CustomAction):
                 runtime.click_text(("确认", "确定"), roi=(380, 320, 520, 260), post_delay=0.5)
 
         _finish_phone_subpage(runtime)
+        from maapetit.agent.telemetry import record_task_metrics
+
+        record_task_metrics(tabs=len(claimed_tabs), delete_read=bool(delete_read))
         suffix = "（并清理已读）" if delete_read else ""
         runtime.log(f"【领取飞件箱】完成：已处理 {' / '.join(claimed_tabs)}{suffix}。")
         return True
@@ -559,6 +562,9 @@ class ClaimEventsAction(CustomAction):
                 frame = runtime.capture()
 
         _finish_phone_subpage(runtime)
+        from maapetit.agent.telemetry import record_task_metrics
+
+        record_task_metrics(claimed=total_claimed, tabs_visited=len(visited_labels))
         runtime.log(f"【活动中心签到与领奖】完成：共触发安全领奖/签到 {total_claimed} 次。")
         return True
 
@@ -640,6 +646,9 @@ class ClaimBazaarDailyAction(CustomAction):
         else:
             runtime.press_key(27, post_delay=0.6)
 
+        from maapetit.agent.telemetry import record_task_metrics
+
+        record_task_metrics(claimed=claimed)
         extra = f"（{cap_info}）" if cap_info else ""
         runtime.log(f"【星空街市 · 每日交游领奖】完成：共领取 {claimed} 项奖励{extra}。")
         return True
@@ -688,6 +697,9 @@ class ClaimFootprintsAction(CustomAction):
             return False
 
         _finish_phone_subpage(runtime)
+        from maapetit.agent.telemetry import record_task_metrics
+
+        record_task_metrics(claimed=claimed + claimed_daily, claimed_daily=claimed_daily)
         if claimed_daily > 0:
             runtime.log(
                 f"【领取足迹手册】完成：共领取 {claimed + claimed_daily} 项奖励（常驻 {claimed} 项，每日绕圈 {claimed_daily} 次）。"
@@ -1122,6 +1134,9 @@ class RedeemCodesAction(CustomAction):
             click_panel(runtime, *REDEEM_MODAL_CLOSE_PT, post_delay=0.5)
 
         _finish_phone_subpage(runtime)
+        from maapetit.agent.telemetry import record_task_metrics
+
+        record_task_metrics(submitted=len(codes), redeemed=succeeded)
         runtime.log(f"【兑换码兑换】完成：共提交 {len(codes)} 个，成功 {succeeded} 个（奖励请前往飞件箱领取）。")
         return True
 
@@ -1188,6 +1203,9 @@ class ClaimEncyclopediaAction(CustomAction):
             return False
 
         _finish_phone_subpage(runtime)
+        from maapetit.agent.telemetry import record_task_metrics
+
+        record_task_metrics(claimed=claimed)
         runtime.log(f"【领取万象收藏】完成：共领取 {claimed} 项收藏奖励。")
         return True
 

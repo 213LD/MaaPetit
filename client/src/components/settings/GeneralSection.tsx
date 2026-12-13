@@ -46,10 +46,10 @@ export function GeneralSection() {
     autoClearLogsOnLaunch,
     setAutoClearLogsOnLaunch,
     helpImproveSoftware,
-    helpImproveRouteTelemetry,
+    helpImproveUsageTelemetry,
     helpImproveCoastalSamples,
     setHelpImproveSoftware,
-    setHelpImproveRouteTelemetry,
+    setHelpImproveUsageTelemetry,
     setHelpImproveCoastalSamples,
     projectInterface,
     backendOS,
@@ -85,10 +85,10 @@ export function GeneralSection() {
       autoClearLogsOnLaunch: state.autoClearLogsOnLaunch,
       setAutoClearLogsOnLaunch: state.setAutoClearLogsOnLaunch,
       helpImproveSoftware: state.helpImproveSoftware,
-      helpImproveRouteTelemetry: state.helpImproveRouteTelemetry,
+      helpImproveUsageTelemetry: state.helpImproveUsageTelemetry,
       helpImproveCoastalSamples: state.helpImproveCoastalSamples,
       setHelpImproveSoftware: state.setHelpImproveSoftware,
-      setHelpImproveRouteTelemetry: state.setHelpImproveRouteTelemetry,
+      setHelpImproveUsageTelemetry: state.setHelpImproveUsageTelemetry,
       setHelpImproveCoastalSamples: state.setHelpImproveCoastalSamples,
       projectInterface: state.projectInterface,
       backendOS: state.backendOS,
@@ -376,15 +376,15 @@ export function GeneralSection() {
         <div className="mp-set-row">
           <div className="mp-set-row-left">
             <div className="mp-set-row-label">
-              <span>{t('settings.helpImproveRouteTelemetry')}</span>
-              <HelpTip alwaysVisible content={t('settings.helpImproveRouteTelemetryHint')} />
+              <span>{t('settings.helpImproveUsageTelemetry')}</span>
+              <HelpTip alwaysVisible content={t('settings.helpImproveUsageTelemetryHint')} />
             </div>
           </div>
           <div className="mp-set-row-right">
             <SwitchButton
-              value={telemetryBlocked ? false : helpImproveRouteTelemetry}
+              value={telemetryBlocked ? false : helpImproveUsageTelemetry}
               disabled={telemetryBlocked}
-              onChange={(v) => setHelpImproveRouteTelemetry(v)}
+              onChange={(v) => setHelpImproveUsageTelemetry(v)}
             />
           </div>
         </div>

@@ -592,18 +592,15 @@ export default {
     helpImproveSoftware: '協助改進軟體',
     helpImproveSoftwareHint:
       '向 Sentry 傳送崩潰、任務統計及失敗任務的相關日誌與錯誤截圖，協助排查問題。日誌和截圖可能包含遊戲帳號資訊，可隨時關閉。',
-    helpImproveDiagnostics: '錯誤與執行診斷',
+    helpImproveDiagnostics: '錯誤與崩潰診斷',
     helpImproveDiagnosticsHint:
-      '向 Sentry 傳送崩潰、任務統計及失敗任務的相關日誌與錯誤截圖（自動遮罩右下角 UID），協助排查問題。',
-    helpImproveRouteTelemetry: '路線與座標調優',
-    helpImproveRouteTelemetryHint:
-      '回報跑圖路線各航點的到達偏移、脫困與採集互動統計，用於分析易卡點位並持續微調座標。',
-    helpImproveCoastalSamples: '海岸與天氣視覺採樣',
+      '回報崩潰堆疊、任務鏈路及失敗任務的日誌與錯誤截圖（自動遮罩右下角 UID），用於快速定位故障。',
+    helpImproveUsageTelemetry: '匿名功能與效能統計',
+    helpImproveUsageTelemetryHint:
+      '回報不含 UID、路徑或聊天內容的任務成敗、釣魚/砍樹效率與解析度/推論後端統計（每台裝置每日最多 24 條），用於衡量版本品質。',
+    helpImproveCoastalSamples: '視覺場景採樣',
     helpImproveCoastalSamplesHint:
-      '在海岸巡航釣魚期間低頻上傳已遮罩右下角 UID 的海岸與天氣截圖（每台裝置每日最多 5 張），用於持續最佳化不同天氣、晝夜與魚影的識別。',
-    helpImproveBlessingStats: '祝福閃光統計',
-    helpImproveBlessingStatsHint:
-      '匿名回報滿級顏色次數和刷噗靈產出，協助確認彩色機率與最佳化推薦策略，不含 UID 或裝置資訊。',
+      '在釣魚與白線路線任務中低頻上傳已遮罩右下角 UID 的關鍵幀截圖（每台裝置每日最多 8 張，優先異常與暗光場景），用於持續最佳化魚影與白線識別模型。',
     helpImproveSoftwareDisabledHint: '目前為除錯 / 開發版本，已停用匿名資料回報',
     maxLogsPerInstance: '每個實例保留的日誌上限',
     maxLogsPerInstanceHint: '超出上限會自動丟棄最舊的日誌（建議 500～2000）',

@@ -3425,6 +3425,8 @@ class CoastalFishingAction(CustomAction):
         pier_recovery_failed = False
         no_catch_stopped = False
         recovery_used_since_catch = False
+        auto_recoveries = 0
+        auto_recovery_ok = 0
         harvest_counts: Counter[str] = Counter()
         stats_tracker = (
             None
@@ -3678,6 +3680,7 @@ class CoastalFishingAction(CustomAction):
 
         def _recover_from_pier(*, trigger: str = "未能找到海岸") -> str | None:
             nonlocal recovery_used_since_catch, stop_reason, pier_recovery_failed, last_patrol_frame, adaptive_tracker
+            nonlocal auto_recoveries, auto_recovery_ok
             nonlocal last_fish_seen_at, last_no_fish_hint_at
             nonlocal pier_seen_ticks, pier_bypass_cooldown_until, last_turnaround_walk, last_inland_nudge_walk
             nonlocal turn_in_place_ticks, turn_in_place_yaw_accum, last_err_x, fish_confirm_streak, fish_miss_grace
@@ -3692,6 +3695,7 @@ class CoastalFishingAction(CustomAction):
                 runtime.log(f"{stop_reason}，停止海岸巡逻钓鱼。")
                 return None
             recovery_used_since_catch = True
+            auto_recoveries += 1
             _brake_live_sprint()
             _stop_walking()
             adapter.release()
@@ -3733,6 +3737,7 @@ class CoastalFishingAction(CustomAction):
                             stop_ctrl.restart_no_catch_timer()
                             runtime.log("已重新到岸，无鱼获计时已重置。若再次超时仍未钓获，将停止巡逻。")
                         runtime.log("码头脱离后已重新识别海岸，继续海岸巡逻钓鱼。")
+                        auto_recovery_ok += 1
                         return side
                     stop_reason = "码头脱离后环视和地图返岸均失败"
             pier_recovery_failed = True
@@ -6099,6 +6104,27 @@ class CoastalFishingAction(CustomAction):
             if not patrol_only:
                 from maapetit.agent.telemetry import record_task_metrics
 
+                if runtime.stopped:
+                    t_stop_reason = "manual"
+                elif network_error_reason:
+                    t_stop_reason = "network_error"
+                elif overlay_blocked:
+                    t_stop_reason = "overlay_blocked"
+                elif no_catch_stopped:
+                    t_stop_reason = "no_catch_timeout"
+                elif pier_recovery_failed:
+                    t_stop_reason = "pier_recovery_failed"
+                elif "体力" in stop_reason or "生机" in stop_reason or "没有力气" in stop_reason:
+                    t_stop_reason = "stamina_exhausted"
+                elif "鱼竿" in stop_reason or "钓竿" in stop_reason:
+                    t_stop_reason = "rod_equip_failed"
+                elif "海岸" in stop_reason or "海域" in stop_reason:
+                    t_stop_reason = "ocean_not_found"
+                elif stop_reason:
+                    t_stop_reason = "user_goal"
+                else:
+                    t_stop_reason = "completed"
+
                 record_task_metrics(
                     mode="coastal",
                     casts=casts,
@@ -6109,11 +6135,15 @@ class CoastalFishingAction(CustomAction):
                     pier_bypasses=pier_bypasses,
                     target_quality=target_quality,
                     cast_strategy=cast_strategy.key,
+                    always_sprint=always_sprint,
+                    auto_recoveries=auto_recoveries,
+                    auto_recovery_ok=auto_recovery_ok,
                     walk_s=round(walk_clock.elapsed, 1),
                     aim_cancels=aim_cancels,
                     cancel_reasons=dict(cancel_reasons),
                     escaped=escaped,
                     misses=misses,
+                    stop_reason=t_stop_reason,
                 )
             adapter.release()
             if runtime.stopped and stats_tracker is not None and casts > 0:

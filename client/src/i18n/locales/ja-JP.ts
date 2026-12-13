@@ -593,18 +593,15 @@ export default {
     helpImproveSoftware: 'ソフトウェアの改善に協力',
     helpImproveSoftwareHint:
       'クラッシュ、タスク統計、失敗したタスクの関連ログとエラースクリーンショットを Sentry に送信し、問題の調査に役立てます。ログや画像にはゲームのアカウント情報が含まれる場合があります。いつでも無効にできます。',
-    helpImproveDiagnostics: 'エラーと実行診断',
+    helpImproveDiagnostics: 'エラーとクラッシュ診断',
     helpImproveDiagnosticsHint:
-      'クラッシュ、タスク統計、失敗したタスクのログとスクリーンショット（UID マスク済み）を Sentry に送信して問題調査に役立てます。',
-    helpImproveRouteTelemetry: 'ルートと座標の最適化',
-    helpImproveRouteTelemetryHint:
-      'ルート各ポイントの到達ズレ、スタック復帰、採集統計を送信し、引っかかりやすい場所の分析と座標の微調整に役立てます。',
-    helpImproveCoastalSamples: '海岸・天候の視覚サンプリング',
+      'クラッシュ情報、タスクトレース、失敗時のログとスクリーンショット（右下 UID マスク済み）を送信して問題調査に役立てます。',
+    helpImproveUsageTelemetry: '匿名機能・パフォーマンス統計',
+    helpImproveUsageTelemetryHint:
+      'UID やパスを含まないタスク成否、釣り・伐採効率、解像度や推論バックエンド統計を送信（1 端末あたり 1 日最大 24 件）し、品質改善に役立てます。',
+    helpImproveCoastalSamples: '視覚シーンサンプリング',
     helpImproveCoastalSamplesHint:
-      '海岸巡回釣り中に右下 UID をマスクしたスクリーンショットを低頻度で送信（1 端末あたり 1 日最大 5 枚）し、天候・時間帯・魚影の認識精度向上に役立てます。',
-    helpImproveBlessingStats: '祝福の輝き統計',
-    helpImproveBlessingStatsHint:
-      '最大レベルの色回数とプーリン獲得量を匿名で送信し、虹色確率の確認と推奨戦略の改善に役立てます（UID や端末情報は含まれません）。',
+      '釣りや白線ルート実行中に右下 UID をマスクしたキーフレーム画像を低頻度で送信（1 端末あたり 1 日最大 8 枚、異常・暗所優先）し、魚影や白線認識モデルの改善に役立てます。',
     helpImproveSoftwareDisabledHint: 'デバッグ / 開発版のため、匿名データ送信は無効になっています',
     maxLogsPerInstance: 'インスタンスあたりのログ上限',
     maxLogsPerInstanceHint: '上限を超えると古いログから自動的に破棄します（推奨 500～2000）',

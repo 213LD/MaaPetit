@@ -22,9 +22,9 @@
       "dsn": "https://77ed90c565f543fe88d4239fc4db0bea@sentry.maanikki.cn/1",
       "environment": "production",
       "tracing": true,
-      "traces_sample_rate": 1.0,
+      "traces_sample_rate": 0.25,
       "node_trace_sample_rate": 0.1,
-      "failure_attachments_sample_rate": 1.0,
+      "failure_attachments_sample_rate": 0.5,
       "failure_upload_endpoint": "https://diagnostics.maanikki.cn/maapetit-diagnostics/upload",
       "coastal_sample_endpoint": "https://diagnostics.maanikki.cn/maapetit-diagnostics/coastal-samples/upload"
     }

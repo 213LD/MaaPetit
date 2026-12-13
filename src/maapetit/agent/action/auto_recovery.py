@@ -464,15 +464,26 @@ def recover_position(
 @agent_action("maapetit.auto_recovery")
 class AutoRecoveryAction(CustomAction):
     def run(self, context, argv):
+        from maapetit.agent.telemetry import record_task_metrics
+
         runtime = Runtime(context)
         try:
             params = parse_custom_param(getattr(argv, "custom_action_param", None), "自动复位参数")
             steps = _home_movements(params)
         except ValueError as error:
             runtime.log(f"自动复位：{error}")
+            record_task_metrics(for_fishing=False, step_count=0, failed_stage="invalid_params")
             return False
-        return (
-            request_recovery_planet_visit(runtime)
-            and return_to_own_planet(runtime)
-            and _move_after_return(runtime, steps)
-        )
+
+        step_count = len(steps)
+        if not request_recovery_planet_visit(runtime):
+            record_task_metrics(for_fishing=False, step_count=step_count, failed_stage="visit_request")
+            return False
+        if not return_to_own_planet(runtime):
+            record_task_metrics(for_fishing=False, step_count=step_count, failed_stage="return_home")
+            return False
+        if not _move_after_return(runtime, steps):
+            record_task_metrics(for_fishing=False, step_count=step_count, failed_stage="post_move")
+            return False
+        record_task_metrics(for_fishing=False, step_count=step_count, failed_stage="none")
+        return True

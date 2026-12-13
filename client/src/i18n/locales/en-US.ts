@@ -596,18 +596,15 @@ export default {
     helpImproveSoftware: 'Help Improve the Software',
     helpImproveSoftwareHint:
       'Send crash reports, task statistics, and relevant logs and error screenshots from failed tasks to Sentry for troubleshooting. Logs and screenshots may contain game account information. You can turn this off at any time.',
-    helpImproveDiagnostics: 'Error & Runtime Diagnostics',
+    helpImproveDiagnostics: 'Error & Crash Diagnostics',
     helpImproveDiagnosticsHint:
-      'Send crash reports, task statistics, and failure logs/screenshots (with UID masked) to Sentry for troubleshooting.',
-    helpImproveRouteTelemetry: 'Route & Coordinate Tuning',
-    helpImproveRouteTelemetryHint:
-      'Report waypoint arrival offsets, unstuck events, and pickup interaction stats to analyze stuck spots and fine-tune route coordinates.',
-    helpImproveCoastalSamples: 'Coastal & Weather Visual Sampling',
+      'Send crash stacks, task traces, and failure logs/screenshots (with bottom-right UID masked) for troubleshooting.',
+    helpImproveUsageTelemetry: 'Anonymous Usage & Performance Telemetry',
+    helpImproveUsageTelemetryHint:
+      'Report PII-free task outcomes, fishing/logging efficiency, and display/inference backend stats (at most 24 events/day per device, no UID or paths).',
+    helpImproveCoastalSamples: 'Visual Scene Sampling',
     helpImproveCoastalSamplesHint:
-      'Occasionally upload UID-masked coastal screenshots during coastal fishing patrol (at most 5/day per device) to improve weather, lighting, and fish shadow recognition.',
-    helpImproveBlessingStats: 'Eureka Statistics',
-    helpImproveBlessingStatsHint:
-      'Anonymously report max-level color counts and Bling farming yields to verify iridescent rates and optimize recommendations, without UID or device info.',
+      'Occasionally upload UID-masked key frames during fishing and white-line route tasks (at most 8/day per device, prioritizing misses and dark scenes) to improve fish shadow and white-line vision models.',
     helpImproveSoftwareDisabledHint:
       'Anonymous data reporting is disabled in debug / development builds.',
     maxLogsPerInstance: 'Max logs per instance',
