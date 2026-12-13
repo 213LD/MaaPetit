@@ -53,7 +53,10 @@ jobs:
               - 'CHANGELOG.md'
               - 'client/src/utils/cuisineRecipes.ts'
               - 'client/src/utils/cuisineRecipesEn.ts'
+              - 'client/package.json'
               - 'client/src-tauri/Cargo.toml'
+              - 'client/src-tauri/crates/**/Cargo.toml'
+              - 'client/src-tauri/Cargo.lock'
               - 'client/src-tauri/tauri.conf.json'
               - '.github/workflows/ci.yml'
             client:
@@ -67,6 +70,7 @@ jobs:
               - '.node-version'
               - '.github/workflows/ci.yml'
             rust:
+              - 'client/package.json'
               - 'client/src-tauri/**'
               - 'rust-toolchain.toml'
               - 'build/update-mirrors.json'
@@ -198,10 +202,10 @@ jobs:
           workspaces: client/src-tauri
           prefix-key: v1-rust-ci
           cache-on-failure: false
-      - name: Check Rust client (locked)
-        run: cargo check --manifest-path client/src-tauri/Cargo.toml --locked
-      - name: Run Rust library unit tests (locked)
-        run: cargo test --manifest-path client/src-tauri/Cargo.toml --lib --locked
+      - name: Check Rust workspace (locked)
+        run: cargo check --manifest-path client/src-tauri/Cargo.toml --workspace --all-targets --locked
+      - name: Run Rust workspace unit tests (locked)
+        run: cargo test --manifest-path client/src-tauri/Cargo.toml --workspace --locked
 
   ci-gate:
     name: CI Gate

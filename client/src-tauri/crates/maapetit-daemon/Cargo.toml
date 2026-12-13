@@ -1,0 +1,18 @@
+[package]
+name = "maapetit-daemon"
+version.workspace = true
+description = "Tauri-free headless daemon binary for MaaPetit"
+authors = ["MaaPetit contributors"]
+edition = "2021"
+
+[[bin]]
+name = "maapetitd"
+path = "src/main.rs"
+
+[dependencies]
+maapetit-core = { path = "../maapetit-core" }
+clap = { version = "4", features = ["derive"] }
+log = "0.4"
+chrono = "0.4"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "signal", "sync", "time"] }

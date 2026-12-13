@@ -1,17 +1,104 @@
 pub mod commands;
-pub mod hdr;
-pub mod mouse_guard;
-mod mxu_actions;
-pub mod screenshot_service;
 mod tray;
-mod web_server;
-pub mod ws_broadcast;
 
-use commands::{AppConfigState, MaaState};
+// 重导出核心子模块供 `main.rs` 及外部调用保持原有路径兼容
+pub use maapetit_core::{events, mouse_guard};
+
+use maapetit_core::commands::{self as core_commands, AppConfigState, MaaState};
+use maapetit_core::web_server;
 use std::sync::Arc;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind, TimezoneStrategy};
-use ws_broadcast::WsBroadcast;
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SelfStopRequestedEvent {
+    instance_id: String,
+}
+
+/// Tauri 桌面宿主事件接收器：将核心层 [`events::CoreEvent`] 桥接到原 Tauri 事件名与载荷。
+struct TauriEventSink(tauri::AppHandle);
+
+impl events::EventSink for TauriEventSink {
+    fn emit(&self, event: &events::CoreEvent) -> bool {
+        let (event_name, result) = match event {
+            events::CoreEvent::MaaCallback { message, details } => (
+                "maa-callback",
+                self.0.emit(
+                    "maa-callback",
+                    core_commands::types::MaaCallbackEvent {
+                        message: message.clone(),
+                        details: details.clone(),
+                    },
+                ),
+            ),
+            events::CoreEvent::AgentOutput {
+                instance_id,
+                stream,
+                line,
+            } => (
+                "maa-agent-output",
+                self.0.emit(
+                    "maa-agent-output",
+                    core_commands::maa_agent::AgentOutputEvent {
+                        instance_id: instance_id.clone(),
+                        stream: stream.clone(),
+                        line: line.clone(),
+                    },
+                ),
+            ),
+            events::CoreEvent::AgentEvent(payload) => (
+                "maa-agent-event",
+                self.0.emit("maa-agent-event", payload.clone()),
+            ),
+            events::CoreEvent::ConfigChanged => (
+                "config-changed-external",
+                self.0.emit("config-changed-external", ()),
+            ),
+            events::CoreEvent::StateChanged { instance_id, kind } => (
+                "state-changed",
+                self.0.emit(
+                    "state-changed",
+                    core_commands::types::StateChangedEvent {
+                        instance_id: instance_id.clone(),
+                        kind: kind.clone(),
+                    },
+                ),
+            ),
+            events::CoreEvent::SelfStopRequested { instance_id } => (
+                "mxu-self-stop-requested",
+                self.0.emit(
+                    "mxu-self-stop-requested",
+                    SelfStopRequestedEvent {
+                        instance_id: instance_id.clone(),
+                    },
+                ),
+            ),
+            events::CoreEvent::FishingStatsChanged => (
+                "fishing-stats-changed",
+                self.0.emit("fishing-stats-changed", ()),
+            ),
+            events::CoreEvent::RedeemCodesChanged => (
+                "redeem-codes-changed",
+                self.0.emit("redeem-codes-changed", ()),
+            ),
+            events::CoreEvent::DownloadProgress(progress) => (
+                "download-progress",
+                self.0.emit("download-progress", progress.clone()),
+            ),
+            events::CoreEvent::MouseHotkey { action } => (
+                "mxu-mouse-hotkey",
+                self.0.emit("mxu-mouse-hotkey", action.clone()),
+            ),
+        };
+        if let Err(e) = result {
+            log::error!("Failed to emit Tauri event {}: {}", event_name, e);
+            false
+        } else {
+            true
+        }
+    }
+}
 
 /// 探测当前图形会话类型（仅 Linux 有意义），返回 `x11` / `wayland` / `unknown`。
 ///
@@ -61,7 +148,7 @@ fn session_marker_json() -> Option<String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // 日志目录：exe 目录/debug/logs（与前端日志同目录）
-    let logs_dir = commands::utils::get_logs_dir();
+    let logs_dir = core_commands::utils::get_logs_dir();
 
     // 确保日志目录存在
     let _ = std::fs::create_dir_all(&logs_dir);
@@ -69,7 +156,7 @@ pub fn run() {
     // 自动迁移旧版注册表自启动到任务计划程序
     //TODO：26年2月写的，应该过几个月这自动迁移就能去除了，等旧版的都更上来
     #[cfg(windows)]
-    commands::system::migrate_legacy_autostart();
+    core_commands::system::migrate_legacy_autostart();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -103,17 +190,23 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            // 注入桌面壳运行时标识，供 User-Agent 与系统环境信息复用
+            core_commands::utils::set_user_agent_runtime(format!("Tauri/{}", tauri::VERSION));
+
             // 创建 MaaState 并注册为 Tauri 管理状态
             let maa_state = Arc::new(MaaState::default());
 
             // 创建 AppConfigState：加载 interface.json 和配置文件
             let app_config = Arc::new(AppConfigState::default());
 
-            // 创建 WebSocket 广播器（容量 256，被 emit_callback_event/emit_agent_output 共用）
-            let ws_broadcast = Arc::new(WsBroadcast::new(256));
+            // 创建统一领域事件总线（容量 256，同时桥接 Tauri WebView 与 WebSocket 客户端）
+            let events = Arc::new(events::EventBus::with_sink(
+                256,
+                Arc::new(TauriEventSink(app.handle().clone())),
+            ));
 
             // 加载 interface.json（含 import 处理和翻译）
-            match commands::utils::get_exe_directory() {
+            match core_commands::utils::get_exe_directory() {
                 Ok(exe_dir) => {
                     app_config.load_interface(&exe_dir);
                 }
@@ -123,13 +216,16 @@ pub fn run() {
             }
 
             // 加载配置文件
-            match commands::utils::get_app_data_dir() {
+            match core_commands::utils::get_app_data_dir() {
                 Ok(data_dir) => {
                     app_config.load_config(&data_dir);
 
                     // 把旧版 XOR+Base64 的 CDK / GitHub PAT 迁移到系统凭据库。
                     // 迁移失败不会阻止启动，也不会删除旧字段（可回滚）。
-                    match commands::credential::migrate_legacy_at_startup(&app_config, &data_dir) {
+                    match core_commands::credential::migrate_legacy_at_startup(
+                        &app_config,
+                        &data_dir,
+                    ) {
                         Ok(report) if !report.migrated.is_empty() => {
                             log::info!("Credential migration: migrated {:?}", report.migrated);
                         }
@@ -148,14 +244,14 @@ pub fn run() {
             }
 
             // 尽早初始化遥测，使后续启动流程中的崩溃也能上报
-            commands::telemetry::init_at_startup(&app_config);
+            core_commands::telemetry::init_at_startup(&app_config);
 
             // 先注册共享状态，再启动依赖这些状态的后台任务，避免启动竞态
-            app.manage(ws_broadcast.clone());
+            app.manage(events.clone());
             app.manage(app_config.clone());
             let aggregator = Arc::new(
-                commands::aggregator::AggregatorState::new(
-                    commands::utils::get_app_data_dir()
+                core_commands::aggregator::AggregatorState::new(
+                    core_commands::utils::get_app_data_dir()
                         .ok()
                         .map(|d| d.join("cache").join("aggregator")),
                 )
@@ -167,9 +263,9 @@ pub fn run() {
             {
                 let maa_clone = maa_state.clone();
                 let cfg_clone = app_config.clone();
-                let ws_clone = ws_broadcast.clone();
+                let events_clone = events.clone();
                 let aggregator_clone = aggregator.clone();
-                let app_handle = app.handle().clone();
+                let restart_handle = app.handle().clone();
 
                 let settings = app_config.config.lock().unwrap();
                 let settings_obj = settings.get("settings");
@@ -200,11 +296,13 @@ pub fn run() {
                         web_server::start_web_server(
                             cfg_clone,
                             maa_clone,
-                            app_handle,
-                            ws_clone,
+                            events_clone,
                             aggregator_clone,
                             web_port,
                             allow_lan_access,
+                            Some(Arc::new(move || {
+                                commands::system::restart_as_admin(restart_handle.clone())
+                            })),
                         )
                         .await;
                     });
@@ -212,11 +310,11 @@ pub fn run() {
             }
 
             // 启动时异步清理 cache/old 目录（更新残留的旧文件），不阻塞应用启动
-            if let Ok(data_dir) = commands::get_data_dir() {
+            if let Ok(data_dir) = core_commands::get_data_dir() {
                 let old_dir = std::path::Path::new(&data_dir).join("cache").join("old");
                 if old_dir.exists() {
                     std::thread::spawn(move || {
-                        let (deleted, failed) = commands::cleanup_dir_contents(&old_dir);
+                        let (deleted, failed) = core_commands::cleanup_dir_contents(&old_dir);
                         if deleted > 0 || failed > 0 {
                             if failed == 0 {
                                 log::info!("Cleaned up cache/old: {} items deleted", deleted);
@@ -233,15 +331,15 @@ pub fn run() {
             }
 
             // 启动、手动初始化和安装运行库后的重试共用加载状态。
-            if let Err(error) = commands::maa_library::load(&maa_state, None) {
+            if let Err(error) = core_commands::maa_library::load(&maa_state, None) {
                 log::error!("MaaFramework startup initialization failed: {}", error);
             }
 
             app.manage(maa_state);
 
             // 创建主窗口前清理可重建的 WebView2 磁盘缓存（此时 WebView2 尚未锁定文件）
-            if let Ok(data_dir) = commands::utils::get_app_data_dir() {
-                let stats = commands::storage_cleanup::run_pre_window_cleanup(&data_dir);
+            if let Ok(data_dir) = core_commands::utils::get_app_data_dir() {
+                let stats = core_commands::storage_cleanup::run_pre_window_cleanup(&data_dir);
                 if stats.deleted_files > 0 {
                     log::info!(
                         "Pre-window WebView2 cache cleanup: {} files deleted, {} bytes freed",
@@ -253,7 +351,7 @@ pub fn run() {
                 // 异步执行一次日志分区容量兜底裁剪，不阻塞主窗口创建，也不受前端常驻辅助或自动启动任务状态影响
                 let startup_cleanup_dir = data_dir.clone();
                 std::thread::spawn(move || {
-                    let log_stats = commands::storage_cleanup::enforce_log_size_budgets_at(
+                    let log_stats = core_commands::storage_cleanup::enforce_log_size_budgets_at(
                         &startup_cleanup_dir,
                         None,
                         std::time::SystemTime::now(),
@@ -297,7 +395,7 @@ pub fn run() {
 
                 #[cfg(target_os = "windows")]
                 {
-                    if let Ok(data_dir) = commands::utils::get_app_data_dir() {
+                    if let Ok(data_dir) = core_commands::utils::get_app_data_dir() {
                         builder =
                             builder.data_directory(data_dir.join("cache").join("webview_data"));
                     }
@@ -321,16 +419,16 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            commands::aggregator::aggregator_fetch,
-            commands::aggregator::aggregator_mutate,
-            commands::aggregator::aggregator_get_icon,
-            commands::aggregator::aggregator_cache_status,
-            commands::aggregator::aggregator_clear_cache,
-            commands::account_state::get_account_state,
-            commands::redeem_codes::get_redeem_codes_state,
-            commands::redeem_codes::set_redeem_code_status,
-            commands::fishing_stats::get_fishing_stats,
-            commands::fishing_stats::clear_fishing_stats,
+            commands::core_bridge::aggregator_fetch,
+            commands::core_bridge::aggregator_mutate,
+            commands::core_bridge::aggregator_get_icon,
+            commands::core_bridge::aggregator_cache_status,
+            commands::core_bridge::aggregator_clear_cache,
+            commands::core_bridge::get_account_state,
+            commands::core_bridge::get_redeem_codes_state,
+            commands::core_bridge::set_redeem_code_status,
+            commands::core_bridge::get_fishing_stats,
+            commands::core_bridge::clear_fishing_stats,
             commands::fishing_overlay::sync_fishing_overlay,
             commands::fishing_overlay::get_fishing_overlay_config,
             commands::fishing_overlay::fishing_overlay_set_size,
@@ -345,97 +443,97 @@ pub fn run() {
             commands::debug_overlay::get_debug_overlay_snapshot,
             commands::debug_overlay::push_debug_overlay_ui_log,
             commands::debug_overlay::clear_debug_overlay_logs,
-            commands::user_routes::list_routes,
-            commands::user_routes::save_user_route,
-            commands::user_routes::delete_user_route,
+            commands::core_bridge::list_routes,
+            commands::core_bridge::save_user_route,
+            commands::core_bridge::delete_user_route,
             // Maa 核心命令
-            commands::maa_core::maa_init,
-            commands::maa_core::maa_set_resource_dir,
-            commands::maa_core::maa_get_version,
-            commands::maa_core::maa_check_version,
-            commands::maa_core::maa_find_adb_devices,
-            commands::maa_core::maa_find_win32_windows,
-            commands::maa_core::maa_diagnose_win32_windows,
-            commands::maa_core::maa_find_wlroots_sockets,
-            commands::maa_core::maa_find_gamescope_instances,
-            commands::maa_core::maa_create_instance,
-            commands::maa_core::maa_destroy_instance,
-            commands::maa_core::maa_release_controller,
-            commands::window_hold::maa_acquire_window_hold,
-            commands::window_hold::maa_release_window_hold,
-            commands::maa_core::maa_connect_controller,
-            commands::maa_core::maa_get_connection_status,
-            commands::maa_core::maa_load_resource,
-            commands::maa_core::maa_is_resource_loaded,
-            commands::maa_core::maa_get_resource_hash,
-            commands::maa_core::maa_destroy_resource,
-            commands::maa_core::maa_run_task,
-            commands::maa_core::maa_get_task_status,
-            commands::maa_core::maa_stop_task,
-            commands::maa_core::maa_take_stop_request,
-            commands::maa_core::maa_override_pipeline,
-            commands::maa_core::maa_is_running,
-            commands::maa_core::maa_post_click,
-            commands::maa_core::maa_post_screencap,
-            commands::maa_core::maa_get_cached_image,
-            commands::maa_core::maa_screenshot_subscribe,
-            commands::maa_core::maa_screenshot_unsubscribe,
-            commands::maa_core::set_hdr_capture_settings,
+            commands::core_bridge::maa_init,
+            commands::core_bridge::maa_set_resource_dir,
+            commands::core_bridge::maa_get_version,
+            commands::core_bridge::maa_check_version,
+            commands::core_bridge::maa_find_adb_devices,
+            commands::core_bridge::maa_find_win32_windows,
+            commands::core_bridge::maa_diagnose_win32_windows,
+            commands::core_bridge::maa_find_wlroots_sockets,
+            commands::core_bridge::maa_find_gamescope_instances,
+            commands::core_bridge::maa_create_instance,
+            commands::core_bridge::maa_destroy_instance,
+            commands::core_bridge::maa_release_controller,
+            commands::core_bridge::maa_acquire_window_hold,
+            commands::core_bridge::maa_release_window_hold,
+            commands::core_bridge::maa_connect_controller,
+            commands::core_bridge::maa_get_connection_status,
+            commands::core_bridge::maa_load_resource,
+            commands::core_bridge::maa_is_resource_loaded,
+            commands::core_bridge::maa_get_resource_hash,
+            commands::core_bridge::maa_destroy_resource,
+            commands::core_bridge::maa_run_task,
+            commands::core_bridge::maa_get_task_status,
+            commands::core_bridge::maa_stop_task,
+            commands::core_bridge::maa_take_stop_request,
+            commands::core_bridge::maa_override_pipeline,
+            commands::core_bridge::maa_is_running,
+            commands::core_bridge::maa_post_click,
+            commands::core_bridge::maa_post_screencap,
+            commands::core_bridge::maa_get_cached_image,
+            commands::core_bridge::maa_screenshot_subscribe,
+            commands::core_bridge::maa_screenshot_unsubscribe,
+            commands::core_bridge::set_hdr_capture_settings,
             // Agent 命令
-            commands::maa_agent::maa_start_tasks,
-            commands::maa_agent::maa_stop_agent,
+            commands::core_bridge::maa_start_tasks,
+            commands::core_bridge::maa_stop_agent,
             // 文件操作命令
-            commands::file_ops::read_local_file,
-            commands::file_ops::read_local_file_base64,
-            commands::file_ops::local_file_exists,
-            commands::file_ops::get_exe_dir,
-            commands::file_ops::get_data_dir,
-            commands::file_ops::clear_log_files,
-            commands::file_ops::cleanup_expired_logs,
-            commands::storage_cleanup::trim_log_budgets,
-            commands::storage_cleanup::get_storage_usage,
-            commands::storage_cleanup::cleanup_cache_artifacts,
-            commands::storage_cleanup::clear_unused_webview2_runtime,
-            commands::file_ops::get_cwd,
-            commands::file_ops::check_exe_path,
-            commands::file_ops::set_executable,
-            commands::file_ops::export_logs,
+            commands::core_bridge::read_local_file,
+            commands::core_bridge::read_local_file_base64,
+            commands::core_bridge::local_file_exists,
+            commands::core_bridge::get_exe_dir,
+            commands::core_bridge::get_data_dir,
+            commands::core_bridge::clear_log_files,
+            commands::core_bridge::cleanup_expired_logs,
+            commands::core_bridge::trim_log_budgets,
+            commands::core_bridge::get_storage_usage,
+            commands::core_bridge::cleanup_cache_artifacts,
+            commands::core_bridge::clear_unused_webview2_runtime,
+            commands::core_bridge::get_cwd,
+            commands::core_bridge::check_exe_path,
+            commands::core_bridge::set_executable,
+            commands::core_bridge::export_logs,
             // 状态查询命令
-            commands::state::maa_get_instance_state,
-            commands::state::maa_get_all_states,
-            commands::state::log_to_stdout,
-            commands::state::push_log,
-            commands::state::get_all_logs,
-            commands::state::clear_instance_logs,
+            commands::core_bridge::maa_get_instance_state,
+            commands::core_bridge::maa_get_all_states,
+            commands::core_bridge::log_to_stdout,
+            commands::core_bridge::push_log,
+            commands::core_bridge::get_all_logs,
+            commands::core_bridge::clear_instance_logs,
             // 凭据与 MirrorChyan 更新命令（secret 只存在系统凭据库）
-            commands::credential::set_credential,
-            commands::credential::delete_credential,
-            commands::credential::credential_status,
-            commands::mirrorchyan::check_mirrorchyan_update,
+            commands::core_bridge::set_credential,
+            commands::core_bridge::delete_credential,
+            commands::core_bridge::credential_status,
+            commands::core_bridge::check_mirrorchyan_update,
             // 更新安装命令
-            commands::update::begin_update_install,
-            commands::update::end_update_install,
-            commands::update::extract_zip,
-            commands::update::check_changes_json,
-            commands::update::apply_incremental_update,
-            commands::project_patch::apply_project_patch,
-            commands::update::apply_full_update,
-            commands::update::cleanup_extract_dir,
-            commands::update::fallback_update,
-            commands::update::move_file_to_old,
-            commands::update::cleanup_update_artifacts,
+            commands::core_bridge::begin_update_install,
+            commands::core_bridge::end_update_install,
+            commands::core_bridge::extract_zip,
+            commands::core_bridge::check_changes_json,
+            commands::core_bridge::apply_incremental_update,
+            commands::core_bridge::apply_project_patch,
+            commands::core_bridge::apply_full_update,
+            commands::core_bridge::cleanup_extract_dir,
+            commands::core_bridge::fallback_update,
+            commands::core_bridge::move_file_to_old,
+            commands::core_bridge::cleanup_update_artifacts,
             // 下载命令
-            commands::download::get_github_release_by_version,
-            commands::download::get_github_releases,
-            commands::download::download_file,
-            commands::download::cancel_download,
+            commands::core_bridge::get_github_release_by_version,
+            commands::core_bridge::get_github_releases,
+            commands::core_bridge::download_file,
+            commands::core_bridge::cancel_download,
             // 外部通知命令
-            commands::notification::send_external_notifications,
-            commands::notification::send_external_notifications_v2,
-            commands::notification::test_external_notification,
-            commands::notification::test_external_notification_v2,
-            commands::notification::qq_bind_start,
-            commands::notification::qq_bind_poll,
+            commands::core_bridge::send_external_notifications,
+            commands::core_bridge::send_external_notifications_v2,
+            commands::core_bridge::test_external_notification,
+            commands::core_bridge::test_external_notification_v2,
+            commands::core_bridge::qq_bind_start,
+            commands::core_bridge::qq_bind_poll,
             // 系统相关命令
             commands::system::set_mouse_hotkeys,
             commands::system::is_elevated,
@@ -470,11 +568,11 @@ pub fn run() {
             commands::tray::update_tray_tooltip,
             commands::tray::update_tray_menu,
             // 配置同步命令（WebUI 实时同步）
-            commands::app_config::notify_config_changed,
-            commands::app_config::take_config_recovery_notice,
+            commands::core_bridge::notify_config_changed,
+            commands::core_bridge::take_config_recovery_notice,
             // 匿名遥测命令
-            commands::telemetry::telemetry_init,
-            commands::telemetry::telemetry_set_enabled,
+            commands::core_bridge::telemetry_init,
+            commands::core_bridge::telemetry_set_enabled,
         ])
         .on_window_event(|window, event| {
             if window.label() != "main" {

@@ -1,0 +1,92 @@
+[package]
+name = "maapetit-core"
+version.workspace = true
+description = "Tauri-free core runtime for MaaPetit (MaaFramework, Agent, WebUI server, config, updates, diagnostics)"
+authors = ["MaaPetit contributors"]
+edition = "2021"
+
+[dependencies]
+log = "0.4"
+chrono = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+aes-gcm = "0.10"
+getrandom = "0.2"
+qrcode = "0.14"
+regex = "1.10"
+base64 = "0.22"
+zip = "7.2.0"
+flate2 = "1.0"
+tar = "0.4"
+tokio = { version = "1", features = ["rt", "sync", "net", "rt-multi-thread", "time"] }
+reqwest = { version = "0.12", features = ["stream", "blocking", "json", "socks"] }
+axum = { version = "0.7", features = ["ws"] }
+tower-http = { version = "0.5", features = ["cors", "fs"] }
+futures-util = "0.3"
+bytes = "1"
+libc = "0.2.180"
+semver = "1.0"
+os_info = "3"
+urlencoding = "2.1"
+notify-rust = "4"
+shell-words = "1.1.1"
+maa-framework = { version = "1.22.0", features = ["dynamic"] }
+rust-embed = "8"
+clap = { version = "4", features = ["derive"] }
+# 匿名遥测（数据埋点）
+sentry = { version = "0.49.1", default-features = false, features = [
+    "backtrace",
+    "contexts",
+    "logs",
+    "panic",
+    "reqwest",
+    "rustls",
+    "release-health",
+] }
+sysinfo = "0.32"
+machine-uid = "0.5"
+sha2 = "0.10"
+image = { version = "=0.25.9", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.dependencies]
+libloading = "=0.8.9"
+winsafe = { version = "0.0.28", features = [
+    "advapi",
+    "kernel",
+    "user",
+] }
+windows = { version = "0.61.3", features = [
+    "Foundation",
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
+    "Win32_Devices_Display",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Security",
+    "Win32_Security_Credentials",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# 跨平台系统凭据库：密钥只保存在 OS 凭据服务中，不写入配置文件/备份。
+# 版本固定为 Cargo.lock 中已有的版本，确保离线构建可复现。
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "=5.13.1", default-features = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "=3.5.1"

@@ -2968,6 +2968,61 @@ dependencies = [
 ]
 
 [[package]]
+name = "maapetit-core"
+version = "2.7.1-maapetit.25"
+dependencies = [
+ "aes-gcm",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "clap",
+ "flate2",
+ "futures-util",
+ "getrandom 0.2.17",
+ "image",
+ "libc",
+ "libloading 0.8.9",
+ "log",
+ "maa-framework",
+ "machine-uid",
+ "notify-rust",
+ "os_info",
+ "qrcode",
+ "regex",
+ "reqwest 0.12.28",
+ "rust-embed",
+ "security-framework 3.5.1",
+ "semver",
+ "sentry",
+ "serde",
+ "serde_json",
+ "sha2",
+ "shell-words",
+ "sysinfo",
+ "tar",
+ "tokio",
+ "tower-http 0.5.2",
+ "urlencoding",
+ "windows 0.61.3",
+ "winsafe",
+ "zbus",
+ "zip",
+]
+
+[[package]]
+name = "maapetit-daemon"
+version = "2.7.1-maapetit.25"
+dependencies = [
+ "chrono",
+ "clap",
+ "log",
+ "maapetit-core",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "mac"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3121,36 +3176,11 @@ dependencies = [
 name = "mxu"
 version = "2.7.1-maapetit.25"
 dependencies = [
- "aes-gcm",
- "axum",
- "base64 0.22.1",
- "bytes",
- "chrono",
- "clap",
- "flate2",
- "futures-util",
- "getrandom 0.2.17",
- "image",
- "libc",
- "libloading 0.8.9",
  "log",
- "maa-framework",
- "machine-uid",
- "notify-rust",
- "os_info",
- "qrcode",
- "regex",
+ "maapetit-core",
  "reqwest 0.12.28",
- "rust-embed",
- "security-framework 3.5.1",
- "semver",
- "sentry",
  "serde",
  "serde_json",
- "sha2",
- "shell-words",
- "sysinfo",
- "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
@@ -3161,13 +3191,7 @@ dependencies = [
  "tauri-plugin-log",
  "tauri-plugin-opener",
  "tauri-plugin-process",
- "tokio",
- "tower-http 0.5.2",
- "urlencoding",
- "windows 0.61.3",
  "winsafe",
- "zbus",
- "zip",
 ]
 
 [[package]]

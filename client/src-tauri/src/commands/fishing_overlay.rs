@@ -604,7 +604,7 @@ fn ensure_tracker_running(app: &AppHandle) {
                 if !hidden_by_min {
                     let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
                     let header_px = (header_h.clamp(24.0, 72.0) * scale).round() as i32;
-                    let mouse_guard_armed = crate::mouse_guard::is_armed();
+                    let mouse_guard_armed = maapetit_core::mouse_guard::is_armed();
 
                     let want_interactive = if mouse_guard_armed {
                         false
@@ -657,7 +657,7 @@ fn create_overlay_window(app: &AppHandle, options: &FishingOverlayOptions) -> Re
 
     #[cfg(target_os = "windows")]
     {
-        if let Ok(data_dir) = super::utils::get_app_data_dir() {
+        if let Ok(data_dir) = maapetit_core::commands::utils::get_app_data_dir() {
             builder = builder.data_directory(data_dir.join("cache").join("webview_data"));
         }
     }
