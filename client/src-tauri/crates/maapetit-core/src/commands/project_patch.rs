@@ -33,6 +33,7 @@ fn relative_path(name: &str) -> Result<PathBuf, String> {
         "cache",
         "logs",
         "debug",
+        "debug_exports",
         ".git",
         ".build",
         "artifacts",
@@ -295,4 +296,16 @@ pub async fn apply_project_patch(
     new_version: String,
 ) -> Result<(), String> {
     apply_project_patch_impl(extract_dir, target_dir, new_version).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::relative_path;
+
+    #[test]
+    fn rejects_debug_exports_runtime_dir() {
+        assert!(relative_path("debug_exports/a.zip").is_err());
+        assert!(relative_path("debug_exports").is_err());
+        assert!(relative_path("DEBUG_EXPORTS/report.zip").is_err());
+    }
 }

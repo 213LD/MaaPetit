@@ -2,6 +2,7 @@
 /cache/
 /config/
 /debug/
+/debug_exports/
 /logs/
 /python/
 /maafw/

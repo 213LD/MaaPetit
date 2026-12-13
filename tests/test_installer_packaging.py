@@ -24,7 +24,7 @@ class InstallerPackagingTests(unittest.TestCase):
         for name, content in {"MaaPetit.exe": b"MZ-runtime", "interface.json": b'{"version":"0.2.2"}',
                               "python/python.exe": b"runtime", "python/module.py": b"pass", "python/__pycache__/bad.pyc": b"bad",
                               "debug/old.log": b"bad", "cache/image.png": b"bad", "config/user.json": b"bad",
-                              "logs/old.log": b"bad", "client.pdb": b"bad"}.items():
+                              "logs/old.log": b"bad", "debug_exports/bundle.zip": b"bad", "client.pdb": b"bad"}.items():
             path = stage / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
@@ -75,6 +75,22 @@ class InstallerPackagingTests(unittest.TestCase):
         self.assertIn('Call InitInstallDirectory', on_init)
         self.assertIn('MUI_DIRECTORYPAGE_VERIFYONLEAVE', text)
         self.assertIn('MUI_PAGE_CUSTOMFUNCTION_LEAVE DirectoryLeave', text)
+        self.assertIn('!define APP_PROJECT "MaaPetit"', text)
+        self.assertIn('!define RUN_REG_KEY "Software\\Microsoft\\Windows\\CurrentVersion\\Run"', text)
+        self.assertIn('Function un.CleanLegacyRunKeys', text)
+        self.assertIn('${If} $1 S== "mxu"', text)
+        self.assertIn('RMDir /r "$INSTDIR\\debug_exports"', text)
+        self.assertIn('--no-elevation', text)
+        self.assertIn('--clear-credentials', text)
+        uninstall_section = text.split('Section "Uninstall"', 1)[1].split('SectionEnd', 1)[0]
+        self.assertLess(
+            uninstall_section.index('"$(KeepData)"'),
+            uninstall_section.index('!include "${UNINSTALL_FILES}"'),
+        )
+        self.assertIn('StrCpy $R7 0', uninstall_section)
+        self.assertIn('${If} $0 != ""', uninstall_section)
+        self.assertIn('${AndIf} $0 == $R6', uninstall_section)
+        self.assertIn('StrCpy $R7 1', uninstall_section)
 
     def test_build_uses_clean_stage_and_a_file_specific_uninstaller(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -99,10 +115,11 @@ class InstallerPackagingTests(unittest.TestCase):
                 self.assertIn('Delete "$INSTDIR\\python\\python.exe"', uninstall)
                 self.assertIn('RMDir "$INSTDIR\\python"', uninstall)
                 self.assertNotIn('RMDir /r', uninstall)
-                for forbidden in ('__pycache__', 'debug\\', 'config\\', 'cache\\', 'logs\\', '.pdb'):
+                for forbidden in ('__pycache__', 'debug\\', 'debug_exports\\', 'config\\', 'cache\\', 'logs\\', '.pdb'):
                     self.assertNotIn(forbidden, install)
                     self.assertNotIn(forbidden, uninstall)
                 self.assertEqual(definitions["APP_VERSION"], '0.2.2')
+                self.assertEqual(definitions["APP_PROJECT"], 'MaaPetit')
                 Path(definitions["OUTPUT_FILE"]).write_bytes(b"MZ-fixture-installer-not-a-real-build")
             with mock.patch.object(release.subprocess, "run", side_effect=compile_fixture):
                 self.assertEqual(
@@ -454,6 +471,163 @@ class InstallerPackagingTests(unittest.TestCase):
                     with self.subTest(prefix=prefix, helper=label):
                         expected = '|'.join(f'sentinel-{i}' for i in range(6)) if 'registers' in label else 'PASS'
                         self.assertEqual(actual[label], expected)
+
+    def test_build_installer_resolves_and_validates_app_project(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            stage = self.stage(root)
+            output = root / "artifacts/setup.exe"
+            captured: list[dict[str, str]] = []
+
+            def fake_run(command, **kwargs):
+                defs = dict(arg[2:].split("=", 1) for arg in command if arg.startswith("/D"))
+                captured.append(defs)
+                Path(defs["OUTPUT_FILE"]).write_bytes(b"MZ-fixture")
+
+            # Explicit name in interface.json
+            (stage / "interface.json").write_text('{"name":"CustomProj","version":"0.2.2"}', encoding="utf-8")
+            with mock.patch.object(release.subprocess, "run", side_effect=fake_run):
+                release.build_installer(stage, "0.2.2", output, makensis_path=Path("fake-makensis.exe"))
+            self.assertEqual(captured[-1]["APP_PROJECT"], "CustomProj")
+
+            # Explicit keyword override takes precedence
+            with mock.patch.object(release.subprocess, "run", side_effect=fake_run):
+                release.build_installer(
+                    stage, "0.2.2", output, makensis_path=Path("fake-makensis.exe"), project="OverrideProj"
+                )
+            self.assertEqual(captured[-1]["APP_PROJECT"], "OverrideProj")
+
+            # Missing interface.json falls back to MaaPetit
+            (stage / "interface.json").unlink()
+            with mock.patch.object(release.subprocess, "run", side_effect=fake_run):
+                release.build_installer(stage, "0.2.2", output, makensis_path=Path("fake-makensis.exe"))
+            self.assertEqual(captured[-1]["APP_PROJECT"], "MaaPetit")
+
+            # Unsafe characters rejected (including leading/trailing/control-only inputs)
+            for bad in ('Bad"Name', "Bad'Name", "Bad`Name", "Bad\\Name", "Bad\nName", "Bad\n", "\tBad", "\n"):
+                with self.subTest(bad=bad):
+                    with self.assertRaisesRegex(ValueError, "Invalid installer project name"):
+                        release.build_installer(
+                            stage, "0.2.2", output, makensis_path=Path("fake-makensis.exe"), project=bad
+                        )
+
+    @unittest.skipUnless(os.name == "nt" and release.find_makensis() is not None, "Windows NSIS makensis not available")
+    def test_real_makensis_clean_legacy_run_keys_isolated_registry(self):
+        text = (ROOT / "build/installer/maapetit.nsi").read_text(encoding="utf-8-sig")
+        normalize_macro = re.search(
+            r"(?ms)^!macro DefineNormalizePath PREFIX\n.*?^!macroend[^\S\n]*$", text
+        ).group(0)
+        clean_fn = re.search(
+            r"(?ms)^Function un\.CleanLegacyRunKeys\n.*?^FunctionEnd", text
+        ).group(0)
+        test_key = f"Software\\MaaPetit-Test-{uuid.uuid4().hex}\\Run"
+        test_root_key = test_key.rsplit("\\", 1)[0]
+        # Always remove the isolated key, even if an assertion fails mid-test.
+        self.addCleanup(
+            lambda key=test_root_key: subprocess.run(
+                ["reg.exe", "delete", "HKCU\\" + key, "/f"],
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+        )
+        with tempfile.TemporaryDirectory(prefix="maapetit-nsis-runkeys-") as temp:
+            root = Path(temp)
+            executable = root / "runkeys.exe"
+            source = root / "runkeys.nsi"
+            source.write_text(
+                "\n".join([
+                    'Unicode true',
+                    '!include "LogicLib.nsh"',
+                    'Name "MaaPetit CleanLegacyRunKeys test"',
+                    f'OutFile "{release.nsis_string(str(executable))}"',
+                    'RequestExecutionLevel user',
+                    'SilentInstall silent',
+                    'SilentUnInstall silent',
+                    f'!define RUN_REG_KEY "{test_key}"',
+                    normalize_macro,
+                    '!insertmacro DefineNormalizePath "un."',
+                    clean_fn,
+                    'Section',
+                    '  WriteUninstaller "$EXEDIR\\runkeys-un.exe"',
+                    'SectionEnd',
+                    'Section "Uninstall"',
+                    '  SetRegView 64',
+                    '  FileOpen $R9 "$EXEDIR\\runkeys.txt" w',
+                    '  ; Case 1a: quoted path with spaces & --autostart (tested sequentially; Registry names are case-insensitive)',
+                    '  StrCpy $R6 "C:\\Program Files\\MaaPetit Test"',
+                    f'  WriteRegStr HKCU "{test_key}" "mxu" \'$\\"c:\\program files\\maapetit test\\MaaPetit.exe$\\" --autostart\'',
+                    '  Call un.CleanLegacyRunKeys',
+                    '  ClearErrors',
+                    f'  ReadRegStr $0 HKCU "{test_key}" "mxu"',
+                    '  ${If} ${Errors}',
+                    '    FileWrite $R9 "case1_quoted:DELETED$\\r$\\n"',
+                    '  ${Else}',
+                    '    FileWrite $R9 "case1_quoted:KEPT$\\r$\\n"',
+                    '  ${EndIf}',
+                    '  ; Case 1b: unquoted path with spaces & --autostart',
+                    f'  WriteRegStr HKCU "{test_key}" "MXU" \'C:\\Program Files\\MaaPetit Test\\MaaPetit.exe --autostart\'',
+                    '  Call un.CleanLegacyRunKeys',
+                    '  ClearErrors',
+                    f'  ReadRegStr $0 HKCU "{test_key}" "MXU"',
+                    '  ${If} ${Errors}',
+                    '    FileWrite $R9 "case1_unquoted:DELETED$\\r$\\n"',
+                    '  ${Else}',
+                    '    FileWrite $R9 "case1_unquoted:KEPT$\\r$\\n"',
+                    '  ${EndIf}',
+                    '  ; Case 2a: quoted prefix collision must NOT delete C:\\MaaPetit2\\MaaPetit.exe',
+                    '  StrCpy $R6 "C:\\MaaPetit"',
+                    f'  WriteRegStr HKCU "{test_key}" "mxu" \'$\\"C:\\MaaPetit2\\MaaPetit.exe$\\" --autostart\'',
+                    '  Call un.CleanLegacyRunKeys',
+                    '  ClearErrors',
+                    f'  ReadRegStr $0 HKCU "{test_key}" "mxu"',
+                    '  ${If} ${Errors}',
+                    '    FileWrite $R9 "case2_quoted:DELETED$\\r$\\n"',
+                    '  ${Else}',
+                    '    FileWrite $R9 "case2_quoted:KEPT$\\r$\\n"',
+                    '  ${EndIf}',
+                    f'  DeleteRegValue HKCU "{test_key}" "mxu"',
+                    '  ; Case 2b: unquoted prefix collision must NOT delete C:\\MaaPetit2\\MaaPetit.exe',
+                    f'  WriteRegStr HKCU "{test_key}" "MXU" \'C:\\MaaPetit2\\MaaPetit.exe --autostart\'',
+                    '  Call un.CleanLegacyRunKeys',
+                    '  ClearErrors',
+                    f'  ReadRegStr $0 HKCU "{test_key}" "MXU"',
+                    '  ${If} ${Errors}',
+                    '    FileWrite $R9 "case2_unquoted:DELETED$\\r$\\n"',
+                    '  ${Else}',
+                    '    FileWrite $R9 "case2_unquoted:KEPT$\\r$\\n"',
+                    '  ${EndIf}',
+                    f'  DeleteRegValue HKCU "{test_key}" "MXU"',
+                    '  ; Case 3: empty quotes "" must not match or delete',
+                    f'  WriteRegStr HKCU "{test_key}" "mxu" \'$\\"$\\" C:\\MaaPetit\\MaaPetit.exe\'',
+                    '  Call un.CleanLegacyRunKeys',
+                    '  ClearErrors',
+                    f'  ReadRegStr $0 HKCU "{test_key}" "mxu"',
+                    '  ${If} ${Errors}',
+                    '    FileWrite $R9 "case3_empty_quotes:DELETED$\\r$\\n"',
+                    '  ${Else}',
+                    '    FileWrite $R9 "case3_empty_quotes:KEPT$\\r$\\n"',
+                    '  ${EndIf}',
+                    f'  DeleteRegKey HKCU "{test_root_key}"',
+                    '  FileClose $R9',
+                    'SectionEnd',
+                ]) + "\n",
+                encoding="utf-8-sig",
+            )
+            subprocess.run([str(release.find_makensis()), "/INPUTCHARSET", "UTF8", str(source)],
+                           cwd=root, check=True, capture_output=True, text=True, timeout=30)
+            subprocess.run([str(executable), "/S"], cwd=root, check=True, timeout=30)
+            subprocess.run([str(root / "runkeys-un.exe"), "/S", f"_?={root}"],
+                           cwd=root, check=True, timeout=30)
+            actual = dict(
+                line.split(":", 1)
+                for line in (root / "runkeys.txt").read_text(encoding="ascii").splitlines()
+            )
+            self.assertEqual(actual["case1_quoted"], "DELETED")
+            self.assertEqual(actual["case1_unquoted"], "DELETED")
+            self.assertEqual(actual["case2_quoted"], "KEPT")
+            self.assertEqual(actual["case2_unquoted"], "KEPT")
+            self.assertEqual(actual["case3_empty_quotes"], "KEPT")
 
     def test_zip_input_rejects_traversal_and_supports_a_wrapped_runtime(self):
         with tempfile.TemporaryDirectory() as temp:

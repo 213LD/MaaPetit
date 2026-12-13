@@ -54,6 +54,7 @@ class TestPackageLinuxHelpers(unittest.TestCase):
             stage = root / "stage"
             (stage / "agent/__pycache__").mkdir(parents=True)
             (stage / "debug").mkdir(parents=True)
+            (stage / "debug_exports").mkdir(parents=True)
             (stage / "cache").mkdir(parents=True)
             (stage / "maafw").mkdir(parents=True)
 
@@ -63,6 +64,7 @@ class TestPackageLinuxHelpers(unittest.TestCase):
             (stage / "agent/main.py").write_text("print('ok')\n", encoding="utf-8")
             (stage / "agent/__pycache__/main.cpython-312.pyc").write_bytes(b"pyc")
             (stage / "debug/maa.log").write_text("log", encoding="utf-8")
+            (stage / "debug_exports/bundle.zip").write_bytes(b"zip")
             (stage / "cache/tmp.dat").write_text("tmp", encoding="utf-8")
             (stage / "maafw/libMaaFramework.so").write_bytes(b"so")
 

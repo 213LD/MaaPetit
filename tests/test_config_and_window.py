@@ -7,6 +7,7 @@ import re
 import unittest
 
 from maapetit.agent import game_keys
+import incremental
 import publish_release
 from maapetit.agent import start_game
 
@@ -221,6 +222,11 @@ class TestConfigAndWindowConsistency(unittest.TestCase):
             {"version": "0.1.17-beta.1", "files": {"interface.json": h_a, "MaaPetit.exe": h_b}}
         )
         self.assertEqual(snap["version"], "0.1.17-beta.1")
+
+
+    def test_incremental_checked_path_rejects_debug_exports(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Invalid runtime file path"):
+            incremental.checked_path("debug_exports/a.zip")
 
 
 if __name__ == "__main__":

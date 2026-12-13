@@ -8,6 +8,8 @@ use super::types::WebView2DirInfo;
 use crate::events::EventBus;
 use clap::Parser;
 use log::info;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use log::warn;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +17,35 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::time::sleep;
+
+/// 拒绝盘符根、UNC 根、相对路径与含 `.`/`..` 的路径，避免维护 CLI 把整盘 MXU* 项当成“当前安装”。
+fn is_unsafe_install_dir(path: &Path) -> bool {
+    use std::path::Component;
+    if !path.is_absolute() {
+        return true;
+    }
+    let mut has_normal = false;
+    for component in path.components() {
+        match component {
+            Component::Normal(_) => has_normal = true,
+            Component::CurDir | Component::ParentDir => return true,
+            Component::Prefix(_) | Component::RootDir => {}
+        }
+    }
+    !has_normal
+}
+
+/// 维护 CLI 的诊断输出。
+///
+/// Windows release 构建是 windows_subsystem = "windows"，没有控制台；
+/// eprintln! 在 stderr 写入失败时会 panic，从而中断卸载清理。
+/// 这里显式忽略写入错误，保证清理流程始终执行完毕。
+macro_rules! maintenance_note {
+    ($($arg:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -108,6 +139,909 @@ MXU 命令行参数
   {exe_name} --autostart -i \"日常任务\" --quit-after-run
 "
     )
+}
+
+const EXIT_OK: i32 = 0;
+const EXIT_RUNTIME_ERROR: i32 = 1;
+#[cfg_attr(not(windows), allow(dead_code))]
+const EXIT_ELEVATION_SKIPPED: i32 = 2;
+const EXIT_CLI_USAGE: i32 = 64;
+
+const MAINTENANCE_FLAGS: &[&str] = &[
+    "--uninstall-cleanup",
+    "--delete-schtasks-elevated",
+    "--clear-credentials",
+];
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "MaaPetit",
+    about = "MaaPetit maintenance CLI (uninstall cleanup & credential management)"
+)]
+struct MaintenanceCli {
+    /// Clean up autostart Run keys, scheduled tasks, and optionally credentials for an installation directory
+    #[arg(long)]
+    uninstall_cleanup: bool,
+
+    /// Internal elevated sub-mode: delete scheduled tasks belonging to --install-dir
+    #[arg(long)]
+    delete_schtasks_elevated: bool,
+
+    /// Clear OS credential store entries (all entries standalone, or scoped to --project)
+    #[arg(long)]
+    clear_credentials: bool,
+
+    /// Target installation directory (required for --uninstall-cleanup and --delete-schtasks-elevated)
+    #[arg(long)]
+    install_dir: Option<PathBuf>,
+
+    /// Explicit project name fallback for credential cleanup
+    #[arg(long)]
+    project: Option<String>,
+
+    /// Skip UAC elevation when scheduled tasks require admin privileges (returns exit code 2 if tasks exist)
+    #[arg(long)]
+    no_elevation: bool,
+}
+
+fn has_maintenance_flag(args: &[OsString]) -> bool {
+    args.iter().skip(1).any(|arg| {
+        let s = arg.to_string_lossy();
+        MAINTENANCE_FLAGS.iter().any(|flag| {
+            s == *flag || (s.starts_with(flag) && s.as_bytes().get(flag.len()) == Some(&b'='))
+        })
+    })
+}
+
+/// 跨平台维护 CLI 入口（在 `init_cli()` 与 GUI/WebView2 初始化之前调用）。
+///
+/// 仅当命令行包含维护白名单标志时才接管解析与执行，返回 `Some(exit_code)`；
+/// 普通 GUI 启动参数（含 `--autostart`、`-i`、`-q`、`-h`）直接返回 `None`。
+pub fn maybe_run_maintenance_cli() -> Option<i32> {
+    let args: Vec<OsString> = std::env::args_os().collect();
+    maybe_run_maintenance_cli_from_args(&args)
+}
+
+fn maybe_run_maintenance_cli_from_args(args: &[OsString]) -> Option<i32> {
+    if !has_maintenance_flag(args) {
+        return None;
+    }
+
+    let cli = match MaintenanceCli::try_parse_from(args) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            use clap::error::ErrorKind;
+            if matches!(
+                err.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+            ) {
+                let _ = err.print();
+                return Some(EXIT_OK);
+            }
+            maintenance_note!("{err}");
+            return Some(EXIT_CLI_USAGE);
+        }
+    };
+
+    Some(execute_maintenance_cli(&cli))
+}
+
+fn resolve_uninstall_project_name(install_dir: &Path, cli_project: Option<&str>) -> Option<String> {
+    if let Some(name) = super::app_config::read_interface_project_name(install_dir) {
+        return Some(name);
+    }
+    cli_project
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn execute_maintenance_cli(cli: &MaintenanceCli) -> i32 {
+    if cli.uninstall_cleanup && cli.delete_schtasks_elevated {
+        maintenance_note!("--uninstall-cleanup and --delete-schtasks-elevated cannot be used together");
+        return EXIT_CLI_USAGE;
+    }
+
+    if cli.delete_schtasks_elevated {
+        if cli.clear_credentials {
+            maintenance_note!("--delete-schtasks-elevated cannot be combined with --clear-credentials");
+            return EXIT_CLI_USAGE;
+        }
+        let Some(install_dir) = cli
+            .install_dir
+            .as_deref()
+            .filter(|p| !p.as_os_str().is_empty())
+        else {
+            maintenance_note!("--delete-schtasks-elevated requires a non-empty --install-dir");
+            return EXIT_CLI_USAGE;
+        };
+        if is_unsafe_install_dir(install_dir) {
+            maintenance_note!(
+                "--delete-schtasks-elevated requires a valid non-root absolute --install-dir"
+            );
+            return EXIT_CLI_USAGE;
+        }
+        return run_delete_schtasks_elevated(install_dir);
+    }
+
+    if cli.uninstall_cleanup {
+        let Some(install_dir) = cli
+            .install_dir
+            .as_deref()
+            .filter(|p| !p.as_os_str().is_empty())
+        else {
+            maintenance_note!("--uninstall-cleanup requires a non-empty --install-dir");
+            return EXIT_CLI_USAGE;
+        };
+        if is_unsafe_install_dir(install_dir) {
+            maintenance_note!(
+                "--uninstall-cleanup requires a valid non-root absolute --install-dir"
+            );
+            return EXIT_CLI_USAGE;
+        }
+        return run_uninstall_cleanup(
+            install_dir,
+            cli.project.as_deref(),
+            cli.clear_credentials,
+            cli.no_elevation,
+        );
+    }
+
+    if cli.clear_credentials {
+        if let Some(raw) = cli.project.as_deref() {
+            let project = raw.trim();
+            if project.is_empty() {
+                maintenance_note!(
+                    "--clear-credentials received an empty --project; refusing to clear every project"
+                );
+                return EXIT_CLI_USAGE;
+            }
+            return run_clear_credentials(Some(project));
+        }
+        if let Some(install_dir) = cli.install_dir.as_deref() {
+            if install_dir.to_string_lossy().trim().is_empty() || is_unsafe_install_dir(install_dir)
+            {
+                maintenance_note!(
+                    "--clear-credentials requires a valid non-root absolute --install-dir"
+                );
+                return EXIT_CLI_USAGE;
+            }
+            let Some(project) = resolve_uninstall_project_name(install_dir, None) else {
+                maintenance_note!(
+                    "--clear-credentials could not determine the project from interface.json; pass --project explicitly"
+                );
+                return EXIT_CLI_USAGE;
+            };
+            return run_clear_credentials(Some(&project));
+        }
+        return run_clear_credentials(None);
+    }
+
+    EXIT_CLI_USAGE
+}
+
+fn run_clear_credentials(project: Option<&str>) -> i32 {
+    match super::credential::clear_os_credentials(project) {
+        Ok(report) => {
+            maintenance_note!(
+                "Cleared {} enumerated and {} fallback credential entries",
+                report.enumerated_deleted.len(),
+                report.fallback_attempted.len()
+            );
+            EXIT_OK
+        }
+        Err(err) => {
+            maintenance_note!("Failed to clear credentials: {err}");
+            EXIT_RUNTIME_ERROR
+        }
+    }
+}
+
+fn run_uninstall_cleanup(
+    install_dir: &Path,
+    cli_project: Option<&str>,
+    clear_credentials: bool,
+    no_elevation: bool,
+) -> i32 {
+    let mut exit_code = EXIT_OK;
+
+    #[cfg(windows)]
+    {
+        let install_dir_str = install_dir.to_string_lossy();
+        if let Err(err) = cleanup_hkcu_run_keys_for_install_dir(&install_dir_str) {
+            maintenance_note!("Failed to clean HKCU Run keys: {err}");
+            exit_code = EXIT_RUNTIME_ERROR;
+        }
+
+        match cleanup_schtasks_for_uninstall(install_dir, no_elevation) {
+            Ok(EXIT_OK) => {}
+            Ok(EXIT_ELEVATION_SKIPPED) => {
+                if exit_code == EXIT_OK {
+                    exit_code = EXIT_ELEVATION_SKIPPED;
+                }
+            }
+            Ok(other) => {
+                if exit_code == EXIT_OK {
+                    exit_code = other;
+                }
+            }
+            Err(err) => {
+                maintenance_note!("Failed to clean scheduled tasks: {err}");
+                exit_code = EXIT_RUNTIME_ERROR;
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = no_elevation;
+    }
+
+    if clear_credentials {
+        match resolve_uninstall_project_name(install_dir, cli_project) {
+            Some(project) => {
+                if let Err(err) = super::credential::clear_os_credentials(Some(&project)) {
+                    maintenance_note!("Failed to clear credentials for project '{project}': {err}");
+                    exit_code = EXIT_RUNTIME_ERROR;
+                }
+            }
+            None => {
+                maintenance_note!(
+                    "Warning: skipping credential cleanup because project name could not be determined from interface.json or --project"
+                );
+                exit_code = EXIT_RUNTIME_ERROR;
+            }
+        }
+    }
+
+    exit_code
+}
+
+fn run_delete_schtasks_elevated(install_dir: &Path) -> i32 {
+    #[cfg(windows)]
+    {
+        let install_dir_str = install_dir.to_string_lossy();
+        match delete_owned_mxu_tasks(&install_dir_str) {
+            Ok(_) => EXIT_OK,
+            Err(err) => {
+                maintenance_note!("Failed to delete scheduled tasks: {err}");
+                EXIT_RUNTIME_ERROR
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = install_dir;
+        EXIT_OK
+    }
+}
+
+/// 统一生成自启动计划任务名：空或空白后缀回退 `"MXU"`，否则 `"MXU-<trimmed>"`。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn autostart_task_name(suffix: Option<&str>) -> String {
+    match suffix.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(name) => format!("MXU-{name}"),
+        None => "MXU".to_string(),
+    }
+}
+
+/// 判断注册表 Run 值名或计划任务名是否属于 MXU 命名空间（`MXU` 或 `MXU-*`，大小写不敏感）。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_mxu_autostart_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower == "mxu" || lower.starts_with("mxu-")
+}
+
+/// 规范化 Windows 路径（剥离外层双引号、`\\?\` 前缀、统一 `\` 分隔符、去冗余尾部 `\`、转小写）。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn normalize_windows_path(raw: &str) -> String {
+    let mut s = raw.trim();
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+        s = &s[1..s.len() - 1];
+        s = s.trim();
+    }
+    if s.is_empty() {
+        return String::new();
+    }
+    let normalized_slash = s.replace('/', "\\");
+    let stripped = if let Some(rest) = normalized_slash
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| normalized_slash.strip_prefix(r"\\?\unc\"))
+    {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = normalized_slash.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        normalized_slash
+    };
+
+    let mut out = stripped;
+    while out.ends_with('\\') {
+        // 保留盘符根目录如 C:\
+        let bytes = out.as_bytes();
+        if bytes.len() == 3 && bytes[1] == b':' && bytes[2] == b'\\' {
+            break;
+        }
+        out.pop();
+    }
+    out.to_ascii_lowercase()
+}
+
+/// 从命令行字符串（如 `"C:\Program Files\MaaPetit\MaaPetit.exe" --autostart`）中提取可执行文件路径。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn extract_executable_from_command(cmd: &str) -> String {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some(after_quote) = trimmed.strip_prefix('"') {
+        if let Some(end_idx) = after_quote.find('"') {
+            return after_quote[..end_idx].to_string();
+        }
+        return after_quote.to_string();
+    }
+
+    // 未加引号时：优先定位 `.exe` 边界（兼容含空格的未加引号安装目录）
+    let lower = trimmed.to_ascii_lowercase();
+    let mut search_start = 0;
+    while let Some(rel) = lower[search_start..].find(".exe") {
+        let end = search_start + rel + 4;
+        let next_byte = trimmed.as_bytes().get(end);
+        if next_byte.is_none() || next_byte.is_some_and(|b| b.is_ascii_whitespace()) {
+            return trimmed[..end].to_string();
+        }
+        search_start = end;
+    }
+
+    trimmed
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// 严格按目录边界判断候选路径是否归属于 `install_dir`（防止 `C:\MaaPetit` 误匹配 `C:\MaaPetit2`）。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn path_belongs_to_install_dir(candidate_path: &str, install_dir: &str) -> bool {
+    let cand = normalize_windows_path(candidate_path);
+    let dir = normalize_windows_path(install_dir);
+    if cand.is_empty() || dir.is_empty() {
+        return false;
+    }
+    if cand == dir {
+        return true;
+    }
+    if dir.ends_with('\\') {
+        cand.starts_with(&dir)
+    } else {
+        cand.starts_with(&dir) && cand.as_bytes().get(dir.len()) == Some(&b'\\')
+    }
+}
+
+/// 解码 XML 常见实体（命名实体与十进制/十六进制数字字符引用）。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn decode_xml_entities(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp_idx) = rest.find('&') {
+        out.push_str(&rest[..amp_idx]);
+        let after_amp = &rest[amp_idx + 1..];
+        if let Some(semi_idx) = after_amp.find(';') {
+            let entity = &after_amp[..semi_idx];
+            let decoded = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                    u32::from_str_radix(&entity[2..], 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                }
+                _ if entity.starts_with('#') => {
+                    entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+                }
+                _ => None,
+            };
+            if let Some(ch) = decoded {
+                out.push(ch);
+                rest = &after_amp[semi_idx + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = after_amp;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 从任务计划程序导出的 XML 中提取所有 `<Command>...</Command>` 文本并解码 XML 实体。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn extract_xml_commands(xml: &str) -> Vec<String> {
+    let Ok(re) = regex::Regex::new(r"(?is)<\s*(?:[A-Za-z0-9_]+:)?Command\b[^>]*>(.*?)</\s*(?:[A-Za-z0-9_]+:)?Command\s*>") else {
+        return Vec::new();
+    };
+    re.captures_iter(xml)
+        .filter_map(|cap| cap.get(1).map(|m| decode_xml_entities(m.as_str().trim())))
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// 按 Windows `CommandLineToArgvW` 规则对单个参数加引号转义（含引号前及末尾连续 `\` 翻倍）。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn quote_windows_arg(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => {
+                backslashes += 1;
+            }
+            '"' => {
+                for _ in 0..(backslashes * 2 + 1) {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push('"');
+            }
+            _ => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct TaskMigrationSnapshot {
+    enabled: bool,
+    has_interactive: bool,
+    has_delay_30s: bool,
+    points_to_current_exe: bool,
+    points_to_current_dir: bool,
+    target_exe_missing_on_disk: bool,
+}
+
+/// 判断是否应将旧版 `MXU` 任务迁移至 `MXU-<project>`（防便携版劫持健康主安装）。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn should_migrate_legacy_mxu_task(
+    target_name: &str,
+    legacy: Option<&TaskMigrationSnapshot>,
+    target: Option<&TaskMigrationSnapshot>,
+) -> bool {
+    if target_name == "MXU" {
+        return false;
+    }
+    let Some(legacy) = legacy else {
+        return false;
+    };
+    if !legacy.enabled {
+        return false;
+    }
+    if !(legacy.points_to_current_dir || legacy.target_exe_missing_on_disk) {
+        return false;
+    }
+    match target {
+        None => true,
+        Some(existing) => existing.points_to_current_exe || existing.target_exe_missing_on_disk,
+    }
+}
+
+/// 判断既有目标自启任务是否需要刷新配置（绝不静默劫持健康的其他安装目录任务）。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn should_refresh_target_task(target: Option<&TaskMigrationSnapshot>) -> bool {
+    let Some(target) = target else {
+        return false;
+    };
+    if !target.enabled {
+        return false;
+    }
+    if target.target_exe_missing_on_disk {
+        return true;
+    }
+    target.points_to_current_exe && !(target.has_interactive && target.has_delay_30s)
+}
+
+#[cfg(windows)]
+struct ComGuard {
+    should_uninit: bool,
+}
+
+#[cfg(windows)]
+impl ComGuard {
+    fn init() -> Result<Self, String> {
+        use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        if hr == S_OK || hr == S_FALSE {
+            Ok(Self {
+                should_uninit: true,
+            })
+        } else if hr == RPC_E_CHANGED_MODE {
+            Ok(Self {
+                should_uninit: false,
+            })
+        } else {
+            Err(format!("CoInitializeEx failed: {hr:?}"))
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe {
+                windows::Win32::System::Com::CoUninitialize();
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+struct TaskRootFolder {
+    // Field order guarantees `root` is released BEFORE `_com` calls `CoUninitialize`.
+    root: windows::Win32::System::TaskScheduler::ITaskFolder,
+    _com: ComGuard,
+}
+
+#[cfg(windows)]
+fn connect_task_root_folder() -> Result<TaskRootFolder, String> {
+    use windows::core::BSTR;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::System::TaskScheduler::{ITaskService, TaskScheduler};
+    use windows::Win32::System::Variant::VARIANT;
+
+    let com = ComGuard::init()?;
+    let service: ITaskService =
+        unsafe { CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("CoCreateInstance(TaskScheduler) failed: {e}"))?;
+    let empty = VARIANT::default();
+    unsafe { service.Connect(&empty, &empty, &empty, &empty) }
+        .map_err(|e| format!("ITaskService::Connect failed: {e}"))?;
+    let root = unsafe { service.GetFolder(&BSTR::from("\\")) }
+        .map_err(|e| format!("ITaskService::GetFolder(\\) failed: {e}"))?;
+    Ok(TaskRootFolder { root, _com: com })
+}
+
+#[cfg(windows)]
+fn collect_task_exec_paths(
+    task: &windows::Win32::System::TaskScheduler::IRegisteredTask,
+) -> Vec<String> {
+    use windows::core::{Interface, BSTR};
+    use windows::Win32::System::TaskScheduler::IExecAction;
+
+    let mut paths = Vec::new();
+    let definition_res = unsafe { task.Definition() }.and_then(|def| unsafe { def.Actions() });
+    if let Ok(actions) = definition_res {
+        let mut action_count = 0i32;
+        if unsafe { actions.Count(&mut action_count) }.is_ok() {
+            for idx in 1..=action_count {
+                if let Ok(action) = unsafe { actions.get_Item(idx) } {
+                    if let Ok(exec) = action.cast::<IExecAction>() {
+                        let mut path = BSTR::new();
+                        if unsafe { exec.Path(&mut path) }.is_ok() {
+                            let s = path.to_string();
+                            if !s.trim().is_empty() {
+                                paths.push(s);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if paths.is_empty() {
+        if let Ok(xml) = unsafe { task.Xml() } {
+            paths.extend(extract_xml_commands(&xml.to_string()));
+        }
+    }
+    paths
+}
+
+#[cfg(windows)]
+fn enumerate_owned_mxu_tasks(install_dir: &str) -> Result<Vec<String>, String> {
+    use windows::Win32::System::TaskScheduler::TASK_ENUM_HIDDEN;
+    use windows::Win32::System::Variant::VARIANT;
+
+    let folder = connect_task_root_folder()?;
+    let root = &folder.root;
+    let tasks = unsafe { root.GetTasks(TASK_ENUM_HIDDEN.0) }
+        .map_err(|e| format!("ITaskFolder::GetTasks failed: {e}"))?;
+    let count = unsafe { tasks.Count() }
+        .map_err(|e| format!("IRegisteredTaskCollection::Count failed: {e}"))?;
+
+    let mut matched = Vec::new();
+    for i in 1..=count {
+        let Ok(task) = (unsafe { tasks.get_Item(&VARIANT::from(i)) }) else {
+            continue;
+        };
+        let Ok(name_bstr) = (unsafe { task.Name() }) else {
+            continue;
+        };
+        let name = name_bstr.to_string();
+        if !is_mxu_autostart_name(&name) {
+            continue;
+        }
+        let exec_paths = collect_task_exec_paths(&task);
+        if exec_paths
+            .iter()
+            .map(|p| extract_executable_from_command(p))
+            .any(|exe| path_belongs_to_install_dir(&exe, install_dir))
+        {
+            matched.push(name);
+        }
+    }
+    Ok(matched)
+}
+
+#[cfg(windows)]
+fn delete_owned_mxu_tasks(install_dir: &str) -> Result<usize, String> {
+    use windows::core::BSTR;
+
+    let names = enumerate_owned_mxu_tasks(install_dir)?;
+    if names.is_empty() {
+        return Ok(0);
+    }
+    let folder = connect_task_root_folder()?;
+    let root = &folder.root;
+    let mut deleted = 0usize;
+    let mut errors = Vec::new();
+    for name in names {
+        match unsafe { root.DeleteTask(&BSTR::from(name.as_str()), 0) } {
+            Ok(()) => deleted += 1,
+            Err(err) => errors.push(format!("{name}: {err}")),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors.join("; "));
+    }
+    Ok(deleted)
+}
+
+#[cfg(windows)]
+fn run_elevated_schtasks_delete(install_dir: &Path) -> Result<i32, String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::{HRESULT, PCWSTR};
+    use windows::Win32::Foundation::{
+        CloseHandle, ERROR_CANCELLED, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    };
+    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    use windows::Win32::UI::Shell::{
+        ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    struct HandleGuard(HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    let exe_path = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
+    let params = format!(
+        "--delete-schtasks-elevated --install-dir {}",
+        quote_windows_arg(&install_dir.to_string_lossy())
+    );
+
+    let to_wide = |s: &OsStr| -> Vec<u16> { s.encode_wide().chain(std::iter::once(0)).collect() };
+    let verb_w = to_wide(OsStr::new("runas"));
+    let file_w = to_wide(exe_path.as_os_str());
+    let params_w = to_wide(OsStr::new(&params));
+
+    let mut sei = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI,
+        lpVerb: PCWSTR(verb_w.as_ptr()),
+        lpFile: PCWSTR(file_w.as_ptr()),
+        lpParameters: PCWSTR(params_w.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+
+    if let Err(err) = unsafe { ShellExecuteExW(&mut sei) } {
+        if err.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+            return Ok(EXIT_ELEVATION_SKIPPED);
+        }
+        return Err(format!("ShellExecuteExW(runas) failed: {err}"));
+    }
+
+    if sei.hProcess.is_invalid() {
+        return Err("ShellExecuteExW succeeded without returning a valid process handle".to_string());
+    }
+    let handle_guard = HandleGuard(sei.hProcess);
+
+    // 安全软件挂起或子进程卡死时，绝不能让卸载向导永久阻塞。
+    const ELEVATED_DELETE_TIMEOUT_MS: u32 = 60_000;
+    let wait_res = unsafe { WaitForSingleObject(handle_guard.0, ELEVATED_DELETE_TIMEOUT_MS) };
+    if wait_res == WAIT_TIMEOUT {
+        return Err("Elevated scheduled task cleanup timed out after 60s".to_string());
+    }
+    if wait_res != WAIT_OBJECT_0 {
+        return Err(format!("WaitForSingleObject returned unexpected status: {wait_res:?}"));
+    }
+
+    let mut child_exit = 0u32;
+    unsafe { GetExitCodeProcess(handle_guard.0, &mut child_exit) }
+        .map_err(|e| format!("GetExitCodeProcess failed: {e}"))?;
+
+    Ok(child_exit as i32)
+}
+
+#[cfg(windows)]
+fn cleanup_schtasks_for_uninstall(
+    install_dir: &Path,
+    no_elevation: bool,
+) -> Result<i32, String> {
+    let install_dir_str = install_dir.to_string_lossy();
+    let matched = enumerate_owned_mxu_tasks(&install_dir_str)?;
+    if matched.is_empty() {
+        return Ok(EXIT_OK);
+    }
+
+    if is_elevated() {
+        delete_owned_mxu_tasks(&install_dir_str)?;
+        return Ok(EXIT_OK);
+    }
+
+    if no_elevation {
+        return Ok(EXIT_ELEVATION_SKIPPED);
+    }
+
+    run_elevated_schtasks_delete(install_dir)
+}
+
+#[cfg(windows)]
+fn cleanup_hkcu_run_keys_for_install_dir(install_dir: &str) -> Result<usize, String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{
+        ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
+    };
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER,
+        KEY_QUERY_VALUE, KEY_SET_VALUE, REG_EXPAND_SZ, REG_SZ,
+    };
+
+    struct RegKeyGuard(HKEY);
+    impl Drop for RegKeyGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = RegCloseKey(self.0);
+            }
+        }
+    }
+
+    let subkey: Vec<u16> = OsStr::new(r"Software\Microsoft\Windows\CurrentVersion\Run")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut hkey = HKEY::default();
+    let open_err = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            Some(0),
+            KEY_QUERY_VALUE | KEY_SET_VALUE,
+            &mut hkey,
+        )
+    };
+    if open_err == ERROR_FILE_NOT_FOUND {
+        return Ok(0);
+    }
+    if open_err != ERROR_SUCCESS {
+        return Err(format!("RegOpenKeyExW(Run) failed: {open_err:?}"));
+    }
+    let key_guard = RegKeyGuard(hkey);
+
+    let mut to_delete: Vec<String> = Vec::new();
+    let mut index = 0u32;
+    let mut name_buf = vec![0u16; 256];
+    let mut data_buf = vec![0u8; 1024];
+
+    loop {
+        let mut name_len = name_buf.len() as u32;
+        let mut data_len = data_buf.len() as u32;
+        let mut value_type = 0u32;
+
+        let status = unsafe {
+            RegEnumValueW(
+                key_guard.0,
+                index,
+                Some(PWSTR(name_buf.as_mut_ptr())),
+                &mut name_len,
+                None,
+                Some(&mut value_type),
+                Some(data_buf.as_mut_ptr()),
+                Some(&mut data_len),
+            )
+        };
+
+        if status == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        if status == ERROR_MORE_DATA {
+            let mut grew = false;
+            if name_len as usize >= name_buf.len() {
+                name_buf.resize(name_len as usize + 64, 0);
+                grew = true;
+            }
+            if data_len as usize > data_buf.len() {
+                data_buf.resize(data_len as usize + 256, 0);
+                grew = true;
+            }
+            if !grew {
+                name_buf.resize(name_buf.len() * 2, 0);
+                data_buf.resize(data_buf.len() * 2, 0);
+            }
+            continue;
+        }
+        if status != ERROR_SUCCESS {
+            return Err(format!("RegEnumValueW failed at index {index}: {status:?}"));
+        }
+
+        index += 1;
+        if value_type != REG_SZ.0 && value_type != REG_EXPAND_SZ.0 {
+            continue;
+        }
+
+        let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+        if !is_mxu_autostart_name(&name) {
+            continue;
+        }
+
+        let wide_len = (data_len as usize) / 2;
+        let mut wide_data = Vec::with_capacity(wide_len);
+        let (chunks, _) = data_buf[..wide_len * 2].as_chunks::<2>();
+        for chunk in chunks {
+            wide_data.push(u16::from_le_bytes(*chunk));
+        }
+        while wide_data.last() == Some(&0) {
+            wide_data.pop();
+        }
+        let cmd = String::from_utf16_lossy(&wide_data);
+        let exe = extract_executable_from_command(&cmd);
+        if path_belongs_to_install_dir(&exe, install_dir) {
+            to_delete.push(name);
+        }
+    }
+
+    let mut deleted = 0usize;
+    for name in to_delete {
+        let name_w: Vec<u16> = OsStr::new(&name)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let del_status = unsafe { RegDeleteValueW(key_guard.0, PCWSTR(name_w.as_ptr())) };
+        if del_status == ERROR_SUCCESS || del_status == ERROR_FILE_NOT_FOUND {
+            deleted += 1;
+        } else {
+            return Err(format!("RegDeleteValueW({name}) failed: {del_status:?}"));
+        }
+    }
+    Ok(deleted)
 }
 
 /// 获取宿主机架构（macOS 上优先识别真实硬件架构，避免 Rosetta 误判）
@@ -677,34 +1611,148 @@ pub fn has_quit_after_run_flag() -> bool {
     init_cli().quit_after_run
 }
 
-/// 自动迁移旧版注册表自启动到任务计划程序
 #[cfg(windows)]
-pub fn migrate_legacy_autostart() {
-    if has_legacy_registry_autostart() && create_schtask_autostart(None).is_ok() {
-        remove_legacy_registry_autostart();
+fn inspect_schtask_snapshot(
+    task_name: &str,
+    current_exe: &Path,
+    current_dir: &Path,
+) -> Option<TaskMigrationSnapshot> {
+    use regex::Regex;
+    use windows::core::BSTR;
+
+    let folder = connect_task_root_folder().ok()?;
+    let task = unsafe { folder.root.GetTask(&BSTR::from(task_name)) }.ok()?;
+
+    // Read native task enabled state via COM instead of matching `<Enabled>` globally in XML
+    // (where `<LogonTrigger><Enabled>true</Enabled>` stays true even when the task is disabled).
+    let enabled = unsafe { task.Enabled() }.ok()?.as_bool();
+
+    // `IRegisteredTask::Xml` returns native UTF-16 `BSTR`, avoiding OEM/GBK codepage loss
+    // from `schtasks.exe` stdout on non-ASCII paths.
+    let xml = unsafe { task.Xml() }.ok()?.to_string();
+    let tag_equals = |tag: &str, expected: &str| -> bool {
+        let pattern = format!(
+            r"(?is)<\s*{}\s*>\s*{}\s*<\s*/\s*{}\s*>",
+            regex::escape(tag),
+            regex::escape(expected),
+            regex::escape(tag)
+        );
+        Regex::new(&pattern)
+            .map(|re| re.is_match(&xml))
+            .unwrap_or(false)
+    };
+
+    let has_interactive = tag_equals("LogonType", "InteractiveToken");
+    let has_delay_30s = tag_equals("Delay", "PT30S");
+
+    let commands = collect_task_exec_paths(&task);
+    let current_exe_norm = normalize_windows_path(&current_exe.to_string_lossy());
+    let current_dir_str = current_dir.to_string_lossy();
+
+    let mut points_to_current_exe = false;
+    let mut points_to_current_dir = false;
+    let mut any_existing_target = false;
+
+    for raw_cmd in &commands {
+        let exe_str = extract_executable_from_command(raw_cmd);
+        let norm_exe = normalize_windows_path(&exe_str);
+        if norm_exe == current_exe_norm {
+            points_to_current_exe = true;
+        }
+        if path_belongs_to_install_dir(&exe_str, &current_dir_str) {
+            points_to_current_dir = true;
+        }
+        let cleaned_path = exe_str.trim();
+        if !cleaned_path.is_empty() && Path::new(cleaned_path).exists() {
+            any_existing_target = true;
+        }
     }
-    // 兼容迁移：老版本已创建的计划任务可能缺少交互式运行或启动延迟，自动重建为新配置
-    if schtask_autostart_needs_refresh() {
-        if let Err(err) = create_schtask_autostart(None) {
-            warn!("重建自启动计划任务失败: {}", err);
+
+    let target_exe_missing_on_disk = !commands.is_empty() && !any_existing_target;
+
+    Some(TaskMigrationSnapshot {
+        enabled,
+        has_interactive,
+        has_delay_30s,
+        points_to_current_exe,
+        points_to_current_dir,
+        target_exe_missing_on_disk,
+    })
+}
+
+/// 自动迁移旧版注册表自启动与旧版 `MXU` 计划任务到 `MXU-<project>`。
+///
+/// 整体计划任务操作均在管理员权限下执行，且严格校验目标路径归属，防止便携版劫持主安装自启任务。
+#[cfg(windows)]
+pub fn migrate_legacy_autostart(project_name: Option<&str>) {
+    use std::os::windows::process::CommandExt;
+
+    if !is_elevated() {
+        warn!("跳过旧版自启动迁移：当前进程未以管理员权限运行");
+        return;
+    }
+
+    let Ok(current_exe) = std::env::current_exe() else {
+        warn!("跳过旧版自启动迁移：无法获取当前可执行文件路径");
+        return;
+    };
+    let Some(current_dir) = current_exe.parent() else {
+        warn!("跳过旧版自启动迁移：无法获取当前安装目录");
+        return;
+    };
+
+    let current_dir_str = current_dir.to_string_lossy();
+    if has_owned_legacy_registry_autostart(&current_dir_str)
+        && create_schtask_autostart(project_name).is_ok()
+    {
+        let _ = cleanup_hkcu_run_keys_for_install_dir(&current_dir_str);
+    }
+
+    let target_name = autostart_task_name(project_name);
+    let legacy_snapshot = inspect_schtask_snapshot("MXU", &current_exe, current_dir);
+    let target_snapshot = if target_name == "MXU" {
+        legacy_snapshot.clone()
+    } else {
+        inspect_schtask_snapshot(&target_name, &current_exe, current_dir)
+    };
+
+    if should_migrate_legacy_mxu_task(
+        &target_name,
+        legacy_snapshot.as_ref(),
+        target_snapshot.as_ref(),
+    ) {
+        match create_schtask_autostart(project_name) {
+            Ok(()) => {
+                let _ = std::process::Command::new("schtasks")
+                    .args(["/delete", "/tn", "MXU", "/f"])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+            }
+            Err(err) => {
+                warn!("迁移旧版 MXU 计划任务至 {} 失败: {}", target_name, err);
+            }
+        }
+        return;
+    }
+
+    if should_refresh_target_task(target_snapshot.as_ref()) {
+        if let Err(err) = create_schtask_autostart(project_name) {
+            warn!("重建自启动计划任务 {} 失败: {}", target_name, err);
         }
     }
 }
 
 #[cfg(windows)]
-fn create_schtask_autostart(suffix: Option<String>) -> Result<(), String> {
+fn create_schtask_autostart(suffix: Option<&str>) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     let exe_path = std::env::current_exe().map_err(|e| format!("获取程序路径失败: {}", e))?;
     let exe = exe_path.to_string_lossy();
-    let task_name = match suffix {
-        Some(name) => &format!("MXU-{}", name),
-        None => "MXU",
-    };
+    let task_name = autostart_task_name(suffix);
     let output = std::process::Command::new("schtasks")
         .args([
             "/create",
             "/tn",
-            task_name,
+            &task_name,
             "/tr",
             &format!("\"{}\" --autostart", exe),
             "/sc",
@@ -728,45 +1776,6 @@ fn create_schtask_autostart(suffix: Option<String>) -> Result<(), String> {
     Ok(())
 }
 
-/// 判断现有 MXU 自启动计划任务是否需要刷新参数
-#[cfg(windows)]
-fn schtask_autostart_needs_refresh() -> bool {
-    use regex::Regex;
-
-    use std::os::windows::process::CommandExt;
-    let output = match std::process::Command::new("schtasks")
-        .args(["/query", "/tn", "MXU", "/xml"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    {
-        Ok(o) if o.status.success() => o,
-        _ => return false, // 不存在任务或查询失败，不做迁移
-    };
-
-    let xml = String::from_utf8_lossy(&output.stdout);
-    let tag_equals = |tag: &str, expected: &str| -> bool {
-        let pattern = format!(
-            r"(?is)<\s*{}\s*>\s*{}\s*<\s*/\s*{}\s*>",
-            regex::escape(tag),
-            regex::escape(expected),
-            regex::escape(tag)
-        );
-        Regex::new(&pattern)
-            .map(|re| re.is_match(&xml))
-            .unwrap_or(false)
-    };
-
-    // 尊重用户手动禁用：禁用状态下不自动重建
-    let enabled = tag_equals("Enabled", "true");
-    if !enabled {
-        return false;
-    }
-
-    let has_interactive = tag_equals("LogonType", "InteractiveToken");
-    let has_delay_30s = tag_equals("Delay", "PT30S");
-    !(has_interactive && has_delay_30s)
-}
-
 /// 清理旧版注册表自启动条目（tauri-plugin-autostart 遗留）
 #[cfg(windows)]
 fn remove_legacy_registry_autostart() {
@@ -784,6 +1793,31 @@ fn remove_legacy_registry_autostart() {
             let _ = key.RegDeleteValue(Some(name));
         }
     }
+}
+
+/// 检查旧版注册表中是否存在指向当前安装目录的自启动条目（防止便携版劫持主安装）
+#[cfg(windows)]
+fn has_owned_legacy_registry_autostart(install_dir: &str) -> bool {
+    use winsafe::co::{KEY, REG_OPTION};
+    use winsafe::{RegistryValue, HKEY};
+
+    let Ok(key) = HKEY::CURRENT_USER.RegOpenKeyEx(
+        Some(r"Software\Microsoft\Windows\CurrentVersion\Run"),
+        REG_OPTION::NoValue,
+        KEY::QUERY_VALUE,
+    ) else {
+        return false;
+    };
+
+    ["mxu", "MXU"].iter().any(|name| {
+        match key.RegQueryValueEx(Some(name)) {
+            Ok(RegistryValue::Sz(cmd)) | Ok(RegistryValue::ExpandSz(cmd)) => {
+                let exe = extract_executable_from_command(&cmd);
+                path_belongs_to_install_dir(&exe, install_dir)
+            }
+            _ => false,
+        }
+    })
 }
 
 /// 检查旧版注册表中是否存在自启动条目
@@ -810,12 +1844,13 @@ fn has_legacy_registry_autostart() -> bool {
 pub fn autostart_enable(suffix: Option<String>) -> Result<(), String> {
     #[cfg(windows)]
     {
-        create_schtask_autostart(suffix)?;
+        create_schtask_autostart(suffix.as_deref())?;
         remove_legacy_registry_autostart();
         Ok(())
     }
     #[cfg(not(windows))]
     {
+        let _ = suffix;
         Err("此功能仅在 Windows 上可用".to_string())
     }
 }
@@ -825,12 +1860,9 @@ pub fn autostart_disable(suffix: Option<String>) -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let task_name = match suffix {
-            Some(suffix) => &format!("MXU-{}", suffix),
-            None => "MXU",
-        };
+        let task_name = autostart_task_name(suffix.as_deref());
         let _ = std::process::Command::new("schtasks")
-            .args(["/delete", "/tn", task_name, "/f"])
+            .args(["/delete", "/tn", &task_name, "/f"])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| format!("执行 schtasks 失败: {}", e))?;
@@ -840,6 +1872,7 @@ pub fn autostart_disable(suffix: Option<String>) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
+        let _ = suffix;
         Err("此功能仅在 Windows 上可用".to_string())
     }
 }
@@ -849,12 +1882,9 @@ pub fn autostart_is_enabled(suffix: Option<String>) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let task_name = match suffix {
-            Some(suffix) => &format!("MXU-{}", suffix),
-            None => "MXU",
-        };
+        let task_name = autostart_task_name(suffix.as_deref());
         let schtask = std::process::Command::new("schtasks")
-            .args(["/query", "/tn", task_name])
+            .args(["/query", "/tn", &task_name])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map(|o| o.status.success())
@@ -863,6 +1893,7 @@ pub fn autostart_is_enabled(suffix: Option<String>) -> bool {
     }
     #[cfg(not(windows))]
     {
+        let _ = suffix;
         false
     }
 }
@@ -1010,5 +2041,359 @@ pub fn set_mouse_hotkeys_impl(
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn os_args(items: &[&str]) -> Vec<OsString> {
+        items.iter().map(OsString::from).collect()
+    }
+
+    fn make_unique_temp_dir(label: &str) -> PathBuf {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let dir = std::env::temp_dir().join(format!(
+            "maapetit-{label}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn refuses_unsafe_roots_and_relative_paths_but_accepts_real_install_dirs() {
+        assert!(is_unsafe_install_dir(Path::new("")));
+        assert!(is_unsafe_install_dir(Path::new("relative/dir")));
+        assert!(is_unsafe_install_dir(Path::new("relative\\dir")));
+
+        #[cfg(windows)]
+        {
+            assert!(is_unsafe_install_dir(Path::new("C:\\")));
+            assert!(is_unsafe_install_dir(Path::new("C:")));
+            assert!(is_unsafe_install_dir(Path::new("C:MaaPetit")));
+            assert!(is_unsafe_install_dir(Path::new("\\MaaPetit")));
+            assert!(is_unsafe_install_dir(Path::new("\\\\server\\share")));
+            assert!(is_unsafe_install_dir(Path::new("C:\\Users\\..\\MaaPetit")));
+            assert!(!is_unsafe_install_dir(Path::new(
+                "C:\\Users\\me\\Programs\\MaaPetit"
+            )));
+            assert!(!is_unsafe_install_dir(Path::new(
+                "\\\\server\\share\\MaaPetit"
+            )));
+        }
+
+        #[cfg(not(windows))]
+        {
+            assert!(is_unsafe_install_dir(Path::new("/")));
+            assert!(is_unsafe_install_dir(Path::new("/home/../MaaPetit")));
+            assert!(!is_unsafe_install_dir(Path::new("/home/me/MaaPetit")));
+        }
+    }
+
+    #[test]
+    fn maintenance_cli_ignores_normal_gui_flags() {
+        assert_eq!(maybe_run_maintenance_cli_from_args(&os_args(&["MaaPetit"])), None);
+        assert_eq!(
+            maybe_run_maintenance_cli_from_args(&os_args(&["MaaPetit", "--autostart", "-i", "foo", "-q"])),
+            None
+        );
+        assert_eq!(
+            maybe_run_maintenance_cli_from_args(&os_args(&["MaaPetit", "-h"])),
+            None
+        );
+    }
+
+    #[test]
+    fn maintenance_cli_help_returns_zero() {
+        assert_eq!(
+            maybe_run_maintenance_cli_from_args(&os_args(&[
+                "MaaPetit",
+                "--uninstall-cleanup",
+                "--help"
+            ])),
+            Some(EXIT_OK)
+        );
+    }
+
+    #[test]
+    fn maintenance_cli_invalid_usage_returns_64() {
+        // Missing --install-dir
+        assert_eq!(
+            maybe_run_maintenance_cli_from_args(&os_args(&["MaaPetit", "--uninstall-cleanup"])),
+            Some(EXIT_CLI_USAGE)
+        );
+        // Unknown flag must not fall through to GUI
+        assert_eq!(
+            maybe_run_maintenance_cli_from_args(&os_args(&[
+                "MaaPetit",
+                "--uninstall-cleanup",
+                "--bogus-flag"
+            ])),
+            Some(EXIT_CLI_USAGE)
+        );
+        // Conflicting modes
+        assert_eq!(
+            maybe_run_maintenance_cli_from_args(&os_args(&[
+                "MaaPetit",
+                "--uninstall-cleanup",
+                "--delete-schtasks-elevated",
+                "--install-dir",
+                "/tmp/x"
+            ])),
+            Some(EXIT_CLI_USAGE)
+        );
+        // --delete-schtasks-elevated without --install-dir or combined with --clear-credentials
+        assert_eq!(
+            maybe_run_maintenance_cli_from_args(&os_args(&[
+                "MaaPetit",
+                "--delete-schtasks-elevated"
+            ])),
+            Some(EXIT_CLI_USAGE)
+        );
+        assert_eq!(
+            maybe_run_maintenance_cli_from_args(&os_args(&[
+                "MaaPetit",
+                "--delete-schtasks-elevated",
+                "--clear-credentials",
+                "--install-dir",
+                "/tmp/x"
+            ])),
+            Some(EXIT_CLI_USAGE)
+        );
+        // Empty --project or empty/unsafe --install-dir must not fall back to clearing every project
+        assert_eq!(
+            maybe_run_maintenance_cli_from_args(&os_args(&[
+                "MaaPetit",
+                "--clear-credentials",
+                "--project",
+                "   "
+            ])),
+            Some(EXIT_CLI_USAGE)
+        );
+        assert_eq!(
+            maybe_run_maintenance_cli_from_args(&os_args(&[
+                "MaaPetit",
+                "--clear-credentials",
+                "--install-dir",
+                ""
+            ])),
+            Some(EXIT_CLI_USAGE)
+        );
+        assert_eq!(
+            maybe_run_maintenance_cli_from_args(&os_args(&[
+                "MaaPetit",
+                "--clear-credentials",
+                "--install-dir",
+                "   "
+            ])),
+            Some(EXIT_CLI_USAGE)
+        );
+        assert_eq!(
+            maybe_run_maintenance_cli_from_args(&os_args(&[
+                "MaaPetit",
+                "--uninstall-cleanup",
+                "--install-dir",
+                "C:\\"
+            ])),
+            Some(EXIT_CLI_USAGE)
+        );
+        // --clear-credentials --install-dir without interface.json must refuse instead of clearing all
+        let empty_dir = make_unique_temp_dir("clear-creds-no-iface");
+        let empty_dir_str = empty_dir.to_string_lossy().into_owned();
+        assert_eq!(
+            maybe_run_maintenance_cli_from_args(&os_args(&[
+                "MaaPetit",
+                "--clear-credentials",
+                "--install-dir",
+                &empty_dir_str
+            ])),
+            Some(EXIT_CLI_USAGE)
+        );
+        let _ = std::fs::remove_dir_all(&empty_dir);
+    }
+
+    #[test]
+    fn path_normalization_and_directory_boundary_matching() {
+        assert!(path_belongs_to_install_dir(
+            r#""C:\MaaPetit\MaaPetit.exe""#,
+            r"C:\MaaPetit"
+        ));
+        assert!(path_belongs_to_install_dir(
+            r"\\?\C:\MaaPetit\MaaPetit.exe",
+            r"c:\maapetit\"
+        ));
+        assert!(path_belongs_to_install_dir(
+            r"C:/Program Files/MaaPetit/MaaPetit.exe",
+            r"C:\Program Files\MaaPetit"
+        ));
+        // Prefix collision guard: C:\MaaPetit must NOT match C:\MaaPetit2
+        assert!(!path_belongs_to_install_dir(
+            r"C:\MaaPetit2\MaaPetit.exe",
+            r"C:\MaaPetit"
+        ));
+        assert!(!path_belongs_to_install_dir("", r"C:\MaaPetit"));
+        assert!(!path_belongs_to_install_dir(r"C:\MaaPetit\MaaPetit.exe", ""));
+    }
+
+    #[test]
+    fn xml_command_extraction_and_entity_decoding() {
+        let xml = r#"
+            <Task>
+              <Actions>
+                <Exec>
+                  <Command>&quot;C:\Apps\R&amp;D\MaaPetit.exe&quot;</Command>
+                  <Arguments>--autostart</Arguments>
+                </Exec>
+              </Actions>
+            </Task>
+        "#;
+        let cmds = extract_xml_commands(xml);
+        assert_eq!(cmds, vec![r#""C:\Apps\R&D\MaaPetit.exe""#]);
+        assert!(path_belongs_to_install_dir(&cmds[0], r"C:\Apps\R&D"));
+        assert_eq!(decode_xml_entities("A&amp;B&apos;C&#39;&#x26;"), "A&B'C'&");
+    }
+
+    #[test]
+    fn extract_executable_from_quoted_and_unquoted_commands() {
+        assert_eq!(
+            extract_executable_from_command(r#""C:\Program Files\MaaPetit\MaaPetit.exe" --autostart"#),
+            r"C:\Program Files\MaaPetit\MaaPetit.exe"
+        );
+        assert_eq!(
+            extract_executable_from_command(r"C:\Program Files\MaaPetit\MaaPetit.exe --autostart"),
+            r"C:\Program Files\MaaPetit\MaaPetit.exe"
+        );
+        assert_eq!(
+            extract_executable_from_command(r"C:\MaaPetit\MaaPetit.exe"),
+            r"C:\MaaPetit\MaaPetit.exe"
+        );
+    }
+
+    #[test]
+    fn quote_windows_arg_handles_trailing_backslash_and_quotes() {
+        assert_eq!(quote_windows_arg(r"C:\MaaPetit\"), r#""C:\MaaPetit\\""#);
+        assert_eq!(quote_windows_arg(r#"C:\a\"b"#), r#""C:\a\\\"b""#);
+        assert_eq!(quote_windows_arg(r"C:\Program Files\MaaPetit"), r#""C:\Program Files\MaaPetit""#);
+    }
+
+    #[test]
+    fn autostart_task_name_formatting() {
+        assert_eq!(autostart_task_name(None), "MXU");
+        assert_eq!(autostart_task_name(Some("")), "MXU");
+        assert_eq!(autostart_task_name(Some("   ")), "MXU");
+        assert_eq!(autostart_task_name(Some("MaaPetit")), "MXU-MaaPetit");
+        assert_eq!(autostart_task_name(Some(" MaaPetit ")), "MXU-MaaPetit");
+    }
+
+    #[test]
+    fn migrate_legacy_autostart_anti_hijack_rules() {
+        let healthy_other = TaskMigrationSnapshot {
+            enabled: true,
+            has_interactive: true,
+            has_delay_30s: true,
+            points_to_current_exe: false,
+            points_to_current_dir: false,
+            target_exe_missing_on_disk: false,
+        };
+        let legacy_ours = TaskMigrationSnapshot {
+            enabled: true,
+            has_interactive: false,
+            has_delay_30s: false,
+            points_to_current_exe: true,
+            points_to_current_dir: true,
+            target_exe_missing_on_disk: false,
+        };
+        let disabled_ours = TaskMigrationSnapshot {
+            enabled: false,
+            ..legacy_ours.clone()
+        };
+        let stale_missing = TaskMigrationSnapshot {
+            enabled: true,
+            has_interactive: true,
+            has_delay_30s: true,
+            points_to_current_exe: false,
+            points_to_current_dir: false,
+            target_exe_missing_on_disk: true,
+        };
+
+        // Portable instance must NOT migrate if legacy points to healthy other install
+        assert!(!should_migrate_legacy_mxu_task("MXU-MaaPetit", Some(&healthy_other), None));
+        // Must NOT overwrite healthy target belonging to another install
+        assert!(!should_migrate_legacy_mxu_task(
+            "MXU-MaaPetit",
+            Some(&legacy_ours),
+            Some(&healthy_other)
+        ));
+        // Must NOT migrate disabled legacy task
+        assert!(!should_migrate_legacy_mxu_task("MXU-MaaPetit", Some(&disabled_ours), None));
+        // Should migrate enabled legacy task belonging to current dir when target absent
+        assert!(should_migrate_legacy_mxu_task("MXU-MaaPetit", Some(&legacy_ours), None));
+        // Should migrate if target is stale/missing on disk
+        assert!(should_migrate_legacy_mxu_task(
+            "MXU-MaaPetit",
+            Some(&legacy_ours),
+            Some(&stale_missing)
+        ));
+
+        // Refresh rules: never hijack healthy other install
+        assert!(!should_refresh_target_task(Some(&healthy_other)));
+        assert!(!should_refresh_target_task(Some(&disabled_ours)));
+        // Refresh our own task missing InteractiveToken/PT30S
+        assert!(should_refresh_target_task(Some(&legacy_ours)));
+        // Refresh stale missing-on-disk task
+        assert!(should_refresh_target_task(Some(&stale_missing)));
+    }
+
+    #[test]
+    fn resolve_uninstall_project_name_prefers_interface_json_and_never_falls_back_to_all() {
+        let dir = make_unique_temp_dir("uninstall-proj");
+
+        // Both missing -> None (must not clear all)
+        assert_eq!(resolve_uninstall_project_name(&dir, None), None);
+        assert_eq!(resolve_uninstall_project_name(&dir, Some("   ")), None);
+
+        // Fallback to --project when interface.json absent
+        assert_eq!(
+            resolve_uninstall_project_name(&dir, Some("FallbackProj")),
+            Some("FallbackProj".to_string())
+        );
+
+        // interface.json takes precedence over --project
+        std::fs::write(
+            dir.join("interface.json"),
+            "// comment\n{ \"name\": \"FromInterface\" }",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_uninstall_project_name(&dir, Some("FallbackProj")),
+            Some("FromInterface".to_string())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn uninstall_cleanup_clear_credentials_without_project_returns_runtime_error() {
+        let dir = make_unique_temp_dir("uninstall-missing-proj");
+        let dir_str = dir.to_string_lossy().into_owned();
+        let args = os_args(&[
+            "MaaPetit",
+            "--uninstall-cleanup",
+            "--install-dir",
+            &dir_str,
+            "--clear-credentials",
+            "--no-elevation",
+        ]);
+        assert_eq!(
+            maybe_run_maintenance_cli_from_args(&args),
+            Some(EXIT_RUNTIME_ERROR)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

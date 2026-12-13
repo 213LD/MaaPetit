@@ -18,3 +18,7 @@ pub fn get(_service: &str, _account: &str) -> Result<Option<String>, String> {
 pub fn delete(_service: &str, _account: &str) -> Result<(), String> {
     Err(MESSAGE.to_string())
 }
+
+pub fn list_accounts(_service: &str) -> Result<Vec<String>, String> {
+    Err(MESSAGE.to_string())
+}

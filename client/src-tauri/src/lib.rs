@@ -157,11 +157,6 @@ pub fn run() {
     // 确保日志目录存在
     let _ = std::fs::create_dir_all(&logs_dir);
 
-    // 自动迁移旧版注册表自启动到任务计划程序
-    //TODO：26年2月写的，应该过几个月这自动迁移就能去除了，等旧版的都更上来
-    #[cfg(windows)]
-    core_commands::system::migrate_legacy_autostart();
-
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_fs::init())
@@ -218,6 +213,10 @@ pub fn run() {
                     log::warn!("AppConfigState: could not get exe dir: {}", e);
                 }
             }
+
+            // 在加载 interface.json 获取真实项目名后再执行旧版自启动迁移
+            #[cfg(windows)]
+            core_commands::system::migrate_legacy_autostart(app_config.loaded_project_name().as_deref());
 
             // 加载配置文件
             match core_commands::utils::get_app_data_dir() {

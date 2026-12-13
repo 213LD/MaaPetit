@@ -10,6 +10,10 @@ fn main() {
         std::process::exit(code);
     }
 
+    if let Some(code) = mxu_lib::commands::system::maybe_run_maintenance_cli() {
+        std::process::exit(code);
+    }
+
     let _cli = mxu_lib::commands::system::init_cli();
 
     #[cfg(target_os = "windows")]

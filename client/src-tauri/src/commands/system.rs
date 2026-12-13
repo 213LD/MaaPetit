@@ -12,7 +12,7 @@ use maapetit_core::commands::{
 };
 use maapetit_core::events::EventBus;
 
-pub use maapetit_core::commands::system::init_cli;
+pub use maapetit_core::commands::system::{init_cli, maybe_run_maintenance_cli};
 
 /// 退出或重启前的统一收尾：在核心清理之外一并销毁桌面悬浮窗。
 ///

@@ -43,7 +43,7 @@ PYTHON_STDLIB_EXCLUDES = {
     "turtledemo",
 }
 
-ARCHIVE_SKIP_TOP_DIRS = {"debug", "cache", "config", "logs"}
+ARCHIVE_SKIP_TOP_DIRS = {"debug", "debug_exports", "cache", "config", "logs"}
 
 
 def validate_internal_symlinks(root: Path) -> None:

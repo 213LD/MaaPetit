@@ -76,3 +76,11 @@ MaaPetit 是完全公开源码与 GitHub Actions 构建流程的开源软件。�
 1. 复现问题后先不要急着清空日志，打开客户端「**设置 → 调试 → 导出日志**」，一键生成不超过 `24.5 MB` 的诊断压缩包（会自动优先收入最新运行日志与已遮黑 UID 的失败截图）。
 2. 前往 [GitHub Issues](https://github.com/architect9331/MaaPetit/issues) 新建反馈，或加入**用户 QQ 群：1131051992（1 群） / 1139251633（2 群） / 1129074063（3 群）**。
 3. 反馈时顺带说明你的**游戏分辨率、窗口或全屏模式（16:9 / 16:10）、是否开启系统 HDR** 以及**触发异常的具体地点/时段**，附上导出的日志压缩包，维护者就能最快定位修复。
+
+## 卸载 MaaPetit 与彻底清理残留
+
+- **Windows 安装版卸载**：通过「应用和功能」或安装目录下的 `Uninstall.exe` 卸载时，默认保留 `config/`、`cache/`、`logs/`、`debug/`、`debug_exports/` 与系统凭据；但所有交互式卸载（无论选择保留还是删除数据）都会自动清理指向当前安装目录的开机自启计划任务（`MXU` / `MXU-<project>`，必要时弹出 UAC 确认）以及旧版 `HKCU\...\Run` 启动项。静默参数 `/S` 同样保留用户数据与系统凭据且绝不触发 UAC，仍会清理归属当前目录的旧版 `HKCU\...\Run` 启动项，但在非管理员权限下会跳过自启动计划任务清理（如需一并清理，请改用交互式卸载、在管理员终端中运行 `/S` 或按下方手动步骤执行）。
+- **选择「删除数据」的影响**：在交互卸载中选择「是」删除数据时，除移除上述运行期目录外，若当前卸载的是系统已注册的主安装目录，还会自动清理当前 Windows 账户下该项目对应的系统凭据（`mirrorchyan-cdk`、`github-pat` 以及配置加密主密钥 `config-v2`）。
+- **与便携版共存时的保护**：系统凭据库（服务名 `com.maapetit.mxu`）在同一 Windows 账户下按项目名共享。如果你同时保留了便携版，卸载安装版时请选择「否」保留数据，避免清除共享配置加密主密钥导致便携版无法解密已有配置；反之，直接卸载未注册为主安装的次目录/便携目录时，卸载器会自动跳过凭据清理。
+- **取消 UAC 弹窗或主程序已缺失时的手动清理**：如果卸载时取消了清理高权限开机自启计划任务的 UAC 确认，可在管理员终端执行 `schtasks /delete /tn "MXU-MaaPetit" /f`（及旧版 `schtasks /delete /tn "MXU" /f`）；如需清理遗留凭据，可打开 Windows「凭据管理器 → Windows 凭据」删除 `com.maapetit.mxu/*` 条目，或运行 `MaaPetit.exe --clear-credentials --project <项目名>`（不带 `--project` 时会删除 `com.maapetit.mxu` 下**所有项目**的凭据，请仅在确认不再使用其他项目时使用）。
+- **macOS / Linux 手动清理**：请先在应用设置中关闭开机自启（或移除对应 LaunchAgent / autostart `.desktop` 文件），再从系统钥匙串（macOS 钥匙串访问 / Linux Secret Service）中删除服务名为 `com.maapetit.mxu` 的条目，或执行 `./MaaPetit --clear-credentials --project <项目名>` 一键清理（不带 `--project` 同样会清理该服务下的所有项目凭据，请仅在确认不再使用其他项目时使用）。

@@ -2,6 +2,9 @@
 //!
 //! 凭据保存在系统登录钥匙串中，按 service + account 索引。
 
+use std::collections::BTreeSet;
+
+use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
 use security_framework::passwords::{
     delete_generic_password, get_generic_password, set_generic_password,
 };
@@ -45,4 +48,28 @@ pub fn delete(service: &str, account: &str) -> Result<(), String> {
         Err(error) if error.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(()),
         Err(error) => Err(map_error("删除", error)),
     }
+}
+
+pub fn list_accounts(service: &str) -> Result<Vec<String>, String> {
+    let results = match ItemSearchOptions::new()
+        .class(ItemClass::generic_password())
+        .service(service)
+        .load_attributes(true)
+        .limit(Limit::All)
+        .search()
+    {
+        Ok(items) => items,
+        Err(error) if error.code() == ERR_SEC_ITEM_NOT_FOUND => return Ok(Vec::new()),
+        Err(error) => return Err(map_error("列举", error)),
+    };
+
+    let mut accounts = BTreeSet::new();
+    for item in results {
+        if let Some(account) = item.simplify_dict().and_then(|mut map| map.remove("acct")) {
+            if !account.is_empty() {
+                accounts.insert(account);
+            }
+        }
+    }
+    Ok(accounts.into_iter().collect())
 }

@@ -3,7 +3,7 @@
 //! 通过 D-Bus 调用 GNOME Keyring / KWallet 等 Secret Service 提供方。
 //! 未安装、未启动或未解锁时返回明确错误，绝不回退到文件存储。
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
@@ -24,6 +24,12 @@ fn attributes(service: &str, account: &str) -> HashMap<String, String> {
     let mut map = HashMap::new();
     map.insert("service".to_string(), service.to_string());
     map.insert("account".to_string(), account.to_string());
+    map
+}
+
+fn service_attributes(service: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    map.insert("service".to_string(), service.to_string());
     map
 }
 
@@ -155,19 +161,56 @@ pub fn get(service: &str, account: &str) -> Result<Option<String>, String> {
 
 pub fn delete(service: &str, account: &str) -> Result<(), String> {
     let (connection, proxy, _session) = open_session()?;
-    let Some(item) = search_item(&proxy, service, account)? else {
-        return Ok(());
-    };
+    let (unlocked, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = proxy
+        .call("SearchItems", &(attributes(service, account),))
+        .map_err(unavailable)?;
 
     // Secret Service 的删除方法在 Item 接口上，叫 `Delete`（无参数），
-    // 不是 Service 接口上的 `DeleteItem(item)`。
-    let item_proxy =
-        Proxy::new(&connection, SECRET_SERVICE, item, ITEM_IFACE).map_err(unavailable)?;
-    let prompt: OwnedObjectPath = item_proxy.call("Delete", &()).map_err(unavailable)?;
-    if prompt.as_str() != "/" {
+    // 不是 Service 接口上的 `DeleteItem(item)`。遍历删除全部 unlocked 匹配项，避免重复项残留。
+    for item in unlocked {
+        let item_proxy =
+            Proxy::new(&connection, SECRET_SERVICE, item, ITEM_IFACE).map_err(unavailable)?;
+        let prompt: OwnedObjectPath = item_proxy.call("Delete", &()).map_err(unavailable)?;
+        if prompt.as_str() != "/" {
+            return Err(
+                "系统凭据库需要用户确认（解锁或授权）后才能删除，请解锁桌面密钥环后重试。"
+                    .to_string(),
+            );
+        }
+    }
+
+    if !locked.is_empty() {
         return Err(
-            "系统凭据库需要用户确认（解锁或授权）后才能删除，请解锁桌面密钥环后重试。".to_string(),
+            "系统凭据库已锁定，无法删除已有凭据。请先解锁桌面密钥环后重试。".to_string(),
         );
     }
     Ok(())
+}
+
+pub fn list_accounts(service: &str) -> Result<Vec<String>, String> {
+    let (connection, proxy, _session) = open_session()?;
+    let (unlocked, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = proxy
+        .call("SearchItems", &(service_attributes(service),))
+        .map_err(unavailable)?;
+
+    if !locked.is_empty() {
+        return Err(
+            "系统凭据库已锁定，无法列举或清理已有凭据。请先解锁桌面密钥环后重试。".to_string(),
+        );
+    }
+
+    let mut accounts = BTreeSet::new();
+    for item in unlocked {
+        let item_proxy =
+            Proxy::new(&connection, SECRET_SERVICE, item, ITEM_IFACE).map_err(unavailable)?;
+        let attrs: HashMap<String, String> = item_proxy
+            .get_property("Attributes")
+            .map_err(unavailable)?;
+        if let Some(account) = attrs.get("account") {
+            if !account.is_empty() {
+                accounts.insert(account.clone());
+            }
+        }
+    }
+    Ok(accounts.into_iter().collect())
 }

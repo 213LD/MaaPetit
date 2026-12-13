@@ -77,6 +77,11 @@ impl AppConfigState {
             .unwrap_or_else(|| "default".to_string())
     }
 
+    /// 已加载的项目名（trim 后非空）；缺失时返回 None，绝不回退 default。
+    pub fn loaded_project_name(&self) -> Option<String> {
+        self.project_name.lock().ok().and_then(|value| value.clone())
+    }
+
     /// 当前配置的只读快照。
     pub fn config_snapshot(&self) -> Result<serde_json::Value, String> {
         self.config
@@ -204,11 +209,8 @@ impl AppConfigState {
             }
         };
 
-        // 提取项目名称
-        let project_name = interface
-            .get("name")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
+        // 提取项目名称（去除首尾空白并过滤空串）
+        let project_name = extract_project_name(&interface);
         log::info!(
             "AppConfigState: loaded interface for project: {:?}",
             project_name
@@ -1122,5 +1124,69 @@ mod backup_sanitize_tests {
     #[test]
     fn backup_sanitize_rejects_unparsable_content() {
         assert!(sanitize_backup_content("not json").is_err());
+    }
+}
+
+fn extract_project_name(interface: &serde_json::Value) -> Option<String> {
+    interface
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// 从指定目录的 `interface.json` 读取项目名称（支持 JSONC 注释，trim 并过滤空串）。
+pub(crate) fn read_interface_project_name(dir: &Path) -> Option<String> {
+    let content = std::fs::read_to_string(dir.join("interface.json")).ok()?;
+    let interface: serde_json::Value = parse_jsonc(&content).ok()?;
+    extract_project_name(&interface)
+}
+
+#[cfg(test)]
+mod interface_project_name_tests {
+    use super::read_interface_project_name;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn make_temp_dir(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "maapetit-cfg-{label}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn reads_jsonc_interface_project_name_and_trims() {
+        let dir = make_temp_dir("jsonc");
+        std::fs::write(
+            dir.join("interface.json"),
+            r#"// comment
+{
+  /* block */
+  "name": "  MaaPetit  "
+}
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_interface_project_name(&dir).as_deref(),
+            Some("MaaPetit")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blank_or_missing_interface_project_name_returns_none() {
+        let dir = make_temp_dir("blank");
+        assert_eq!(read_interface_project_name(&dir), None);
+        std::fs::write(dir.join("interface.json"), r#"{"name": "   "}"#).unwrap();
+        assert_eq!(read_interface_project_name(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

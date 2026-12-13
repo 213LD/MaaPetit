@@ -72,7 +72,7 @@ fn load_cipher(
 ) -> Result<Aes256Gcm, String> {
     const UNAVAILABLE: &str = "系统凭据库中的配置密钥不可用";
     let _guard = KEY_LOCK.lock().map_err(|_| UNAVAILABLE)?;
-    let account = format!("config-v2:{project}");
+    let account = format!("config-v2:{}", super::credential::normalize_project(project));
     let encoded = match store.get(&account)? {
         Some(key) => key,
         None if create => {

@@ -3,11 +3,13 @@
 //! 使用 `CredWriteW` / `CredReadW` / `CredDeleteW` 存取 Generic 凭据。
 //! 凭据由 Windows 用当前用户 DPAPI 主密钥加密后落盘，进程无法直接读取凭据文件。
 
+use std::collections::BTreeSet;
 use std::ffi::c_void;
 
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Security::Credentials::{
-    CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE,
+    CredDeleteW, CredEnumerateW, CredFree, CredReadW, CredWriteW, CREDENTIALW,
+    CRED_PERSIST_LOCAL_MACHINE,
     CRED_TYPE_GENERIC,
 };
 
@@ -115,4 +117,49 @@ pub fn delete(service: &str, account: &str) -> Result<(), String> {
         Err(error) if error.code().0 == ERROR_NOT_FOUND_HRESULT => Ok(()),
         Err(error) => Err(map_error("删除", error)),
     }
+}
+
+pub fn list_accounts(service: &str) -> Result<Vec<String>, String> {
+    let filter = wide(&format!("{service}/*"));
+    let prefix = format!("{service}/");
+    let mut count: u32 = 0;
+    let mut creds: *mut *mut CREDENTIALW = std::ptr::null_mut();
+
+    // SAFETY: filter 以 NUL 结尾；非空 filter 时 flags 必须为 None（0），
+    // 成功后由 Credential Manager 分配 creds 数组指针，必须通过 CredFree 释放一次。
+    match unsafe { CredEnumerateW(PCWSTR(filter.as_ptr()), None, &mut count, &mut creds) } {
+        Ok(()) => {}
+        Err(error) if error.code().0 == ERROR_NOT_FOUND_HRESULT => return Ok(Vec::new()),
+        Err(error) => return Err(map_error("列举", error)),
+    }
+
+    if creds.is_null() {
+        return Ok(Vec::new());
+    }
+
+    let mut accounts = BTreeSet::new();
+    // SAFETY: CredEnumerateW 成功时 creds 指向包含 count 个有效指针的数组。
+    unsafe {
+        let entries = std::slice::from_raw_parts(creds, count as usize);
+        for &entry_ptr in entries {
+            if entry_ptr.is_null() {
+                continue;
+            }
+            let credential = &*entry_ptr;
+            if credential.Type != CRED_TYPE_GENERIC || credential.TargetName.is_null() {
+                continue;
+            }
+            if let Ok(target) = credential.TargetName.to_string() {
+                if let Some(account) = target.strip_prefix(&prefix) {
+                    if !account.is_empty() {
+                        accounts.insert(account.to_string());
+                    }
+                }
+            }
+        }
+        // SAFETY: 仅对 CredEnumerateW 返回的外层数组指针调用一次 CredFree。
+        CredFree(creds as *const c_void);
+    }
+
+    Ok(accounts.into_iter().collect())
 }

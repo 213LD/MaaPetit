@@ -11,7 +11,7 @@ from typing import Any
 import zipfile
 
 HISTORY_LIMIT = 10
-PROTECTED = {"config", "cache", "logs", "debug", ".git", ".build", "artifacts"}
+PROTECTED = {"config", "cache", "logs", "debug", "debug_exports", ".git", ".build", "artifacts"}
 _VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$")
 
 
