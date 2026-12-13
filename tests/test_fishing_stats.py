@@ -1782,5 +1782,341 @@ class StaleRunningSessionReconciliationTests(unittest.TestCase):
             self.assertEqual(doc["days"]["2026-04-16"]["sessions"][0]["status"], "completed")
 
 
+class FishingStatsPollutedNewCatchesCleanupTests(unittest.TestCase):
+    @staticmethod
+    def _write_raw_ledger(
+        root: Path,
+        *,
+        account_key: str,
+        days_sessions: dict[str, list[dict[str, object]]],
+        migrations: list[str] | None = None,
+    ) -> Path:
+        days: dict[str, dict[str, object]] = {}
+        for day_key, sessions in days_sessions.items():
+            days[day_key] = fs_mod._recompute_day({"sessions": sessions})
+        doc: dict[str, object] = {
+            "schema_version": fs_mod.SCHEMA_VERSION,
+            "scope": "fishing_stats",
+            "account_key": account_key,
+            "updated_at": "2026-12-11T10:00:00+08:00",
+            "totals": fs_mod._recompute_totals(days),
+            "days": days,
+        }
+        if migrations is not None:
+            doc["migrations"] = migrations
+        path = fs_mod.stats_path(root, account_key)
+        fs_mod.write_json(path, doc)
+        return path
+
+    @staticmethod
+    def _make_session(
+        session_id: str,
+        *,
+        mode: str = "coastal",
+        started_at: str = "2026-12-11T01:00:00+08:00",
+        updated_at: str | None = None,
+        catches: int,
+        new_catches: int,
+        fish: dict[str, int] | None = None,
+        radiant_fish: dict[str, int] | None = None,
+    ) -> dict[str, object]:
+        stamp = updated_at or started_at
+        entry: dict[str, object] = {
+            "id": f"day-{session_id}",
+            "session_id": session_id,
+            "mode": mode,
+            "started_at": started_at,
+            "updated_at": stamp,
+            "ended_at": stamp,
+            "duration_secs": 600,
+            "status": "completed",
+            "stop_reason": "",
+            "casts": max(catches, 1),
+            "catches": catches,
+            "gold_catches": 0,
+            "new_catches": new_catches,
+            "eats": 0,
+            "escaped": 0,
+            "timeouts": 0,
+            "red_pauses": 0,
+            "record_harvest": True,
+            "fish": dict(fish or {}),
+        }
+        if radiant_fish:
+            entry["radiant_fish"] = dict(radiant_fish)
+        return entry
+
+    def test_polluted_sessions_cleaned_with_backup_and_other_fields_preserved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            s_math = self._make_session(
+                "coastal-392",
+                started_at="2026-12-11T00:30:00+08:00",
+                catches=392,
+                new_catches=392,
+                fish={"沙丁鱼": 200, "红衫鱼": 190, "月亮鱼": 2},
+                radiant_fish={"月亮鱼": 1},
+            )
+            s_window = self._make_session(
+                "coastal-25-empty-fish",
+                started_at="2026-12-11T08:00:00+08:00",
+                catches=25,
+                new_catches=25,
+                fish={},
+            )
+            s_partial = self._make_session(
+                "coastal-25-partial-fish",
+                started_at="2026-12-12T08:00:00+08:00",
+                catches=25,
+                new_catches=25,
+                fish={"沙丁鱼": 1, "红衫鱼": 1},
+            )
+            s_normal = self._make_session(
+                "spot-normal-50",
+                mode="spot",
+                started_at="2026-12-11T09:00:00+08:00",
+                catches=50,
+                new_catches=3,
+                fish={"沙丁鱼": 47, "东星斑": 3},
+            )
+            ledger_path = self._write_raw_ledger(
+                root,
+                account_key="CN:100000001",
+                days_sessions={
+                    "2026-12-11": [s_math, s_window, s_normal],
+                    "2026-12-12": [s_partial],
+                },
+            )
+            original_raw = ledger_path.read_text(encoding="utf-8")
+
+            cleaned = fs_mod.cleanup_polluted_new_catches_ledger("CN:100000001", root=root)
+            self.assertEqual(cleaned, 3)
+
+            backups = list(ledger_path.parent.glob("100000001.new-catches-backup-*.json"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_text(encoding="utf-8"), original_raw)
+
+            doc = json.loads(ledger_path.read_text(encoding="utf-8"))
+            self.assertIn(fs_mod.POLLUTED_NEW_CATCHES_MIGRATION_ID, doc["migrations"])
+            self.assertEqual(doc["totals"]["total_catches"], 492)
+            self.assertEqual(doc["totals"]["total_new_catches"], 3)
+            self.assertEqual(doc["totals"]["total_radiant_catches"], 1)
+            self.assertEqual(doc["totals"]["total_gold_rarity_catches"], 2)
+            self.assertEqual(doc["totals"]["total_purple_catches"], 3)
+            self.assertEqual(doc["totals"]["fish"]["沙丁鱼"]["count"], 248)
+            self.assertEqual(doc["totals"]["by_mode"]["coastal"]["new_catches"], 0)
+            self.assertEqual(doc["totals"]["by_mode"]["spot"]["new_catches"], 3)
+            self.assertEqual(doc["days"]["2026-12-11"]["summary"]["new_catches"], 3)
+            self.assertEqual(doc["days"]["2026-12-12"]["summary"]["new_catches"], 0)
+
+    def test_genuine_beginner_normal_and_pre_bug_sessions_are_not_modified(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            s_beginner = self._make_session(
+                "spot-beginner-2",
+                mode="spot",
+                started_at="2026-12-11T08:00:00+08:00",
+                catches=2,
+                new_catches=2,
+                fish={"沙丁鱼": 1, "红衫鱼": 1},
+            )
+            s_normal = self._make_session(
+                "coastal-normal-50",
+                started_at="2026-12-11T09:00:00+08:00",
+                catches=50,
+                new_catches=3,
+                fish={"沙丁鱼": 50},
+            )
+            s_pre_bug = self._make_session(
+                "spot-pre-bug-10",
+                mode="spot",
+                started_at="2026-12-10T22:59:59+08:00",  # 14:59:59Z, before window
+                catches=10,
+                new_catches=10,
+                fish={},
+            )
+            ledger_path = self._write_raw_ledger(
+                root,
+                account_key="default",
+                days_sessions={
+                    "2026-12-10": [s_pre_bug],
+                    "2026-12-11": [s_beginner, s_normal],
+                },
+            )
+            before = ledger_path.read_text(encoding="utf-8")
+
+            cleaned = fs_mod.cleanup_polluted_new_catches_ledger("default", root=root)
+            self.assertEqual(cleaned, 0)
+            self.assertEqual(ledger_path.read_text(encoding="utf-8"), before)
+            self.assertEqual(list(ledger_path.parent.glob("default.new-catches-backup-*.json")), [])
+
+    def test_pre_bug_mathematically_impossible_session_is_still_cleaned(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            s_impossible = self._make_session(
+                "pre-bug-impossible",
+                started_at="2026-12-09T10:00:00+08:00",
+                catches=10,
+                new_catches=10,
+                fish={"沙丁鱼": 2, "红衫鱼": 1},  # max_possible = 2 + (10 - 3) = 9 < 10
+            )
+            ledger_path = self._write_raw_ledger(
+                root,
+                account_key="default",
+                days_sessions={"2026-12-09": [s_impossible]},
+            )
+            self.assertEqual(fs_mod.cleanup_polluted_new_catches_ledger("default", root=root), 1)
+            doc = json.loads(ledger_path.read_text(encoding="utf-8"))
+            self.assertEqual(doc["totals"]["total_new_catches"], 0)
+
+    def test_distinct_high_count_and_post_window_sessions_are_not_cleared(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # (a) catches >= 10 with unidentified == 0 (all distinct fish): Rule 1 proves valid,
+            # Rule 2 must NOT override it even inside the beta.1 time window.
+            distinct_10 = {f"测试鱼种{i}": 1 for i in range(1, 11)}
+            s_all_distinct = self._make_session(
+                "spot-all-distinct-10",
+                mode="spot",
+                started_at="2026-12-11T08:00:00+08:00",
+                catches=10,
+                new_catches=10,
+                fish=distinct_10,
+            )
+            # (b) post-window high-count session with unidentified > 0 must NOT be cleared.
+            s_post_window = self._make_session(
+                "coastal-post-window-15",
+                started_at="2026-12-13T00:00:01+08:00",  # 2026-12-12T16:00:01Z, past upper bound
+                catches=15,
+                new_catches=15,
+                fish={},
+            )
+            ledger_path = self._write_raw_ledger(
+                root,
+                account_key="CN:100000001",
+                days_sessions={
+                    "2026-12-11": [s_all_distinct],
+                    "2026-12-13": [s_post_window],
+                },
+            )
+            before = ledger_path.read_text(encoding="utf-8")
+
+            self.assertFalse(fs_mod.is_polluted_new_catches_session(s_all_distinct))
+            self.assertFalse(fs_mod.is_polluted_new_catches_session(s_post_window))
+            self.assertEqual(fs_mod.cleanup_polluted_new_catches_ledger("CN:100000001", root=root), 0)
+            self.assertEqual(ledger_path.read_text(encoding="utf-8"), before)
+            self.assertEqual(list(ledger_path.parent.glob("100000001.new-catches-backup-*.json")), [])
+
+    def test_idempotency_and_post_migration_sessions_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            s_polluted = self._make_session(
+                "coastal-polluted",
+                started_at="2026-12-11T01:00:00+08:00",
+                catches=20,
+                new_catches=20,
+                fish={"沙丁鱼": 20},
+            )
+            ledger_path = self._write_raw_ledger(
+                root,
+                account_key="CN:100000001",
+                days_sessions={"2026-12-11": [s_polluted]},
+            )
+
+            self.assertEqual(fs_mod.cleanup_polluted_new_catches_ledger("CN:100000001", root=root), 1)
+            backups_after_first = list(ledger_path.parent.glob("100000001.new-catches-backup-*.json"))
+            self.assertEqual(len(backups_after_first), 1)
+
+            # Second cleanup must be a no-op with no second backup.
+            self.assertEqual(fs_mod.cleanup_polluted_new_catches_ledger("CN:100000001", root=root), 0)
+            self.assertEqual(len(list(ledger_path.parent.glob("100000001.new-catches-backup-*.json"))), 1)
+
+            # Post-migration session with catches == new_catches == 12 must NOT be mutated
+            # because the ledger is already marked migrated.
+            ok = fs_mod.upsert_fishing_session(
+                session_id="post-migration-12",
+                mode="spot",
+                started_at="2026-12-12T10:00:00+08:00",
+                day_key="2026-12-12",
+                casts=12,
+                catches=12,
+                new_catches=12,
+                duration_secs=300,
+                status="completed",
+                fish={},
+                root=root,
+                account_key="CN:100000001",
+            )
+            self.assertTrue(ok)
+            self.assertEqual(fs_mod.cleanup_polluted_new_catches_ledger("CN:100000001", root=root), 0)
+            doc = json.loads(ledger_path.read_text(encoding="utf-8"))
+            self.assertEqual(doc["totals"]["total_new_catches"], 12)
+            self.assertEqual(len(list(ledger_path.parent.glob("100000001.new-catches-backup-*.json"))), 1)
+
+    def test_upsert_and_legacy_default_merge_trigger_cleanup_automatically(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_raw_ledger(
+                root,
+                account_key="default",
+                days_sessions={
+                    "2026-12-11": [
+                        self._make_session(
+                            "legacy-polluted",
+                            started_at="2026-12-11T01:00:00+08:00",
+                            catches=40,
+                            new_catches=40,
+                            fish={"沙丁鱼": 40},
+                        )
+                    ]
+                },
+            )
+            # Upserting into the first recognized UID merges default.json and cleans polluted new_catches.
+            ok = fs_mod.upsert_fishing_session(
+                session_id="uid-clean-1",
+                mode="coastal",
+                started_at="2026-12-12T09:00:00+08:00",
+                day_key="2026-12-12",
+                casts=5,
+                catches=5,
+                new_catches=1,
+                duration_secs=300,
+                status="completed",
+                fish={"红衫鱼": 5},
+                root=root,
+                account_key="CN:100000001",
+            )
+            self.assertTrue(ok)
+            doc = json.loads(fs_mod.stats_path(root, "CN:100000001").read_text(encoding="utf-8"))
+            self.assertEqual(doc["totals"]["total_catches"], 45)
+            self.assertEqual(doc["totals"]["total_new_catches"], 1)
+            self.assertIn(fs_mod.POLLUTED_NEW_CATCHES_MIGRATION_ID, doc["migrations"])
+
+        with tempfile.TemporaryDirectory() as tmp2:
+            root2 = Path(tmp2)
+            self._write_raw_ledger(
+                root2,
+                account_key="default",
+                days_sessions={
+                    "2026-12-11": [
+                        self._make_session("d-polluted", catches=15, new_catches=15, fish={"沙丁鱼": 15})
+                    ]
+                },
+            )
+            self._write_raw_ledger(
+                root2,
+                account_key="CN:200000002",
+                days_sessions={
+                    "2026-12-11": [
+                        self._make_session("cn-polluted", catches=30, new_catches=30, fish={"红衫鱼": 30})
+                    ]
+                },
+            )
+            res = fs_mod.cleanup_all_polluted_new_catches_ledgers(root=root2)
+            self.assertEqual(res, {"default": 1, "CN:200000002": 1})
+            # Running again returns empty dict.
+            self.assertEqual(fs_mod.cleanup_all_polluted_new_catches_ledgers(root=root2), {})
+
+
 if __name__ == "__main__":
     unittest.main()

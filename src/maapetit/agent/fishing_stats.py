@@ -18,10 +18,11 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import re
+import tempfile
 import time
 from typing import TYPE_CHECKING, Any, Protocol
 from uuid import uuid4
@@ -50,6 +51,15 @@ SCHEMA_VERSION = 1
 MAX_DAYS = 400
 MAX_SESSIONS_PER_DAY = 200
 VALID_MODES = ("spot", "coastal", "bazaar_bridge", "assist")
+# One-time cleanup for v0.2.6-beta.1 issue #268 (`FishingSessionTracker.sync()`
+# shadowing `new_catches` with total `catches`).
+POLLUTED_NEW_CATCHES_MIGRATION_ID = "cleanup_v026_beta1_new_catches"
+# v0.2.6-beta.1 was tagged at 2026-12-10T15:46:00Z and fixed in v0.2.6-beta.2 at
+# 2026-12-11T15:35:50Z (commit 58e7745). Keep a ~24h buffer after beta.2 for
+# delayed upgraders while bounding rule 2 so post-window sessions are never hit.
+POLLUTED_NEW_CATCHES_WINDOW_START_EPOCH = datetime(2026, 12, 10, 15, 0, 0, tzinfo=timezone.utc).timestamp()
+POLLUTED_NEW_CATCHES_WINDOW_END_EPOCH = datetime(2026, 12, 12, 16, 0, 0, tzinfo=timezone.utc).timestamp()
+POLLUTED_NEW_CATCHES_HIGH_COUNT_THRESHOLD = 10
 # Bottom-right HUD UID strip (verified on 16:9 / 16:10 / ultrawide captures: "UID: 123456789").
 UID_OCR_REF_SIZE = (1280, 720)
 UID_OCR_REF_BOX = (240, 40)
@@ -313,6 +323,7 @@ def _blank_ledger(account_key: str = "default") -> dict[str, Any]:
         "scope": "fishing_stats",
         "account_key": account_key,
         "updated_at": None,
+        "migrations": [POLLUTED_NEW_CATCHES_MIGRATION_ID],
         "totals": _empty_totals(),
         "days": {},
     }
@@ -923,6 +934,216 @@ def _has_legacy_default_marker(doc: object) -> bool:
     return isinstance(sources, list) and "default" in sources
 
 
+def _has_migration_marker(doc: object, migration_id: str) -> bool:
+    if not isinstance(doc, dict):
+        return False
+    migrations = doc.get("migrations")
+    return isinstance(migrations, list) and migration_id in migrations
+
+
+def _add_migration_marker(doc: dict[str, Any], migration_id: str) -> None:
+    raw = doc.get("migrations")
+    migrations = [str(m) for m in raw if isinstance(m, str) and m.strip()] if isinstance(raw, list) else []
+    if migration_id not in migrations:
+        migrations.append(migration_id)
+    doc["migrations"] = migrations
+
+
+def _session_timestamp_epoch(entry: Mapping[str, Any]) -> float | None:
+    for field in ("updated_at", "ended_at", "started_at"):
+        epoch = _parse_iso_epoch(entry.get(field))
+        if epoch is not None:
+            return epoch
+    return None
+
+
+def is_polluted_new_catches_session(entry: Mapping[str, Any]) -> bool:
+    """Return True if a session entry matches the v0.2.6-beta.1 #268 `new_catches` bug signature.
+
+    Strict anti-false-positive predicate:
+    1. Must have `catches > 0` and `new_catches == catches` (exact #268 signature).
+    2. And either:
+       - Rule 1 (mathematical impossibility): `fish` is non-empty and
+         `new_catches > len(fish) + max(0, catches - sum(fish.values()))`
+         (even accounting for OCR-missed catches, duplicate named species make it
+         impossible for every catch to be a brand-new encyclopedia entry); OR
+       - Rule 2 (high-count pollution in the v0.2.6-beta.1 bug window):
+         `unidentified > 0` (when `fish` already accounts for all catches with
+         distinct species, Rule 1 proved the session valid and Rule 2 must never
+         override it), `catches >= 10`, and the session timestamp falls within
+         `[2026-12-10T15:00:00Z, 2026-12-12T16:00:00Z]`.
+    """
+    if not isinstance(entry, Mapping):
+        return False
+    try:
+        catches = int(entry.get("catches") or 0)
+        new_catches = int(entry.get("new_catches") or 0)
+    except (TypeError, ValueError):
+        return False
+    if catches <= 0 or new_catches != catches:
+        return False
+
+    fish_map = _sanitize_fish_map(entry.get("fish"))
+    unidentified = max(0, catches - sum(fish_map.values()))
+    if fish_map:
+        max_possible_new = len(fish_map) + unidentified
+        if new_catches > max_possible_new:
+            return True
+
+    if unidentified > 0 and catches >= POLLUTED_NEW_CATCHES_HIGH_COUNT_THRESHOLD:
+        epoch = _session_timestamp_epoch(entry)
+        if (
+            epoch is not None
+            and POLLUTED_NEW_CATCHES_WINDOW_START_EPOCH <= epoch <= POLLUTED_NEW_CATCHES_WINDOW_END_EPOCH
+        ):
+            return True
+
+    return False
+
+
+def _next_backup_archive_path(path: Path, suffix: str, now_dt: datetime) -> Path:
+    stamp = now_dt.strftime("%Y%m%d-%H%M%S")
+    candidate = path.parent / f"{path.stem}.{suffix}-{stamp}.json"
+    if not candidate.exists():
+        return candidate
+    for idx in range(1, 1000):
+        alt = path.parent / f"{path.stem}.{suffix}-{stamp}-{idx}.json"
+        if not alt.exists():
+            return alt
+    return path.parent / f"{path.stem}.{suffix}-{stamp}-{uuid4().hex[:8]}.json"
+
+
+def _backup_ledger_file(path: Path, suffix: str, now_dt: datetime) -> Path:
+    archive_path = _next_backup_archive_path(path, suffix, now_dt)
+    raw_bytes = path.read_bytes()
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, filename = tempfile.mkstemp(
+        prefix=archive_path.name + ".",
+        suffix=".tmp",
+        dir=archive_path.parent,
+    )
+    temporary = Path(filename)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(raw_bytes)
+            stream.flush()
+            os.fsync(stream.fileno())
+        for attempt in range(5):
+            try:
+                temporary.replace(archive_path)
+                break
+            except PermissionError as error:
+                if (
+                    os.name != "nt"
+                    or getattr(error, "winerror", None) not in {5, 32, 33}
+                    or attempt == 4
+                ):
+                    raise
+                time.sleep(0.05 * (2 ** attempt))
+    finally:
+        temporary.unlink(missing_ok=True)
+    return archive_path
+
+
+def _clean_polluted_new_catches_in_doc(doc: dict[str, Any]) -> int:
+    """Clean #268-polluted `new_catches` in-place on a ledger dict; returns cleaned session count."""
+    if not isinstance(doc, dict) or doc.get("schema_version") != SCHEMA_VERSION:
+        return 0
+    if _has_migration_marker(doc, POLLUTED_NEW_CATCHES_MIGRATION_ID):
+        return 0
+    days = doc.get("days")
+    if not isinstance(days, dict):
+        return 0
+
+    cleaned = 0
+    dirty_days: list[str] = []
+    for day_key, day_doc in days.items():
+        if not isinstance(day_doc, dict):
+            continue
+        sessions = day_doc.get("sessions")
+        if not isinstance(sessions, list):
+            continue
+        day_dirty = False
+        for entry in sessions:
+            if isinstance(entry, dict) and is_polluted_new_catches_session(entry):
+                entry["new_catches"] = 0
+                cleaned += 1
+                day_dirty = True
+        if day_dirty:
+            dirty_days.append(day_key)
+
+    if cleaned > 0:
+        for day_key in dirty_days:
+            days[day_key] = _recompute_day(days[day_key])
+        doc["totals"] = _recompute_totals(days)
+        _add_migration_marker(doc, POLLUTED_NEW_CATCHES_MIGRATION_ID)
+    return cleaned
+
+
+def _cleanup_polluted_new_catches_file_locked(
+    path: Path,
+    *,
+    now_dt: datetime | None = None,
+) -> int:
+    """Backup and clean #268-polluted `new_catches` in one ledger file once.
+
+    Caller MUST hold `_stats_lock(root)`.
+    """
+    if not path.is_file():
+        return 0
+    doc = read_json(path, default=None)
+    if not isinstance(doc, dict) or doc.get("schema_version") != SCHEMA_VERSION:
+        return 0
+    if _has_migration_marker(doc, POLLUTED_NEW_CATCHES_MIGRATION_ID):
+        return 0
+    cleaned = _clean_polluted_new_catches_in_doc(doc)
+    if cleaned <= 0:
+        return 0
+    ts = now_dt if now_dt is not None else datetime.now().astimezone()
+    _backup_ledger_file(path, "new-catches-backup", ts)
+    write_json(path, doc)
+    return cleaned
+
+
+def cleanup_polluted_new_catches_ledger(
+    account_key: str = "default",
+    *,
+    root: Path | None = None,
+) -> int:
+    """Safely clean legacy v0.2.6-beta.1 polluted `new_catches` once with pre-mutation backup."""
+    if os.environ.get("PI_MAAPETIT_FISHING_STATS") == "0":
+        return 0
+    path = stats_path(root, account_key)
+    if not path.is_file():
+        return 0
+    with _stats_lock(root):
+        return _cleanup_polluted_new_catches_file_locked(path)
+
+
+def cleanup_all_polluted_new_catches_ledgers(*, root: Path | None = None) -> dict[str, int]:
+    """Run the one-time backup-safe `#268` cleanup across all local fishing stats ledgers."""
+    if os.environ.get("PI_MAAPETIT_FISHING_STATS") == "0":
+        return {}
+    base = stats_dir(root)
+    results: dict[str, int] = {}
+    with _stats_lock(root):
+        default_path = base / "default.json"
+        if default_path.is_file():
+            cleaned = _cleanup_polluted_new_catches_file_locked(default_path)
+            if cleaned > 0:
+                results["default"] = cleaned
+        cn_dir = base / "CN"
+        if cn_dir.is_dir():
+            for cn_path in sorted(cn_dir.glob("*.json")):
+                cn_key = normalize_account_key(f"CN:{cn_path.stem}")
+                if not cn_key.startswith("CN:"):
+                    continue
+                cleaned = _cleanup_polluted_new_catches_file_locked(cn_path)
+                if cleaned > 0:
+                    results[cn_key] = cleaned
+    return results
+
+
 def _next_legacy_archive_path(base: Path, now_dt: datetime) -> Path:
     stamp = now_dt.strftime("%Y%m%d-%H%M%S")
     candidate = base / f"default.migrated-{stamp}.json"
@@ -1010,6 +1231,7 @@ def _merge_ledger_docs(
         legacy_sources.append("default")
     merged_doc["legacy_sources"] = legacy_sources
     merged_doc["migrated_at"] = now_iso
+    _add_migration_marker(merged_doc, POLLUTED_NEW_CATCHES_MIGRATION_ID)
 
     best_updated = now_iso
     best_updated_epoch = _parse_iso_epoch(now_iso) or float("-inf")
@@ -1081,6 +1303,10 @@ def _migrate_legacy_default_locked(
         if legacy_ts[0] == 0 and earliest_ts[0] == 0 and legacy_ts > earliest_ts:
             return False
 
+    if dest_path.is_file():
+        _cleanup_polluted_new_catches_file_locked(dest_path)
+        dest_doc = read_json(dest_path, default=None)
+    _clean_polluted_new_catches_in_doc(legacy_doc)
     merged_doc = _merge_ledger_docs(dest_doc, legacy_doc, dest_key, now_iso)
     write_json(dest_path, merged_doc)
     archive_path = _next_legacy_archive_path(base, datetime.now().astimezone())
@@ -1194,10 +1420,12 @@ def upsert_fishing_session(
     with _stats_lock(root):
         if normalized_account_key.startswith("CN:"):
             _migrate_legacy_default_locked(root, normalized_account_key, now_iso)
+        _cleanup_polluted_new_catches_file_locked(path)
         doc = read_json(path, default=None)
         if not isinstance(doc, dict) or doc.get("schema_version") != SCHEMA_VERSION:
             doc = _blank_ledger(normalized_account_key)
         doc["account_key"] = normalized_account_key
+        _add_migration_marker(doc, POLLUTED_NEW_CATCHES_MIGRATION_ID)
         days = doc.get("days")
         if not isinstance(days, dict):
             days = {}
