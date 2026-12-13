@@ -427,6 +427,8 @@ pub fn run() {
             commands::core_bridge::aggregator_get_icon,
             commands::core_bridge::aggregator_cache_status,
             commands::core_bridge::aggregator_clear_cache,
+            commands::core_bridge::aggregator_capture_shop_item,
+            commands::core_bridge::aggregator_release_shop_ocr,
             commands::core_bridge::get_account_state,
             commands::core_bridge::get_redeem_codes_state,
             commands::core_bridge::set_redeem_code_status,

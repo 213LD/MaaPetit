@@ -324,6 +324,37 @@ export default {
     "publishHint": "请核对游戏内信息后发布。成功后可在本机关闭或删除本人发布。",
     "batchNames": "商品名称（每件1–15字，最多50件）",
     "batchHint": "每行一件，也可用逗号分隔；自动去重",
+    "catalog": {
+      "checking": "正在核对站内标准商品名称…",
+      "mismatchTitle": "以下商品名称未匹配到站内标准商品名，请点击候选名称矫正：",
+      "clickToCorrect": "点击矫正为：",
+      "noSuggestions": "未在站内图鉴找到相近商品名，请核对游戏内完整名称。",
+      "invalidSubmitHint": "有 {{count}} 件商品名称未匹配到站内标准商品名，请先根据上方提示矫正后再发布。",
+      "suggestionsLabel": "候选商品名称"
+    },
+    "ocr": {
+      "captureNow": "从游戏读取商品",
+      "capturing": "正在识别画面…",
+      "hotkeyLabel": "快捷键：{{hotkey}}",
+      "pressAnyKey": "请按下新快捷键（Esc 取消）",
+      "hotkeyOn": "快捷键已开启",
+      "hotkeyOff": "快捷键已关闭",
+      "hint": "在游戏格连商店靠近商品显示「购买」时，按 {{hotkey}} 自动读取商品名并换行追加。",
+      "captured": "已读取商品：{{name}}",
+      "duplicate": "「{{name}}」已在商品列表中",
+      "noItemFound": "未在游戏画面识别到商品名称，请靠近商品显示「购买」后再试。",
+      "failed": "读取游戏画面失败，请确认游戏窗口未最小化。",
+      "hotkeyUpdated": "读取快捷键已设置为 {{hotkey}}",
+      "hotkeyFailed": "全局快捷键 {{hotkey}} 注册失败（可能与其他软件冲突），请点击修改。",
+      "errors": {
+        "maaUnavailable": "识别组件尚未初始化，请稍后再试。",
+        "toolkitUnavailable": "窗口查找组件不可用（缺少 MaaToolkit 运行库）。",
+        "windowNotFound": "未找到运行中的《星布谷地》游戏窗口。",
+        "captureFailed": "无法截取游戏画面，请确认游戏窗口未最小化。",
+        "resourceNotFound": "未找到内置 OCR 模型目录，请检查程序文件是否完整。",
+        "recognitionFailed": "OCR 识别失败，请稍后重试。"
+      }
+    },
     "friendRow": "好友菜价 · 第{{count}}组",
     "removeRow": "移除此行",
     "addFriend": "添加一组好友菜价",

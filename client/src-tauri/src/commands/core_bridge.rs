@@ -25,7 +25,9 @@ use maapetit_core::commands::{
         self, ChannelDeliveryResult, NotificationChannelResult, NotificationConfig,
         QqBindPollResult, QqBindStartResult,
     },
-    project_patch, redeem_codes, state as core_state,
+    project_patch, redeem_codes,
+    shop_ocr::{self, ShopOcrCaptureResult},
+    state as core_state,
     storage_cleanup::{self, CacheCleanupResult, CleanupStats, StorageUsageReport},
     telemetry::{self, TelemetryInitConfig},
     types::{
@@ -57,6 +59,19 @@ pub async fn aggregator_mutate(
     request: AggregatorMutateRequest,
 ) -> Result<AggregatorMutateResponse, AggregatorError> {
     aggregator::aggregator_mutate_impl(&state, request).await
+}
+
+#[tauri::command]
+pub async fn aggregator_capture_shop_item(
+    state: State<'_, Arc<MaaState>>,
+) -> Result<ShopOcrCaptureResult, String> {
+    shop_ocr::aggregator_capture_shop_item_impl(state.inner()).await
+}
+
+#[tauri::command]
+pub async fn aggregator_release_shop_ocr() -> Result<(), String> {
+    shop_ocr::aggregator_release_shop_ocr_impl().await;
+    Ok(())
 }
 
 #[tauri::command]

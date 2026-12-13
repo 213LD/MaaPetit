@@ -324,6 +324,37 @@ export default {
     "publishHint": "게임 내 정보를 확인한 뒤 게시하세요. 이 기기에서 본인 게시물을 관리할 수 있습니다.",
     "batchNames": "상품명 (각 1~15자, 최대 50개)",
     "batchHint": "줄바꿈 또는 쉼표로 구분하면 중복이 제거됩니다",
+    "catalog": {
+      "checking": "표준 상품명 목록과 대조하는 중…",
+      "mismatchTitle": "다음 상품명이 표준 목록과 일치하지 않습니다. 아래 후보를 클릭해 수정해 주세요:",
+      "clickToCorrect": "추천으로 변경:",
+      "noSuggestions": "유사한 표준 상품명을 찾지 못했습니다. 게임 내 정확한 이름을 확인해 주세요.",
+      "invalidSubmitHint": "상품명 {{count}}개가 표준 목록과 일치하지 않습니다. 위의 안내에 따라 수정한 뒤 게시해 주세요.",
+      "suggestionsLabel": "추천 상품명"
+    },
+    "ocr": {
+      "captureNow": "게임 화면에서 읽기",
+      "capturing": "인식 중…",
+      "hotkeyLabel": "단축키: {{hotkey}}",
+      "pressAnyKey": "새 단축키를 누르세요 (Esc 취소)",
+      "hotkeyOn": "단축키 켜짐",
+      "hotkeyOff": "단축키 꺼짐",
+      "hint": "게임 내 상점에서 「구매」 안내가 표시된 상품 앞에서 {{hotkey}}를 누르면 상품명이 줄바꿈되어 자동 추가됩니다.",
+      "captured": "상품을 읽었습니다: {{name}}",
+      "duplicate": "「{{name}}」은(는) 이미 목록에 있습니다",
+      "noItemFound": "게임 화면에서 상품명을 인식하지 못했습니다. 「구매」 안내가 보이는 상태에서 다시 시도해 주세요.",
+      "failed": "게임 화면을 캡처하지 못했습니다. 게임 창이 최소화되어 있지 않은지 확인해 주세요.",
+      "hotkeyUpdated": "읽기 단축키가 {{hotkey}}(으)로 설정되었습니다",
+      "hotkeyFailed": "전역 단축키 {{hotkey}} 등록에 실패했습니다(다른 앱과 충돌할 수 있음). 클릭하여 변경해 주세요.",
+      "errors": {
+        "maaUnavailable": "인식 엔진이 아직 초기화되지 않았습니다. 잠시 후 다시 시도해 주세요.",
+        "toolkitUnavailable": "창 탐색 라이브러리를 사용할 수 없습니다(MaaToolkit 런타임 누락).",
+        "windowNotFound": "실행 중인 게임 창을 찾을 수 없습니다.",
+        "captureFailed": "게임 화면을 캡처하지 못했습니다. 창이 최소화되어 있지 않은지 확인해 주세요.",
+        "resourceNotFound": "내장 OCR 모델 경로를 찾을 수 없습니다. 설치 파일을 확인해 주세요.",
+        "recognitionFailed": "OCR 인식에 실패했습니다. 다시 시도해 주세요."
+      }
+    },
     "friendRow": "친구 시세 · {{count}}번째 그룹",
     "removeRow": "행 삭제",
     "addFriend": "친구 시세 추가",

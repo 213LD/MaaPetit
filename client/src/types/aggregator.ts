@@ -1,5 +1,5 @@
 /** Contract v2.0.0: keep camelCase DTO fields aligned with commands/aggregator.rs. */
-export type AggregatorEndpoint = 'shop_items' | 'shop_hot' | 'vegetable_preset' | 'vegetable_prices' | 'vegetable_export' | 'featured_flowers' | 'consignment_items' | 'wanted_items' | 'wanted_offers';
+export type AggregatorEndpoint = 'shop_items' | 'shop_hot' | 'shop_item_catalog' | 'vegetable_preset' | 'vegetable_prices' | 'vegetable_export' | 'featured_flowers' | 'consignment_items' | 'wanted_items' | 'wanted_offers';
 export type AggregatorChannel = 'shop' | 'vegetable_price' | 'featured_flower' | 'consignment' | 'wanted';
 export interface AggregatorFetchRequest {
   endpoint: AggregatorEndpoint;
@@ -46,4 +46,12 @@ export interface AggregatorIdentityStore { profiles: AggregatorIdentityProfile[]
 export interface ShopHotData {
   searched: { keyword: string; count: number }[];
   copied: { itemName: string; starCode: string; count: number }[];
+}
+export interface ShopItemCatalogEntry {
+  id: string;
+  itemName: string;
+  usageCount?: number;
+}
+export interface ShopItemCatalogData {
+  items: ShopItemCatalogEntry[];
 }

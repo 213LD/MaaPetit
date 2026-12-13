@@ -324,6 +324,37 @@ export default {
     "publishHint": "ゲーム内の情報を確認して投稿してください。自分の投稿はこの端末から管理できます。",
     "batchNames": "商品名（各1〜15文字・最大50件）",
     "batchHint": "改行またはカンマで区切ります。重複は除外します",
+    "catalog": {
+      "checking": "標準商品名と照合しています…",
+      "mismatchTitle": "以下の商品名は標準カタログと一致しません。候補をクリックして修正してください：",
+      "clickToCorrect": "候補に置換：",
+      "noSuggestions": "近い商品名が見つかりません。ゲーム内の正式名称を確認してください。",
+      "invalidSubmitHint": "{{count}}件の商品名が標準カタログと一致しません。上の候補から修正してから投稿してください。",
+      "suggestionsLabel": "商品名の候補"
+    },
+    "ocr": {
+      "captureNow": "ゲーム画面から読取",
+      "capturing": "認識中…",
+      "hotkeyLabel": "ショートカット：{{hotkey}}",
+      "pressAnyKey": "新しいキーを押してください（Escで中止）",
+      "hotkeyOn": "ショートカット有効",
+      "hotkeyOff": "ショートカット無効",
+      "hint": "グレン商店で「購入」表示が出ている商品の前で {{hotkey}} を押すと、商品名を改行して自動追加します。",
+      "captured": "商品名を読み取りました：{{name}}",
+      "duplicate": "「{{name}}」はすでにリストにあります",
+      "noItemFound": "ゲーム画面から商品名を認識できませんでした。「購入」表示が出ている状態で再試行してください。",
+      "failed": "ゲーム画面の取得に失敗しました。ウィンドウが最小化されていないか確認してください。",
+      "hotkeyUpdated": "読み取りショートカットを {{hotkey}} に変更しました",
+      "hotkeyFailed": "グローバルショートカット {{hotkey}} の登録に失敗しました（他アプリと競合している可能性があります）。クリックして変更してください。",
+      "errors": {
+        "maaUnavailable": "認識エンジンが未初期化です。しばらくしてから再試行してください。",
+        "toolkitUnavailable": "ウィンドウ検出ライブラリが利用できません（MaaToolkit が不足しています）。",
+        "windowNotFound": "起動中のゲームウィンドウが見つかりません。",
+        "captureFailed": "ゲーム画面を取得できませんでした。ウィンドウが最小化されていないか確認してください。",
+        "resourceNotFound": "内蔵 OCR モデルが見つかりません。インストールファイルを確認してください。",
+        "recognitionFailed": "OCR 認識に失敗しました。もう一度お試しください。"
+      }
+    },
     "friendRow": "フレンド価格・{{count}}組目",
     "removeRow": "行を削除",
     "addFriend": "フレンド価格を追加",

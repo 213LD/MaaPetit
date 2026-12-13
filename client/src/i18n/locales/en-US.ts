@@ -324,6 +324,37 @@ export default {
     "publishHint": "Check the details in game before posting. You can manage your own posts from this device.",
     "batchNames": "Item names (1–15 characters each, up to 50)",
     "batchHint": "One per line or comma-separated; duplicates are removed",
+    "catalog": {
+      "checking": "Checking item names against the catalog…",
+      "mismatchTitle": "The following item names do not match the catalog. Click a suggestion to correct:",
+      "clickToCorrect": "Replace with:",
+      "noSuggestions": "No close catalog match found; please verify the full in-game name.",
+      "invalidSubmitHint": "{{count}} item name(s) do not match the catalog. Please correct them above before publishing.",
+      "suggestionsLabel": "Suggested item names"
+    },
+    "ocr": {
+      "captureNow": "Read from game",
+      "capturing": "Recognizing…",
+      "hotkeyLabel": "Hotkey: {{hotkey}}",
+      "pressAnyKey": "Press a key (Esc to cancel)",
+      "hotkeyOn": "Hotkey on",
+      "hotkeyOff": "Hotkey off",
+      "hint": "Stand near a Glenn Shop item showing the Buy prompt and press {{hotkey}} to append it on a new line.",
+      "captured": "Captured item: {{name}}",
+      "duplicate": "\"{{name}}\" is already in the list",
+      "noItemFound": "No shop item name detected on screen. Stand near an item showing the Buy prompt and try again.",
+      "failed": "Failed to capture the game window. Make sure the game is open and not minimized.",
+      "hotkeyUpdated": "Capture hotkey set to {{hotkey}}",
+      "hotkeyFailed": "Could not register global hotkey {{hotkey}} (it may conflict with another app). Click to change it.",
+      "errors": {
+        "maaUnavailable": "Recognition engine is not initialized yet. Please try again shortly.",
+        "toolkitUnavailable": "Window discovery library is unavailable (missing MaaToolkit runtime).",
+        "windowNotFound": "Could not find a running Petit Planet game window.",
+        "captureFailed": "Failed to capture the game window. Make sure it is not minimized.",
+        "resourceNotFound": "Built-in OCR model directory was not found. Please verify installation files.",
+        "recognitionFailed": "OCR recognition failed. Please try again."
+      }
+    },
     "friendRow": "Friend prices · group {{count}}",
     "removeRow": "Remove row",
     "addFriend": "Add friend prices",
