@@ -15,15 +15,30 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow};
+
+use super::overlay_common::{
+    apply_physical_size_if_needed, build_layout_event, build_size_result, compute_anchor_position,
+    compute_custom_drag_offset, log_geometry_debug, resolve_anchor_rect, sanitize_scale,
+    win32_overlay, window_origin_px, OverlayGeometryRequest, OverlayGeometryState,
+    OverlaySizeLimits, OverlaySizeResult, ScreenRect,
 };
 
 pub const OVERLAY_WINDOW_LABEL: &str = "fishing-overlay";
-const ANCHOR_MARGIN_LOGICAL: f64 = 12.0;
+const OVERLAY_LAYOUT_EVENT: &str = "fishing-overlay-layout";
+const DEFAULT_POSITION: &str = "top-right";
 const DEFAULT_WIDTH_LOGICAL: f64 = 520.0;
 const DEFAULT_HEIGHT_LOGICAL: f64 = 40.0;
 const TRACKER_POLL_MS: u64 = 55;
+
+const FISHING_SIZE_LIMITS: OverlaySizeLimits = OverlaySizeLimits {
+    min_css_width: 220.0,
+    max_css_width: 1200.0,
+    min_css_height: 28.0,
+    max_css_height: 1600.0,
+    min_header_css_height: 20.0,
+    max_header_css_height: 120.0,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,7 +66,7 @@ pub struct FishingOverlayOptions {
 }
 
 fn default_position() -> String {
-    "top-right".to_string()
+    DEFAULT_POSITION.to_string()
 }
 
 fn default_opacity() -> f64 {
@@ -88,24 +103,9 @@ pub struct FishingOverlayDragResult {
     pub custom_y: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ScreenRect {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-}
-
-impl ScreenRect {
-    fn width(self) -> i32 {
-        (self.right - self.left).max(1)
-    }
-}
-
 struct OverlayState {
     options: FishingOverlayOptions,
-    logical_width: f64,
-    logical_height: f64,
+    geometry: OverlayGeometryState,
     dragging: bool,
     hidden_by_minimize: bool,
     tracker_stop: Option<Arc<AtomicBool>>,
@@ -117,8 +117,11 @@ impl Default for OverlayState {
     fn default() -> Self {
         Self {
             options: FishingOverlayOptions::default(),
-            logical_width: DEFAULT_WIDTH_LOGICAL,
-            logical_height: DEFAULT_HEIGHT_LOGICAL,
+            geometry: OverlayGeometryState::new(
+                DEFAULT_WIDTH_LOGICAL,
+                DEFAULT_HEIGHT_LOGICAL,
+                default_header_height(),
+            ),
             dragging: false,
             hidden_by_minimize: false,
             tracker_stop: None,
@@ -134,382 +137,38 @@ fn state_lock() -> &'static Mutex<OverlayState> {
     OVERLAY_STATE.get_or_init(|| Mutex::new(OverlayState::default()))
 }
 
-fn compute_anchor_position(
+fn apply_synced_options(st: &mut OverlayState, mut options: FishingOverlayOptions) {
+    // 保留前端已实测的抬头高度，防止主窗口周期性配置同步用默认 36px 覆写实测热区。
+    if st.geometry.has_measured_size {
+        options.header_height = st.geometry.last_request.header_css_height;
+    }
+    st.options = options;
+}
+
+fn compute_fishing_anchor_position(
     anchor: ScreenRect,
     width_px: i32,
     height_px: i32,
     scale: f64,
     options: &FishingOverlayOptions,
 ) -> (i32, i32) {
-    let margin = (ANCHOR_MARGIN_LOGICAL * scale).round() as i32;
-    let max_x = (anchor.right - width_px).max(anchor.left);
-    let max_y = (anchor.bottom - height_px).max(anchor.top);
-
-    let (raw_x, raw_y) = match options.position.as_str() {
-        "top-left" => (anchor.left + margin, anchor.top + margin),
-        "bottom-left" => (anchor.left + margin, anchor.bottom - height_px - margin),
-        "bottom-right" => (
-            anchor.right - width_px - margin,
-            anchor.bottom - height_px - margin,
-        ),
-        "top-center" => (
-            anchor.left + (anchor.width() - width_px) / 2,
-            anchor.top + margin,
-        ),
-        "bottom-center" => (
-            anchor.left + (anchor.width() - width_px) / 2,
-            anchor.bottom - height_px - margin,
-        ),
-        "custom" => {
-            if let (Some(cx), Some(cy)) = (options.custom_x, options.custom_y) {
-                (
-                    anchor.left + (cx * scale).round() as i32,
-                    anchor.top + (cy * scale).round() as i32,
-                )
-            } else {
-                (anchor.right - width_px - margin, anchor.top + margin)
-            }
-        }
-        // 默认 top-right
-        _ => (anchor.right - width_px - margin, anchor.top + margin),
-    };
-
-    (
-        raw_x.clamp(anchor.left, max_x),
-        raw_y.clamp(anchor.top, max_y),
+    compute_anchor_position(
+        anchor,
+        width_px,
+        height_px,
+        scale,
+        options.position.as_str(),
+        DEFAULT_POSITION,
+        options.custom_x,
+        options.custom_y,
     )
 }
 
-#[cfg(target_os = "windows")]
-mod win32_overlay {
-    use super::ScreenRect;
-    use std::ffi::c_void;
-    use tauri::WebviewWindow;
-
-    const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
-    const SPI_GETWORKAREA: u32 = 0x0030;
-    const VK_MENU: i32 = 0x12;
-    const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
-
-    #[repr(C)]
-    #[derive(Clone, Copy, Default)]
-    struct Rect {
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
-    }
-
-    #[repr(C)]
-    #[derive(Clone, Copy, Default)]
-    struct Point {
-        x: i32,
-        y: i32,
-    }
-
-    #[link(name = "user32")]
-    extern "system" {
-        fn SetWindowDisplayAffinity(hwnd: *mut c_void, dw_affinity: u32) -> i32;
-        fn EnumWindows(
-            lp_enum_func: unsafe extern "system" fn(*mut c_void, isize) -> i32,
-            lparam: isize,
-        ) -> i32;
-        fn IsWindowVisible(hwnd: *mut c_void) -> i32;
-        fn IsIconic(hwnd: *mut c_void) -> i32;
-        fn GetClassNameW(hwnd: *mut c_void, lp_class_name: *mut u16, n_max_count: i32) -> i32;
-        fn GetWindowTextLengthW(hwnd: *mut c_void) -> i32;
-        fn GetWindowTextW(hwnd: *mut c_void, lp_string: *mut u16, n_max_count: i32) -> i32;
-        fn GetClientRect(hwnd: *mut c_void, lp_rect: *mut Rect) -> i32;
-        fn GetWindowRect(hwnd: *mut c_void, lp_rect: *mut Rect) -> i32;
-        fn ClientToScreen(hwnd: *mut c_void, lp_point: *mut Point) -> i32;
-        fn GetCursorPos(lp_point: *mut Point) -> i32;
-        fn GetAsyncKeyState(v_key: i32) -> i16;
-        fn SystemParametersInfoW(
-            ui_action: u32,
-            ui_param: u32,
-            pv_param: *mut c_void,
-            f_win_ini: u32,
-        ) -> i32;
-        fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
-        fn SetThreadDpiAwarenessContext(dpi_context: isize) -> isize;
-    }
-
-    struct PerMonitorDpiGuard(isize);
-
-    impl PerMonitorDpiGuard {
-        fn enter() -> Self {
-            let prev =
-                unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-            Self(prev)
-        }
-    }
-
-    impl Drop for PerMonitorDpiGuard {
-        fn drop(&mut self) {
-            if self.0 != 0 {
-                unsafe {
-                    SetThreadDpiAwarenessContext(self.0);
-                }
-            }
-        }
-    }
-
-    pub struct GameWindowAnchor {
-        pub hwnd: usize,
-        pub minimized: bool,
-        pub client_rect: Option<ScreenRect>,
-    }
-
-    fn matches_game_window(class_name: &str, title: &str) -> bool {
-        if class_name != "UnityWndClass" && class_name != "UnrealWindow" {
-            return false;
-        }
-        let trimmed = title.trim();
-        if trimmed == "星布谷地" {
-            return true;
-        }
-        let compact: String = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
-        compact.eq_ignore_ascii_case("Petit Planet")
-    }
-
-    unsafe extern "system" fn find_game_window_cb(hwnd: *mut c_void, lparam: isize) -> i32 {
-        if hwnd.is_null() || lparam == 0 {
-            return 1;
-        }
-        if IsWindowVisible(hwnd) == 0 {
-            return 1;
-        }
-        let mut class_buf = [0u16; 128];
-        let class_len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
-        if class_len <= 0 {
-            return 1;
-        }
-        let class_name = String::from_utf16_lossy(&class_buf[..class_len as usize]);
-        if class_name != "UnityWndClass" && class_name != "UnrealWindow" {
-            return 1;
-        }
-        let title_len = GetWindowTextLengthW(hwnd);
-        if title_len <= 0 || title_len > 256 {
-            return 1;
-        }
-        let mut title_buf = vec![0u16; (title_len + 1) as usize];
-        let copied = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
-        if copied <= 0 {
-            return 1;
-        }
-        let title = String::from_utf16_lossy(&title_buf[..copied as usize]);
-        if !matches_game_window(&class_name, &title) {
-            return 1;
-        }
-
-        let out = &mut *(lparam as *mut Option<GameWindowAnchor>);
-        let minimized = IsIconic(hwnd) != 0;
-        let client_rect = if minimized {
-            None
-        } else {
-            let mut crect = Rect::default();
-            let mut top_left = Point::default();
-            if GetClientRect(hwnd, &mut crect) != 0
-                && ClientToScreen(hwnd, &mut top_left) != 0
-                && crect.right - crect.left >= 320
-                && crect.bottom - crect.top >= 200
-            {
-                Some(ScreenRect {
-                    left: top_left.x,
-                    top: top_left.y,
-                    right: top_left.x + (crect.right - crect.left),
-                    bottom: top_left.y + (crect.bottom - crect.top),
-                })
-            } else {
-                None
-            }
-        };
-
-        *out = Some(GameWindowAnchor {
-            hwnd: hwnd as usize,
-            minimized,
-            client_rect,
-        });
-        0
-    }
-
-    pub fn probe_game_window() -> Option<GameWindowAnchor> {
-        let _dpi = PerMonitorDpiGuard::enter();
-        let mut found: Option<GameWindowAnchor> = None;
-        unsafe {
-            EnumWindows(
-                find_game_window_cb,
-                (&mut found as *mut Option<GameWindowAnchor>) as isize,
-            );
-        }
-        found
-    }
-
-    pub fn primary_work_area() -> ScreenRect {
-        let _dpi = PerMonitorDpiGuard::enter();
-        let mut rect = Rect::default();
-        let ok = unsafe {
-            SystemParametersInfoW(
-                SPI_GETWORKAREA,
-                0,
-                (&mut rect as *mut Rect).cast::<c_void>(),
-                0,
-            )
-        };
-        if ok != 0 && rect.right > rect.left && rect.bottom > rect.top {
-            ScreenRect {
-                left: rect.left,
-                top: rect.top,
-                right: rect.right,
-                bottom: rect.bottom,
-            }
-        } else {
-            ScreenRect {
-                left: 0,
-                top: 0,
-                right: 1920,
-                bottom: 1040,
-            }
-        }
-    }
-
-    pub fn configure_overlay_window(window: &WebviewWindow) {
-        let Ok(raw_hwnd) = window.hwnd() else {
-            return;
-        };
-        let hwnd = raw_hwnd.0;
-        if hwnd.is_null() {
-            return;
-        }
-        unsafe {
-            // 排除在 WGC / DXGI / ScreenDC 截屏之外，确保图像识别零干扰；
-            // 扩展窗口样式（WS_EX_NOACTIVATE / WS_EX_TRANSPARENT / VISIBLE）完全交由 Tauri/tao
-            // 自身的 WindowState 维护，避免 set_ignore_cursor_events 与原生状态失步。
-            let ok = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-            if ok == 0 {
-                log::warn!(
-                    "fishing_overlay: SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed"
-                );
-            }
-        }
-    }
-
-    pub fn show_no_activate(window: &WebviewWindow) {
-        let _ = window.show();
-    }
-
-    pub fn hide_window(window: &WebviewWindow) {
-        let _ = window.hide();
-    }
-
-    pub fn window_rect(window: &WebviewWindow) -> Option<ScreenRect> {
-        let _dpi = PerMonitorDpiGuard::enter();
-        let raw_hwnd = window.hwnd().ok()?;
-        let mut rect = Rect::default();
-        let ok = unsafe { GetWindowRect(raw_hwnd.0, &mut rect) };
-        if ok != 0 {
-            Some(ScreenRect {
-                left: rect.left,
-                top: rect.top,
-                right: rect.right,
-                bottom: rect.bottom,
-            })
-        } else {
-            None
-        }
-    }
-
-    pub fn cursor_in_header(window: &WebviewWindow, header_height_px: i32) -> bool {
-        let _dpi = PerMonitorDpiGuard::enter();
-        let Some(rect) = window_rect(window) else {
-            return false;
-        };
-        let mut pt = Point::default();
-        if unsafe { GetCursorPos(&mut pt) } == 0 {
-            return false;
-        }
-        let header_bottom = (rect.top + header_height_px.max(24)).min(rect.bottom);
-        pt.x >= rect.left && pt.x <= rect.right && pt.y >= rect.top && pt.y <= header_bottom
-    }
-
-    pub fn is_alt_pressed() -> bool {
-        unsafe { (GetAsyncKeyState(VK_MENU) as u16 & 0x8000) != 0 }
-    }
-
-    pub fn focus_game_window() -> bool {
-        let Some(anchor) = probe_game_window() else {
-            return false;
-        };
-        if anchor.minimized || anchor.hwnd == 0 {
-            return false;
-        }
-        unsafe { SetForegroundWindow(anchor.hwnd as *mut c_void) != 0 }
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-mod win32_overlay {
-    use super::ScreenRect;
-    use tauri::WebviewWindow;
-
-    pub struct GameWindowAnchor {
-        pub minimized: bool,
-        pub client_rect: Option<ScreenRect>,
-    }
-
-    pub fn probe_game_window() -> Option<GameWindowAnchor> {
-        None
-    }
-
-    pub fn primary_work_area() -> ScreenRect {
-        ScreenRect {
-            left: 0,
-            top: 0,
-            right: 1920,
-            bottom: 1040,
-        }
-    }
-
-    pub fn configure_overlay_window(_window: &WebviewWindow) {}
-
-    pub fn show_no_activate(window: &WebviewWindow) {
-        let _ = window.show();
-    }
-
-    pub fn hide_window(window: &WebviewWindow) {
-        let _ = window.hide();
-    }
-
-    pub fn cursor_in_header(_window: &WebviewWindow, _header_height_px: i32) -> bool {
-        true
-    }
-
-    pub fn is_alt_pressed() -> bool {
-        false
-    }
-
-    pub fn focus_game_window() -> bool {
-        false
-    }
-}
-
-fn resolve_anchor_rect() -> (ScreenRect, bool) {
-    if let Some(game) = win32_overlay::probe_game_window() {
-        if game.minimized {
-            return (win32_overlay::primary_work_area(), true);
-        }
-        if let Some(rect) = game.client_rect {
-            return (rect, false);
-        }
-    }
-    (win32_overlay::primary_work_area(), false)
-}
-
 fn reposition_overlay_window(window: &WebviewWindow, force: bool) {
-    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
-    let (anchor, minimized) = resolve_anchor_rect();
+    let scale = sanitize_scale(window.scale_factor().unwrap_or(1.0));
+    let (anchor, minimized) = resolve_anchor_rect(Some(window));
 
-    let (should_hide, target_pos) = {
+    let (should_hide, resize_target, target_pos, layout_event) = {
         let mut st = state_lock().lock().unwrap();
         if !st.options.enabled || !st.options.visible {
             return;
@@ -520,26 +179,47 @@ fn reposition_overlay_window(window: &WebviewWindow, force: bool) {
         if minimized {
             if !st.hidden_by_minimize {
                 st.hidden_by_minimize = true;
-                (true, None)
+                (true, None, None, None)
             } else {
-                (false, None)
+                (false, None, None, None)
             }
         } else {
             let was_hidden = st.hidden_by_minimize;
             st.hidden_by_minimize = false;
-            let width_px = (st.logical_width * scale).round() as i32;
-            let height_px = (st.logical_height * scale).round() as i32;
-            let pos = compute_anchor_position(anchor, width_px, height_px, scale, &st.options);
+            let outcome = st
+                .geometry
+                .recompute_for_anchor(FISHING_SIZE_LIMITS, anchor, scale);
+            let width_px = st.geometry.width_px();
+            let height_px = st.geometry.height_px();
+            let pos =
+                compute_fishing_anchor_position(anchor, width_px, height_px, scale, &st.options);
             let moved = force
                 || was_hidden
+                || outcome.size_changed
                 || st.last_anchor != Some(anchor)
                 || st.last_placed != Some(pos);
             st.last_anchor = Some(anchor);
+            let resize = if outcome.size_changed {
+                Some((outcome.resolved.width_px, outcome.resolved.height_px))
+            } else {
+                None
+            };
+            let layout = if st.geometry.has_measured_size
+                && (outcome.size_changed || outcome.fit_scale_changed || outcome.scale_factor_changed)
+            {
+                Some(build_layout_event(
+                    outcome.resolved,
+                    scale,
+                    outcome.scale_factor_changed,
+                ))
+            } else {
+                None
+            };
             if moved {
                 st.last_placed = Some(pos);
-                (false, Some((pos, was_hidden)))
+                (false, resize, Some((pos, was_hidden)), layout)
             } else {
-                (false, None)
+                (false, resize, None, layout)
             }
         }
     };
@@ -549,11 +229,19 @@ fn reposition_overlay_window(window: &WebviewWindow, force: bool) {
         return;
     }
 
+    if let Some((w_px, h_px)) = resize_target {
+        apply_physical_size_if_needed(window, w_px, h_px, true);
+    }
+
     if let Some(((x, y), was_hidden)) = target_pos {
         let _ = window.set_position(PhysicalPosition::new(x, y));
         if was_hidden {
             win32_overlay::show_no_activate(window);
         }
+    }
+
+    if let Some(event) = layout_event {
+        let _ = window.emit(OVERLAY_LAYOUT_EVENT, &event);
     }
 }
 
@@ -588,14 +276,14 @@ fn ensure_tracker_running(app: &AppHandle) {
                     break;
                 };
 
-                let (enabled, visible, dragging, locked, header_h, hidden_by_min) = {
+                let (enabled, visible, dragging, locked, header_px, hidden_by_min) = {
                     let st = state_lock().lock().unwrap();
                     (
                         st.options.enabled,
                         st.options.visible,
                         st.dragging,
                         st.options.click_through_locked,
-                        st.options.header_height,
+                        st.geometry.header_height_px(),
                         st.hidden_by_minimize,
                     )
                 };
@@ -604,15 +292,13 @@ fn ensure_tracker_running(app: &AppHandle) {
                     break;
                 }
 
-                // 每 ~220ms 跟踪一次游戏窗口移动与最小化状态
+                // 每 ~220ms 跟踪一次游戏窗口移动、可用区域缩放与最小化状态
                 if tick.is_multiple_of(4) && !dragging {
                     reposition_overlay_window(&window, false);
                 }
 
-                // 每 ~55ms 更新一次智能鼠标穿透状态
+                // 每 ~55ms 更新一次智能鼠标穿透状态（直接使用已下发的物理抬头高度）
                 if !hidden_by_min {
-                    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
-                    let header_px = (header_h.clamp(24.0, 72.0) * scale).round() as i32;
                     let mouse_guard_armed = maapetit_core::mouse_guard::is_armed();
 
                     let want_interactive = if mouse_guard_armed {
@@ -678,17 +364,27 @@ fn create_overlay_window(
         .build()
         .map_err(|e| format!("创建钓鱼悬浮窗失败: {e}"))?;
 
-    win32_overlay::configure_overlay_window(&window);
+    win32_overlay::configure_overlay_window(&window, "fishing_overlay");
     // 默认先置为穿透，避免首次渲染闪现期间拦截点击
     let _ = window.set_ignore_cursor_events(true);
 
-    // 首次定位
-    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
-    let (anchor, minimized) = resolve_anchor_rect();
-    let width_px = (DEFAULT_WIDTH_LOGICAL * scale).round() as i32;
-    let height_px = (DEFAULT_HEIGHT_LOGICAL * scale).round() as i32;
-    let (x, y) = compute_anchor_position(anchor, width_px, height_px, scale, options);
-    let _ = window.set_position(PhysicalPosition::new(x, y));
+    // 首次定位：先挪到目标显示器/游戏窗口，再由前端实测上报精确物理尺寸
+    let scale = sanitize_scale(window.scale_factor().unwrap_or(1.0));
+    let (anchor, minimized) = resolve_anchor_rect(Some(&window));
+    let (pos, init_w_px, init_h_px) = {
+        let mut st = state_lock().lock().unwrap();
+        let outcome = st
+            .geometry
+            .recompute_for_anchor(FISHING_SIZE_LIMITS, anchor, scale);
+        let width_px = outcome.resolved.width_px as i32;
+        let height_px = outcome.resolved.height_px as i32;
+        let pos = compute_fishing_anchor_position(anchor, width_px, height_px, scale, options);
+        st.last_anchor = Some(anchor);
+        st.last_placed = Some(pos);
+        (pos, outcome.resolved.width_px, outcome.resolved.height_px)
+    };
+    apply_physical_size_if_needed(&window, init_w_px, init_h_px, false);
+    let _ = window.set_position(PhysicalPosition::new(pos.0, pos.1));
 
     if !minimized {
         win32_overlay::show_no_activate(&window);
@@ -702,6 +398,7 @@ pub fn destroy_overlay(app: &AppHandle) {
     {
         let mut st = state_lock().lock().unwrap();
         stop_tracker_locked(&mut st);
+        st.geometry.reset();
         st.dragging = false;
         st.hidden_by_minimize = false;
         st.last_anchor = None;
@@ -721,7 +418,7 @@ pub async fn sync_fishing_overlay(
     if !options.enabled || !options.visible {
         {
             let mut st = state_lock().lock().unwrap();
-            st.options = options.clone();
+            apply_synced_options(&mut st, options.clone());
             stop_tracker_locked(&mut st);
             st.dragging = false;
             st.hidden_by_minimize = false;
@@ -734,24 +431,25 @@ pub async fn sync_fishing_overlay(
         return Ok(());
     }
 
-    {
+    let effective_options = {
         let mut st = state_lock().lock().unwrap();
-        st.options = options.clone();
-    }
+        apply_synced_options(&mut st, options.clone());
+        st.options.clone()
+    };
 
     let window = if let Some(existing) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
-        win32_overlay::configure_overlay_window(&existing);
+        win32_overlay::configure_overlay_window(&existing, "fishing_overlay");
         reposition_overlay_window(&existing, true);
-        let (_, minimized) = resolve_anchor_rect();
+        let (_, minimized) = resolve_anchor_rect(Some(&existing));
         if !minimized {
             win32_overlay::show_no_activate(&existing);
         }
         existing
     } else {
-        create_overlay_window(&app, &options)?
+        create_overlay_window(&app, &effective_options)?
     };
 
-    let _ = window.emit("fishing-overlay-config", &options);
+    let _ = window.emit("fishing-overlay-config", &effective_options);
     ensure_tracker_running(&app);
     Ok(())
 }
@@ -762,29 +460,53 @@ pub fn get_fishing_overlay_config() -> FishingOverlayOptions {
     state_lock().lock().unwrap().options.clone()
 }
 
-/// 悬浮窗根据内容展开/收起动态调整尺寸并重新锚定到目标角位
+/// 悬浮窗根据自然 CSS 尺寸与有效像素倍率精确调整原生窗口物理尺寸，并重新锚定到目标角位
 #[tauri::command]
-pub fn fishing_overlay_set_size(
+pub async fn fishing_overlay_set_size(
     app: AppHandle,
     width: f64,
     height: f64,
     header_height: Option<f64>,
-) -> Result<(), String> {
-    let safe_w = width.clamp(220.0, 760.0).ceil();
-    let safe_h = height.clamp(30.0, 680.0).ceil();
-    {
+    pixel_ratio: Option<f64>,
+) -> Result<OverlaySizeResult, String> {
+    let window = app.get_webview_window(OVERLAY_WINDOW_LABEL);
+    let scale = window
+        .as_ref()
+        .and_then(|w| w.scale_factor().ok())
+        .map(sanitize_scale)
+        .unwrap_or(1.0);
+    let (anchor, _) = resolve_anchor_rect(window.as_ref());
+
+    let (resolved, changed) = {
         let mut st = state_lock().lock().unwrap();
-        st.logical_width = safe_w;
-        st.logical_height = safe_h;
-        if let Some(hh) = header_height {
-            st.options.header_height = hh.clamp(24.0, 72.0);
-        }
+        let fallback_header = if st.geometry.has_measured_size {
+            st.geometry.last_request.header_css_height
+        } else {
+            st.options.header_height
+        };
+        let req = OverlayGeometryRequest {
+            css_width: width,
+            css_height: height,
+            header_css_height: header_height.unwrap_or(fallback_header),
+            pixel_ratio: pixel_ratio.unwrap_or(scale),
+        };
+        let (resolved, changed) = st
+            .geometry
+            .apply_measurement(req, FISHING_SIZE_LIMITS, anchor, scale);
+        st.options.header_height = resolved.header_css_height;
+        (resolved, changed)
+    };
+
+    if changed {
+        log_geometry_debug("fishing_overlay", resolved, scale);
     }
-    if let Some(window) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
-        let _ = window.set_size(LogicalSize::new(safe_w, safe_h));
+
+    if let Some(window) = window {
+        apply_physical_size_if_needed(&window, resolved.width_px, resolved.height_px, changed);
         reposition_overlay_window(&window, true);
     }
-    Ok(())
+
+    Ok(build_size_result(resolved, scale))
 }
 
 /// 开始鼠标拖动悬浮窗：暂停自动锚定并保持交互
@@ -800,7 +522,7 @@ pub fn fishing_overlay_begin_drag(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// 结束鼠标拖动：记录相对游戏窗口/工作区的逻辑偏移并通知主窗口持久化
+/// 结束鼠标拖动：记录相对游戏窗口/目标显示器工作区的逻辑偏移并通知主窗口持久化
 #[tauri::command]
 pub fn fishing_overlay_finish_drag(
     app: AppHandle,
@@ -811,23 +533,49 @@ pub fn fishing_overlay_finish_drag(
         return Ok(None);
     };
 
-    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
-    let (anchor, _) = resolve_anchor_rect();
+    let scale = sanitize_scale(window.scale_factor().unwrap_or(1.0));
+    let (anchor, _) = resolve_anchor_rect(Some(&window));
+    let (origin_x, origin_y) = window_origin_px(&window)?;
 
-    let outer = window
-        .outer_position()
-        .map_err(|e| format!("读取悬浮窗位置失败: {e}"))?;
-    let custom_x = ((outer.x - anchor.left) as f64 / scale).round();
-    let custom_y = ((outer.y - anchor.top) as f64 / scale).round();
-
-    {
+    let (custom_x, custom_y, resize_target, layout_event) = {
         let mut st = state_lock().lock().unwrap();
         st.dragging = false;
+        let outcome = st
+            .geometry
+            .recompute_for_anchor(FISHING_SIZE_LIMITS, anchor, scale);
+        let width_px = st.geometry.width_px();
+        let height_px = st.geometry.height_px();
+        let (cx, cy) =
+            compute_custom_drag_offset(anchor, origin_x, origin_y, width_px, height_px, scale);
         st.options.position = "custom".to_string();
-        st.options.custom_x = Some(custom_x);
-        st.options.custom_y = Some(custom_y);
+        st.options.custom_x = Some(cx);
+        st.options.custom_y = Some(cy);
         st.last_anchor = Some(anchor);
-        st.last_placed = Some((outer.x, outer.y));
+        st.last_placed = Some((origin_x, origin_y));
+        let resize = if outcome.size_changed {
+            Some((outcome.resolved.width_px, outcome.resolved.height_px))
+        } else {
+            None
+        };
+        let layout = if st.geometry.has_measured_size
+            && (outcome.size_changed || outcome.fit_scale_changed || outcome.scale_factor_changed)
+        {
+            Some(build_layout_event(
+                outcome.resolved,
+                scale,
+                outcome.scale_factor_changed,
+            ))
+        } else {
+            None
+        };
+        (cx, cy, resize, layout)
+    };
+
+    if let Some((w_px, h_px)) = resize_target {
+        apply_physical_size_if_needed(&window, w_px, h_px, true);
+    }
+    if let Some(event) = layout_event {
+        let _ = window.emit(OVERLAY_LAYOUT_EVENT, &event);
     }
 
     let result = FishingOverlayDragResult {
@@ -866,37 +614,37 @@ mod tests {
 
         opts.position = "top-right".into();
         assert_eq!(
-            compute_anchor_position(anchor, 400, 200, 1.0, &opts),
+            compute_fishing_anchor_position(anchor, 400, 200, 1.0, &opts),
             (968, 62)
         );
 
         opts.position = "top-left".into();
         assert_eq!(
-            compute_anchor_position(anchor, 400, 200, 1.0, &opts),
+            compute_fishing_anchor_position(anchor, 400, 200, 1.0, &opts),
             (112, 62)
         );
 
         opts.position = "bottom-right".into();
         assert_eq!(
-            compute_anchor_position(anchor, 400, 200, 1.0, &opts),
+            compute_fishing_anchor_position(anchor, 400, 200, 1.0, &opts),
             (968, 558)
         );
 
         opts.position = "bottom-left".into();
         assert_eq!(
-            compute_anchor_position(anchor, 400, 200, 1.0, &opts),
+            compute_fishing_anchor_position(anchor, 400, 200, 1.0, &opts),
             (112, 558)
         );
 
         opts.position = "top-center".into();
         assert_eq!(
-            compute_anchor_position(anchor, 400, 200, 1.0, &opts),
+            compute_fishing_anchor_position(anchor, 400, 200, 1.0, &opts),
             (540, 62)
         );
 
         opts.position = "bottom-center".into();
         assert_eq!(
-            compute_anchor_position(anchor, 400, 200, 1.0, &opts),
+            compute_fishing_anchor_position(anchor, 400, 200, 1.0, &opts),
             (540, 558)
         );
 
@@ -905,8 +653,44 @@ mod tests {
         opts.custom_y = Some(-50.0);
         // Clamped within anchor bounds
         assert_eq!(
-            compute_anchor_position(anchor, 400, 200, 1.0, &opts),
+            compute_fishing_anchor_position(anchor, 400, 200, 1.0, &opts),
             (980, 50)
         );
+    }
+
+    #[test]
+    fn sync_options_does_not_overwrite_measured_header_height_or_physical_hitbox() {
+        let mut st = OverlayState::default();
+        let anchor = ScreenRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        st.geometry.apply_measurement(
+            OverlayGeometryRequest {
+                css_width: 548.0,
+                css_height: 560.0,
+                header_css_height: 41.0,
+                pixel_ratio: 1.5,
+            },
+            FISHING_SIZE_LIMITS,
+            anchor,
+            1.25,
+        );
+        assert_eq!(st.geometry.header_height_px(), 62);
+
+        // 主窗口周期性 sync_fishing_overlay 带默认 headerHeight=36 不应覆写已测抬头高度
+        apply_synced_options(
+            &mut st,
+            FishingOverlayOptions {
+                enabled: true,
+                visible: true,
+                header_height: 36.0,
+                ..Default::default()
+            },
+        );
+        assert_eq!(st.options.header_height, 41.0);
+        assert_eq!(st.geometry.header_height_px(), 62);
     }
 }

@@ -5,11 +5,13 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { ChevronDown, ChevronUp, Fish, GripHorizontal, Lock, Sparkles, Unlock } from 'lucide-react';
 
 import type { FishingStatsResponse } from '@/components/FishingReportPanel';
+import { useOverlayWindowSync } from '@/hooks/useOverlayWindowSync';
 import { resolvePreferredAccountKey } from '@/utils/fishingAccounts';
 import {
   buildFishingOverlayViewModel,
   type OverlaySpeciesItem,
 } from '@/utils/fishingOverlayStats';
+import { isTauri } from '@/utils/paths';
 
 interface OverlayBackendConfig {
   enabled: boolean;
@@ -91,9 +93,9 @@ export function FishingOverlayApp() {
   const rootRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
-  const lastReportedSizeRef = useRef<{ w: number; h: number; hh: number } | null>(null);
 
   const loadStats = useCallback(async () => {
+    if (!isTauri()) return;
     try {
       let res = await invoke<FishingStatsResponse>('get_fishing_stats', { accountKey: null });
       const preferredKey = resolvePreferredAccountKey(
@@ -113,6 +115,7 @@ export function FishingOverlayApp() {
 
   // 初始化配置与实时事件监听
   useEffect(() => {
+    if (!isTauri()) return;
     let disposed = false;
     const unlisteners: Array<() => void> = [];
 
@@ -164,34 +167,15 @@ export function FishingOverlayApp() {
     [stats, nowTick],
   );
 
-  // 监听内容尺寸变化并通知原生窗口精准包络（展开/收起时自动重锚定角位）
-  useEffect(() => {
-    const el = rootRef.current;
-    if (!el) return;
-
-    const reportSize = () => {
-      const rect = el.getBoundingClientRect();
-      const headerH = headerRef.current?.getBoundingClientRect().height ?? 36;
-      const w = Math.ceil(rect.width);
-      const h = Math.ceil(rect.height);
-      const hh = Math.ceil(headerH);
-      if (w < 100 || h < 24) return;
-      const prev = lastReportedSizeRef.current;
-      if (prev && Math.abs(prev.w - w) <= 1 && Math.abs(prev.h - h) <= 1 && Math.abs(prev.hh - hh) <= 1) {
-        return;
-      }
-      lastReportedSizeRef.current = { w, h, hh };
-      void invoke('fishing_overlay_set_size', { width: w, height: h, headerHeight: hh }).catch(() => {});
-    };
-
-    const observer = new ResizeObserver(() => {
-      reportSize();
-    });
-    observer.observe(el);
-    reportSize();
-
-    return () => observer.disconnect();
-  }, [config.collapsed, vm.speciesCount, vm.hourlySlots.length]);
+  // 监听内容自然尺寸、DPI/文本缩放与可用区域变化，同步原生窗口物理尺寸
+  const { fitTransformStyle, requestResync } = useOverlayWindowSync({
+    rootRef,
+    headerRef,
+    sizeCommand: 'fishing_overlay_set_size',
+    layoutEvent: 'fishing-overlay-layout',
+    fallbackHeaderHeight: 36,
+    layoutKey: `${config.collapsed ? 'c' : 'e'}:${vm.speciesCount}:${vm.hourlySlots.length}`,
+  });
 
   const toggleCollapsed = useCallback(() => {
     setConfig((prev) => {
@@ -242,6 +226,7 @@ export function FishingOverlayApp() {
             } finally {
               draggingRef.current = false;
               await invoke('fishing_overlay_finish_drag').catch(() => {});
+              requestResync({ resetCalibration: false });
             }
           })();
         }
@@ -264,7 +249,7 @@ export function FishingOverlayApp() {
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onUp);
     },
-    [toggleCollapsed],
+    [requestResync, toggleCollapsed],
   );
 
   const bgAlpha = Math.max(0.45, Math.min(0.95, config.opacity > 1 ? config.opacity / 100 : config.opacity));
@@ -293,8 +278,9 @@ export function FishingOverlayApp() {
       style={{
         backgroundColor: `rgba(14, 24, 34, ${bgAlpha.toFixed(2)})`,
         width: config.collapsed ? '420px' : '548px',
+        ...fitTransformStyle,
       }}
-      className="select-none rounded-xl border border-sky-200/20 text-slate-100 shadow-2xl backdrop-blur-md transition-[width] duration-150"
+      className="select-none rounded-xl border border-sky-200/20 text-slate-100 shadow-2xl backdrop-blur-md"
     >
       {/* 顶部抬头栏：单击展开/收起，按住拖动位置 */}
       <div

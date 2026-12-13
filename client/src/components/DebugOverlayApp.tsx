@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import i18n from '@/i18n';
+import { useOverlayWindowSync } from '@/hooks/useOverlayWindowSync';
 import {
   appendDebugLog,
   buildDiagnosticCopyText,
@@ -31,6 +32,7 @@ import {
   type DebugLogLevel,
   type DebugTelemetryState,
 } from '@/utils/debugOverlayModel';
+import { isTauri } from '@/utils/paths';
 
 interface DebugOverlayOptionsPayload {
   enabled: boolean;
@@ -99,12 +101,9 @@ export function DebugOverlayApp() {
   const [copied, setCopied] = useState(false);
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLDivElement>(null);
   const logBoxRef = useRef<HTMLDivElement>(null);
   const logCounterRef = useRef(0);
-  const lastSyncedSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
-  const resizeRafRef = useRef(0);
-  const collapsedRef = useRef(options.collapsed);
-  collapsedRef.current = options.collapsed;
   const dragStateRef = useRef<{
     pointerDown: boolean;
     started: boolean;
@@ -122,6 +121,7 @@ export function DebugOverlayApp() {
 
   // 初始化配置、回填历史快照并订阅实时事件
   useEffect(() => {
+    if (!isTauri()) return;
     let disposed = false;
     const unlisteners: Array<() => void> = [];
 
@@ -212,46 +212,15 @@ export function DebugOverlayApp() {
     }
   }, [visibleLogs, scrollPaused, options.collapsed]);
 
-  const scheduleSizeSync = useCallback(() => {
-    if (!rootRef.current) return;
-    cancelAnimationFrame(resizeRafRef.current);
-    resizeRafRef.current = requestAnimationFrame(() => {
-      const el = rootRef.current;
-      if (!el) return;
-      const targetW = collapsedRef.current ? COLLAPSED_WIDTH : EXPANDED_WIDTH;
-      const measuredH = Math.ceil(el.getBoundingClientRect().height);
-      const targetH = Math.max(34, Math.min(660, measuredH + 2));
-      const last = lastSyncedSizeRef.current;
-      if (Math.abs(targetW - last.width) <= 1 && Math.abs(targetH - last.height) <= 1) return;
-      lastSyncedSizeRef.current = { width: targetW, height: targetH };
-      void invoke('set_debug_overlay_size', {
-        width: targetW,
-        height: targetH,
-        headerHeight: HEADER_HEIGHT,
-      }).catch(() => {});
-    });
-  }, []);
-
-  // ResizeObserver 仅在挂载时创建一次，避免高频 telemetry 帧触发反复重建与窗口 API 调用
-  useEffect(() => {
-    const el = rootRef.current;
-    if (!el) return;
-    const observer = new ResizeObserver(() => {
-      scheduleSizeSync();
-    });
-    observer.observe(el);
-    scheduleSizeSync();
-
-    return () => {
-      cancelAnimationFrame(resizeRafRef.current);
-      observer.disconnect();
-    };
-  }, [scheduleSizeSync]);
-
-  // 折叠/展开切换时触发一次尺寸同步（width 在折叠与展开常量间变化）
-  useEffect(() => {
-    scheduleSizeSync();
-  }, [options.collapsed, scheduleSizeSync]);
+  // 监听内容自然尺寸、DPI/文本缩放与可用区域变化，同步原生窗口物理尺寸
+  const { fitTransformStyle, requestResync } = useOverlayWindowSync({
+    rootRef,
+    headerRef,
+    sizeCommand: 'set_debug_overlay_size',
+    layoutEvent: 'debug-overlay-layout',
+    fallbackHeaderHeight: HEADER_HEIGHT,
+    layoutKey: options.collapsed,
+  });
 
   const toggleCollapsed = useCallback(() => {
     setOptions((prev) => {
@@ -327,7 +296,8 @@ export function DebugOverlayApp() {
         } finally {
           ds.pointerDown = false;
           ds.started = false;
-          void invoke('debug_overlay_drag_end').catch(() => {});
+          await invoke('debug_overlay_drag_end').catch(() => {});
+          requestResync({ resetCalibration: false });
         }
       })();
     };
@@ -346,11 +316,14 @@ export function DebugOverlayApp() {
 
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
-  }, [toggleCollapsed]);
+  }, [requestResync, toggleCollapsed]);
 
   const alpha = Math.max(0.35, Math.min(1, options.opacity || 0.86));
+  const baseWidth = options.collapsed ? COLLAPSED_WIDTH : EXPANDED_WIDTH;
   const bgStyle = {
     backgroundColor: `rgba(11, 16, 26, ${alpha.toFixed(2)})`,
+    width: `${baseWidth}px`,
+    ...fitTransformStyle,
   };
 
   const isLive = Boolean(telemetry?.running);
@@ -391,6 +364,7 @@ export function DebugOverlayApp() {
     >
       {/* 顶部抬头栏（支持拖动与点击展开/收起） */}
       <div
+        ref={headerRef}
         onMouseDown={handleHeaderMouseDown}
         style={{ height: HEADER_HEIGHT }}
         className="flex items-center justify-between gap-1.5 px-2.5 border-b border-white/10 cursor-move bg-white/[0.04]"
