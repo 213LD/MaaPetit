@@ -8,6 +8,7 @@ from typing import Iterable, Sequence
 from maa.define import OCRResult, RecognitionDetail, Rect
 
 from maapetit.agent.diagnostics import FailureEvidence
+from maapetit.agent.time_budget import timed as _budget_timed
 from maapetit.agent.img_types import Frame
 from maapetit.agent.game_keys import DEFAULTS, GameKeys, parse_key
 from maapetit.agent.game_view import DisplayProfile, GameViewport, REFERENCE_VIEWPORT, display_profile, parse_game_frame
@@ -157,6 +158,10 @@ class Runtime:
             )
 
     def capture(self, *, stop_on_bad_frame: bool = True) -> Frame:
+        with _budget_timed("capture"):
+            return self._capture_inner(stop_on_bad_frame=stop_on_bad_frame)
+
+    def _capture_inner(self, *, stop_on_bad_frame: bool) -> Frame:
         session = active_session()
         if session is not None:
             session.set_allow_background(self.allow_background)

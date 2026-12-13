@@ -19,6 +19,7 @@ import cv2
 import numpy as np
 
 from maapetit.agent.img_types import Frame
+from maapetit.agent.time_budget import timed_fn
 from maapetit.agent.daily.runtime import FULL_ROI, OCRHit, RESOURCE
 from maapetit.agent import debug_hud
 from maapetit.agent.diagnostics import save_image
@@ -1279,6 +1280,7 @@ class FishingVision:
                 )
         return best
 
+    @timed_fn("recognition")
     def detect_bite(self, frame: Frame) -> BiteHit | None:
         """Multi-scale shape + color match for the golden hook bite icon.
 

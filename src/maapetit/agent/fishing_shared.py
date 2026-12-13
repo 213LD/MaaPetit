@@ -37,6 +37,7 @@ from maapetit.agent.network_recovery import (
     NetworkStopped,
 )
 from maapetit.agent.task_control import task_time
+from maapetit.agent.time_budget import timed
 
 if TYPE_CHECKING:
     from maapetit.agent.coastal_vision import CastReticle
@@ -311,17 +312,18 @@ def ensure_stamina(
     if not food_st.food_configured:
         runtime.log(f"检测到饥饿值为 0，但快捷栏未配置食物，{mode.mode_label}安全停止。")
         return StaminaExhausted(frame=frame)
-    ate_ok, eaten_now, latest = hooks.perform_safe_eat(
-        runtime,
-        food_vision,
-        frame,
-        max_attempts=MAX_EAT_ATTEMPTS,
-        idle_hud_ready_fn=hooks.make_idle_hud_ready_fn(fishing_vision),
-        pre_eat_ready_fn=hooks.make_pre_eat_ready_fn(
-            fishing_vision, dialogue_detector=dialogue_detector
-        ),
-        pre_eat_settle_s=0.12,
-    )
+    with timed("eat"):
+        ate_ok, eaten_now, latest = hooks.perform_safe_eat(
+            runtime,
+            food_vision,
+            frame,
+            max_attempts=MAX_EAT_ATTEMPTS,
+            idle_hud_ready_fn=hooks.make_idle_hud_ready_fn(fishing_vision),
+            pre_eat_ready_fn=hooks.make_pre_eat_ready_fn(
+                fishing_vision, dialogue_detector=dialogue_detector
+            ),
+            pre_eat_settle_s=0.12,
+        )
     if ate_ok:
         if eaten_now > 0:
             runtime.log("检测到饥饿值为 0，已自动按 Z 补充食物。", detail=True)
@@ -1002,7 +1004,8 @@ def finish_cast_and_reel(
     hooks: FishingRuntimeHooks = DEFAULT_HOOKS,
 ) -> CastReelOutcome:
     """Confirm cast, wait for bite, reel in with red-line guard, and settle catch dialogue/OCR."""
-    confirm = confirm_cast_entered(runtime, vision)
+    with timed("cast"):
+        confirm = confirm_cast_entered(runtime, vision)
     if isinstance(confirm, CastConfirmStopped):
         return CastStopped()
     if isinstance(confirm, CastConfirmStamina):
@@ -1012,20 +1015,21 @@ def finish_cast_and_reel(
         runtime.sleep(0.45)
         return CastMiss()
 
-    bite_res = wait_for_bite(
-        runtime,
-        adapter,
-        vision,
-        detector,
-        food_vision,
-        initial_frame=confirm.frame,
-        bite_timeout=bite_timeout,
-        duration_expired_fn=duration_expired_fn,
-        network_guard=network_guard,
-        check_escape=check_escape,
-        reset_escape=reset_escape,
-        hooks=hooks,
-    )
+    with timed("bite_wait"):
+        bite_res = wait_for_bite(
+            runtime,
+            adapter,
+            vision,
+            detector,
+            food_vision,
+            initial_frame=confirm.frame,
+            bite_timeout=bite_timeout,
+            duration_expired_fn=duration_expired_fn,
+            network_guard=network_guard,
+            check_escape=check_escape,
+            reset_escape=reset_escape,
+            hooks=hooks,
+        )
     if isinstance(bite_res, BiteStopped):
         return CastStopped()
     if isinstance(bite_res, BiteNetworkFailed):
@@ -1076,29 +1080,30 @@ def finish_cast_and_reel(
             nonlocal network_error
             network_error = msg
 
-        reel_result = hooks.run_reel_loop(
-            adapter,
-            vision,
-            capture_frame=runtime.capture,
-            sleep_fn=runtime.sleep,
-            is_stopped=lambda: runtime.stopped,
-            now_fn=task_time.monotonic,
-            detect_dialogue=detector.detect,
-            detect_reticle=detect_reticle,
-            reel_timeout=reel_timeout,
-            allow_background=False,
-            red_line_bounds=policy.red_line_bounds,
-            dismiss_blocking_popup=dismiss_overlay,
-            check_network_disconnect=make_reel_network_checker(
-                runtime,
+        with timed("reel"):
+            reel_result = hooks.run_reel_loop(
                 adapter,
                 vision,
-                network_guard,
-                on_fatal=_on_fatal,
-                dismiss_overlay_fn=dismiss_overlay,
-                hooks=hooks,
-            ),
-        )
+                capture_frame=runtime.capture,
+                sleep_fn=runtime.sleep,
+                is_stopped=lambda: runtime.stopped,
+                now_fn=task_time.monotonic,
+                detect_dialogue=detector.detect,
+                detect_reticle=detect_reticle,
+                reel_timeout=reel_timeout,
+                allow_background=False,
+                red_line_bounds=policy.red_line_bounds,
+                dismiss_blocking_popup=dismiss_overlay,
+                check_network_disconnect=make_reel_network_checker(
+                    runtime,
+                    adapter,
+                    vision,
+                    network_guard,
+                    on_fatal=_on_fatal,
+                    dismiss_overlay_fn=dismiss_overlay,
+                    hooks=hooks,
+                ),
+            )
         reel_outcome = reel_result.outcome
         red_pauses = reel_result.red_events
         if reel_result.dialogue_frame is not None:

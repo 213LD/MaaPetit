@@ -28,6 +28,7 @@ import numpy as np
 from maapetit.agent.img_types import Frame
 from maapetit.agent.daily.runtime import RESOURCE
 from maapetit.agent.ort_ctypes import OrtCtypesSession, _dml_enabled, create_ort_session
+from maapetit.agent.time_budget import timed_fn
 
 
 FISH_MODEL_PATH = RESOURCE / "model" / "fish" / "fish_det.onnx"
@@ -397,6 +398,7 @@ class CoastalSegmenterAI:
         )
 
 
+@timed_fn("recognition")
 def analyze_pier_obstacle(
     pier_mask: Frame | None,
     *,
