@@ -736,7 +736,7 @@ describe('SelectDropdown helpers', () => {
         ariaLabel: '自动启动实例',
         options: [
           { value: 'a', label: '日常领奖' },
-          { value: 'b', label: '定点钓鱼', disabled: true, disabledReason: '不兼容' },
+          { value: 'b', label: '鱼塘钓鱼', disabled: true, disabledReason: '不兼容' },
         ],
         onChange: () => {},
       }),
@@ -769,7 +769,7 @@ describe('EmptyInstanceGuide helpers and i18n', () => {
         currentName: '配置 1',
         targetName: '日常领奖',
         defaultPrefixes: prefixes,
-        otherInstanceNames: ['定点自动钓鱼'],
+        otherInstanceNames: ['鱼塘自动钓鱼'],
       }),
     ).toBe(true);
 
@@ -779,7 +779,7 @@ describe('EmptyInstanceGuide helpers and i18n', () => {
         currentName: '配置 2',
         targetName: '日常领奖',
         defaultPrefixes: prefixes,
-        otherInstanceNames: ['日常领奖', '定点自动钓鱼'],
+        otherInstanceNames: ['日常领奖', '鱼塘自动钓鱼'],
       }),
     ).toBe(false);
 

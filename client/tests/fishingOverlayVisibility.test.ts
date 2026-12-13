@@ -14,7 +14,7 @@ import {
 const PROJECT_INTERFACE: Pick<ProjectInterface, 'task'> = {
   task: [
     { name: 'claim_mail', label: '领取邮件', entry: 'MaaPetit_ClaimMail' },
-    { name: 'fishing_spot', label: '定点自动钓鱼', entry: 'MaaPetit_Fishing' },
+    { name: 'fishing_inland_lake', label: '鱼塘自动钓鱼', entry: 'MaaPetit_InlandLakeFishing' },
     { name: 'fishing_coastal', label: '海岸巡逻自动钓鱼', entry: 'MaaPetit_CoastalFishing' },
     { name: 'fishing_bazaar_bridge', label: '星空街市绕桥钓鱼', entry: 'MaaPetit_BazaarBridgeFishing' },
     { name: 'auto_cook', label: '自动做菜', entry: 'MaaPetit_AutoCook' },
@@ -49,7 +49,6 @@ function makeInstance(
 describe('fishing overlay visibility & active detection', () => {
   it('stays inactive when no fishing task is running', () => {
     const active = isFishingOverlayActive({
-      quickFishingStatus: 'idle',
       instances: [
         makeInstance('inst-1', false, [makeTask('t1', 'fishing_coastal', true)]),
         makeInstance('inst-2', true, [makeTask('t2', 'auto_cook', true)]),
@@ -68,31 +67,15 @@ describe('fishing overlay visibility & active detection', () => {
     expect(shouldShowFishingOverlay(false, 'fishing', false, true)).toBe(false);
   });
 
-  it('tracks quick fishing status and deactivates once stopping or idle', () => {
-    expect(
-      isFishingOverlayActive({
-        quickFishingStatus: 'starting',
-        instances: [],
+  it.each(['fishing_coastal', 'fishing_inland_lake', 'fishing_bazaar_bridge'])(
+    'shows the overlay while %s runs',
+    (name) => {
+      expect(isFishingOverlayActive({
+        instances: [makeInstance('inst-1', true, [makeTask('task', name)])],
         projectInterface: PROJECT_INTERFACE,
-      }),
-    ).toBe(true);
-
-    expect(
-      isFishingOverlayActive({
-        quickFishingStatus: 'fishing',
-        instances: [],
-        projectInterface: PROJECT_INTERFACE,
-      }),
-    ).toBe(true);
-
-    expect(
-      isFishingOverlayActive({
-        quickFishingStatus: 'stopping',
-        instances: [],
-        projectInterface: PROJECT_INTERFACE,
-      }),
-    ).toBe(false);
-  });
+      })).toBe(true);
+    },
+  );
 
   it('activates only during the fishing step in a multi-task instance queue', () => {
     const instance = makeInstance('inst-queue', true, [
@@ -104,7 +87,6 @@ describe('fishing overlay visibility & active detection', () => {
     // 刚点击开始尚未收到后端状态时，首任务是领邮件，不应提前弹出钓鱼悬浮窗
     expect(
       isFishingOverlayActive({
-        quickFishingStatus: 'idle',
         instances: [instance],
         instanceTaskRunStatus: {},
         projectInterface: PROJECT_INTERFACE,
@@ -114,7 +96,6 @@ describe('fishing overlay visibility & active detection', () => {
     // 领邮件执行中
     expect(
       isFishingOverlayActive({
-        quickFishingStatus: 'idle',
         instances: [instance],
         instanceTaskRunStatus: {
           'inst-queue': { 't-mail': 'running', 't-fish': 'pending', 't-close': 'pending' },
@@ -126,7 +107,6 @@ describe('fishing overlay visibility & active detection', () => {
     // 领邮件刚结束，即将进入钓鱼任务
     expect(
       isFishingOverlayActive({
-        quickFishingStatus: 'idle',
         instances: [instance],
         instanceTaskRunStatus: {
           'inst-queue': { 't-mail': 'succeeded', 't-fish': 'pending', 't-close': 'pending' },
@@ -138,7 +118,6 @@ describe('fishing overlay visibility & active detection', () => {
     // 钓鱼任务执行中
     expect(
       isFishingOverlayActive({
-        quickFishingStatus: 'idle',
         instances: [instance],
         instanceTaskRunStatus: {
           'inst-queue': { 't-mail': 'succeeded', 't-fish': 'running', 't-close': 'pending' },
@@ -150,7 +129,6 @@ describe('fishing overlay visibility & active detection', () => {
     // 钓鱼已结束，进入关闭游戏阶段时立即退出挂机态
     expect(
       isFishingOverlayActive({
-        quickFishingStatus: 'idle',
         instances: [instance],
         instanceTaskRunStatus: {
           'inst-queue': { 't-mail': 'succeeded', 't-fish': 'succeeded', 't-close': 'running' },
@@ -162,7 +140,6 @@ describe('fishing overlay visibility & active detection', () => {
     // 全部任务终态但 isRunning 尚未回落的一帧也应返回 false
     expect(
       isFishingOverlayActive({
-        quickFishingStatus: 'idle',
         instances: [instance],
         instanceTaskRunStatus: {
           'inst-queue': { 't-mail': 'succeeded', 't-fish': 'succeeded', 't-close': 'succeeded' },
@@ -180,7 +157,6 @@ describe('fishing overlay visibility & active detection', () => {
 
     expect(
       isFishingOverlayActive({
-        quickFishingStatus: 'idle',
         instances: [fishingPreset],
         instanceTaskRunStatus: {},
         projectInterface: PROJECT_INTERFACE,
@@ -193,7 +169,6 @@ describe('fishing overlay visibility & active detection', () => {
     ]);
     expect(
       isFishingOverlayActive({
-        quickFishingStatus: 'idle',
         instances: [singleRunInstance],
         instanceTaskRunStatus: {
           'inst-single': { 't-fish': 'running' },

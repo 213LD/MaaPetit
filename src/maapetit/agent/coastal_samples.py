@@ -92,7 +92,7 @@ _PRIORITY_EVENTS = frozenset(
 )
 _RARE_LIGHTING_BUCKETS = frozenset({"sunset_warm", "night_dark", "night_bright"})
 _PRIORITY_FRAME_KINDS = frozenset({"reticle_solid", "reticle_red", "reticle_miss"})
-_PRIORITY_SUB_EVENTS = frozenset({"pier_bypass_ok", "pier_bypass_blocked", "no_fish_patrol", "spot_startup"})
+_PRIORITY_SUB_EVENTS = frozenset({"pier_bypass_ok", "pier_bypass_blocked", "no_fish_patrol"})
 _PROTECTED_META_KEYS = frozenset({"event", "lighting", "env", "scene", "gfx"})
 
 
@@ -419,8 +419,6 @@ def _is_priority_sample(
         if meta.get("frame_kind") in _PRIORITY_FRAME_KINDS:
             return True
         if meta.get("sub_event") in _PRIORITY_SUB_EVENTS:
-            return True
-        if meta.get("mode") == "spot":
             return True
         ai_conf = meta.get("ai_conf")
         if isinstance(ai_conf, (int, float)) and float(ai_conf) <= _LOW_CONF_PRIORITY_MAX:

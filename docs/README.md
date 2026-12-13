@@ -31,7 +31,7 @@ docs/
 │   │   ├── features/                      # 功能与任务队列
 │   │   │   ├── README.md                  # 预设、队列操作、游戏启停与定时推送
 │   │   │   ├── daily.md                   # 日常领奖与自动寻路
-│   │   │   ├── fishing.md                 # 自动钓鱼（海岸巡逻 / 星空街市 / 定点）
+│   │   │   ├── fishing.md                 # 自动钓鱼（海岸巡逻 / 星空街市 / 鱼塘）
 │   │   │   ├── cooking.md                 # 自动做菜
 │   │   │   ├── tree-chopping.md           # 自动砍树（白线路线）
 │   │   │   ├── resident-assist.md         # 常驻辅助（11 项）

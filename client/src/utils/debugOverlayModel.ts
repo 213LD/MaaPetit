@@ -118,7 +118,6 @@ export interface ReelLineBadgeView {
 
 const FISHING_MODE_LABELS: Record<string, string> = {
   coastal: '海岸巡逻',
-  spot: '定点钓鱼',
   bazaar_bridge: '街市桥钓',
   inland_lake: '鱼塘钓鱼',
   assist: '常驻钓鱼',

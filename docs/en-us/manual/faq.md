@@ -37,7 +37,7 @@ Solutions for the most common startup, window capture, simulated input, HDR, fis
 - **Match your display aspect ratio**: Verify **Settings -> Task Settings -> Runtime Behavior -> Game Display Profile** matches your game (`16:9 Windowed (default)` or `16:10 Fullscreen`), and zoom the in-game camera out slightly so the shoreline and water band stay clearly visible.
 - **Match the fishing mode to the water type**:
   - Use **Coastal Patrol Auto-Fishing** only on home-planet or island **ocean beaches and shallows**. If started inside town plazas or beside freshwater, Coastal Patrol intentionally halts in place and logs a notice.
-  - Use **Spot Auto-Fishing** for inland freshwater rivers, ponds, and pools.
+  - Use **[Pond Auto-Fishing](features/pond-fishing.md)** for ponds and inland lakes with a prepared white-line route.
   - Use **Galactic Bazaar Bridge Auto-Fishing** for the Galactic Bazaar canal arch bridge.
 
 ## Auto-Fishing Stops for Out-of-Food or Does Not Eat at 0 Stamina

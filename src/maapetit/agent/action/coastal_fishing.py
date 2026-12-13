@@ -3816,7 +3816,7 @@ class CoastalFishingAction(CustomAction):
                 sampler.submit(init_frame, "ocean_not_found", meta={"frame_kind": "startup"}, priority=True)
                 runtime.log(
                     "附近未检测到海岸，若当前位于城内或淡水钓点请先前往海边后再启动海岸巡逻"
-                    "（淡水河塘请改用「定点自动钓鱼」，星空街市请使用「星空街市绕桥自动钓鱼」）。"
+                    "（已铺白线的鱼塘请改用「鱼塘自动钓鱼」，星空街市请使用「星空街市绕桥自动钓鱼」）。"
                 )
                 return False
             ocean_side: str = detected_side

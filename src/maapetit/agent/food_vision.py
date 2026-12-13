@@ -1,8 +1,8 @@
 """Shared ultra-fast (<0.2ms, zero-OCR) hunger & quick-eat food detector for 《星布谷地》.
 
-Kept in a registration-free module so both stationary fishing (`action/fishing.py`)
-and resident exploration assist (`daily/exploration.py`) can share it without
-re-importing `@agent_action`.
+Kept in a registration-free module so auto-fishing actions (`action/coastal_fishing.py`,
+`action/inland_lake_fishing.py`, `action/bazaar_bridge_fishing.py`) and resident
+exploration assist (`daily/exploration.py`) can share it without re-importing `@agent_action`.
 
 At the 1280x720 reference size the food HUD sits in the lower right. Its position
 and scale vary with the equipped tool, the planting HUD, and the display aspect

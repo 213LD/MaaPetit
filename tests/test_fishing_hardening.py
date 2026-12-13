@@ -16,7 +16,7 @@ import numpy as np
 
 from maapetit.agent.action import bazaar_bridge_fishing as bf_mod
 from maapetit.agent.action import coastal_fishing as cf_mod
-from maapetit.agent.action import fishing as f_mod
+from maapetit.agent.action import inland_lake_fishing as il_mod
 from maapetit.agent.bazaar_fishing_vision import BazaarOtherCastHit
 from maapetit.agent.coastal_ai import FishDetection
 from maapetit.agent import coastal_vision as cv_mod
@@ -826,7 +826,7 @@ class TestInputEatAndCompetitionHardening(unittest.TestCase):
 
         with patch.object(food_mod, "perform_safe_eat", side_effect=_fake_eat):
             for mod, mode_cfg in (
-                (f_mod, f_mod._SPOT_MODE_CONFIG),
+                (il_mod, il_mod._INLAND_MODE_CONFIG),
                 (bf_mod, bf_mod._BAZAAR_MODE_CONFIG),
                 (cf_mod, cf_mod._COASTAL_MODE_CONFIG),
             ):
@@ -1275,29 +1275,6 @@ class TestManualStopSummary(unittest.TestCase):
             runtime.log("渔获汇总", after_stop=True)
         self.assertEqual(out.getvalue(), "渔获汇总\n")
         run_task.assert_not_called()
-
-    def test_spot_stop_logs_catch_summary(self) -> None:
-        bites = iter([fv_mod.BiteHit(1.0, 0.95, 0.95, (0, 0, 40, 40))] * 2)
-
-        def detect_bite(_frame):
-            hit = next(bites, None)
-            self.runtime.stopped = hit is None
-            return hit
-
-        with patch.object(
-            fv_mod, "recognize_catch_info", lambda *_a, **_kw: fv_mod.CatchOcrResult("沙丁鱼")
-        ):
-            self._run_until_stopped(
-                f_mod, f_mod.FishingAction(), {"auto_aim": False},
-                FishingVision=lambda **_kw: SimpleNamespace(
-                    bite_ready=True, tool_tab_ready=True, rod_action_ready=False, detect_bite=detect_bite,
-                    is_tool_visible=lambda *_a, **_k: False, is_fishing_rod_active=lambda _frame: True,
-                ),
-                run_reel_loop=lambda *_a, **_kw: fv_mod.ReelResult("caught", 0, False),
-            )
-        self.assertEqual(
-            self.summaries, ["定点自动钓鱼已停止：共抛竿 3 次，完成收竿 2 次；渔获统计：沙丁鱼 ×2。"]
-        )
 
     def test_coastal_stop_logs_catch_summary(self) -> None:
         fish = FishShadow(640.0, 300.0, 500, 40.0, (620, 285, 40, 30), 150.0)

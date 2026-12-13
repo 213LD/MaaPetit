@@ -1,7 +1,7 @@
 """Local 06:00-game-day fishing statistics ledger for 《星布谷地》(Petit Planet).
 
-Registration-free module safe to import from all fishing actions (`fishing.py`,
-`coastal_fishing.py`, `bazaar_bridge_fishing.py`) and resident assist
+Registration-free module safe to import from all fishing actions (`coastal_fishing.py`,
+`inland_lake_fishing.py`, `bazaar_bridge_fishing.py`) and resident assist
 (`daily/exploration.py`).
 
 Design highlights (aligned with MaaNikki's adventure report architecture):

@@ -102,7 +102,6 @@ The codebase registers **17 `maapetit.*` namespaced custom actions**, **4 Pascal
 | `maapetit.claim_bazaar_daily` | `ClaimBazaarDailyAction` | `agent/action/claim_tasks.py` | Standard | Travels to Galactic Bazaar and completes daily social claims |
 | `maapetit.auto_navigate` | `AutoNavigateAction` | `agent/action/claim_tasks.py` | Standard | 3D navigation to Galactic Bazaar (via Elsasani), Elsasani, or custom Neighbor |
 | `maapetit.redeem_codes` | `RedeemCodesAction` | `agent/action/claim_tasks.py` | Standard | Redeems built-in launch codes and user-supplied gift codes |
-| `maapetit.fishing` | `FishingAction` | `agent/action/fishing.py` | Standard | Spot auto-fishing with fish-shadow aim, golden-rim priority, auto-eat, and radiant catch stats |
 | `maapetit.coastal_fishing` | `CoastalFishingAction` | `agent/action/coastal_fishing.py` | Standard | Coastal patrol sprint, coastline segmentation, smooth 180-deg turn, `M`-map return to sea, and fishing (supports `patrol_only: true` via `MaaPetit_CoastalPatrolTest`) |
 | `maapetit.bazaar_bridge_fishing` | `BazaarBridgeFishingAction` | `agent/action/bazaar_bridge_fishing.py` | Standard | Galactic Bazaar H-bridge patrol fishing with player-competition avoidance |
 | `maapetit.auto_cook` | `AutoCookAction` | `agent/action/cooking.py` | Standard | Continuous stovetop cooking with configurable ingredient quality range (`blue`/`purple`/`gold`) and confirmation modal handling |

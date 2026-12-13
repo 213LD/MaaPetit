@@ -348,7 +348,7 @@ export interface AppState {
   resolveI18nText: (text: string | undefined, lang: string) => string;
 
   // 配置导入
-  importConfig: (config: MxuConfig, options?: ImportConfigOptions) => void;
+  importConfig: (config: MxuConfig, options?: ImportConfigOptions) => string[];
 
   // MaaFramework 状态
   maaInitialized: boolean;

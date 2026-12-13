@@ -1,3 +1,4 @@
+import { migrateSharedTab } from '@/utils/spotFishingMigration';
 import {
   lazy,
   Suspense,
@@ -758,7 +759,9 @@ export function DesktopMainWorkspace() {
           ? await importTabConfigFromFile(projectName)
           : await importTabConfigFromClipboard(projectName);
       if (!result) return;
-      const { tabName, payload } = result;
+      const { tabName } = result;
+      const migration = migrateSharedTab(result.payload, useAppStore.getState());
+      const { payload } = migration;
       const specialTaskDefs = getAllMxuSpecialTasks().map((item) => item.taskDef);
       const specialTaskOptions = getAllMxuSpecialTasksOptions();
       const mergedDefs = [...projectInterface.task, ...specialTaskDefs];
@@ -787,7 +790,8 @@ export function DesktopMainWorkspace() {
         })
         .filter((task): task is SavedTask & { expanded: boolean } => task !== null);
 
-      const newId = createInstance(tabName || t('instance.defaultName'), true, { blank: true });
+      const displayName = tabName || t('instance.defaultName');
+      const newId = createInstance(displayName, true, { blank: true });
       updateInstance(newId, {
         selectedTasks: importedTasks,
         ...(payload.controllerName !== undefined && { controllerName: payload.controllerName }),
@@ -801,7 +805,11 @@ export function DesktopMainWorkspace() {
         setSelectedResource(newId, payload.resourceName);
       }
       setActiveInstance(newId);
-      toast.success(t('preset.importSuccess', '已导入配置并创建自动流'));
+      if (migration.migrated) {
+        toast.warning(t('config.spotFishingRetired', { names: displayName }));
+      } else {
+        toast.success(t('preset.importSuccess', '已导入配置并创建自动流'));
+      }
     } catch (err) {
       const errorType = getImportErrorType(err);
       if (errorType === 'project_mismatch') {

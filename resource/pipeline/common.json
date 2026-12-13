@@ -194,22 +194,6 @@
     },
     "timeout": 180000
   },
-  "MaaPetit_Fishing": {
-    "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "maapetit.fishing",
-    "custom_action_param": {
-      "max_casts": 20,
-      "cast_hold": 0.35,
-      "bite_timeout": 18.0,
-      "reel_timeout": 45.0,
-      "auto_eat": true,
-      "auto_aim": true,
-      "target_quality": "all",
-      "record_harvest": true
-    },
-    "timeout": 1800000
-  },
   "MaaPetit_CoastalFishing": {
     "recognition": "DirectHit",
     "action": "Custom",

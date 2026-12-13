@@ -43,9 +43,19 @@ class TestConfigAndWindowConsistency(unittest.TestCase):
             for option in task.get("option", []):
                 self.assertIn(option, all_options, f"{context} references unknown option {option!r}")
 
-        self.assertIn("fishing_spot", all_tasks)
+        self.assertNotIn("fishing_spot", all_tasks)
+        self.assertNotIn("MaaPetit_Fishing", pipeline_entries)
+        self.assertNotIn("Fishing", {p["name"] for p in presets})
+        pond, = (p for p in presets if p["name"] == "InlandLakeFishing")
+        self.assertEqual(pond["task"], [
+            {"name": "fishing_inland_lake", "enabled": True},
+            {"name": "close_game", "enabled": False},
+        ])
+        self.assertFalse(any(key.startswith("Fishing_") for key in all_options))
+        self.assertIn("fishing_inland_lake", all_tasks)
+        self.assertIn("fishing_bazaar_bridge", all_tasks)
         self.assertIn("fishing_coastal", all_tasks)
-        self.assertIn("Fishing_TargetQuality", all_options)
+        self.assertIn("InlandLakeFishing_TargetQuality", all_options)
         self.assertIn("CoastalFishing_TargetQuality", all_options)
 
         for preset in presets:

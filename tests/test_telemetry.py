@@ -556,15 +556,15 @@ class TestStructuredTelemetry(unittest.TestCase):
                         meta={"sub_event": "no_fish_patrol", "frame_kind": "patrol"},
                     )
                 )
-                # Spot mode (freshwater) is also prioritized automatically.
-                c_spot = cs.CoastalSampleCollector(mode="spot", quota_path=qpath)
+                # A priority patrol event can still use the last reserved slot.
+                c_patrol = cs.CoastalSampleCollector(mode="coastal", quota_path=qpath)
                 self.assertTrue(
-                    c_spot.submit(day_frame, "startup_ocean", meta={"sub_event": "spot_startup"})
+                    c_patrol.submit(day_frame, "startup_ocean", meta={"sub_event": "no_fish_patrol"})
                 )
 
         self.assertEqual(len(uploaded), cs.DAILY_ROUTINE_LIMIT + 5)
         self.assertTrue(all(ev in cs._VALID_EVENTS for ev, _ in uploaded))
-        self.assertEqual(uploaded[-1][1]["mode"], "spot")
+        self.assertEqual(uploaded[-1][1]["mode"], "coastal")
         self.assertTrue(uploaded[-1][1]["priority"])
 
     def test_submit_aim_samples_captures_all_reticle_states_and_metadata(self) -> None:

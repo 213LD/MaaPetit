@@ -2900,12 +2900,12 @@ class TestHudFootprintsAutoClaim(unittest.TestCase):
     def test_fishing_task_options_default_auto_claim_footprints_off(self) -> None:
         cfg = json.loads((ROOT / "tasks" / "Fishing.json").read_text(encoding="utf-8"))
         opts = cfg["option"]
-        for opt_name in ("Fishing_AutoClaimFootprints", "CoastalFishing_AutoClaimFootprints"):
+        for opt_name in ("InlandLakeFishing_AutoClaimFootprints", "CoastalFishing_AutoClaimFootprints"):
             self.assertIn(opt_name, opts)
             self.assertEqual(opts[opt_name]["type"], "switch")
             self.assertEqual(opts[opt_name]["default_case"], "No")
         tasks = {t["name"]: t for t in cfg["task"]}
-        self.assertIn("Fishing_AutoClaimFootprints", tasks["fishing_spot"]["option"])
+        self.assertIn("InlandLakeFishing_AutoClaimFootprints", tasks["fishing_inland_lake"]["option"])
         self.assertIn("CoastalFishing_AutoClaimFootprints", tasks["fishing_coastal"]["option"])
 
 

@@ -1,6 +1,6 @@
 # Auto-Fishing
 
-All four fishing modes have built-in presets. Click `+` on the top bar and choose Spot Auto-Fishing, Coastal Patrol Fishing, Bazaar Bridge Fishing, or [Pond Auto-Fishing](pond-fishing.md).
+Choose Coastal Patrol, [Pond Auto-Fishing](pond-fishing.md), or Bazaar Bridge from the `+` menu on the top bar. To cast manually and reel in automatically, enable Auto-Reel Fishing in Resident Assist.
 
 ![Coastal Patrol Auto-Fishing preset and options](../../../images/fishing-coastal.png)
 
@@ -11,10 +11,9 @@ All four fishing modes have built-in presets. Click `+` on the top bar and choos
 | **Coastal Patrol Auto-Fishing** | **Home-planet or island ocean beaches and shallows** | Stand on the beach or shallow shore; zoom camera out slightly and turn off GPU filter overlays | Auto-equips the rod, tilts top-down along the shoreline, runs offline ONNX vision across day, dusk, night, and Windows HDR to detect sea, wooden piers, and ordinary/golden-rim shadows, aims with closed-loop reticle lock, and patrols back and forth |
 | **Pond Auto-Fishing** | **Home ponds, sunken ponds, or inland lakes** | Pave a 1-tile Tilled Soil + "Green Field" white-line track right against the bank (natural 0.5-tile grid offset; closed loop or turnaround line) and start standing on it; see [Pond Auto-Fishing](pond-fishing.md) | Uses a lightweight local ONNX segmenter for pond water and white line, patrols smoothly through 90° corners and Z-bends, separates adjacent ponds across grass land bridges, adapts to 1-tile sunken ponds, approaches the bank air-wall to aim/cast, and recasts quickly on grazed casts |
 | **Galactic Bazaar Bridge Auto-Fishing** | **Galactic Bazaar canal arch bridge** | Stand near the arch bridge entrance or any of the four bridge corner ledges | Auto-equips the rod, calibrates top-down view from the bridge, loops all four corners in an H-shaped route with canal-tuned shadow detection, yields occupied spots (**Avoid Stealing Fish**), and retracts drifting bobbers in real time |
-| **Spot Auto-Fishing** | **Freshwater rivers, ponds, pools, or fixed spots** | Stand facing water with a fishing rod equipped (or cast manually before clicking Start) | Auto-aims at visible fish shadows before releasing (or casts with a fixed charge duration), reels with red-line protection, and auto-switches to canal fish detection at royal-blue Galactic Bazaar pools |
 
 > [!IMPORTANT]
-> Do not start **Coastal Patrol Auto-Fishing** inside town plazas or beside inland freshwater rivers/ponds. By default, if started in town or at a freshwater spot, Coastal Patrol stops safely in place and logs a prompt telling you to switch to **Pond Auto-Fishing** (for pondside white-line patrol), **Spot Auto-Fishing** (for fixed-spot fishing), or **Bazaar Bridge Auto-Fishing** at the Galactic Bazaar.
+> Do not start **Coastal Patrol Auto-Fishing** inside town plazas or beside inland freshwater rivers/ponds. By default, if started in town or at a freshwater spot, Coastal Patrol stops safely in place and logs a prompt telling you to switch to **Pond Auto-Fishing** (for pondside white-line patrol), or **Bazaar Bridge Auto-Fishing** at the Galactic Bazaar.
 
 ## Coastal Patrol Navigation & Recovery
 
@@ -31,18 +30,15 @@ Coastal Patrol is built for long AFK sessions across starter and expanded Level 
 
 | Option | Applies To | Values (Default First) | Description |
 | --- | --- | --- | --- |
-| **Target Catch Count** | Coastal Patrol, Bazaar Bridge | `Unlimited` (default), `20 fish`, `50 fish`, `100 fish` | Continues until your backpack fills up, quick-slot food runs out, or the chosen catch count is reached |
-| **Planned Cast Count** | Spot Auto-Fishing | `20 casts (Recommended)` (default), `10 casts`, `50 casts`, `100 casts` | Stops after completing the selected number of casts or when the backpack is full |
+| **Target Catch Count** | All 3 modes | `Unlimited` (default), `20 fish`, `50 fish`, `100 fish` | Continues until your backpack fills up, quick-slot food runs out, or the chosen catch count is reached |
 | **Cast Strategy** | Coastal Patrol, Pond Auto-Fishing | Flick Cast (default), Center Recheck | Flick Cast rapidly approaches a confirmed distant fish, waits for the reticle to settle, then corrects and rechecks before release. Center Recheck uses smaller steps. |
-| **Fish Shadow Priority** | Coastal Patrol, Spot Auto-Fishing | `All fish shadows (Default)`, `Prioritize golden-rim fish shadows`, `Golden-rim fish shadows only` (Coastal Patrol only) | Controls whether normal shadows are caught, deprioritized behind golden-rim shadows, or skipped entirely |
+| **Fish Shadow Priority** | Coastal Patrol, Pond Auto-Fishing | `All fish shadows (Default)`, `Prioritize golden-rim fish shadows`, `Golden-rim fish shadows only` | Controls whether normal shadows are caught, deprioritized behind golden-rim shadows, or skipped entirely |
 | **Avoid Stealing Fish** | Bazaar Bridge | `Enabled (Recommended)` (default), `Disabled` | Cancels aiming and moves to the next bridge corner immediately if another player casts into the current spot |
-| **Auto-Aim at Fish Shadows** | Spot Auto-Fishing | `Enabled` (default), `Disabled (fixed-duration cast)` | Sweeps and locks the landing reticle onto visible shadows; disable to use fixed charge timing instead |
-| **Cast Charge Duration** | Spot Auto-Fishing | `Medium cast (0.35s, Recommended)` (default), `Short cast (0.20s)`, `Long cast (0.65s)` | Hold duration for Left Mouse Button when casting without shadow lock |
 | **Auto-Eat Food at 0 Stamina** | All 3 modes | `Enabled` (default), `Disabled` | Eats quick-slot food (`Z`) at `0` stamina before casting; stops safely when no food remains |
 | **Log Caught Fish Names** | All 3 modes | `Enabled` (default), `Disabled` | Recognizes caught species names and writes session totals to logs and the Fishing Report |
-| **Custom Stop Condition** | Coastal Patrol & Spot Auto-Fishing | `Disabled` (default), `Enabled` (Target Catches / Max Duration in minutes) | Enter one or both positive integers; whichever is reached first ends the task safely (focus-loss pause and queue wait are excluded from duration; empty casts and line snaps are excluded from catches) |
+| **Custom Stop Condition** | Coastal Patrol & Pond Auto-Fishing | `Disabled` (default), `Enabled` (Target Catches / Max Duration in minutes) | Enter one or both positive integers; whichever is reached first ends the task safely (focus-loss pause and queue wait are excluded from duration; empty casts and line snaps are excluded from catches) |
 | **Stop When No Fish Are Caught** | Coastal Patrol | Minutes (default: 5; 0 disables) | The timer starts with the task and resets on each catch, excluding queue time and focus-loss pauses. By default a timeout stops patrol. If recovery is enabled and available, a timeout starts a recovery or uses one already in progress. The timer restarts at the coast. Reaching the session duration or catch target ends the task successfully. |
-| **Auto-Claim Loomi Footprints** | Coastal Patrol & Spot Auto-Fishing | `Disabled` (default), `Enabled` | Checks the top-right Loomi Footprints gift badge on startup and between catches, claims ready permanent/daily rewards, and restores the camera to keep fishing |
+| **Auto-Claim Loomi Footprints** | Coastal Patrol & Pond Auto-Fishing | `Disabled` (default), `Enabled` | Checks the top-right Loomi Footprints gift badge on startup and between catches, claims ready permanent/daily rewards, and restores the camera to keep fishing |
 
 ## Shared Protections
 
@@ -63,6 +59,6 @@ Each confirmed Radiant catch during Coastal Patrol also plays a brief decorative
 
 Click **Statistics & Fishing Report** (bar-chart icon in the top-right title bar) to inspect:
 
-- **06:00 Game-Day Calendar & Trends**: Monthly catch heatmaps, rarity dots, and daily haul charts across Spot, Coastal Patrol, Pond Fishing, Bazaar Bridge, and Resident Auto-Reel sessions.
+- **06:00 Game-Day Calendar & Trends**: Monthly catch heatmaps, rarity dots, and daily haul charts across Coastal Patrol, Pond Fishing, Bazaar Bridge, and Resident Auto-Reel sessions.
 - **Rarity & Radiant Filtering**: Dedicated badges, pinned tags, and leaderboard filters for purple-quality, gold-quality, golden-rim, and **Radiant** fish, plus local JSON/CSV export and reset controls.
-- **Session Duration Semantics**: New records for Spot, Coastal Patrol, and Bazaar Bridge use active runtime, covering waiting for a bite, eating, and patrol while excluding time the program spent paused by focus loss, background minimized waiting, or a stop issued during a pause. Resident Auto-Reel keeps the previous plain-clock semantics and still includes paused time. Real `started_at` / `ended_at` wall-clock timestamps are still kept. Older records did not store complete pause intervals and may still include paused time. Cumulative summaries and efficiency (fish/hour) viewed across versions or modes can therefore mix active-runtime and plain-clock definitions.
+- **Session Duration Semantics**: New records for Pond Auto-Fishing, Coastal Patrol, and Bazaar Bridge use active runtime, covering waiting for a bite, eating, and patrol while excluding time the program spent paused by focus loss, background minimized waiting, or a stop issued during a pause. Resident Auto-Reel keeps the previous plain-clock semantics and still includes paused time. Real `started_at` / `ended_at` wall-clock timestamps are still kept. Older records did not store complete pause intervals and may still include paused time. Cumulative summaries and efficiency (fish/hour) viewed across versions or modes can therefore mix active-runtime and plain-clock definitions.

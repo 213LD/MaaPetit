@@ -1244,6 +1244,7 @@ export default {
 
   // 設定自我修復提示
   config: {
+    spotFishingRetired: '已從以下自動流程移除定點釣魚：{{names}}。若原先勾選了定點釣魚且沒有其他可執行的一般任務，已停用輔助操作和排程。請確認後再啟用。',
     recoveredFromBackup: '設定檔已損壞，已自動還原到 {{time}} 的備份',
     recoveryFailed: '設定檔已損壞且沒有可用的備份，已重設為預設設定',
   },
@@ -1864,8 +1865,6 @@ export default {
     groupDailyDetail: '每日 06:00 更新：月卡、活動簽到、免費轉盤券、守耕稻草人、星訂單、格連菜市、星空街市、小街角、飛件箱與絡米足跡領獎',
     groupMarketTitle: '格連菜市獨立查價',
     groupMarketDetail: '每日 12:00 / 20:00 菜價更新後可單獨執行，依漲價門檻自動出貨',
-    groupFishingTitle: '定點自動釣魚',
-    groupFishingDetail: '面向水面手持釣竿後自動拋竿、偵測咬鉤並提竿收線',
     preparePrompt: '開始前請確認：',
     prepareItem1: '遊戲畫面保持 16:9（推薦 1920×1080 或 1280×720 視窗／無邊框），關閉 HDR 與濾鏡覆蓋層。',
     prepareItem2: '已在任務選項中核對「手機鍵 / 地圖鍵 / 背包鍵 / 互動鍵」與遊戲內一致。',
@@ -2083,7 +2082,6 @@ export default {
     foregroundOnlyShortHint: '背景執行模式僅支援純介面領獎類任務，切回「自動暫停」或「回到遊戲」後可用',
     foregroundOnlyDetailHint: '目前處於「背景執行」模式，該任務需要前景鍵鼠／視角控制；請在設定中將「遊戲離開前景時」切回「自動暫停」或「回到遊戲」後使用。',
     foregroundSkippedLog: '「{{taskName}}」僅支援前景模式，已在背景模式下跳過',
-    fishingBusy: '正在釣魚，請先停止釣魚。',
     wardrobeBusy: '衣櫃正在讀取，請先停止衣櫃讀取。',
     untitledWindow: '(無標題)',
     helpTipLabel: '說明',
@@ -2136,7 +2134,6 @@ export default {
       daily_routine: '一條龍執行中斷：請確認遊戲視窗處於可辨識狀態（建議使用 16:9 視窗或無邊框全螢幕，關閉 HDR／濾鏡，並核對手機鍵位）。',
       crop_market_check: '格連菜市任務未完成：請確認已解鎖格連菜市並設定正確的地圖鍵與互動鍵。',
       galactic_bazaar_daily: '星空街市日常未完成：請確認地圖已解鎖星空街市且處於可傳送狀態。',
-      fishing_spot: '定點自動釣魚已中斷：請面向水面站定、手持釣竿並確保背包留有空位。',
     },
   },
 

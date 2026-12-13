@@ -265,7 +265,6 @@ class ReticleServoAndAimFsmTests(unittest.TestCase):
             ret,
             [nearby_ordinary],
             0.12,
-            strict=True,
             track_coastal_target=True,
             quality_policy="gold_only",
             runtime=rt,  # type: ignore[arg-type]
@@ -285,7 +284,6 @@ class ReticleServoAndAimFsmTests(unittest.TestCase):
             ret,
             [shifted_gold],
             0.24,
-            strict=True,
             track_coastal_target=True,
             quality_policy="gold_only",
             runtime=rt,  # type: ignore[arg-type]
@@ -299,28 +297,16 @@ class ReticleServoAndAimFsmTests(unittest.TestCase):
         self.assertTrue(phase2.target.live_synced)
         self.assertTrue(any("已重锚" in m for m in logs))
 
-    def test_awaiting_target_steering_step_enters_water_sweep_in_non_strict_mode(self) -> None:
+    def test_awaiting_target_steering_step_cancels_when_target_is_lost(self) -> None:
         servo = cv_mod._ReticleServo(cv_mod.CoastalAdaptiveTracker(), vertical_scale=1.0)
         ret = cv_mod.CastReticle("miss", 500, 320, 0.9, 0.4, 8, 50)
         evidence = cv_mod._AimEvidence(last_frame=np.zeros((720, 1280, 3), dtype=np.uint8))
         rt = SimpleNamespace(log=lambda *_a, **_kw: None)
 
-        non_strict = cv_mod._compute_steering_step(
-            cv_mod._AwaitingTarget(),
-            ret,
-            servo,
-            strict=False,
-            predictive_lead=False,
-            evidence=evidence,
-            runtime=rt,  # type: ignore[arg-type]
-        )
-        self.assertEqual(non_strict, cv_mod._SteeringMove(phase=cv_mod._WaterSweep(step=0), move=None))
-
         strict_res = cv_mod._compute_steering_step(
             cv_mod._AwaitingTarget(),
             ret,
             servo,
-            strict=True,
             predictive_lead=False,
             evidence=evidence,
             runtime=rt,  # type: ignore[arg-type]

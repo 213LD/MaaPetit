@@ -75,7 +75,6 @@ import {
   type AutoConnectPhase,
 } from '@/services/taskStartService';
 import { reserveDailyWindow } from '@/services/explorationService';
-import { fishingBusy } from '@/services/fishingService';
 import { isTaskSelectedForRun, filterTasksForRun } from '@/utils/taskRunFilter';
 import { isTaskAvailable } from '@/utils/developerTasks';
 import { isTauri } from '@/utils/paths';
@@ -410,7 +409,6 @@ export function Toolbar({
         return 'failed';
       };
 
-      if (fishingBusy()) return failStart(t('taskRuntime.fishingBusy'));
 
       // UID is confirmed inside the game task before consulting period state.
       const candidates = filterTasksForRun(targetTasks, { startFromTaskId, singleTaskId });
@@ -589,7 +587,6 @@ export function Toolbar({
       let releaseWindowHold: (() => Promise<void>) | undefined;
       let markedConnecting = false;
       try {
-        if (fishingBusy()) throw new Error(t('taskRuntime.fishingBusy'));
         releaseExploration = await reserveDailyWindow();
         // 在后端登记占用，桌面端空闲断开会跳过正在开始任务的实例（包括 WebUI 发起的）
         releaseWindowHold = await maaService.holdWindow(targetId).catch((err) => {

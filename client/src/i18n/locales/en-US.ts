@@ -1271,6 +1271,7 @@ export default {
 
   // Config self-heal notices
   config: {
+    spotFishingRetired: 'Removed Spot Auto-Fishing from: {{names}}. If it was selected and no other regular task could run, helper actions and schedules were disabled. Review before re-enabling them.',
     recoveredFromBackup:
       'The config file was corrupted and has been restored from the {{time}} backup',
     recoveryFailed:
@@ -1915,8 +1916,6 @@ export default {
     groupMarketTitle: "Glenn's Market Price Check",
     groupMarketDetail:
       'Run separately after 12:00 / 20:00 price refreshes to auto-sell above your target ratio',
-    groupFishingTitle: 'Spot Auto-Fishing',
-    groupFishingDetail: 'Face water with a rod equipped to auto-cast, detect bites, and reel in',
     preparePrompt: 'Before starting, please verify:',
     prepareItem1:
       'Keep the game at 16:9 (1920×1080 or 1280×720 windowed/borderless recommended) and disable HDR and filter overlays.',
@@ -2148,7 +2147,6 @@ export default {
     foregroundOnlyDetailHint:
       'Currently in Background Mode, but this task requires foreground input/camera control. Switch "When Game Loses Focus" back to Auto-Pause or Refocus Game in Settings.',
     foregroundSkippedLog: '"{{taskName}}" requires foreground mode and was skipped in Background Mode',
-    fishingBusy: 'Fishing is currently running. Please stop it first.',
     wardrobeBusy: 'Wardrobe scan is currently running. Please stop it first.',
     untitledWindow: '(Untitled)',
     helpTipLabel: 'Details',
@@ -2205,8 +2203,6 @@ export default {
         "Glenn's Market task incomplete: confirm Glenn's Market is unlocked and Map/Interact keybinds match the game.",
       galactic_bazaar_daily:
         'Galactic Bazaar daily incomplete: confirm Galactic Bazaar is unlocked and travelable on the map.',
-      fishing_spot:
-        'Spot Auto-Fishing interrupted: stand facing water with a rod equipped and ensure backpack space is available.',
     },
   },
 

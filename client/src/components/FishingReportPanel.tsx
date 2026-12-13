@@ -221,9 +221,9 @@ export const MODE_META: Record<
   { label: string; shortLabel: string; desc: string; tone: string }
 > = {
   spot: {
-    label: '定点自动钓鱼',
-    shortLabel: '定点钓鱼',
-    desc: '原地抛竿、可选落点瞄准鱼影与红线控线',
+    label: '定点钓鱼（历史）',
+    shortLabel: '定点（历史）',
+    desc: '仅展示旧版本保存的定点钓鱼记录',
     tone: 'bg-sky-500/15 text-sky-700 dark:text-sky-300',
   },
   coastal: {
@@ -533,6 +533,10 @@ export function FishingReportPanel({
   }, [daysMap, fishFilter, knownFishRarity, monthDays]);
 
   const selectedDoc = daysMap[selectedDay];
+  const hasSpotHistory = selectedDoc?.sessions?.some((session) => session.mode === 'spot') ?? false;
+  useEffect(() => {
+    if (!loading && modeFilter === 'spot' && !hasSpotHistory) setModeFilter('all');
+  }, [loading, modeFilter, hasSpotHistory]);
 
   const chartPeak = useMemo(() => {
     let maxVal = 1;
@@ -921,7 +925,7 @@ export function FishingReportPanel({
         <section className="flex-1 min-h-56 rounded-[8px] border border-dashed border-border-strong bg-bg-elevated flex flex-col items-center justify-center text-center gap-3 p-8">
           <h2 className="text-base font-bold text-text-primary">暂无钓鱼统计记录</h2>
           <p className="text-[13px] leading-5 text-text-muted max-w-[440px]">
-            开始运行定点钓鱼、海岸巡逻、街市绕桥或常驻自动提竿后，这里会自动累计每日战报、紫金与焕彩产出、以及全周期鱼种排行。
+            开始运行鱼塘钓鱼、海岸巡逻、街市绕桥或常驻自动提竿后，这里会自动累计每日战报、紫金与焕彩产出、以及全周期鱼种排行。
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
             {onNavigateFlows && (
@@ -1213,10 +1217,10 @@ export function FishingReportPanel({
                     ['coastal', '海岸巡逻'],
                     ['bazaar_bridge', '街市绕桥'],
                     ['inland_lake', '鱼塘钓鱼'],
-                    ['spot', '定点钓鱼'],
+                    ['spot', MODE_META.spot.shortLabel],
                     ['assist', '常驻提竿'],
                   ] as const
-                ).map(([key, label]) => (
+                ).filter(([key]) => key !== 'spot' || hasSpotHistory).map(([key, label]) => (
                   <button
                     key={key}
                     type="button"
@@ -1375,7 +1379,7 @@ export function FishingReportPanel({
                     <p>
                       {selectedDoc?.sessions?.length
                         ? '当前筛选条件下没有匹配的钓鱼会话，请切换模式或鱼种筛选。'
-                        : `${selectedDay} 暂无钓鱼记录。运行定点钓鱼、海岸巡逻、街市绕桥或常驻自动提竿后将实时记入此处。`}
+                        : `${selectedDay} 暂无钓鱼记录。运行鱼塘钓鱼、海岸巡逻、街市绕桥或常驻自动提竿后将实时记入此处。`}
                     </p>
                   </div>
                 ) : (
@@ -1548,7 +1552,7 @@ export function FishingReportPanel({
               </div>
 
               <p className="text-xs leading-5 text-text-muted">
-                口径说明：按《星布谷地》每日 06:00 游戏日切分，统一记录定点钓鱼、海岸巡逻、星空街市绕桥与常驻辅助自动提竿的实时渔获进度；长挂机会话随钓随存，中途手动停止或异常退出均保留已钓记录。
+                口径说明：按《星布谷地》每日 06:00 游戏日切分，统一记录鱼塘钓鱼、海岸巡逻、星空街市绕桥与常驻辅助自动提竿的实时渔获进度；长挂机会话随钓随存，中途手动停止或异常退出均保留已钓记录。
               </p>
             </div>
           </section>

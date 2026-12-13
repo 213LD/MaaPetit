@@ -8,7 +8,7 @@ MaaPetit 的流水线文件与推理模型存放在 `resource/` 目录下。与�
 
 | 文件路径 | 节点数 | 关键节点示例 | 职责说明 |
 | --- | --- | --- | --- |
-| `resource/pipeline/common.json` | 24 | `MaaPetit_ClaimMail`, `MaaPetit_Fishing`, `MaaPetit_CoastalFishing`, `MaaPetit_CoastalPatrolTest`, `MaaPetit_AutoCook`, `MaaPetit_Daily_Message`, `MaaPetit_UITemplate` | 全部日常、钓鱼、做菜、关闭游戏与开发调试任务的 `entry` 入口节点，外加通用消息回传、全屏 OCR 与主界面/奖励层检测节点 |
+| `resource/pipeline/common.json` | 24 | `MaaPetit_ClaimMail`, `MaaPetit_CoastalFishing`, `MaaPetit_CoastalPatrolTest`, `MaaPetit_AutoCook`, `MaaPetit_Daily_Message`, `MaaPetit_UITemplate` | 全部日常、钓鱼、做菜、关闭游戏与开发调试任务的 `entry` 入口节点，外加通用消息回传、全屏 OCR 与主界面/奖励层检测节点 |
 | `resource/pipeline/exploration.json` | 14 | `MaaPetit_Exploration`, `MaaPetit_Assist_Dialogue`, `MaaPetit_Assist_DialogueChoice`, `MaaPetit_Assist_Pickup`, `MaaPetit_Assist_PickupFilter` | 常驻辅助主循环入口节点，以及 11 项辅助开关和过滤参数的载体节点 |
 | `resource/pipeline/start_game.json` | 14 | `MaaPetit_StartGame`, `MaaPetit_StartGame_Enter`, `MaaPetit_StartGame_UpdateConfirm`, `MaaPetit_StartGame_Login` | 预任务启动器拉起、热更新弹窗确认（`And` / `Or` 组合识别）、登录点击与主界面就绪检测 |
 | `resource/pipeline/game_keys.json` | 7 | `MaaPetit_Key_Phone`, `MaaPetit_Key_Map`, `MaaPetit_Key_Backpack`, `MaaPetit_Key_Menu`, `MaaPetit_Key_Interact`, `MaaPetit_Key_Jump`, `MaaPetit_Key_Skip` | 逻辑按键动作节点，默认绑定 `PressConfiguredKeyAction`，接收全局键位选项的覆盖参数 |
@@ -25,7 +25,7 @@ MaaPetit 的流水线文件与推理模型存放在 `resource/` 目录下。与�
 
 ### 三类常见节点形态
 
-1. **任务入口节点**：采用 `"recognition": "DirectHit"` 与 `"action": "Custom"`，显式声明毫秒级 `"timeout"`（如日常领奖 `90000` 至 `180000`，定点钓鱼 `1800000`，海岸巡逻与绕桥钓鱼 `7200000`）。`custom_action_param` 提供默认字典，运行期与用户选项的 `pipeline_override` 深度合并。
+1. **任务入口节点**：采用 `"recognition": "DirectHit"` 与 `"action": "Custom"`，显式声明毫秒级 `"timeout"`（如日常领奖 `90000` 至 `180000`，海岸巡逻与绕桥钓鱼 `7200000`）。`custom_action_param` 提供默认字典，运行期与用户选项的 `pipeline_override` 深度合并。
 2. **参数载体节点**：如 `MaaPetit_FocusLost` 或 `MaaPetit_Assist_PickupFilter`，动作指向 `"maapetit.feature_settings"`（执行体直接返回成功）。Python 代码无需真正调度该节点，而是调用 `client_config.node_action_params(context, "MaaPetit_FocusLost")` 直接提取合并后的 `custom_action_param` JSON。
 3. **前端状态回传节点**：`MaaPetit_Daily_Message` 绑定 `"LogMessageAction"`。Python 动作在执行中可通过 `context.run_task("MaaPetit_Daily_Message", {"MaaPetit_Daily_Message": {"focus": {"Node.Action.Starting": "提示文本"}}})` 向桌面客户端与 WebSocket 实时推送步骤提示。
 
@@ -53,7 +53,6 @@ MaaPetit 的流水线文件与推理模型存放在 `resource/` 目录下。与�
 | `maapetit.redeem_codes` | `agent/action/claim_tasks.py:1073` | `False` | `MaaPetit_RedeemCodes` | 依次填入内置公测兑换码与用户自定义补充码并记录已兑换状态 |
 | `maapetit.claim_encyclopedia` | `agent/action/claim_tasks.py:1329` | `False` | `MaaPetit_ClaimEncyclopedia` | 巡检万象收藏各生物与图鉴分类，批量领取新解锁图鉴奖励 |
 | `maapetit.auto_navigate` | `agent/action/claim_tasks.py:1449` | `False` | `MaaPetit_AutoNavigate` | 基于地图信标追踪与 3D 视角伺服，自动跑向星空街市传送口或指定友邻 |
-| `maapetit.fishing` | `agent/action/fishing.py:76` | `False` | `MaaPetit_Fishing` | 定点自动钓鱼：鱼影检测、自动瞄准抛竿、拉鱼控竿、焕彩对话解析与饥饿进食 |
 | `maapetit.coastal_fishing` | `agent/action/coastal_fishing.py:302` | `False` | `MaaPetit_CoastalFishing`, `MaaPetit_CoastalPatrolTest` | 海岸巡逻钓鱼：水岸分割沿线奔跑、礁石尽头平滑掉头、`M` 图内陆定位返海与品质筛选（支持 `patrol_only: true` 纯巡逻测试） |
 | `maapetit.bazaar_bridge_fishing` | `agent/action/bazaar_bridge_fishing.py:120` | `False` | `MaaPetit_BazaarBridgeFishing` | 星空街市 H 形双桥面巡回寻鱼、多人抢鱼回避与连续垂钓 |
 | `maapetit.auto_cook` | `agent/action/cooking.py` | `False` | `MaaPetit_AutoCook` | 灶台连续烹饪，内置槽位双帧品质范围校验（蓝色/紫色/金色及以下）与高品质食材确认弹窗自动取消/确认 |

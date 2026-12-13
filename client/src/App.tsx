@@ -567,9 +567,9 @@ function App() {
       }
 
       // 应用配置
-      if (config.instances.length > 0) {
-        importConfig(config);
-      }
+      const migratedFlows = config.instances.length || config.recentlyClosed?.length
+        ? importConfig(config)
+        : [];
 
       // 初始化匿名遥测（仅当 interface 声明了 telemetry.sentry.dsn 且非调试 / 开发版本）
       // 即便用户当前关闭，也传入配置以便后端缓存，用户在设置中开启时无需重启
@@ -809,6 +809,12 @@ function App() {
       setLoadingState('success');
       // 完成配置加载后，允许后续状态变更自动保存
       setConfigPersistenceReady(true);
+      if (migratedFlows.length > 0) {
+        if (isTauri()) flushSaveConfig();
+        toast.warning(t('config.spotFishingRetired', { names: migratedFlows.join(', ') }), {
+          duration: 12000,
+        });
+      }
       // 白名单环境与客户端配置摘要：写入会话日志，导出时再由 Rust 写入清单。
       void collectRuntimeDiagnosticContext()
         .then((snapshot) => logClientDiagnosticContext(snapshot))

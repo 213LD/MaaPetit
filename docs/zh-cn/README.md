@@ -13,9 +13,9 @@
 - [手册导览与主界面](manual/README.md)：主界面分区布局、预设页签与快捷看板说明。
 - [快速开始与安装](manual/quick-start.md)：系统要求、运行包解压、Visual C++ 运行库准备与首次启动步骤。
 - [连接、画面与 HDR](manual/connection.md)：窗口自动绑定、16:9 与 16:10 画面配置、Windows HDR 色调映射、切出游戏时的运行行为与管理员权限。
-- [功能与任务队列](manual/features/README.md)：四套内置预设、单条或队列执行、游戏自动启停、定时任务与 Webhook 推送。
+- [功能与任务队列](manual/features/README.md)：内置预设、单条或队列执行、游戏自动启停、定时任务与 Webhook 推送。
   - [日常领奖与自动寻路](manual/features/daily.md)：飞件箱、活动中心、足迹手册、万象收藏、星空街市每日交游、兑换码与 3D 自动寻路。
-  - [自动钓鱼](manual/features/fishing.md)：海岸巡逻、星空街市绕桥与定点钓鱼三种模式，含金边筛选、焕彩鱼获统计与自动进食保护。
+  - [自动钓鱼](manual/features/fishing.md)：海岸巡逻、鱼塘沿线与星空街市绕桥三种模式，含金边筛选、焕彩鱼获统计与自动进食保护。
   - [自动做菜](manual/features/cooking.md)：灶台连续烹饪、自选食材品质范围与高品质确认弹窗处理。
   - [自动砍树](manual/features/tree-chopping.md)：沿白线路线自动砍树，路线铺法与参数选项。
   - [常驻辅助（11 项）](manual/features/resident-assist.md)：手动探索期间的 11 项后台辅助、全局热键、对话菜单避让与自动拾取过滤。

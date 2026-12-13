@@ -17,14 +17,14 @@ vi.mock('@/components/ui/SelectDropdown', () => ({
 vi.mock('@/components/FishingProfitCard', () => ({ FishingProfitCard: () => null }));
 
 const day = '2026-12-01';
-function panel(fish: Record<string, number>, key = 'account-a') {
+function panel(fish: Record<string, number>, key = 'account-a', history = false, selectedDay = day) {
   const data = {
     selected_key: key, accounts: [],
-    stats: { account_key: key, days: { [day]: { fish } } },
+    stats: { account_key: key, days: { [selectedDay]: { fish, sessions: history ? [{ mode: 'spot', fish, catches: 2 }] : [] } } },
   } as unknown as FishingStatsResponse;
   return React.createElement(FishingReportPanel, {
     data, expectedAccountKey: key, loading: false, error: '', clearing: false,
-    monthKey: '2026-12', selectedDay: day,
+    monthKey: '2026-12', selectedDay,
     onRefresh: vi.fn(), onClear: vi.fn(),
   });
 }
@@ -60,3 +60,22 @@ it('falls back to all fish when a refreshed account no longer contains the selec
   await React.act(async () => root!.render(panel({ 虹鳟: 3 }, 'account-b')));
   expect(filterValue()).toBe('all');
 });
+
+it.each([['account-b', day], ['account-a', '2026-12-02']])(
+  'resets the retired mode filter without spot history on %s / %s', async (key, date) => {
+    const dom = makeWorkbenchDom();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('document', dom.document);
+    vi.stubGlobal('window', dom.document.defaultView);
+    const { createRoot } = await import('react-dom/client');
+    const container = dom.document.body.appendChild(dom.document.createElement('div'));
+    root = createRoot(container as unknown as HTMLElement);
+    await React.act(async () => root!.render(panel({ 虹鳟: 2 }, 'account-a', true)));
+    const button = (label: string) => dom.document.body.elements('button').find(b => b.textContent === label);
+    await React.act(async () => button('定点（历史）')!.click());
+    expect(button('定点（历史）')!.getAttribute('class')).toContain('active');
+    await React.act(async () => root!.render(panel({ 虹鳟: 3 }, key, false, date)));
+    expect(button('定点（历史）')).toBeUndefined();
+    expect(button('全部')!.getAttribute('class')).toContain('active');
+  },
+);

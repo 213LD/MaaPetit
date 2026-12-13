@@ -1243,6 +1243,7 @@ export default {
 
   // 配置自愈提示
   config: {
+    spotFishingRetired: '已从以下自动流移除定点钓鱼：{{names}}。若原先勾选了定点钓鱼且没有其他可运行的常规任务，已停用辅助操作和定时计划。请检查后再启用。',
     recoveredFromBackup: '配置文件已损坏，已自动恢复到 {{time}} 的备份',
     recoveryFailed: '配置文件已损坏且没有可用备份，已重置为默认配置',
   },
@@ -1867,8 +1868,6 @@ export default {
       '每日 06:00 刷新：月卡、活动签到、免费转盘券、守耕稻草人、星订单、格连菜市、星空街市、小街角、飞件箱与络米足迹领奖',
     groupMarketTitle: '格连菜市独立查价',
     groupMarketDetail: '每日 12:00 / 20:00 菜价刷新后可单独运行，按涨价阈值自动出货',
-    groupFishingTitle: '定点自动钓鱼',
-    groupFishingDetail: '面向水面手持鱼竿后自动抛竿、检测咬钩并提竿收线',
     preparePrompt: '开始前请确认：',
     prepareItem1: '游戏画面保持 16:9（推荐 1920×1080 或 1280×720 窗口/无边框），关闭 HDR 与滤镜覆盖层。',
     prepareItem2: '已在任务选项中核对「手机键 / 地图键 / 背包键 / 交互键」与游戏内一致。',
@@ -2092,7 +2091,6 @@ export default {
     foregroundOnlyDetailHint:
       '当前处于「后台运行」模式，该任务需要前台键鼠/视角控制；请在设置中将「游戏离开前台时」切回「自动暂停」或「回到游戏」后使用。',
     foregroundSkippedLog: '「{{taskName}}」仅支持前台模式，已在后台模式下跳过',
-    fishingBusy: '正在钓鱼，请先停止钓鱼。',
     wardrobeBusy: '衣柜正在读取，请先停止衣柜读取。',
     untitledWindow: '(无标题)',
     helpTipLabel: '说明',
@@ -2147,7 +2145,6 @@ export default {
         '一条龙执行中断：请确认游戏窗口处于可识别状态（建议使用 16:9 窗口或无边框全屏，关闭 HDR/滤镜，并核对手机键位）。',
       crop_market_check: '格连菜市任务未完成：请确认已解锁格连菜市并配置正确的地图键与交互键。',
       galactic_bazaar_daily: '星空街市日常未完成：请确认地图已解锁星空街市且处于可传送状态。',
-      fishing_spot: '定点自动钓鱼已中断：请面向水面站定、手持鱼竿并确保背包留有空位。',
     },
   },
 

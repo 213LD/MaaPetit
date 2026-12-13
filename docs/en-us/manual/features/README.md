@@ -4,16 +4,16 @@ MaaPetit organizes automation into independent tasks grouped inside preset tabs.
 
 ## Built-in Presets
 
-Click `+` on the top bar to create a tab from any of these built-in presets:
+Click `+` on the top bar to create a tab from a built-in preset:
 
 | Preset Tab | Default Tasks Included | Typical Use |
 | --- | --- | --- |
 | **Daily Claims** | `Claim Mailbox`, `Event Center Check-In & Rewards`, `Claim Loomi Footprints`, `Claim Encyclopedia`, plus `Close Game` (unchecked by default) | One-click daily check-ins after the `06:00` server reset |
-| **Spot Auto-Fishing** | `Spot Auto-Fishing` | Fixed-spot fishing at freshwater rivers, ponds, or Galactic Bazaar pools |
-| **Coastal Patrol Fishing** | `Coastal Patrol Auto-Fishing` | Hands-free shoreline patrol along home-planet or island beaches |
-| **Auto-Cooking** | `Auto-Cooking` | Cook common ingredients in batches |
-| **Bazaar Bridge Fishing** | `Galactic Bazaar Bridge Auto-Fishing` | Four-corner H-route patrol on the Galactic Bazaar canal arch bridge |
 | **Pond Auto-Fishing** | `Pond Auto-Fishing` | Follow a [white line along the pond bank](pond-fishing.md) and cast at fish shadows |
+| **Auto-Cooking** | `Auto-Cooking` | Cook common ingredients in batches at a stove |
+| **Coastal Patrol Fishing** | `Coastal Patrol Auto-Fishing` | Hands-free shoreline patrol along home-planet or island beaches |
+| **Auto Tree Chopping** | `Auto Tree Chopping` | Follow a [white-line route](tree-chopping.md) and chop trees at marked spots |
+| **Bazaar Bridge Fishing** | `Galactic Bazaar Bridge Auto-Fishing` | Four-corner H-route patrol on the Galactic Bazaar canal arch bridge |
 
 Click `+` (**New Tab**) on the tab bar to create additional tabs for separate routines. Right-click any tab to rename, duplicate, reorder, or share it via **Export Config** and **Import Config** (clipboard text or `.txt` file).
 
@@ -69,7 +69,7 @@ Add these from **Add Task -> Game Control** (or **Pre-tasks**) for end-to-end un
 ## Feature Guides
 
 - [Daily Claims & Auto-Navigation](daily.md): Mailbox, Event Center, Loomi Footprints, Encyclopedia, Galactic Bazaar social claims, gift codes, and 3D beacon navigation.
-- [Auto-Fishing](fishing.md): Coastal Patrol, Pond Auto-Fishing, Bazaar Bridge, and Spot fishing modes, golden-rim filters, radiant catch tracking, and safe auto-eat.
+- [Auto-Fishing](fishing.md): Coastal Patrol, Pond Auto-Fishing, and Bazaar Bridge fishing modes, golden-rim filters, radiant catch tracking, and safe auto-eat.
 - [Pond Auto-Fishing](pond-fishing.md): Pondside white-line patrol track layout, closed-loop best practices, options, and troubleshooting.
 - [Auto-Cooking](cooking.md): Batch stovetop cooking with configurable ingredient quality ranges and confirmation handling.
 - [Auto Tree Chopping](tree-chopping.md): Chops trees along a white-line route; route layout and options.

@@ -72,8 +72,8 @@
               "file": "manual/features/fishing.md",
               "title": { "zh-cn": "自动钓鱼", "en-us": "Auto-Fishing" },
               "description": {
-                "zh-cn": "海岸巡逻、鱼塘沿线、星空街市绕桥与定点钓鱼四种模式，以及鱼影筛选、焕彩鱼获与自动进食。",
-                "en-us": "Coastal patrol, pond line-route, Bazaar bridge, and spot fishing modes, plus target filters, radiant catches, and auto-eat."
+                "zh-cn": "海岸巡逻、鱼塘沿线、星空街市绕桥三种模式，以及鱼影筛选、焕彩鱼获与自动进食。",
+                "en-us": "Coastal patrol, pond line-route, and Bazaar bridge fishing modes, plus target filters, radiant catches, and auto-eat."
               }
             },
             {

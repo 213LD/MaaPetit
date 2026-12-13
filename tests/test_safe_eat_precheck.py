@@ -10,7 +10,6 @@ import numpy as np
 
 from maapetit.agent.action import bazaar_bridge_fishing as bf_mod
 from maapetit.agent.action import coastal_fishing as cf_mod
-from maapetit.agent.action import fishing as f_mod
 from maapetit.agent.coastal_ai import PierAbsent
 from maapetit.agent.daily import exploration as exp_mod
 from maapetit.agent import fishing_shared as fs_mod
@@ -247,7 +246,6 @@ class TestFishingFallbackEatAndWalkingReset(unittest.TestCase):
         # 1) 松键 0.18s 后实时帧仍为 is_fishing_rod_active=True -> 才调用 retract_cast_and_wait。
         for mod, mode_cfg in (
             (cf_mod, cf_mod._COASTAL_MODE_CONFIG),
-            (f_mod, f_mod._SPOT_MODE_CONFIG),
             (bf_mod, bf_mod._BAZAAR_MODE_CONFIG),
         ):
             events.clear(); cap_q[:] = [frame_cast_live, frame_idle]

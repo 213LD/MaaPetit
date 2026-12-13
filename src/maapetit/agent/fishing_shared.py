@@ -1,6 +1,6 @@
-"""Shared runtime helpers for fixed-spot, coastal patrol, and bazaar bridge fishing actions.
+"""Shared runtime helpers for pond, coastal patrol, and bazaar bridge fishing actions.
 
-Centralizes shared runtime mechanics across `fishing`, `coastal_fishing`, and
+Centralizes shared runtime mechanics across `inland_lake_fishing`, `coastal_fishing`, and
 `bazaar_bridge_fishing` while preserving all mode-specific vision thresholds,
 HSV/ROI boxes, timing constants, and public action registrations.
 """

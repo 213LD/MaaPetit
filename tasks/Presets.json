@@ -29,22 +29,6 @@
       ]
     },
     {
-      "name": "Fishing",
-      "label": "$preset.Fishing.label",
-      "description": "$preset.Fishing.description",
-      "icon": "Fish",
-      "task": [
-        {
-          "name": "fishing_spot",
-          "enabled": true
-        },
-        {
-          "name": "close_game",
-          "enabled": false
-        }
-      ]
-    },
-    {
       "name": "CoastalFishing",
       "label": "$preset.CoastalFishing.label",
       "description": "$preset.CoastalFishing.description",

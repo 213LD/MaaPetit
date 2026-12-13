@@ -16,9 +16,6 @@ describe('buildTaskFailureHint', () => {
     expect(
       buildTaskFailureHint({ entryName: 'galactic_bazaar_daily', taskLabel: '星际商队' }),
     ).toBe('taskRuntime.failureHints.galactic_bazaar_daily');
-    expect(buildTaskFailureHint({ entryName: 'fishing_spot', taskLabel: '钓鱼' })).toBe(
-      'taskRuntime.failureHints.fishing_spot',
-    );
   });
 
   it('未识别或缺失入口返回 null', () => {
@@ -38,8 +35,8 @@ describe('buildTaskFailureHint', () => {
 
 describe('resolveTaskFailureReason', () => {
   it('命中白名单时返回固定提示', () => {
-    expect(resolveTaskFailureReason({ entryName: 'fishing_spot', taskLabel: '钓鱼' })).toBe(
-      'taskRuntime.failureHints.fishing_spot',
+    expect(resolveTaskFailureReason({ entryName: 'daily_routine', taskLabel: '一条龙' })).toBe(
+      'taskRuntime.failureHints.daily_routine',
     );
   });
 

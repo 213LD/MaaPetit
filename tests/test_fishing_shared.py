@@ -17,7 +17,6 @@ from maapetit.agent import food_vision as food_v
 from maapetit.agent import protocols as agent_protocols
 from maapetit.agent.action import bazaar_bridge_fishing as bf_mod
 from maapetit.agent.action import coastal_fishing as cf_mod
-from maapetit.agent.action import fishing as f_mod
 from maapetit.agent.fishing_vision import NO_STAMINA_KEYWORDS
 from maapetit.agent.navigation import controller as nav_ctrl
 from maapetit.agent.network_recovery import NetworkFatal, NetworkOk
@@ -122,7 +121,7 @@ class FishingSharedTests(unittest.TestCase):
             self.assertIs(getattr(fs, proto_name), getattr(agent_protocols, proto_name))
         for removed in ("FishingRuntimeHooks", "DEFAULT_HOOKS", "_resolve_hooks"):
             self.assertFalse(hasattr(fs, removed), f"fishing_shared must not expose {removed}")
-        for mod in (f_mod, cf_mod, bf_mod):
+        for mod in (cf_mod, bf_mod):
             self.assertFalse(hasattr(mod, "_runtime_hooks"), mod.__name__)
             self.assertFalse(hasattr(mod, "FishingRuntimeHooks"), mod.__name__)
         # Typed fakes work directly against shared helpers without hooks.
@@ -543,7 +542,6 @@ class FishingSharedTests(unittest.TestCase):
             "_pitch_to_top_down",
         )
         for mod, action_cls in (
-            (f_mod, f_mod.FishingAction),
             (cf_mod, cf_mod.CoastalFishingAction),
             (bf_mod, bf_mod.BazaarBridgeFishingAction),
         ):
@@ -552,116 +550,6 @@ class FishingSharedTests(unittest.TestCase):
             for attr in forbidden_attrs:
                 self.assertFalse(hasattr(instance, attr), f"{action_cls.__name__} must not define {attr}")
             self.assertFalse(hasattr(mod, "_runtime_hooks"), mod.__name__)
-
-    def test_spot_fishing_stop_during_settlement_preserves_catch_accounting(self) -> None:
-        class _SpotFakeAdapter(_FakeAdapter):
-            capture_requires_foreground = False
-
-            def wait(self, _sec: float, *, restore: bool = False) -> None:
-                pass
-
-        class _SpotFakeRuntime(_FakeRuntime):
-            display_profile = f_mod.DisplayProfile.WINDOWED
-            capture_vertical_scale = 1.0
-
-            def __init__(self):
-                super().__init__([np.zeros((1, 1, 3), dtype=np.uint8)])
-                self._adapter = _SpotFakeAdapter()
-
-            def _foreground_input(self):
-                return self._adapter
-
-            def diagnostic(self, *_a, **_kw) -> None:
-                pass
-
-            def press_key(self, *_a, **_kw) -> None:
-                pass
-
-        class _FakeStatsTracker:
-            def __init__(self, *_a, **_kw):
-                self.fish_rarity: dict[str, str] = {}
-                self.recorded: list[tuple[str | None, dict]] = []
-                self.finished: dict | None = None
-
-            def try_detect_account(self, *_a, **_kw) -> str:
-                return "default"
-
-            def record_catch(self, name, **kw) -> None:
-                self.recorded.append((name, kw))
-
-            def finish(self, **kw) -> None:
-                self.finished = {**kw, "fish": Counter(kw["fish"])}
-
-        for reel_outcome, expected_fish, expected_is_new in (
-            ("caught", "星光鱼", False),
-            ("new_catch", "蓝鳍鱼", True),
-        ):
-            with self.subTest(reel_outcome=reel_outcome):
-                rt = _SpotFakeRuntime()
-                tracker = _FakeStatsTracker()
-                vision = SimpleNamespace(bite_ready=True, tool_tab_ready=False, rod_action_ready=False)
-                coastal_vision = SimpleNamespace(reticle_ready=False)
-                food_vision = SimpleNamespace(ready=False)
-                detector = SimpleNamespace(detect=lambda _f: None)
-                net_ok = NetworkOk(frame=np.zeros((1, 1, 3), dtype=np.uint8))
-                net_guard = SimpleNamespace(check_and_recover=lambda *_a, **_kw: net_ok)
-                bite_res = fs.BiteDetected(
-                    hit=SimpleNamespace(scale=1.0, cc_score=0.95, sq_score=0.05),
-                    frame="f_bite",
-                )
-                reel_res = SimpleNamespace(
-                    outcome=reel_outcome,
-                    red_events=1,
-                    dialogue_frame="f_dlg",
-                    catch_toast_frames=("f_toast",),
-                    toast_detected=True,
-                )
-
-                def _recognize_and_stop(*_a, **_kw):
-                    rt.stopped = True
-                    return SimpleNamespace(name=expected_fish, is_radiant=False)
-
-                def _finish_dialogue_and_stop(*_a, **_kw):
-                    rt.stopped = True
-                    return SimpleNamespace(name=expected_fish, is_radiant=True)
-
-                argv = SimpleNamespace(
-                    node_name="Fishing",
-                    custom_action_param=json.dumps(
-                        {"max_casts": 5, "auto_aim": False, "auto_eat": False, "record_harvest": True}
-                    ),
-                )
-                with (
-                    patch.object(f_mod, "Runtime", return_value=rt),
-                    patch.object(f_mod, "FishingVision", return_value=vision),
-                    patch.object(f_mod, "CoastalVision", return_value=coastal_vision),
-                    patch.object(f_mod, "CoastalAdaptiveTracker", return_value=SimpleNamespace()),
-                    patch.object(f_mod, "DialogueDetector", return_value=detector),
-                    patch.object(f_mod, "FoodVision", return_value=food_vision),
-                    patch.object(f_mod, "CoastalSampleCollector", return_value=SimpleNamespace(submit=lambda *_a, **_kw: None)),
-                    patch.object(f_mod.NetworkReconnectGuard, "from_context", return_value=net_guard),
-                    patch.object(f_mod, "FishingSessionTracker", return_value=tracker),
-                    patch.object(f_mod, "has_fishing_blocking_popup_cue", return_value=False),
-                    patch.object(f_mod, "_set_left_hold"),
-                    patch.object(f_mod, "confirm_cast_entered", return_value=fs.CastConfirmed(frame="f_cast")),
-                    patch.object(f_mod, "wait_for_bite", return_value=bite_res),
-                    patch.object(f_mod, "run_reel_loop", return_value=reel_res),
-                    patch.object(fv, "inspect_catch_toast_rarity", return_value=("rare", (10, 20, 30))),
-                    patch.object(fv, "recognize_catch_info", side_effect=_recognize_and_stop),
-                    patch.object(fv, "finish_catch_dialogue", side_effect=_finish_dialogue_and_stop),
-                    patch("maapetit.agent.telemetry.record_task_metrics"),
-                ):
-                    result = f_mod.FishingAction().run(object(), argv)
-
-                self.assertFalse(result)
-                self.assertIsNotNone(tracker.finished)
-                self.assertEqual(tracker.finished["status"], "stopped")
-                self.assertEqual(tracker.finished["catches"], 1)
-                self.assertEqual(dict(tracker.finished["fish"]), {expected_fish: 1})
-                self.assertEqual(tracker.finished["catches"], sum(tracker.finished["fish"].values()))
-                self.assertEqual(len(tracker.recorded), 1)
-                self.assertEqual(tracker.recorded[0][0], expected_fish)
-                self.assertEqual(tracker.recorded[0][1]["is_new"], expected_is_new)
 
     def test_coastal_first_cast_stop_during_settlement_binds_aim_extra_meta(self) -> None:
         from maapetit.agent.game_keys import GameKeys

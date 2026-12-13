@@ -8,7 +8,6 @@ const fixture = vi.hoisted(() => ({
   assistEnabled: false,
   external: false,
   dailyReserved: false,
-  fishing: false,
   desktop: true,
   invoke: vi.fn(),
   install: vi.fn(),
@@ -53,7 +52,6 @@ vi.mock('@/services/explorationService', () => ({
   suspendExplorationForUpdate: fixture.suspend,
   resumeExplorationAfterUpdate: fixture.resume,
 }));
-vi.mock('@/services/fishingService', () => ({ fishingBusy: () => fixture.fishing }));
 vi.mock('@/i18n', () => ({
   default: { t: (key: string) => key },
   getInterfaceLangKey: () => 'zh-CN',
@@ -122,7 +120,6 @@ beforeEach(() => {
   fixture.assistEnabled = false;
   fixture.external = false;
   fixture.dailyReserved = false;
-  fixture.fishing = false;
   fixture.desktop = true;
   // 暂停常驻辅助成功后窗口就不再被它占用，用来复现真实的「暂停 → 安装」流程。
   fixture.suspend.mockImplementation(async () => {
@@ -327,9 +324,8 @@ describe('Linux has no installable update package', () => {
 });
 
 describe('mandatory auto-update and idle install controller', () => {
-  it.each(['task', 'fishing', 'dailyWindow'])('refuses to interrupt %s', async kind => {
+  it.each(['task', 'dailyWindow'])('refuses to interrupt %s', async kind => {
     fixture.state.instances = kind === 'task' ? [{ isRunning: true }] : [];
-    fixture.fishing = kind === 'fishing';
     fixture.dailyReserved = kind === 'dailyWindow';
 
     await applyUpdateAndRestart();

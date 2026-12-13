@@ -4,7 +4,6 @@ import { listen } from '@tauri-apps/api/event';
 import { useShallow } from 'zustand/react/shallow';
 
 import { useExplorationStore } from '@/services/explorationService';
-import { useFishingStore } from '@/services/fishingService';
 import { useAppStore } from '@/stores/appStore';
 import { isTauri } from '@/utils/paths';
 import { loggers } from '@/utils/logger';
@@ -179,9 +178,8 @@ export function DebugOverlaySyncBridge({ ready }: { ready: boolean }) {
     })),
   );
 
-  const quickFishingActive = useFishingStore((state) => state.status !== 'idle');
   const explorationEnabled = useExplorationStore((state) => state.enabled);
-  const taskRunning = quickFishingActive || explorationEnabled || anyInstanceRunning;
+  const taskRunning = explorationEnabled || anyInstanceRunning;
 
   const hasActivatedRef = useRef(false);
   const isWindowsTauri = isTauri() && ready && backendOS === 'windows';

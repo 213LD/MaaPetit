@@ -1,3 +1,4 @@
+import { migrateSpotFlow } from '@/utils/spotFishingMigration';
 import { beginDelivery, finishDelivery } from '@/utils/notificationDeliveryHistory';
 import i18n, { getInterfaceLangKey, setLanguage as setI18nLanguage } from '@/i18n';
 import { saveConfig } from '@/services/configService';
@@ -27,6 +28,7 @@ import type {
   MirrorChyanSettings,
   MxuConfig,
   RecentlyClosedInstance,
+  SavedInstance,
   SavedTask,
   WindowPinSettings,
 } from '@/types/config';
@@ -1400,12 +1402,28 @@ export const useAppStore = create<AppState>()(
         ...getPretaskItems(pi).map((item) => pretaskName(item)),
       ]);
 
+      // 定点钓鱼不能直接换成需要铺设白线的鱼塘任务。对打开和最近关闭的自动流做相同迁移。
+      const migratedFlows: string[] = [];
+      const restoredGlobals = restoreOptionValuesFromConfig(
+        { ...legacyFishingOptions(config.instances), ...config.globalOptionValues }, pi, pi?.name,
+      );
+      const globalOptionValues = pi?.global_option?.length && pi.option
+        ? initializeAllOptionValues(pi.global_option, pi.option, { ...restoredGlobals })
+        : restoredGlobals;
+      function migrateFlow<T extends SavedInstance>(flow: T): T {
+        const migrated = migrateSpotFlow(flow, {
+          projectInterface: pi, globalOptionValues, devMode: config.settings.devMode ?? false,
+        });
+        if (migrated !== flow && !migratedFlows.includes(flow.name)) migratedFlows.push(flow.name);
+        return migrated;
+      }
+
       const instances: Instance[] = config.instances.filter((inst) => !(
         pi?.name === 'MaaPetit' && inst.name === '开荒辅助' &&
         inst.tasks.some((task) => task.taskName === 'exploration') &&
         inst.tasks.every((task) => task.taskName === 'exploration' || !task.enabled) &&
         !inst.schedulePolicies?.length && !inst.preActions?.length && !inst.preAction
-      )).map((inst) => {
+      )).map(migrateFlow).map((inst) => {
         // 记录被过滤掉的无效任务
         const invalidTasks = inst.tasks.filter((t) => t.taskName !== 'exploration' && !validTaskNames.has(t.taskName));
         if (invalidTasks.length > 0) {
@@ -1725,7 +1743,7 @@ export const useAppStore = create<AppState>()(
           stopTasks: 'F11',
           globalEnabled: false,
         },
-        recentlyClosed: (config.recentlyClosed || []).map((rc) => ({
+        recentlyClosed: (config.recentlyClosed || []).map(migrateFlow).map((rc) => ({
           ...rc,
           tasks: rc.tasks.map((t) =>
             isMxuSpecialTask(t.taskName)
@@ -1744,27 +1762,16 @@ export const useAppStore = create<AppState>()(
         // v2.3.0: 恢复预设初始化标记
         presetInitialized: config.presetInitialized ?? false,
         nikkiPresetVersion: config.nikkiPresetVersion ?? 0,
-        // 全局任务设置值：以 global_option 的默认值为基底，合并已保存值（保存值优先）
-        globalOptionValues: (() => {
-          const globalKeys = pi?.global_option;
-          const projectName = pi?.name;
-          if (!globalKeys || globalKeys.length === 0 || !pi?.option) {
-            return restoreOptionValuesFromConfig({ ...legacyFishingOptions(config.instances), ...config.globalOptionValues }, pi, projectName);
-          }
-          const restored = restoreOptionValuesFromConfig(
-            { ...legacyFishingOptions(config.instances), ...config.globalOptionValues },
-            pi,
-            projectName,
-          );
-          return initializeAllOptionValues(globalKeys, pi.option, { ...restored });
-        })(),
+        globalOptionValues,
       };
 
       _isImportingConfig = true;
       try {
         set(nextStoreState);
         _configPersistenceGeneration++;
-        _lastPersistedConfigJson = get().projectInterface?.name
+        // 仅桌面冷启动写回迁移结果，热同步不反向触发保存。
+        const persistMigration = migratedFlows.length > 0 && !preserveLocal && isTauri();
+        _lastPersistedConfigJson = !persistMigration && get().projectInterface?.name
           ? JSON.stringify(generateConfig())
           : null;
       } finally {
@@ -1790,6 +1797,7 @@ export const useAppStore = create<AppState>()(
       syncHdrCaptureSettings(loadedHdrMode, loadedHdrBrightness).catch((err) => {
         loggers.app.warn('同步 HDR 采集设置失败:', err);
       });
+      return migratedFlows;
     },
 
     // MaaFramework 状态

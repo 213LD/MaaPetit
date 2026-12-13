@@ -425,7 +425,7 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
 
   const modeRows = useMemo(() => {
     const map = totals?.by_mode ?? {};
-    return MODE_ORDER.map((mode) => {
+    return MODE_ORDER.filter((mode) => mode !== 'spot' || map.spot?.sessions || modeRarityTotals.spot).map((mode) => {
       const rec = map[mode] ?? {
         sessions: 0,
         completed: 0,
@@ -1064,7 +1064,7 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
               <section className="flex-1 min-h-56 rounded-[8px] border border-dashed border-border-strong bg-bg-elevated flex flex-col items-center justify-center text-center gap-3 p-8">
                 <h2 className="text-base font-bold text-text-primary">暂无钓鱼统计记录</h2>
                 <p className="text-[13px] leading-5 text-text-muted max-w-[440px]">
-                  开始运行定点钓鱼、海岸巡逻、街市绕桥或常驻自动提竿后，这里会自动累计每日战报、紫金与焕彩产出、以及全周期鱼种排行。
+                  开始运行鱼塘钓鱼、海岸巡逻、街市绕桥或常驻自动提竿后，这里会自动累计每日战报、紫金与焕彩产出、以及全周期鱼种排行。
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                   <button type="button" onClick={goToFlows} className="mp-btn mp-btn-sm mp-btn-primary">
