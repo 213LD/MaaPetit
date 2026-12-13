@@ -532,8 +532,25 @@ class McpProcessAndDeveloperGuardTests(unittest.TestCase):
         # Missing /proc fails closed
         self.assertTrue(mcp_server._linux_running(Path("/nonexistent_proc_dir_xyz")))
 
+    def test_windows_running_handles_localized_tasklist_output_as_bytes(self):
+        no_match = "信息: 没有运行的任务匹配指定标准。\r\n".encode("gbk")
+        with (
+            mock.patch.object(mcp_server.os, "name", "nt"),
+            mock.patch.object(mcp_server.subprocess, "CREATE_NO_WINDOW", 0, create=True),
+            mock.patch.object(mcp_server.subprocess, "run") as run,
+        ):
+            run.return_value = mock.Mock(returncode=0, stdout=no_match)
+            self.assertFalse(mcp_server.running())
+            self.assertFalse(run.call_args.kwargs.get("text"))
+
+            run.return_value.stdout = b"MaaPetit.exe             1234 Console    1    80,000 K\r\n"
+            self.assertTrue(mcp_server.running())
+
+            run.return_value.stdout = b""
+            self.assertTrue(mcp_server.running())
+
     def test_windows_running_fails_closed_on_nonzero_exit(self):
-        fake_res = mock.Mock(returncode=1, stdout="")
+        fake_res = mock.Mock(returncode=1, stdout=b"Access denied")
         with mock.patch.object(mcp_server.os, "name", "nt"), \
              mock.patch.object(mcp_server.subprocess, "run", return_value=fake_res), \
              mock.patch.object(mcp_server.subprocess, "CREATE_NO_WINDOW", 0, create=True):
