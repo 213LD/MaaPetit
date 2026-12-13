@@ -16,6 +16,8 @@ jobs:
     name: Handle Issue Triage Slash Commands
     # Allowlist checked by immutable numeric GitHub user ID:
     # - 54241665: @CsuCook1e (甜饼cook1e)
+    # - 151509587: @Kimor4h (Kimorah)
+    # - 111715843: @yayoinoyume (YAYOI27)
     # - 139700833: @architect9331 (repository owner)
     if: >-
       github.repository_owner == 'architect9331' &&
@@ -23,6 +25,8 @@ jobs:
       github.event.comment.user.type != 'Bot' &&
       (
         github.event.comment.user.id == 54241665 ||
+        github.event.comment.user.id == 151509587 ||
+        github.event.comment.user.id == 111715843 ||
         github.event.comment.user.id == 139700833
       ) &&
       contains(github.event.comment.body, '/')
@@ -35,6 +39,8 @@ jobs:
           script: |
             const ALLOWED_USER_IDS = new Map([
               [54241665, 'CsuCook1e'],
+              [151509587, 'Kimor4h'],
+              [111715843, 'yayoinoyume'],
               [139700833, 'architect9331'],
             ]);
 
