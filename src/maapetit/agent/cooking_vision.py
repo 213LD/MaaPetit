@@ -208,6 +208,7 @@ class QuantityPlusButton:
 
 @dataclass(frozen=True)
 class IngredientSlotInspection:
+    center: tuple[int, int]
     rarity: str  # "normal" | "blue" | "purple" | "gold" | "unknown"
 
 
@@ -842,7 +843,7 @@ class CookingVision:
         for cx, cy in picked:
             patch = f[cy - rad : cy + rad + 1, cx - rad : cx + rad + 1]
             rarity = self._classify_slot_bg_pixels(patch[_SLOT_BG_MASK])
-            inspected.append(IngredientSlotInspection(rarity=rarity))
+            inspected.append(IngredientSlotInspection(rarity=rarity, center=(cx, cy)))
 
         if not inspected:
             return SlotSafetyReport(slots=(), allowed=False, blocked_reason="no_slots", max_quality=tier)

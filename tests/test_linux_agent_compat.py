@@ -415,10 +415,12 @@ class InterfaceLinuxBindingTests(unittest.TestCase):
 
     def test_task_bindings_keep_windows_only_tasks_hidden(self) -> None:
         expected = ["petit_windows", "petit_linux_gamescope", "petit_linux_portal"]
+        windows_only = {"recipe_explore"}
         for filename in ("Routine.json", "Fishing.json", "Cooking.json", "TreeChopping.json", "Daily.json"):
             data = json.loads((ROOT / "tasks" / filename).read_text(encoding="utf-8"))
             for task in data["task"]:
-                self.assertEqual(task["controller"], expected, f"{filename}:{task['name']}")
+                controllers = ["petit_windows"] if task["name"] in windows_only else expected
+                self.assertEqual(task["controller"], controllers, f"{filename}:{task['name']}")
 
         for filename in ("StartGame.json", "CloseGame.json"):
             data = json.loads((ROOT / "tasks" / filename).read_text(encoding="utf-8"))

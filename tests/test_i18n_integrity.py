@@ -96,11 +96,7 @@ class I18nIntegrityTests(unittest.TestCase):
         self.assertEqual(unused_zh, set(), f"Unused keys in zh_cn.json: {sorted(unused_zh)}")
 
     def test_cuisine_recipes_en_covers_all_dishes(self):
-        recipes_src = (ROOT / "client/src/utils/cuisineRecipes.ts").read_text(encoding="utf-8")
-        marker = "export const CUISINE_RECIPES: ReadonlyArray<CuisineRecipe> = "
-        start = recipes_src.index(marker) + len(marker)
-        end = recipes_src.index(";\n\nfunction isZhLocale")
-        recipes = json.loads(recipes_src[start:end])
+        recipes = _read_json(ROOT / "resource/data/cuisine_recipes.json")
 
         en_src = (ROOT / "client/src/utils/cuisineRecipesEn.ts").read_text(encoding="utf-8")
         missing_names = [r["name"] for r in recipes if f"'{r['name']}':" not in en_src]
