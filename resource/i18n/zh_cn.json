@@ -1,5 +1,5 @@
 {
-  "interface.welcome": "欢迎使用 **MaaPetit**！本工具用于《星布谷地》（Petit Planet）自动化，基于 MaaFramework 构建。\n\n> **免费开源防骗声明**：MaaPetit **完全免费开源**，官方从未在闲鱼、淘宝等任何平台售卖，也不存在付费卡密或激活码。如果你是**付费购买**获得的本软件，请**立即申请退款并举报商家**！\n> 注：Mirror酱 仅为可选第三方高速下载通道，软件本体完全免费。\n\n- **官方仓库**：https://github.com/architect9331/MaaPetit\n- **官方 QQ 群**：1131051992 / 1139251633 / 1129074063",
+  "interface.welcome": "欢迎使用 **MaaPetit**！本工具用于《星布谷地》（Petit Planet）自动化，基于 MaaFramework 构建。\n\n> **免费开源防骗声明**：MaaPetit **完全免费开源**，官方从未在闲鱼、淘宝等任何平台售卖，也不存在付费卡密或激活码。如果你是**付费购买**获得的本软件，请**立即申请退款并举报商家**！\n> 注：Mirror酱 仅为可选第三方高速下载通道，软件本体完全免费。\n\n- **官方仓库**：https://github.com/architect9331/MaaPetit\n- **官方 QQ 群**：1131051992 / 1139251633 / 1129074063 / 1140330401",
   "option.RecipeExplore_Reserve.label": "每组食材保留量",
   "option.RecipeExplore_Reserve.description": "按食材名称和品质分别保留，范围 0–999。库存读不清时跳过。",
   "option.RecipeExplore_MaxRuns.label": "每次最多尝试烹饪",
@@ -22,7 +22,7 @@
   "task.recipe_explore.label": "菜谱探索与配方提示",
   "task.recipe_explore.description": "请打开游戏烹饪界面，自动操作期间保持游戏在前台。\n\n**只显示浮窗**　手动选菜，查看厨具、食材和品质，不会自动点击或消耗食材。\n\n**自动解锁本道菜谱**　在普通菜谱中选中一道「待掌握」的菜，自动选料并尝试制作一次。\n\n**批量解锁菜谱**　从普通菜谱列表启动，自动翻页，只点击带「待掌握」标记的菜谱，确认后尝试制作并更新待掌握清单。缺料、等级不足或需要先获得食谱时跳过。\n\n**批量自由烹饪**　可从普通菜谱或自由烹饪开始。首次没有记录时扫描菜谱，之后直接按分类盘点食材，按库存尝试解锁新菜。手动解锁后可运行「批量解锁菜谱」刷新记录。\n\n自由烹饪专属菜依靠本地制作记录去重，手动做过的菜仍可能重复。自动模式会消耗食材。默认每组保留 1 个，每次最多提交 5 次。无法确认单份时不制作，结算不明时停止。异常截图会遮挡 UID，保存在本地 debug/recipe_explore。",
   "interface.description": "《星布谷地》（Petit Planet）自动化小助手",
-  "interface.contact": "QQ用户群：1131051992 / 1139251633 / 1129074063 · https://github.com/architect9331/MaaPetit/issues",
+  "interface.contact": "QQ用户群：1131051992 / 1139251633 / 1129074063 / 1140330401 · https://github.com/architect9331/MaaPetit/issues",
   "controller.petit_windows.label": "星布谷地 PC 端（Windows）",
   "controller.petit_windows.description": "自动绑定《星布谷地》窗口并归一化为 1280×720 坐标。",
   "controller.petit_linux_gamescope.label": "星布谷地 Linux（Gamescope）",

@@ -1040,7 +1040,7 @@ export default {
     collapse: '상단 패널 접기',
     scrollToLogs: '로그 보기',
     freeOpenSourceNotice:
-      '[무료 오픈소스 안내] MaaPetit은 100% 무료 오픈소스 도구이며 공식적으로 판매하지 않습니다. 유료로 구매하셨다면 즉시 환불을 신청하고 판매자를 신고하세요! 공식 저장소: https://github.com/architect9331/MaaPetit · 공식 QQ 그룹: 1131051992 / 1139251633 / 1129074063',
+      '[무료 오픈소스 안내] MaaPetit은 100% 무료 오픈소스 도구이며 공식적으로 판매하지 않습니다. 유료로 구매하셨다면 즉시 환불을 신청하고 판매자를 신고하세요! 공식 저장소: https://github.com/architect9331/MaaPetit · 공식 QQ 그룹: 1131051992 / 1139251633 / 1129074063 / 1140330401',
     // 로그 메시지
     messages: {
       // 연결 메시지
@@ -1114,7 +1114,7 @@ export default {
     freeNoticeTitle: '무료 오픈소스 및 되팔이 주의 안내',
     freeNoticeBody:
       'MaaPetit은 100% 무료 오픈소스 도구이며, 개발자는 어떤 플랫폼에서도 유료로 판매하거나 유료 인증키를 발급하지 않습니다. 비용을 지불하고 구매하셨다면 즉시 환불을 신청하고 판매자를 신고해 주세요!',
-    freeNoticeChannels: '공식 QQ 그룹: 1131051992 / 1139251633 / 1129074063 · 공식 저장소:',
+    freeNoticeChannels: '공식 QQ 그룹: 1131051992 / 1139251633 / 1129074063 / 1140330401 · 공식 저장소:',
     freeNoticeMirrorNote:
       '참고: MirrorChyan은 선택 사항인 제3자 고속 다운로드 미러일 뿐이며, 소프트웨어 본체는 완전히 무료입니다.',
   },
@@ -1884,7 +1884,7 @@ export default {
     freeNoticeBody:
       'MaaPetit은 100% 무료 오픈소스 도구이며, 개발자는 어떤 플랫폼에서도 유료로 판매하거나 유료 인증키를 발급하지 않습니다. 비용을 지불하고 구매하셨다면 즉시 환불을 신청하고 판매자를 신고해 주세요!',
     freeNoticeChannels:
-      '공식 저장소: https://github.com/architect9331/MaaPetit · 공식 QQ 그룹: 1131051992 / 1139251633 / 1129074063',
+      '공식 저장소: https://github.com/architect9331/MaaPetit · 공식 QQ 그룹: 1131051992 / 1139251633 / 1129074063 / 1140330401',
     freeNoticeMirrorNote:
       '참고: MirrorChyan은 선택 사항인 제3자 고속 다운로드 미러일 뿐이며, 소프트웨어 본체는 완전히 무료입니다.',
     disclaimerBody: 'MaaPetit은 비공식 오픈소스 도구로 게임 개발사와 무관합니다. 게임 파일을 수정하거나 메모리를 읽고 쓰지 않고 화면 캡처와 키보드·마우스 입력 시뮬레이션만으로 Petit Planet을 조작하지만, 서드파티 도구는 여전히 게임 약관에 위배될 수 있습니다. ',
@@ -1908,7 +1908,7 @@ export default {
     welcomeTitle: 'MaaPetit에 오신 것을 환영합니다',
     welcomeSubtitle: '데스크톱 자동화 및 재배 플래너. {{count}}단계만 마치면 바로 시작할 수 있습니다.',
     githubRepo: '공식 GitHub 저장소',
-    qqGroup: '공식 QQ 그룹: 1131051992 / 1139251633 / 1129074063',
+    qqGroup: '공식 QQ 그룹: 1131051992 / 1139251633 / 1129074063 / 1140330401',
     agreeContinue: '동의하고 계속',
     createQueueTitle: '첫 작업 대기열 만들기',
     recommended: '추천',

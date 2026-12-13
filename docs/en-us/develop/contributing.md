@@ -66,5 +66,5 @@ By submitting a pull request, you agree to license your code contributions under
 ## Developer Community
 
 - **Developer & contributor QQ group**: `1136899996` (architecture discussion, vision model coordination, and PR reviews).
-- **Player feedback QQ groups**: Group 1 `1131051992`, Group 2 `1139251633`, Group 3 `1129074063`.
+- **Player feedback QQ groups**: Group 1 `1131051992`, Group 2 `1139251633`, Group 3 `1129074063`, Group 4 `1140330401`.
 - **Issue tracker**: [GitHub Issues](https://github.com/architect9331/MaaPetit/issues).
