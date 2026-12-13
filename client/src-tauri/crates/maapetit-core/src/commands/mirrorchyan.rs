@@ -102,7 +102,7 @@ pub async fn check_mirrorchyan_update_impl(
                 // 绝不把 URL 写进错误/日志：URL 里带有 CDK。
                 last_error = Some(format!(
                     "Mirror酱连接失败：{}",
-                    error.without_url().to_string()
+                    error.without_url()
                 ));
                 log::warn!(
                     "MirrorChyan API 请求失败（{}）",

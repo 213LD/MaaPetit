@@ -15,7 +15,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
+};
 
 pub const OVERLAY_WINDOW_LABEL: &str = "fishing-overlay";
 const ANCHOR_MARGIN_LOGICAL: f64 = 12.0;
@@ -236,9 +238,8 @@ mod win32_overlay {
 
     impl PerMonitorDpiGuard {
         fn enter() -> Self {
-            let prev = unsafe {
-                SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
-            };
+            let prev =
+                unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
             Self(prev)
         }
     }
@@ -336,7 +337,10 @@ mod win32_overlay {
         let _dpi = PerMonitorDpiGuard::enter();
         let mut found: Option<GameWindowAnchor> = None;
         unsafe {
-            EnumWindows(find_game_window_cb, (&mut found as *mut Option<GameWindowAnchor>) as isize);
+            EnumWindows(
+                find_game_window_cb,
+                (&mut found as *mut Option<GameWindowAnchor>) as isize,
+            );
         }
         found
     }
@@ -373,7 +377,7 @@ mod win32_overlay {
         let Ok(raw_hwnd) = window.hwnd() else {
             return;
         };
-        let hwnd = raw_hwnd.0 as *mut c_void;
+        let hwnd = raw_hwnd.0;
         if hwnd.is_null() {
             return;
         }
@@ -383,7 +387,9 @@ mod win32_overlay {
             // 自身的 WindowState 维护，避免 set_ignore_cursor_events 与原生状态失步。
             let ok = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
             if ok == 0 {
-                log::warn!("fishing_overlay: SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed");
+                log::warn!(
+                    "fishing_overlay: SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed"
+                );
             }
         }
     }
@@ -400,7 +406,7 @@ mod win32_overlay {
         let _dpi = PerMonitorDpiGuard::enter();
         let raw_hwnd = window.hwnd().ok()?;
         let mut rect = Rect::default();
-        let ok = unsafe { GetWindowRect(raw_hwnd.0 as *mut c_void, &mut rect) };
+        let ok = unsafe { GetWindowRect(raw_hwnd.0, &mut rect) };
         if ok != 0 {
             Some(ScreenRect {
                 left: rect.left,
@@ -524,7 +530,10 @@ fn reposition_overlay_window(window: &WebviewWindow, force: bool) {
             let width_px = (st.logical_width * scale).round() as i32;
             let height_px = (st.logical_height * scale).round() as i32;
             let pos = compute_anchor_position(anchor, width_px, height_px, scale, &st.options);
-            let moved = force || was_hidden || st.last_anchor != Some(anchor) || st.last_placed != Some(pos);
+            let moved = force
+                || was_hidden
+                || st.last_anchor != Some(anchor)
+                || st.last_placed != Some(pos);
             st.last_anchor = Some(anchor);
             if moved {
                 st.last_placed = Some(pos);
@@ -596,7 +605,7 @@ fn ensure_tracker_running(app: &AppHandle) {
                 }
 
                 // 每 ~220ms 跟踪一次游戏窗口移动与最小化状态
-                if tick % 4 == 0 && !dragging {
+                if tick.is_multiple_of(4) && !dragging {
                     reposition_overlay_window(&window, false);
                 }
 
@@ -618,10 +627,10 @@ fn ensure_tracker_running(app: &AppHandle) {
                     };
 
                     let ignore = !want_interactive;
-                    if last_ignore != Some(ignore) {
-                        if window.set_ignore_cursor_events(ignore).is_ok() {
-                            last_ignore = Some(ignore);
-                        }
+                    if last_ignore != Some(ignore)
+                        && window.set_ignore_cursor_events(ignore).is_ok()
+                    {
+                        last_ignore = Some(ignore);
                     }
                 }
 
@@ -632,7 +641,10 @@ fn ensure_tracker_running(app: &AppHandle) {
         .ok();
 }
 
-fn create_overlay_window(app: &AppHandle, options: &FishingOverlayOptions) -> Result<WebviewWindow, String> {
+fn create_overlay_window(
+    app: &AppHandle,
+    options: &FishingOverlayOptions,
+) -> Result<WebviewWindow, String> {
     #[allow(unused_mut)]
     let mut builder = tauri::WebviewWindowBuilder::new(
         app,
@@ -790,7 +802,9 @@ pub fn fishing_overlay_begin_drag(app: AppHandle) -> Result<(), String> {
 
 /// 结束鼠标拖动：记录相对游戏窗口/工作区的逻辑偏移并通知主窗口持久化
 #[tauri::command]
-pub fn fishing_overlay_finish_drag(app: AppHandle) -> Result<Option<FishingOverlayDragResult>, String> {
+pub fn fishing_overlay_finish_drag(
+    app: AppHandle,
+) -> Result<Option<FishingOverlayDragResult>, String> {
     let Some(window) = app.get_webview_window(OVERLAY_WINDOW_LABEL) else {
         let mut st = state_lock().lock().unwrap();
         st.dragging = false;
@@ -851,27 +865,48 @@ mod tests {
         };
 
         opts.position = "top-right".into();
-        assert_eq!(compute_anchor_position(anchor, 400, 200, 1.0, &opts), (968, 62));
+        assert_eq!(
+            compute_anchor_position(anchor, 400, 200, 1.0, &opts),
+            (968, 62)
+        );
 
         opts.position = "top-left".into();
-        assert_eq!(compute_anchor_position(anchor, 400, 200, 1.0, &opts), (112, 62));
+        assert_eq!(
+            compute_anchor_position(anchor, 400, 200, 1.0, &opts),
+            (112, 62)
+        );
 
         opts.position = "bottom-right".into();
-        assert_eq!(compute_anchor_position(anchor, 400, 200, 1.0, &opts), (968, 558));
+        assert_eq!(
+            compute_anchor_position(anchor, 400, 200, 1.0, &opts),
+            (968, 558)
+        );
 
         opts.position = "bottom-left".into();
-        assert_eq!(compute_anchor_position(anchor, 400, 200, 1.0, &opts), (112, 558));
+        assert_eq!(
+            compute_anchor_position(anchor, 400, 200, 1.0, &opts),
+            (112, 558)
+        );
 
         opts.position = "top-center".into();
-        assert_eq!(compute_anchor_position(anchor, 400, 200, 1.0, &opts), (540, 62));
+        assert_eq!(
+            compute_anchor_position(anchor, 400, 200, 1.0, &opts),
+            (540, 62)
+        );
 
         opts.position = "bottom-center".into();
-        assert_eq!(compute_anchor_position(anchor, 400, 200, 1.0, &opts), (540, 558));
+        assert_eq!(
+            compute_anchor_position(anchor, 400, 200, 1.0, &opts),
+            (540, 558)
+        );
 
         opts.position = "custom".into();
         opts.custom_x = Some(2000.0);
         opts.custom_y = Some(-50.0);
         // Clamped within anchor bounds
-        assert_eq!(compute_anchor_position(anchor, 400, 200, 1.0, &opts), (980, 50));
+        assert_eq!(
+            compute_anchor_position(anchor, 400, 200, 1.0, &opts),
+            (980, 50)
+        );
     }
 }

@@ -779,8 +779,8 @@ fn classify_runtime_probe(
     Ok(())
 }
 
-/// 启动单个 Agent 子进程并完成连接
-async fn start_single_agent(
+/// Owned inputs moved together to the blocking agent launcher.
+struct AgentLaunch {
     events: Arc<EventBus>,
     agent: AgentConfig,
     agent_index: usize,
@@ -791,7 +791,24 @@ async fn start_single_agent(
     controller: ManagedController,
     tasker: BoundTasker,
     pi_envs: Arc<HashMap<String, String>>,
+}
+
+/// 启动单个 Agent 子进程并完成连接
+async fn start_single_agent(
+    launch: AgentLaunch,
 ) -> Result<(BoundAgentClient, std::process::Child), String> {
+    let AgentLaunch {
+        events,
+        agent,
+        agent_index,
+        instance_id,
+        cwd,
+        tcp_compat_mode,
+        resource,
+        controller,
+        tasker,
+        pi_envs,
+    } = launch;
     info!("[agent#{}] Starting agent: {:?}", agent_index, agent);
 
     // 将整个启动过程移入 spawn_blocking，避免阻塞 async runtime 线程
@@ -1112,19 +1129,34 @@ async fn start_single_agent(
     }).await.map_err(|e| e.to_string())?
 }
 
+/// Validated launch inputs shared by the desktop and HTTP entry points.
+pub struct TaskStart {
+    pub instance_id: String,
+    pub tasks: Vec<TaskConfig>,
+    pub agent_configs: Option<Vec<AgentConfig>>,
+    pub cwd: String,
+    pub tcp_compat_mode: bool,
+    pub pi_envs: Option<HashMap<String, String>>,
+    pub reset_state: bool,
+    pub controller_info: Option<ControllerInfo>,
+}
+
 /// 启动任务的核心实现（Tauri invoke 和 HTTP handler 共享）
 pub async fn start_tasks_impl(
     events: Arc<EventBus>,
     maa_state: &Arc<MaaState>,
-    instance_id: String,
-    tasks: Vec<TaskConfig>,
-    agent_configs: Option<Vec<AgentConfig>>,
-    cwd: String,
-    tcp_compat_mode: bool,
-    pi_envs: Option<HashMap<String, String>>,
-    reset_state: bool,
-    controller_info: Option<ControllerInfo>,
+    start: TaskStart,
 ) -> Result<Vec<i64>, String> {
+    let TaskStart {
+        instance_id,
+        tasks,
+        agent_configs,
+        cwd,
+        tcp_compat_mode,
+        pi_envs,
+        reset_state,
+        controller_info,
+    } = start;
     let _task_start = super::update::reserve_task_start(maa_state)?;
     info!("start_tasks_impl called");
 
@@ -1295,26 +1327,18 @@ pub async fn start_tasks_impl(
                     return Err("MXU_PRE_ACTION_CANCELLED".to_string());
                 }
 
-                let res_clone = resource.clone();
-                let ctrl_clone = controller.clone();
-                let tasker_clone = tasker.clone();
-                let events_clone = Arc::clone(&events);
-                let inst_id = instance_id.clone();
-                let cwd_clone = cwd.clone();
-                let pi_envs_clone = Arc::clone(&pi_envs);
-
-                match start_single_agent(
-                    events_clone,
-                    config.clone(),
-                    idx,
-                    inst_id,
-                    cwd_clone,
+                match start_single_agent(AgentLaunch {
+                    events: Arc::clone(&events),
+                    agent: config.clone(),
+                    agent_index: idx,
+                    instance_id: instance_id.clone(),
+                    cwd: cwd.clone(),
                     tcp_compat_mode,
-                    res_clone,
-                    ctrl_clone,
-                    tasker_clone,
-                    pi_envs_clone,
-                )
+                    resource: resource.clone(),
+                    controller: controller.clone(),
+                    tasker: tasker.clone(),
+                    pi_envs: Arc::clone(&pi_envs),
+                })
                 .await
                 {
                     Ok((client, child)) => {

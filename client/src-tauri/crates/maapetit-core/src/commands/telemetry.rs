@@ -343,7 +343,7 @@ pub fn capture_library_load_failure(
     event.extra.insert("loader.error".to_string(), error.into());
     event
         .extra
-        .insert("loader.diagnostics".to_string(), diagnostics.clone().into());
+        .insert("loader.diagnostics".to_string(), diagnostics.clone());
     if let Some(category) = diagnostics["category"].as_str() {
         event
             .tags

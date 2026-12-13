@@ -154,12 +154,14 @@ fn query_active_display_paths() -> Option<Vec<DISPLAYCONFIG_PATH_INFO>> {
 }
 
 fn get_source_device_name(adapter_id: LUID, source_id: u32) -> Option<[u16; 32]> {
-    let mut req = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
-    req.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
-        r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
-        size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
-        adapterId: adapter_id,
-        id: source_id,
+    let mut req = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+            size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+            adapterId: adapter_id,
+            id: source_id,
+        },
+        ..Default::default()
     };
     let rc = unsafe { DisplayConfigGetDeviceInfo(&mut req.header) };
     if rc == ERROR_SUCCESS_CODE {
@@ -189,12 +191,14 @@ fn query_target_color_state(adapter_id: LUID, target_id: u32) -> (bool, bool) {
     }
 
     // 回退旧版 type = 9（Win10 / Win11 <= 23H2）。
-    let mut info1 = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO::default();
-    info1.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
-        r#type: DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
-        size: size_of::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>() as u32,
-        adapterId: adapter_id,
-        id: target_id,
+    let mut info1 = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
+            size: size_of::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>() as u32,
+            adapterId: adapter_id,
+            id: target_id,
+        },
+        ..Default::default()
     };
     let rc1 = unsafe { DisplayConfigGetDeviceInfo(&mut info1.header) };
     if rc1 == ERROR_SUCCESS_CODE {
@@ -205,12 +209,14 @@ fn query_target_color_state(adapter_id: LUID, target_id: u32) -> (bool, bool) {
 }
 
 fn query_target_sdr_white_nits(adapter_id: LUID, target_id: u32) -> f32 {
-    let mut req = DISPLAYCONFIG_SDR_WHITE_LEVEL::default();
-    req.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
-        r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
-        size: size_of::<DISPLAYCONFIG_SDR_WHITE_LEVEL>() as u32,
-        adapterId: adapter_id,
-        id: target_id,
+    let mut req = DISPLAYCONFIG_SDR_WHITE_LEVEL {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
+            size: size_of::<DISPLAYCONFIG_SDR_WHITE_LEVEL>() as u32,
+            adapterId: adapter_id,
+            id: target_id,
+        },
+        ..Default::default()
     };
     let rc = unsafe { DisplayConfigGetDeviceInfo(&mut req.header) };
     if rc == ERROR_SUCCESS_CODE {

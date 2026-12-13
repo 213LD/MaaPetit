@@ -435,22 +435,36 @@ class TestShopBulkBuy(unittest.TestCase):
                 self.swipes = 0
                 self.scroll_dys: list[int] = []
                 self.logs: list[str] = []
+                self._grid_cache: dict[tuple[str, bool], np.ndarray] = {}
 
             def _current_grid(self) -> np.ndarray:
+                cache_key = (self.tab_mode, self.scrolled_down)
+                cached = self._grid_cache.get(cache_key)
+                if cached is not None:
+                    return cached
                 if self.tab_mode == "switchable_garden_first":
-                    return _build_shop_grid(item_templates, underline_tab_box=(700, 50, 110, 32))
-                if self.require_scroll_top_for_egg:
-                    g = _build_shop_grid(item_templates)
+                    g = _build_shop_grid(item_templates, underline_tab_box=(700, 50, 110, 32))
+                elif self.require_scroll_top_for_egg:
+                    g = grid_normal.copy()
                     if self.scrolled_down:
                         # Top row scrolled out: milk (bottom) and meat (copied into bottom slot) visible, egg hidden!
                         g[140:335, :] = (110, 128, 145)
                         # Place meat in bottom col 2 while scrolled down
-                        g[340:530, 535:705] = _build_shop_grid(item_templates)[145:335, 535:705]
+                        g[340:530, 535:705] = grid_normal[145:335, 535:705]
                     else:
                         # At top: meat & egg visible, meat only below fold (hide meat on top row so meat requires scroll down)
                         g[140:335, 540:710] = (110, 128, 145)
-                    return g
-                return grid_normal
+                else:
+                    g = grid_normal
+                self._grid_cache[cache_key] = g
+                return g
+
+            def _visible_card_centers(self) -> dict[str, tuple[int, int]]:
+                if self.require_scroll_top_for_egg:
+                    if self.scrolled_down:
+                        return {"meat": (627, 416), "milk": (295, 411)}
+                    return {"egg": (793, 221), "milk": (295, 411)}
+                return {"meat": (627, 221), "egg": (793, 221), "milk": (295, 411)}
 
             def capture(self) -> np.ndarray:
                 if self.state == "grid":
@@ -523,10 +537,8 @@ class TestShopBulkBuy(unittest.TestCase):
             def click(self, x: int, y: int, *, post_delay: float = 0.0) -> bool:
                 del post_delay
                 if self.state == "grid":
-                    cur_grid = self._current_grid()
-                    for k in ITEM_ORDER:
-                        m = TestShopBulkBuy.vision.find_item_card(cur_grid, k)
-                        if m and abs(x - m.center_xy[0]) <= 80 and abs(y - m.center_xy[1]) <= 80:
+                    for k, (cx, cy) in self._visible_card_centers().items():
+                        if abs(x - cx) <= 80 and abs(y - cy) <= 80:
                             self.current_round += 1
                             self.modal_item = self.override_on_round.get(
                                 self.current_round, self.override_item or k
@@ -534,19 +546,18 @@ class TestShopBulkBuy(unittest.TestCase):
                             self.state = "modal_min"
                             return True
                 elif self.state in ("modal_min", "modal_max", "settling_modal"):
-                    modal = TestShopBulkBuy.vision.detect_purchase_modal(self.capture())
-                    if modal:
-                        if abs(x - modal.buy_xy[0]) <= 120 and abs(y - modal.buy_xy[1]) <= 50:
-                            self.buy_clicks += 1
-                            if self.stuck_modal_insufficient or self.slow_modal_polls > 0 or self.vanish_without_reward:
-                                self.state = "settling_modal"
-                            else:
-                                self.state = "reward"
-                            return True
-                        if abs(x - modal.cancel_xy[0]) <= 120 and abs(y - modal.cancel_xy[1]) <= 50:
-                            self.cancel_clicks += 1
-                            self.state = "grid"
-                            return True
+                    # Synthetic modal geometry: x0=290, y0=150, mw=700, mh=415 -> buy=(777, 524), cancel=(509, 524)
+                    if abs(x - 777) <= 120 and abs(y - 524) <= 50:
+                        self.buy_clicks += 1
+                        if self.stuck_modal_insufficient or self.slow_modal_polls > 0 or self.vanish_without_reward:
+                            self.state = "settling_modal"
+                        else:
+                            self.state = "reward"
+                        return True
+                    if abs(x - 509) <= 120 and abs(y - 524) <= 50:
+                        self.cancel_clicks += 1
+                        self.state = "grid"
+                        return True
                 elif self.state == "reward":
                     self.dismiss_clicks += 1
                     self.state = "grid"

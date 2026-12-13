@@ -8,7 +8,7 @@
 
 #[cfg(windows)]
 mod imp {
-    use std::ffi::{c_void, OsString};
+    use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::ptr;
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
@@ -772,7 +772,7 @@ mod imp {
         let mut args = std::env::args_os();
         let _exe = args.next()?;
         let mode = args.next()?;
-        if mode != OsString::from("--mouse-guard") {
+        if mode != "--mouse-guard" {
             return None;
         }
         let prefix = args.next()?.to_string_lossy().into_owned();

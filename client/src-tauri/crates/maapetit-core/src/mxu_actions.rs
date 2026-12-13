@@ -244,14 +244,12 @@ fn mxu_launch_action_fn(
         .unwrap_or(false);
 
     // 如果启用了跳过检查且程序已在运行，直接返回成功
-    if skip_if_running {
-        if crate::commands::system::check_process_running(&program) {
-            info!(
-                "[MXU_LAUNCH] Program '{}' is already running, skipping launch",
-                program
-            );
-            return true;
-        }
+    if skip_if_running && crate::commands::system::check_process_running(&program) {
+        info!(
+            "[MXU_LAUNCH] Program '{}' is already running, skipping launch",
+            program
+        );
+        return true;
     }
 
     info!(

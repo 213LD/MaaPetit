@@ -23,7 +23,7 @@ name = "mxu_lib"
 crate-type = ["rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2", features = ["codegen"] }
 
 [dependencies]
 maapetit-core = { path = "crates/maapetit-core" }

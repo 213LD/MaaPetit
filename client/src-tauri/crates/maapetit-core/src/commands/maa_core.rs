@@ -633,7 +633,7 @@ fn merge_window_candidates(
 ) -> Vec<DesktopWindowCandidate> {
     let mut merged = Vec::with_capacity(primary.len() + fallback_toolkit.len());
     let mut seen = std::collections::HashSet::with_capacity(primary.len() + fallback_toolkit.len());
-    for item in primary.into_iter().chain(fallback_toolkit.into_iter()) {
+    for item in primary.into_iter().chain(fallback_toolkit) {
         if item.handle != 0 && seen.insert(item.handle) {
             merged.push(item);
         }
@@ -1394,12 +1394,15 @@ fn win32_screencap_method_name(method: u64) -> &'static str {
     }
 }
 
+/// Shared callback for Maa connection and resource events (message, details).
+pub type MaaCallback = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
 /// Try configured window captures in order, publishing one connection result.
 fn connect_win32_ordered(
     state: &MaaState,
     instance_id: &str,
     config: ControllerConfig,
-    on_event: &Arc<dyn Fn(&str, &str) + Send + Sync + 'static>,
+    on_event: &MaaCallback,
 ) -> Result<i64, String> {
     let ControllerConfig::Win32 {
         handle,
@@ -1566,7 +1569,7 @@ pub async fn connect_controller_impl(
     state_arc: Arc<MaaState>,
     instance_id: String,
     config: ControllerConfig,
-    on_event: Arc<dyn Fn(&str, &str) + Send + Sync + 'static>,
+    on_event: MaaCallback,
 ) -> Result<i64, String> {
     super::maa_library::ensure_loaded(&state_arc)?;
     let config = normalize_win32_hdr_config(config);
@@ -1742,7 +1745,7 @@ pub async fn connect_controller_impl(
                     _ => maa_framework::common::GamepadType::Xbox360,
                 };
                 let screencap = screencap_method
-                    .map(|v| maa_framework::common::Win32ScreencapMethod::from_bits_truncate(v))
+                    .map(maa_framework::common::Win32ScreencapMethod::from_bits_truncate)
                     .unwrap_or(maa_framework::common::Win32ScreencapMethod::DXGI_DESKTOP_DUP);
 
                 Controller::new_gamepad(hwnd, gp_type, screencap).map_err(|e| e.to_string())?.into()
@@ -1913,7 +1916,7 @@ pub fn load_resource_impl(
     state: &MaaState,
     instance_id: &str,
     paths: &[String],
-    on_event: Arc<dyn Fn(&str, &str) + Send + Sync + 'static>,
+    on_event: MaaCallback,
     events: Option<&Arc<EventBus>>,
 ) -> Result<Vec<i64>, String> {
     info!(
@@ -2358,87 +2361,64 @@ pub fn screenshot_unsubscribe_impl(
 mod dual_monitor_window_tests {
     use super::*;
 
-    fn make_candidate(
-        handle: u64,
-        class_name: &str,
-        window_name: &str,
-        visible: bool,
-        iconic: bool,
-        cloaked: bool,
-        client_size: (i32, i32),
-        rect: [i32; 4],
-        primary_monitor: Option<bool>,
-        from_enum_windows: bool,
-    ) -> DesktopWindowCandidate {
-        DesktopWindowCandidate {
-            handle,
-            class_name: class_name.to_string(),
-            window_name: window_name.to_string(),
-            visible,
-            iconic,
-            cloaked,
-            client_width: client_size.0,
-            client_height: client_size.1,
-            window_rect: Some(rect),
-            primary_monitor,
-            from_enum_windows,
-        }
-    }
-
     #[test]
     fn merges_enum_windows_and_toolkit_without_duplicates() {
         let enum_list = vec![
-            make_candidate(
-                0x1001,
-                "UnityWndClass",
-                "星布谷地",
-                true,
-                false,
-                false,
-                (1920, 1080),
-                [-1920, 0, 0, 1080],
-                Some(false),
-                true,
-            ),
-            make_candidate(
-                0x2002,
-                "Chrome_WidgetWin_1",
-                "Browser",
-                true,
-                false,
-                false,
-                (1200, 800),
-                [0, 0, 1200, 800],
-                Some(true),
-                true,
-            ),
+            DesktopWindowCandidate {
+                handle: 0x1001,
+                class_name: "UnityWndClass".into(),
+                window_name: "星布谷地".into(),
+                visible: true,
+                iconic: false,
+                cloaked: false,
+                client_width: 1920,
+                client_height: 1080,
+                window_rect: Some([-1920, 0, 0, 1080]),
+                primary_monitor: Some(false),
+                from_enum_windows: true,
+            },
+            DesktopWindowCandidate {
+                handle: 0x2002,
+                class_name: "Chrome_WidgetWin_1".into(),
+                window_name: "Browser".into(),
+                visible: true,
+                iconic: false,
+                cloaked: false,
+                client_width: 1200,
+                client_height: 800,
+                window_rect: Some([0, 0, 1200, 800]),
+                primary_monitor: Some(true),
+                from_enum_windows: true,
+            },
         ];
         // 模拟 MaaToolkit GetTopWindow 断链漏掉副屏 0x1001，仅返回 0x2002 与一个额外句柄 0x3003
         let toolkit_list = vec![
-            make_candidate(
-                0x2002,
-                "Chrome_WidgetWin_1",
-                "Browser",
-                true,
-                false,
-                false,
-                (0, 0),
-                [0, 0, 0, 0],
-                None,
-                false,
-            ),
-            make_candidate(
-                0x3003,
-                "UnityWndClass",
-                "PetitPlanet",
-                true,
-                false,
-                false,
-                (0, 0),
-                [0, 0, 0, 0],
-                None,
-                false,
-            ),
+            DesktopWindowCandidate {
+                handle: 0x2002,
+                class_name: "Chrome_WidgetWin_1".into(),
+                window_name: "Browser".into(),
+                visible: true,
+                iconic: false,
+                cloaked: false,
+                client_width: 0,
+                client_height: 0,
+                window_rect: Some([0, 0, 0, 0]),
+                primary_monitor: None,
+                from_enum_windows: false,
+            },
+            DesktopWindowCandidate {
+                handle: 0x3003,
+                class_name: "UnityWndClass".into(),
+                window_name: "PetitPlanet".into(),
+                visible: true,
+                iconic: false,
+                cloaked: false,
+                client_width: 0,
+                client_height: 0,
+                window_rect: Some([0, 0, 0, 0]),
+                primary_monitor: None,
+                from_enum_windows: false,
+            },
         ];
 
         let merged = merge_window_candidates(enum_list, toolkit_list);
@@ -2458,70 +2438,75 @@ mod dual_monitor_window_tests {
 
         let candidates = vec![
             // 隐形 Unity 辅助窗口（不可见应被过滤）
-            make_candidate(
-                0x10,
-                "UnityWndClass",
-                "星布谷地",
-                false,
-                false,
-                false,
-                (1280, 720),
-                [0, 0, 1280, 720],
-                Some(true),
-                true,
-            ),
+            DesktopWindowCandidate {
+                handle: 0x10,
+                class_name: "UnityWndClass".into(),
+                window_name: "星布谷地".into(),
+                visible: false,
+                iconic: false,
+                cloaked: false,
+                client_width: 1280,
+                client_height: 720,
+                window_rect: Some([0, 0, 1280, 720]),
+                primary_monitor: Some(true),
+                from_enum_windows: true,
+            },
             // 位于其他虚拟桌面的 cloaked 窗口
-            make_candidate(
-                0x11,
-                "UnityWndClass",
-                "星布谷地",
-                true,
-                false,
-                true,
-                (1920, 1080),
-                [0, 0, 1920, 1080],
-                Some(true),
-                true,
-            ),
+            DesktopWindowCandidate {
+                handle: 0x11,
+                class_name: "UnityWndClass".into(),
+                window_name: "星布谷地".into(),
+                visible: true,
+                iconic: false,
+                cloaked: true,
+                client_width: 1920,
+                client_height: 1080,
+                window_rect: Some([0, 0, 1920, 1080]),
+                primary_monitor: Some(true),
+                from_enum_windows: true,
+            },
             // 0x0 占位子窗
-            make_candidate(
-                0x12,
-                "UnityWndClass",
-                "星布谷地",
-                true,
-                false,
-                false,
-                (0, 0),
-                [0, 0, 0, 0],
-                Some(true),
-                true,
-            ),
+            DesktopWindowCandidate {
+                handle: 0x12,
+                class_name: "UnityWndClass".into(),
+                window_name: "星布谷地".into(),
+                visible: true,
+                iconic: false,
+                cloaked: false,
+                client_width: 0,
+                client_height: 0,
+                window_rect: Some([0, 0, 0, 0]),
+                primary_monitor: Some(true),
+                from_enum_windows: true,
+            },
             // 最小化窗口
-            make_candidate(
-                0x13,
-                "UnityWndClass",
-                "PetitPlanet",
-                true,
-                true,
-                false,
-                (0, 0),
-                [-32000, -32000, -31840, -31972],
-                Some(false),
-                true,
-            ),
+            DesktopWindowCandidate {
+                handle: 0x13,
+                class_name: "UnityWndClass".into(),
+                window_name: "PetitPlanet".into(),
+                visible: true,
+                iconic: true,
+                cloaked: false,
+                client_width: 0,
+                client_height: 0,
+                window_rect: Some([-32000, -32000, -31840, -31972]),
+                primary_monitor: Some(false),
+                from_enum_windows: true,
+            },
             // 位于左侧副屏（负坐标）的真实 1920x1080 游戏窗口
-            make_candidate(
-                0x14,
-                "UnityWndClass",
-                "星布谷地",
-                true,
-                false,
-                false,
-                (1920, 1080),
-                [-1920, 0, 0, 1080],
-                Some(false),
-                true,
-            ),
+            DesktopWindowCandidate {
+                handle: 0x14,
+                class_name: "UnityWndClass".into(),
+                window_name: "星布谷地".into(),
+                visible: true,
+                iconic: false,
+                cloaked: false,
+                client_width: 1920,
+                client_height: 1080,
+                window_rect: Some([-1920, 0, 0, 1080]),
+                primary_monitor: Some(false),
+                from_enum_windows: true,
+            },
         ];
 
         let matched =
@@ -2536,42 +2521,45 @@ mod dual_monitor_window_tests {
         let window_re = regex::Regex::new(r"^\s*(Petit\s*Planet|星布谷地)\s*$").unwrap();
 
         let candidates = vec![
-            make_candidate(
-                0x21,
-                "Chrome_WidgetWin_1",
-                "HoYoPlay",
-                true,
-                false,
-                false,
-                (1280, 720),
-                [0, 0, 1280, 720],
-                Some(true),
-                true,
-            ),
-            make_candidate(
-                0x22,
-                "UnityWndClass",
-                "星布谷地",
-                false,
-                false,
-                false,
-                (1920, 1080),
-                [-1920, 0, 0, 1080],
-                Some(false),
-                true,
-            ),
-            make_candidate(
-                0x23,
-                "Qt5152QWindowIcon",
-                "PetitPlanet Launcher",
-                true,
-                false,
-                false,
-                (1280, 720),
-                [0, 0, 1280, 720],
-                Some(true),
-                true,
-            ),
+            DesktopWindowCandidate {
+                handle: 0x21,
+                class_name: "Chrome_WidgetWin_1".into(),
+                window_name: "HoYoPlay".into(),
+                visible: true,
+                iconic: false,
+                cloaked: false,
+                client_width: 1280,
+                client_height: 720,
+                window_rect: Some([0, 0, 1280, 720]),
+                primary_monitor: Some(true),
+                from_enum_windows: true,
+            },
+            DesktopWindowCandidate {
+                handle: 0x22,
+                class_name: "UnityWndClass".into(),
+                window_name: "星布谷地".into(),
+                visible: false,
+                iconic: false,
+                cloaked: false,
+                client_width: 1920,
+                client_height: 1080,
+                window_rect: Some([-1920, 0, 0, 1080]),
+                primary_monitor: Some(false),
+                from_enum_windows: true,
+            },
+            DesktopWindowCandidate {
+                handle: 0x23,
+                class_name: "Qt5152QWindowIcon".into(),
+                window_name: "PetitPlanet Launcher".into(),
+                visible: true,
+                iconic: false,
+                cloaked: false,
+                client_width: 1280,
+                client_height: 720,
+                window_rect: Some([0, 0, 1280, 720]),
+                primary_monitor: Some(true),
+                from_enum_windows: true,
+            },
         ];
 
         assert!(

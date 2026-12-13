@@ -557,6 +557,8 @@ class CoastalFishingCustomStopTests(unittest.TestCase):
         ocean = np.zeros((720, 1280), dtype=np.uint8)
         if not lost_coast:
             ocean[:, 640:] = 255
+        coast = cf_mod.analyze_coastline(runtime._frame, "right", ocean_mask=ocean)
+        contour = cf_mod.plan_coastal_contour_2d(ocean, "right")
         patches = [
             patch.object(cf_mod, "Runtime", return_value=runtime),
             patch.object(cf_mod, "FishingVision", return_value=_FakeFishingVision(tool_visible_fn=lambda _f: True)),
@@ -570,6 +572,9 @@ class CoastalFishingCustomStopTests(unittest.TestCase):
             patch.object(cf_mod, "detect_ocean_side", side_effect=ocean_side, return_value="right"),
             patch.object(cf_mod, "segment_coastal_scene", return_value=(ocean, None)),
             patch.object(cf_mod, "extend_ocean_with_surf", side_effect=lambda _f, oc, **_kw: oc),
+            patch.object(cf_mod, "analyze_coastline", return_value=coast),
+            patch.object(cf_mod, "plan_coastal_contour_2d", return_value=contour),
+            patch.object(cf_mod, "has_fishing_blocking_popup_cue", return_value=False),
             patch.object(cf_mod, "detect_fish_shadows", return_value=[] if lost_coast else [fish_shadow]),
             patch.object(cf_mod, "select_fish_shadows", side_effect=lambda fishes, **_kw: fishes),
             patch.object(cf_mod, "detect_incoming_call_popup", side_effect=incoming_call, return_value=None),

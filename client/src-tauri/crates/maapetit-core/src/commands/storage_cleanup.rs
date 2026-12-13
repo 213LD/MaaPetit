@@ -1087,9 +1087,9 @@ pub fn cleanup_cache_artifacts_at(
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
 
-            let should_delete = if name_lower.ends_with(".downloading") {
-                force_manual || age_secs >= STALE_DOWNLOAD_AGE_SECS
-            } else if is_archive_filename(&name_lower) {
+            let should_delete = if name_lower.ends_with(".downloading")
+                || is_archive_filename(&name_lower)
+            {
                 force_manual || age_secs >= STALE_DOWNLOAD_AGE_SECS
             } else if is_vcredist_filename(&name_lower) {
                 force_manual || age_secs >= STALE_VCREDIST_AGE_SECS

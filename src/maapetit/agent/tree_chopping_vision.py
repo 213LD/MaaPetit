@@ -136,21 +136,15 @@ class TileColorRange:
         hsv: Frame,
         bgr: Frame,
     ) -> MaskBool:
-        h_ch = hsv[:, :, 0]
-        s_ch = hsv[:, :, 1]
-        v_ch = hsv[:, :, 2]
+        lower = np.array((self.h_min, self.s_min, self.v_min), dtype=np.float64)
+        upper = np.array((self.h_max, self.s_max, self.v_max), dtype=np.float64)
         if self.h_min <= self.h_max:
-            h_ok = (h_ch >= self.h_min) & (h_ch <= self.h_max)
+            mask = cv2.inRange(hsv, lower, upper) != 0
         else:
-            # Wrap-around red hue support (e.g. h_min=170, h_max=10) for future red brick tiles.
-            h_ok = (h_ch >= self.h_min) | (h_ch <= self.h_max)
-        mask = (
-            h_ok
-            & (s_ch >= self.s_min)
-            & (s_ch <= self.s_max)
-            & (v_ch >= self.v_min)
-            & (v_ch <= self.v_max)
-        )
+            # Red can span both ends of the hue channel.
+            high = cv2.inRange(hsv, lower, np.array((255, self.s_max, self.v_max), dtype=np.float64))
+            low = cv2.inRange(hsv, np.array((0, self.s_min, self.v_min), dtype=np.float64), upper)
+            mask = cv2.bitwise_or(high, low) != 0
         if self.min_g_minus_r is not None or self.max_g_minus_r is not None:
             g_minus_r = bgr[:, :, 1].astype(np.int16) - bgr[:, :, 2].astype(np.int16)
             if self.min_g_minus_r is not None:
@@ -833,13 +827,15 @@ def _segment_tiles_and_canopy_uncached(
     for rng in resolved.chop_ranges:
         chop_bool |= rng.match(hsv, bgr)
 
+    hh, ss, vv = cv2.split(hsv)
+    g_minus_r = np.subtract(bgr[:, :, 1], bgr[:, :, 2], dtype=np.int16)
     active_cal = calibration
     if active_cal is None and _uses_default_fan_tan_pair(resolved) and int(np.count_nonzero(path_bool)) >= 320:
         active_cal = calibrate_path_lab_anchor(frame, preset=resolved)
 
     if active_cal is not None:
         lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.int16)
-        l_ch, a_ch, b_ch = lab[:, :, 0], lab[:, :, 1], lab[:, :, 2]
+        l_ch, a_ch, b_ch = cv2.split(lab)
         # Reject out-of-time-of-day cross-matches (e.g. daytime low-S grey rule matching silver axe at night).
         path_bool &= np.abs(b_ch - int(active_cal.b_ref)) <= int(resolved.lab_b_gate)
         path_lab = (
@@ -854,14 +850,12 @@ def _segment_tiles_and_canopy_uncached(
             # Across all 24h lighting (dawn, noon, sunset, dusk, night, midnight), `tan_square.b - fan_stone.b`
             # stays invariantly in `[+22, +68]` with warm/neutral `b >= 128` and `B - G <= 4` (excluding trunks/beach).
             db = b_ch - int(active_cal.b_ref)
-            g_minus_r = bgr[:, :, 1].astype(np.int16) - bgr[:, :, 2].astype(np.int16)
             b_minus_g = bgr[:, :, 0].astype(np.int16) - bgr[:, :, 1].astype(np.int16)
-            hh_c, ss_c = hsv[:, :, 0], hsv[:, :, 1]
-            warm_hi = (ss_c >= 58) & (a_ch >= 126) & ((hh_c <= 24) | (hh_c >= 169)) & (g_minus_r <= -12)
+            warm_hi = (ss >= 58) & (a_ch >= 126) & ((hh <= 24) | (hh >= 169)) & (g_minus_r <= -12)
             cool_lo = (
-                (ss_c < 58)
+                (ss < 58)
                 & (a_ch >= 119)
-                & ((hh_c <= 92) | (hh_c >= 168))
+                & ((hh <= 92) | (hh >= 168))
                 & (g_minus_r >= -18)
                 & (g_minus_r <= 14)
             )
@@ -877,12 +871,9 @@ def _segment_tiles_and_canopy_uncached(
 
     chop_bool &= hud & player_free & (~path_bool)
 
-    hh = hsv[:, :, 0]
-    ss = hsv[:, :, 1]
-    vv = hsv[:, :, 2]
     # Sunlit lawn shares the canopy's hue/saturation but is far greener than red (`G - R 74..87`, crowns `32..63`):
     # without this guard most of the open grass read as canopy and steered the end-of-route peek (12-11 run).
-    lawn_green = (bgr[:, :, 1].astype(np.int16) - bgr[:, :, 2].astype(np.int16)) >= _LAWN_MIN_G_MINUS_R
+    lawn_green = g_minus_r >= _LAWN_MIN_G_MINUS_R
     # Separate emerald/teal tree canopies across 24h from nighttime (`H=42..50`) and deep-midnight (`H=60..72, V<62`) grass.
     canopy_bool = (
         (

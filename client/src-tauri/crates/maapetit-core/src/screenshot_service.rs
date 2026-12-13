@@ -89,14 +89,7 @@ impl ScreenshotService {
             );
         }
 
-        // CAS 保证只有一个 tokio task 负责该实例的截图循环
-        if stream
-            .capture_running
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
-        {
-            handle.spawn(capture_loop(stream, maa_state, instance_id));
-        }
+        start_capture_if_idle(stream, maa_state, instance_id, handle);
     }
 
     /// 取消订阅。截图循环将在下次迭代检测到无订阅者时自动退出。
@@ -112,16 +105,22 @@ impl ScreenshotService {
 // 截图循环（每实例至多一个 tokio task）
 // ============================================================================
 
-/// 每个实例只允许同时运行一个截图循环。
-///
-/// 使用显式 `impl Future + Send + 'static` 返回类型声明，确保编译器能正确推断
-/// Future 的 Send 性，避免 E0283 歧义。循环体内不在 `.await` 处持有任何非 Send 类型。
-fn capture_loop(
+/// 初次订阅与退出时的竞态重启使用同一个入口，每个实例只启动一个截图任务。
+fn start_capture_if_idle(
     stream: Arc<InstanceScreenshotStream>,
     maa_state: Arc<MaaState>,
     instance_id: String,
-) -> impl std::future::Future<Output = ()> + Send + 'static {
-    async move {
+    handle: tokio::runtime::Handle,
+) {
+    if stream
+        .capture_running
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+
+    handle.spawn(async move {
         log::debug!("[screenshot] capture_loop started: {}", instance_id);
 
         loop {
@@ -198,16 +197,14 @@ fn capture_loop(
 
         // 竞态处理：若在「判断退出」与「写入 false」之间有新订阅者加入，
         // 重新检查并在必要时重启循环，防止订阅者存在但无循环运行的窗口期。
-        let still_has_subs = !stream.subscribers.lock().unwrap().is_empty();
-        if still_has_subs
-            && stream
-                .capture_running
-                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
-        {
-            tokio::spawn(capture_loop(stream, maa_state, instance_id.clone()));
-        }
-
         log::debug!("[screenshot] capture_loop ended: {}", instance_id);
-    }
+        if !stream.subscribers.lock().unwrap().is_empty() {
+            start_capture_if_idle(
+                stream,
+                maa_state,
+                instance_id,
+                tokio::runtime::Handle::current(),
+            );
+        }
+    });
 }

@@ -13,7 +13,7 @@ from maa.custom_action import CustomAction
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.cooking_vision import CookingVision
 from maapetit.agent.daily.runtime import RESOURCE, Runtime
-from maapetit.agent.img_types import Frame
+from maapetit.agent.img_types import F32Array, Frame
 from maapetit.agent.network_recovery import (
     NetworkFatal,
     NetworkOk,
@@ -120,12 +120,89 @@ class PurchaseModal:
     coin_roi: tuple[int, int, int, int]
 
 
+_PREVIEW_SCALES: tuple[float, ...] = tuple(float(s) for s in np.linspace(0.85, 1.45, 13))
+
+
+@dataclass(frozen=True, slots=True)
+class _MaskedTemplateEntry:
+    tw: int
+    th: int
+    tf: F32Array
+    mf: F32Array
+    n: float
+    t_prime: F32Array
+    t_norm: float
+    tf_sq_sum: float
+
+
+def _build_masked_template_entry(
+    tpl_bgr: Frame, alpha: Frame, tw: int, th: int, interp: int
+) -> _MaskedTemplateEntry:
+    rt = cv2.resize(tpl_bgr, (tw, th), interpolation=interp)
+    rm = cv2.resize(alpha, (tw, th), interpolation=cv2.INTER_NEAREST) >= 128
+    mf: F32Array = np.ascontiguousarray(rm, dtype=np.float32)
+    n = float(mf.sum())
+    tf: F32Array = np.ascontiguousarray(rt, dtype=np.float32)
+    t_prime: F32Array = np.empty_like(tf)
+    inv_n = 1.0 / max(1.0, n)
+    for c in range(3):
+        mean_c = float((tf[:, :, c] * mf).sum()) * inv_n
+        t_prime[:, :, c] = (tf[:, :, c] - mean_c) * mf
+    t_prime = np.ascontiguousarray(t_prime)
+    t_norm = float(np.sqrt(np.sum(t_prime * t_prime)))
+    tf_masked = tf * mf[:, :, None]
+    tf_sq_sum = float(np.sum(tf_masked * tf_masked))
+    return _MaskedTemplateEntry(tw, th, tf, mf, n, t_prime, t_norm, tf_sq_sum)
+
+
+def _masked_ccoeff_map(
+    pf: F32Array,
+    p0: Frame,
+    p1: Frame,
+    p2: Frame,
+    p_sq: Frame,
+    entry: _MaskedTemplateEntry,
+) -> Frame:
+    """Exact masked TM_CCOEFF_NORMED via unmasked FFT-backed TM_CCORR."""
+    num = cv2.matchTemplate(pf, entry.t_prime, cv2.TM_CCORR)
+    s0 = cv2.matchTemplate(p0, entry.mf, cv2.TM_CCORR)
+    s1 = cv2.matchTemplate(p1, entry.mf, cv2.TM_CCORR)
+    s2 = cv2.matchTemplate(p2, entry.mf, cv2.TM_CCORR)
+    ssq = cv2.matchTemplate(p_sq, entry.mf, cv2.TM_CCORR)
+    i_var = np.maximum(0.0, ssq - (s0 * s0 + s1 * s1 + s2 * s2) / entry.n)
+    denom = np.sqrt(i_var) * entry.t_norm
+    return np.divide(num, denom, out=np.zeros_like(num), where=denom > 1e-6)
+
+
+def _score_masked_patch(
+    sub: F32Array,
+    s0: Frame,
+    s1: Frame,
+    s2: Frame,
+    s_sq: Frame,
+    entry: _MaskedTemplateEntry,
+) -> float:
+    cc_map = _masked_ccoeff_map(sub, s0, s1, s2, s_sq, entry)
+    _, cc_val, _, max_loc = cv2.minMaxLoc(cc_map)
+    lx, ly = int(max_loc[0]), int(max_loc[1])
+    patch = sub[ly : ly + entry.th, lx : lx + entry.tw]
+    mf3 = entry.mf[:, :, None]
+    diff = (patch - entry.tf) * mf3
+    sq_num = float(np.sum(diff * diff))
+    p_m = patch * mf3
+    sq_den = float(np.sqrt(np.sum(p_m * p_m) * entry.tf_sq_sum))
+    sq_val = 1.0 - (sq_num / sq_den if sq_den > 1e-6 else 1.0)
+    return min(float(cc_val), sq_val)
+
+
 class ShopBulkBuyVision:
     """Visual detector for grocery item cards, purchase quantity modal, and reward overlay."""
 
     def __init__(self, image_root: Path | None = None) -> None:
         base_dir = (image_root or RESOURCE) / "image" / "exploration"
         self._templates: dict[str, tuple[Frame, Frame, Frame]] = {}
+        self._bgr_resize_cache: dict[tuple[str, int, int, int], Frame] = {}
+        self._preview_cache: dict[str, tuple[list[_MaskedTemplateEntry], list[_MaskedTemplateEntry]]] | None = None
         self._cooking_vision: CookingVision | None = None
         missing: list[str] = []
         for key in ITEM_ORDER:
@@ -172,13 +249,27 @@ class ShopBulkBuyVision:
         footers.sort(key=lambda c: (c[1] // 80, c[0]))
         return footers
 
+    def _get_bgr_template(self, key: str, tw: int, th: int, interp: int) -> Frame:
+        cache_key = (key, tw, th, interp)
+        cached = self._bgr_resize_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        tpl_bgr = self._templates[key][0]
+        resized: Frame = tpl_bgr if (tpl_bgr.shape[1] == tw and tpl_bgr.shape[0] == th) else cv2.resize(tpl_bgr, (tw, th), interpolation=interp)
+        self._bgr_resize_cache[cache_key] = resized
+        return resized
+
     def _score_roi_bgr(
-        self, roi: Frame, scales: tuple[float, ...]
+        self,
+        roi: Frame,
+        scales: tuple[float, ...],
+        *,
+        keys: tuple[str, ...] = ITEM_ORDER,
     ) -> dict[str, tuple[float, tuple[int, int], tuple[int, int]]]:
         """Return `{item_key: (best_score, center_xy_in_roi, (tw, th))}` using BGR matching."""
         rh, rw = roi.shape[:2]
         out: dict[str, tuple[float, tuple[int, int], tuple[int, int]]] = {}
-        for key in ITEM_ORDER:
+        for key in keys:
             tpl_bgr, _, _ = self._templates[key]
             bh, bw = tpl_bgr.shape[:2]
             best_score = -1.0
@@ -190,7 +281,7 @@ class ShopBulkBuyVision:
                 if tw >= rw or th >= rh:
                     continue
                 interp = cv2.INTER_AREA if s < 1.0 else cv2.INTER_LINEAR
-                rt = cv2.resize(tpl_bgr, (tw, th), interpolation=interp)
+                rt = self._get_bgr_template(key, tw, th, interp)
                 res = cv2.matchTemplate(roi, rt, cv2.TM_CCOEFF_NORMED)
                 res = np.nan_to_num(res, nan=-1.0, posinf=-1.0, neginf=-1.0)
                 _, mv, _, ml = cv2.minMaxLoc(res)
@@ -215,6 +306,7 @@ class ShopBulkBuyVision:
         fh, fw_img = frame.shape[:2]
         footers = self._detect_card_footers(frame)
         median_fw = float(np.median([c[2] for c in footers])) if footers else 150.4
+        other_keys = tuple(k for k in ITEM_ORDER if k != item_key)
 
         best_match: CardMatch | None = None
         for fx, fy, fw, _ in footers:
@@ -226,14 +318,16 @@ class ShopBulkBuyVision:
             if by1 - by0 < 40 or bx1 - bx0 < 40:
                 continue
             card_roi = frame[by0:by1, bx0:bx1, :3]
-            sold_out = float(card_roi.mean()) < 162.0
 
             base_s = eff_fw / 150.4
             scales = (0.88 * base_s, 0.95 * base_s, 1.00 * base_s, 1.08 * base_s)
-            scores = self._score_roi_bgr(card_roi, scales)
-            target_score, _, _ = scores[item_key]
-            other_best = max(scores[k][0] for k in ITEM_ORDER if k != item_key)
-            if target_score >= 0.76 and (target_score - other_best) >= 0.15:
+            target_score, _, _ = self._score_roi_bgr(card_roi, scales, keys=(item_key,))[item_key]
+            if target_score < 0.76:
+                continue
+            other_scores = self._score_roi_bgr(card_roi, scales, keys=other_keys)
+            other_best = max(other_scores[k][0] for k in other_keys)
+            if (target_score - other_best) >= 0.15:
+                sold_out = float(card_roi.mean()) < 162.0
                 card_cx = min(fw_img - 1, max(0, fx + int(round(eff_fw)) // 2))
                 card_cy = min(fh - 1, max(0, (by0 + fy) // 2))
                 if best_match is None or target_score > best_match.score:
@@ -256,7 +350,7 @@ class ShopBulkBuyVision:
         if grid_roi.shape[0] < 60 or grid_roi.shape[1] < 60:
             return None
 
-        target_scores = self._score_roi_bgr(grid_roi, (0.80, 0.90, 1.00, 1.10, 1.25))
+        target_scores = self._score_roi_bgr(grid_roi, (0.80, 0.90, 1.00, 1.10, 1.25), keys=(item_key,))
         t_score, (tcx, tcy), (tw, th) = target_scores[item_key]
         if t_score < 0.76:
             return None
@@ -266,8 +360,8 @@ class ShopBulkBuyVision:
         py0 = max(0, tcy - th // 2 - 8)
         py1 = min(grid_roi.shape[0], tcy + th // 2 + 8)
         local_patch = grid_roi[py0:py1, px0:px1]
-        local_scores = self._score_roi_bgr(local_patch, (0.95, 1.00, 1.05))
-        other_best = max(local_scores[k][0] for k in ITEM_ORDER if k != item_key)
+        local_scores = self._score_roi_bgr(local_patch, (0.95, 1.00, 1.05), keys=other_keys)
+        other_best = max(local_scores[k][0] for k in other_keys)
         if (t_score - other_best) < 0.15:
             return None
 
@@ -309,10 +403,21 @@ class ShopBulkBuyVision:
     ) -> tuple[int, int, int, int] | None:
         if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[2] < 3:
             return None
-        b = frame[:, :, 0].astype(np.int16)
-        g = frame[:, :, 1].astype(np.int16)
-        r = frame[:, :, 2].astype(np.int16)
-        cream = (r > 222) & (g > 218) & (b > 198) & (np.abs(r - g) < 16) & ((r - b) >= 8) & ((r - b) <= 42)
+        bgr = frame[:, :, :3]
+        cand = cv2.inRange(bgr, np.array((199, 219, 223), dtype=np.uint8), np.array((255, 255, 255), dtype=np.uint8))
+        rx, ry, rw, rh = cv2.boundingRect(cand)
+        if rw < min_w or rh < min_h:
+            return None
+        sub = bgr[ry : ry + rh, rx : rx + rw]
+        b = sub[:, :, 0].astype(np.int16)
+        g = sub[:, :, 1].astype(np.int16)
+        r = sub[:, :, 2].astype(np.int16)
+        cream = (
+            (cand[ry : ry + rh, rx : rx + rw] > 0)
+            & (np.abs(r - g) < 16)
+            & ((r - b) >= 8)
+            & ((r - b) <= 42)
+        )
         num_labels, _, stats, _ = cv2.connectedComponentsWithStats(cream.astype(np.uint8))
         if num_labels <= 1:
             return None
@@ -328,7 +433,7 @@ class ShopBulkBuyVision:
                 continue
             if area > best_area:
                 best_area = area
-                best_bbox = (x0, y0, mw, mh)
+                best_bbox = (rx + x0, ry + y0, mw, mh)
         return best_bbox
 
     @staticmethod
@@ -501,6 +606,29 @@ class ShopBulkBuyVision:
         )
         return plus_dark < 0.08 and plus_grey >= 0.15
 
+    def _ensure_preview_cache(
+        self,
+    ) -> dict[str, tuple[list[_MaskedTemplateEntry], list[_MaskedTemplateEntry]]]:
+        if self._preview_cache is not None:
+            return self._preview_cache
+        cache: dict[str, tuple[list[_MaskedTemplateEntry], list[_MaskedTemplateEntry]]] = {}
+        for key in ITEM_ORDER:
+            tpl_bgr, alpha, _ = self._templates[key]
+            bh, bw = tpl_bgr.shape[:2]
+            full_entries: list[_MaskedTemplateEntry] = []
+            half_entries: list[_MaskedTemplateEntry] = []
+            for s in _PREVIEW_SCALES:
+                tw = max(12, int(round(bw * s)))
+                th = max(12, int(round(bh * s)))
+                interp = cv2.INTER_AREA if s < 1.0 else cv2.INTER_LINEAR
+                full_entries.append(_build_masked_template_entry(tpl_bgr, alpha, tw, th, interp))
+                half_entries.append(
+                    _build_masked_template_entry(tpl_bgr, alpha, max(8, tw // 2), max(8, th // 2), cv2.INTER_AREA)
+                )
+            cache[key] = (full_entries, half_entries)
+        self._preview_cache = cache
+        return cache
+
     def match_modal_preview(self, frame: Frame | None, modal: PurchaseModal, item_key: str) -> bool:
         """Strictly match left circular preview icon using BGR+alpha template matching."""
         if (
@@ -515,38 +643,96 @@ class ShopBulkBuyVision:
         px, py, pw, ph = modal.preview_roi
         fh, fw_img = frame.shape[:2]
         preview = frame[max(0, py) : min(fh, py + ph), max(0, px) : min(fw_img, px + pw), :3]
-        if preview.shape[0] < 24 or preview.shape[1] < 24:
+        prev_h, prev_w = preview.shape[:2]
+        if prev_h < 24 or prev_w < 24:
             return False
 
-        scores: dict[str, float] = {}
-        for key in ITEM_ORDER:
-            tpl_bgr, alpha, _ = self._templates[key]
-            bh, bw = tpl_bgr.shape[:2]
+        cache = self._ensure_preview_cache()
+        pf = np.ascontiguousarray(preview, dtype=np.float32)
+        use_pyramid = prev_h >= 96 and prev_w >= 96
+        if use_pyramid:
+            p_half = np.ascontiguousarray(
+                cv2.resize(preview, (prev_w // 2, prev_h // 2), interpolation=cv2.INTER_AREA),
+                dtype=np.float32,
+            )
+            hph, hpw = p_half.shape[:2]
+            hp0, hp1, hp2 = cv2.split(p_half)
+            hp_sq = np.ascontiguousarray(hp0 * hp0 + hp1 * hp1 + hp2 * hp2)
+        else:
+            fp0, fp1, fp2 = cv2.split(pf)
+            fp_sq = np.ascontiguousarray(fp0 * fp0 + fp1 * fp1 + fp2 * fp2)
+
+        def _score_key(key: str) -> float:
+            full_entries, half_entries = cache[key]
             best = 0.0
-            for s in np.linspace(0.85, 1.45, 13):
-                tw = max(12, int(round(bw * float(s))))
-                th = max(12, int(round(bh * float(s))))
-                if tw >= preview.shape[1] or th >= preview.shape[0]:
+            if use_pyramid:
+                coarse: list[tuple[float, int, int, int]] = []
+                n_scales = len(half_entries)
+                for idx in range(0, n_scales, 2):
+                    h_entry = half_entries[idx]
+                    f_entry = full_entries[idx]
+                    if (
+                        f_entry.tw >= prev_w
+                        or f_entry.th >= prev_h
+                        or h_entry.tw >= hpw
+                        or h_entry.th >= hph
+                        or h_entry.t_norm <= 1e-6
+                        or h_entry.n <= 0.0
+                    ):
+                        continue
+                    cm = _masked_ccoeff_map(p_half, hp0, hp1, hp2, hp_sq, h_entry)
+                    _, cv_val, _, ml = cv2.minMaxLoc(cm)
+                    coarse.append((float(cv_val), idx, int(ml[0]) * 2, int(ml[1]) * 2))
+                if not coarse:
+                    return 0.0
+                coarse.sort(key=lambda item: item[0], reverse=True)
+                refine: list[tuple[int, int, int]] = []
+                seen: set[int] = set()
+                _, best_idx, best_cx0, best_cy0 = coarse[0]
+                for cand_idx in (best_idx, best_idx - 1, best_idx + 1):
+                    if 0 <= cand_idx < n_scales and cand_idx not in seen:
+                        seen.add(cand_idx)
+                        refine.append((cand_idx, best_cx0, best_cy0))
+                for _, idx, cx0, cy0 in coarse[1:2]:
+                    if idx not in seen:
+                        seen.add(idx)
+                        refine.append((idx, cx0, cy0))
+                margin = 10
+                for idx, cx0, cy0 in refine:
+                    entry = full_entries[idx]
+                    if entry.tw >= prev_w or entry.th >= prev_h or entry.t_norm <= 1e-6 or entry.n <= 0.0:
+                        continue
+                    rx0 = max(0, cx0 - margin)
+                    ry0 = max(0, cy0 - margin)
+                    rx1 = min(prev_w, cx0 + entry.tw + margin)
+                    ry1 = min(prev_h, cy0 + entry.th + margin)
+                    if rx1 - rx0 < entry.tw or ry1 - ry0 < entry.th:
+                        continue
+                    sub = np.ascontiguousarray(pf[ry0:ry1, rx0:rx1])
+                    s0, s1, s2 = cv2.split(sub)
+                    s_sq = np.ascontiguousarray(s0 * s0 + s1 * s1 + s2 * s2)
+                    combined = _score_masked_patch(sub, s0, s1, s2, s_sq, entry)
+                    if combined > best:
+                        best = combined
+                return best
+
+            for entry in full_entries:
+                if entry.tw >= prev_w or entry.th >= prev_h or entry.t_norm <= 1e-6 or entry.n <= 0.0:
                     continue
-                interp = cv2.INTER_AREA if s < 1.0 else cv2.INTER_LINEAR
-                rt = cv2.resize(tpl_bgr, (tw, th), interpolation=interp)
-                rm = (cv2.resize(alpha, (tw, th), interpolation=cv2.INTER_NEAREST) >= 128).astype(np.uint8) * 255
-                rm3 = cv2.merge([rm, rm, rm])
-                cc_map = cv2.matchTemplate(preview, rt, cv2.TM_CCOEFF_NORMED, mask=rm3)
-                cc_map = np.nan_to_num(cc_map, nan=0.0, posinf=0.0, neginf=0.0)
-                _, cc_val, _, max_loc = cv2.minMaxLoc(cc_map)
-                lx, ly = int(max_loc[0]), int(max_loc[1])
-                patch = preview[ly : ly + th, lx : lx + tw]
-                sq_map = cv2.matchTemplate(patch, rt, cv2.TM_SQDIFF_NORMED, mask=rm3)
-                sq_val = 1.0 - float(np.nan_to_num(sq_map[0, 0], nan=1.0, posinf=1.0, neginf=1.0))
-                combined = min(float(cc_val), sq_val)
+                combined = _score_masked_patch(pf, fp0, fp1, fp2, fp_sq, entry)
                 if combined > best:
                     best = combined
-            scores[key] = best
+            return best
 
-        target_score = scores[item_key]
-        best_other = max(scores[k] for k in ITEM_ORDER if k != item_key)
-        return target_score >= 0.72 and (target_score - best_other) >= 0.08
+        target_score = _score_key(item_key)
+        if target_score < 0.72:
+            return False
+        for key in ITEM_ORDER:
+            if key == item_key:
+                continue
+            if (target_score - _score_key(key)) < 0.08:
+                return False
+        return True
 
     def validate_modal_for_item(
         self,

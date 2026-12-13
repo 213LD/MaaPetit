@@ -705,12 +705,15 @@ def prepare_release():
     ).strip()
     if status:
         subprocess.run(["git", "add", "-A", "--", *stage_paths], cwd=ROOT, check=True)
-        subprocess.run(["git", "config", "user.name", "github-actions[bot]"], cwd=ROOT, check=True)
         subprocess.run(
-            ["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"],
+            [
+                "git",
+                "-c", "user.name=github-actions[bot]",
+                "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+                "commit", "-m", f"chore(release): v{target_version}",
+            ],
             cwd=ROOT, check=True,
         )
-        subprocess.run(["git", "commit", "-m", f"chore(release): v{target_version}"], cwd=ROOT, check=True)
         subprocess.run(["git", "push", "origin", f"HEAD:refs/heads/{target_branch}"], cwd=ROOT, check=True)
         head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         report(f"Finalized and pushed release commit for v{target_version} ({head_sha[:7]}) on {target_branch}.")

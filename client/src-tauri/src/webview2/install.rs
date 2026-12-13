@@ -399,7 +399,7 @@ pub fn download_and_extract() -> Result<(), String> {
     );
 
     let temp_dir = std::env::temp_dir();
-    let cab_path = temp_dir.join(format!("{}_{}", std::process::id(), &cab_name));
+    let cab_path = temp_dir.join(format!("{}_{}", std::process::id(), cab_name));
 
     // 下载 cab 文件（流式写入磁盘）
     let download_result = (|| -> Result<(), String> {

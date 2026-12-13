@@ -74,7 +74,7 @@ fn github_error_priority(error: &GitHubFetchError) -> u8 {
 /// 系统代理和直连都可能标记为 GitHub 直连；只保留最能说明问题的错误，
 /// 避免后面的直连 Network 覆盖前面代理线路返回的 RateLimited。
 fn remember_direct_error(slot: &mut Option<GitHubFetchError>, error: &GitHubFetchError) {
-    let should_replace = slot.as_ref().map_or(true, |existing| {
+    let should_replace = slot.as_ref().is_none_or(|existing| {
         github_error_priority(error) < github_error_priority(existing)
     });
     if should_replace {
@@ -827,7 +827,7 @@ pub(crate) async fn get_github_release_by_version_with_pat(
     custom_mirrors_only: Option<bool>,
 ) -> Result<Option<GitHubRelease>, GitHubFetchError> {
     let normalize = |v: &str| {
-        v.trim_start_matches(|c| c == 'v' || c == 'V')
+        v.trim_start_matches(['v', 'V'])
             .to_lowercase()
     };
     let target_normalized = normalize(&target_version);
@@ -1672,7 +1672,7 @@ fn extract_filename_from_response(response: &reqwest::Response) -> Option<String
 fn sanitize_filename(filename: &str) -> Option<String> {
     // 获取最后一个路径分隔符后的部分（处理 path/to/file.exe 或 path\to\file.exe）
     let name = filename
-        .rsplit(|c| c == '/' || c == '\\')
+        .rsplit(['/', '\\'])
         .next()
         .unwrap_or(filename);
 

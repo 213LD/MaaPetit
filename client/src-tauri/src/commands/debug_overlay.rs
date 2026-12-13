@@ -18,7 +18,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
+};
 
 pub const OVERLAY_WINDOW_LABEL: &str = "debug-overlay";
 const ENDPOINT_FILENAME: &str = "debug_hud_endpoint.json";
@@ -211,11 +213,9 @@ fn write_endpoint_file_at(path: &Path, port: u16, generation: u64) {
         return;
     };
     let tmp = path.with_extension(format!("json.{generation}.tmp"));
-    if std::fs::write(&tmp, text.as_bytes()).is_ok() {
-        if std::fs::rename(&tmp, path).is_err() {
-            let _ = std::fs::write(path, text.as_bytes());
-            let _ = std::fs::remove_file(&tmp);
-        }
+    if std::fs::write(&tmp, text.as_bytes()).is_ok() && std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::write(path, text.as_bytes());
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
@@ -287,7 +287,10 @@ enum PacketKind {
     Ignored,
 }
 
-fn ingest_udp_packet(buf: &mut TelemetryBuffer, raw: &[u8]) -> (PacketKind, Option<serde_json::Value>) {
+fn ingest_udp_packet(
+    buf: &mut TelemetryBuffer,
+    raw: &[u8],
+) -> (PacketKind, Option<serde_json::Value>) {
     let Ok(val) = serde_json::from_slice::<serde_json::Value>(raw) else {
         return (PacketKind::Ignored, None);
     };
@@ -365,7 +368,8 @@ fn ensure_udp_receiver_running(app: &AppHandle) {
                             ingest_udp_packet(&mut tb, &recv_buf[..n])
                         };
                         if let Some(payload) = parsed {
-                            if let Some(window) = app_handle.get_webview_window(OVERLAY_WINDOW_LABEL)
+                            if let Some(window) =
+                                app_handle.get_webview_window(OVERLAY_WINDOW_LABEL)
                             {
                                 match kind {
                                     PacketKind::State => {
@@ -446,7 +450,10 @@ fn compute_anchor_position(
         _ => (anchor.left + margin, anchor.top + margin),
     };
 
-    (raw_x.clamp(anchor.left, max_x), raw_y.clamp(anchor.top, max_y))
+    (
+        raw_x.clamp(anchor.left, max_x),
+        raw_y.clamp(anchor.top, max_y),
+    )
 }
 
 #[cfg(target_os = "windows")]
@@ -506,9 +513,8 @@ mod win32_overlay {
 
     impl PerMonitorDpiGuard {
         fn enter() -> Self {
-            let prev = unsafe {
-                SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
-            };
+            let prev =
+                unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
             Self(prev)
         }
     }
@@ -644,14 +650,16 @@ mod win32_overlay {
         let Ok(raw_hwnd) = window.hwnd() else {
             return;
         };
-        let hwnd = raw_hwnd.0 as *mut c_void;
+        let hwnd = raw_hwnd.0;
         if hwnd.is_null() {
             return;
         }
         unsafe {
             let ok = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
             if ok == 0 {
-                log::warn!("debug_overlay: SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed");
+                log::warn!(
+                    "debug_overlay: SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed"
+                );
             }
         }
     }
@@ -668,7 +676,7 @@ mod win32_overlay {
         let _dpi = PerMonitorDpiGuard::enter();
         let raw_hwnd = window.hwnd().ok()?;
         let mut rect = Rect::default();
-        let ok = unsafe { GetWindowRect(raw_hwnd.0 as *mut c_void, &mut rect) };
+        let ok = unsafe { GetWindowRect(raw_hwnd.0, &mut rect) };
         if ok != 0 {
             Some(ScreenRect {
                 left: rect.left,
@@ -869,7 +877,7 @@ fn ensure_tracker_running(app: &AppHandle) {
                 }
 
                 // 每 ~220ms 跟踪一次游戏窗口位置与最小化状态
-                if tick % 4 == 0 && !dragging {
+                if tick.is_multiple_of(4) && !dragging {
                     reposition_overlay_window(&window, false);
                 }
 
@@ -882,25 +890,17 @@ fn ensure_tracker_running(app: &AppHandle) {
                     let header_px = (header_h.clamp(24.0, 72.0) * scale).round() as i32;
                     let mouse_guard_armed = maapetit_core::mouse_guard::is_armed();
 
-                    let want_interactive = if mouse_guard_armed {
-                        false
-                    } else if dragging {
-                        true
-                    } else if win32_overlay::is_alt_pressed()
-                        && win32_overlay::cursor_in_window(&window)
-                    {
-                        true
-                    } else if locked {
-                        false
-                    } else {
-                        win32_overlay::cursor_in_header(&window, header_px)
-                    };
+                    let want_interactive = !mouse_guard_armed
+                        && (dragging
+                            || (win32_overlay::is_alt_pressed()
+                                && win32_overlay::cursor_in_window(&window))
+                            || (!locked && win32_overlay::cursor_in_header(&window, header_px)));
 
                     let ignore = !want_interactive;
-                    if last_ignore != Some(ignore) {
-                        if window.set_ignore_cursor_events(ignore).is_ok() {
-                            last_ignore = Some(ignore);
-                        }
+                    if last_ignore != Some(ignore)
+                        && window.set_ignore_cursor_events(ignore).is_ok()
+                    {
+                        last_ignore = Some(ignore);
                     }
                 }
 
@@ -983,7 +983,10 @@ pub fn destroy_overlay(app: &AppHandle) {
 
 /// 同步独立调试悬浮窗的配置与显示状态（必须为 async，避免在 Windows WebView2 主线程回调中建窗死锁）
 #[tauri::command]
-pub async fn sync_debug_overlay(app: AppHandle, options: DebugOverlayOptions) -> Result<(), String> {
+pub async fn sync_debug_overlay(
+    app: AppHandle,
+    options: DebugOverlayOptions,
+) -> Result<(), String> {
     // 悬浮窗依赖 Windows 的 WDA 截图排除与 Win32 命中测试；非 Windows 平台不创建窗口也不启动 UDP 接收。
     if !cfg!(target_os = "windows") {
         destroy_overlay(&app);
@@ -1080,7 +1083,9 @@ pub async fn debug_overlay_drag_start(app: AppHandle) -> Result<(), String> {
 
 /// 结束手动拖动，回算相对游戏客户区（或工作区）左上角的逻辑坐标偏移并通知主窗口持久化
 #[tauri::command]
-pub async fn debug_overlay_drag_end(app: AppHandle) -> Result<Option<DebugOverlayDragResult>, String> {
+pub async fn debug_overlay_drag_end(
+    app: AppHandle,
+) -> Result<Option<DebugOverlayDragResult>, String> {
     let Some(window) = app.get_webview_window(OVERLAY_WINDOW_LABEL) else {
         let mut st = state_lock().lock().unwrap();
         st.dragging = false;

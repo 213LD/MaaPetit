@@ -25,9 +25,10 @@ const SNAPSHOT_ENTRIES: usize = 32;
 const ICON_BYTES: usize = 2 * 1024 * 1024;
 const ICON_ORIGIN: &str = "https://patchwiki.biligame.com/images/xbgd/";
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AggregatorEndpoint {
+    #[default]
     ShopItems,
     ShopHot,
     VegetablePreset,
@@ -37,11 +38,6 @@ pub enum AggregatorEndpoint {
     ConsignmentItems,
     WantedItems,
     WantedOffers,
-}
-impl Default for AggregatorEndpoint {
-    fn default() -> Self {
-        Self::ShopItems
-    }
 }
 impl AggregatorEndpoint {
     fn name(self) -> &'static str {

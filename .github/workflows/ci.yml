@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  preflight:
-    name: Preflight & Manifest Checks
+  changes:
+    name: Detect changed paths
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -25,8 +25,12 @@ jobs:
       python: ${{ steps.changes.outputs.python }}
       client: ${{ steps.changes.outputs.client }}
       rust: ${{ steps.changes.outputs.rust }}
+      docs: ${{ steps.changes.outputs.docs }}
+      github_yaml: ${{ steps.changes.outputs.github_yaml }}
     steps:
+      # Pull requests use the files API. Only push comparisons need Git history.
       - uses: actions/checkout@v6
+        if: github.event_name == 'push'
         with:
           fetch-depth: 0
           filter: blob:none
@@ -93,11 +97,21 @@ jobs:
             github_yaml:
               - '.github/**/*.yml'
               - '.github/**/*.yaml'
+
+  preflight:
+    name: Preflight & Manifest Checks
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v6
       - name: Verify source manifests & model hashes
         run: uv run --no-project python scripts/release.py check
       - name: Validate .github YAML files
-        if: steps.changes.outputs.github_yaml == 'true'
+        if: needs.changes.outputs.github_yaml == 'true'
         run: |
           uv run --no-project --with pyyaml python - <<'PY'
           import pathlib, yaml
@@ -112,13 +126,13 @@ jobs:
               print(f"YAML OK: {p}")
           PY
       - name: Run lightweight docs & MCP tests
-        if: steps.changes.outputs.docs == 'true'
+        if: needs.changes.outputs.docs == 'true'
         run: PYTHONPATH=src uv run --no-project --with pytest pytest tests/test_docs_and_mcp.py -v
 
   python-checks:
     name: Python & Manifest Checks
-    needs: preflight
-    if: needs.preflight.outputs.python == 'true'
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: windows-2022
     timeout-minutes: 15
     env:
@@ -136,12 +150,12 @@ jobs:
       - name: Run ty type check
         run: uv run --frozen ty check
       - name: Run Python unit tests
-        run: uv run --frozen pytest -v
+        run: uv run --frozen pytest -n auto --dist worksteal --durations=20 -v
 
   client-checks:
     name: Client Typecheck & Build
-    needs: preflight
-    if: needs.preflight.outputs.client == 'true'
+    needs: changes
+    if: needs.changes.outputs.client == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -167,13 +181,28 @@ jobs:
         run: pnpm test
 
   rust-checks:
-    name: Rust Check & Unit Tests
-    needs: preflight
-    if: needs.preflight.outputs.rust == 'true'
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Rust Check & Unit Tests
+            mode: test
+            cache: v2-rust-ci
+          - name: Rust Clippy
+            mode: clippy
+            cache: v2-rust-clippy
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: windows-2022
     timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: client/src-tauri
     env:
       CARGO_INCREMENTAL: '0'
+      # Test inherits dev. Keep debug assertions, omit debug symbols from the CI cache.
+      CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v6
@@ -195,42 +224,65 @@ jobs:
           }
       - name: Install pinned Rust toolchain
         shell: pwsh
-        run: rustup show
+        run: |
+          # Both build scripts watch dist. Create the CI placeholder before Cargo fingerprints it.
+          if (!(Test-Path ../dist/index.html)) {
+            New-Item -ItemType File -Path ../dist/index.html -Force | Out-Null
+          }
+          rustup show
+          # Use the pinned toolchain's LLD for CI executables only. Set it before
+          # rust-cache so the linker participates in the compilation cache key.
+          if ('${{ matrix.mode }}' -eq 'test') {
+            'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld' >> $env:GITHUB_ENV
+          }
       - name: Restore Rust compilation cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: client/src-tauri
-          prefix-key: v1-rust-ci
+          prefix-key: ${{ matrix.cache }}
           cache-on-failure: false
-      - name: Check Rust workspace (locked)
-        run: cargo check --manifest-path client/src-tauri/Cargo.toml --workspace --all-targets --locked
+      - name: Lint Rust workspace and all targets (locked)
+        if: matrix.mode == 'clippy'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Build normal binaries and test harnesses together so cargo test can reuse them.
+      - name: Build Rust workspace and all test targets (locked)
+        if: matrix.mode == 'test'
+        run: cargo build --workspace --all-targets --locked
       - name: Run Rust workspace unit tests (locked)
-        run: cargo test --manifest-path client/src-tauri/Cargo.toml --workspace --locked
+        if: matrix.mode == 'test'
+        run: cargo test --workspace --locked
 
   ci-gate:
     name: CI Gate
-    needs: [preflight, python-checks, client-checks, rust-checks]
+    needs: [changes, preflight, python-checks, client-checks, rust-checks]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Verify all required CI jobs passed
         env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
           PREFLIGHT_RESULT: ${{ needs.preflight.result }}
+          PYTHON_REQUIRED: ${{ needs.changes.outputs.python }}
+          CLIENT_REQUIRED: ${{ needs.changes.outputs.client }}
+          RUST_REQUIRED: ${{ needs.changes.outputs.rust }}
           PYTHON_RESULT: ${{ needs.python-checks.result }}
           CLIENT_RESULT: ${{ needs.client-checks.result }}
           RUST_RESULT: ${{ needs.rust-checks.result }}
         run: |
           echo "preflight=$PREFLIGHT_RESULT python=$PYTHON_RESULT client=$CLIENT_RESULT rust=$RUST_RESULT"
-          if [ "$PREFLIGHT_RESULT" != "success" ]; then
-            echo "::error::Preflight & Manifest Checks did not succeed ($PREFLIGHT_RESULT)"
+          if [ "$CHANGES_RESULT" != "success" ] || [ "$PREFLIGHT_RESULT" != "success" ]; then
+            echo "::error::Change detection ($CHANGES_RESULT) or preflight ($PREFLIGHT_RESULT) failed"
             exit 1
           fi
-          for pair in "python-checks:$PYTHON_RESULT" "client-checks:$CLIENT_RESULT" "rust-checks:$RUST_RESULT"; do
-            name="${pair%%:*}"
-            res="${pair#*:}"
-            if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
-              echo "::error::Job $name ended with result '$res'"
-              exit 1
+          check_job() {
+            local name=$1 required=$2 result=$3
+            if [[ "$result" == success || ( "$required" == false && "$result" == skipped ) ]]; then
+              return 0
             fi
-          done
+            echo "::error::Job $name ended with result '$result' (required=$required)"
+            exit 1
+          }
+          check_job python-checks "$PYTHON_REQUIRED" "$PYTHON_RESULT"
+          check_job client-checks "$CLIENT_REQUIRED" "$CLIENT_RESULT"
+          check_job rust-checks "$RUST_REQUIRED" "$RUST_RESULT"

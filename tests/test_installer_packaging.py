@@ -172,7 +172,8 @@ class InstallerPackagingTests(unittest.TestCase):
             executable = root / "input.exe"
             source = root / "input.nsi"
             source.write_text('\n'.join([
-                'Unicode true', '!include "MUI2.nsh"', '!include "LogicLib.nsh"',
+                'Unicode true', 'SetCompress off', 'CRCCheck off',
+                '!include "MUI2.nsh"', '!include "LogicLib.nsh"',
                 '!include "FileFunc.nsh"', 'Name "MaaPetit directory input test"',
                 f'OutFile "{release.nsis_string(str(executable))}"',
                 'InstallDir "$LOCALAPPDATA\\Programs\\MaaPetit-cli-default"',
@@ -209,17 +210,23 @@ class InstallerPackagingTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0)
                     self.assertEqual(actual, [expected, "ACCEPT"])
                     self.assertFalse(Path(expected).exists(), "Probe must not create its install target")
-            for candidate in ('', 'D:/', 'D:relative', 'relative', '//server/share/MaaPetit',
-                              '1:/MaaPetit', 'D:/foo/..', 'C:/Windows/MaaPetit',
-                              'C:/Program Files/MaaPetit', f'D:/Games/literal"/{suffix}',
-                              'D:/' + 'a' * 1100):
+            (root / 'input.txt').unlink(missing_ok=True)
+            rejected_candidates = (
+                '', 'D:/', 'D:relative', 'relative', '//server/share/MaaPetit',
+                '1:/MaaPetit', 'D:/foo/..', 'C:/Windows/MaaPetit',
+                'C:/Program Files/MaaPetit', f'D:/Games/literal"/{suffix}',
+                'D:/' + 'a' * 1100,
+            )
+            rejected_procs = [
+                (candidate, subprocess.Popen(f'"{executable}" /S /D={candidate}', cwd=root))
+                for candidate in rejected_candidates
+            ]
+            for candidate, proc in rejected_procs:
                 with self.subTest(rejected=candidate):
-                    (root / 'input.txt').unlink(missing_ok=True)
-                    result = subprocess.run(f'"{executable}" /S /D={candidate}',
-                                            cwd=root, timeout=30)
-                    print(f"NSIS /D= rejected={candidate!r}, exit={result.returncode}")
-                    self.assertEqual(result.returncode, 1)
-                    self.assertFalse((root / 'input.txt').exists(), 'Invalid /D= must abort before the section')
+                    rc = proc.wait(timeout=30)
+                    print(f"NSIS /D= rejected={candidate!r}, exit={rc}")
+                    self.assertEqual(rc, 1)
+            self.assertFalse((root / 'input.txt').exists(), 'Invalid /D= must abort before the section')
             # Preserve default selection and ignore /D= embedded in a quoted earlier argument.
             for options in ('/S', '/S "/NOTE=ignore /D=D:/wrong"'):
                 result = subprocess.run(f'"{executable}" {options}', cwd=root, timeout=30)
@@ -250,7 +257,8 @@ class InstallerPackagingTests(unittest.TestCase):
             executable = root / 'page.exe'
             source = root / 'page.nsi'
             source.write_text('\n'.join([
-                'Unicode true', '!include "MUI2.nsh"', '!include "LogicLib.nsh"',
+                'Unicode true', 'SetCompress off', 'CRCCheck off',
+                '!include "MUI2.nsh"', '!include "LogicLib.nsh"',
                 '!include "FileFunc.nsh"', 'Name "MaaPetit directory page test"',
                 f'OutFile "{release.nsis_string(str(executable))}"',
                 'InstallDir "$LOCALAPPDATA\\Programs\\MaaPetit-page-default"',
@@ -408,7 +416,8 @@ class InstallerPackagingTests(unittest.TestCase):
             source = root / "verify-path.nsi"
             source.write_text(
                 '\n'.join([
-                    'Unicode true', '!include "LogicLib.nsh"', '!include "FileFunc.nsh"',
+                    'Unicode true', 'SetCompress off', 'CRCCheck off',
+                    '!include "LogicLib.nsh"', '!include "FileFunc.nsh"',
                     'Name "MaaPetit directory validation test"',
                     f'OutFile "{release.nsis_string(str(executable))}"',
                     'RequestExecutionLevel user', 'SilentInstall silent', 'SilentUnInstall silent',

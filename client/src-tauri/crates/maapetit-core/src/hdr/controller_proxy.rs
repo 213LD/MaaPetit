@@ -254,7 +254,7 @@ impl ProxyContext {
         let now = Instant::now();
         let should_log = st
             .last_warn_at
-            .map_or(true, |t| now.duration_since(t) >= WARN_LOG_INTERVAL);
+            .is_none_or(|t| now.duration_since(t) >= WARN_LOG_INTERVAL);
         if should_log {
             st.last_warn_at = Some(now);
             log::warn!("HDR WGC 采集异常（{summary}）: {msg}");

@@ -178,10 +178,7 @@ pub fn is_workstation_locked() -> bool {
         use winsafe::co::DESKTOP_RIGHTS;
         use winsafe::HDESK;
 
-        match HDESK::OpenInputDesktop(None, false, DESKTOP_RIGHTS::READOBJECTS) {
-            Ok(_) => false,
-            Err(_) => true,
-        }
+        HDESK::OpenInputDesktop(None, false, DESKTOP_RIGHTS::READOBJECTS).is_err()
     }
 
     #[cfg(not(windows))]
@@ -975,7 +972,7 @@ pub fn set_mouse_hotkeys_impl(
         use crate::events::CoreEvent;
         let allowed: Vec<(String, i32)> = bindings
             .into_iter()
-            .filter(|b| matches!(b.vk, 0x04 | 0x05 | 0x06))
+            .filter(|b| matches!(b.vk, 0x04..=0x06))
             .map(|b| (b.action, b.vk as i32))
             .collect();
         let store = MOUSE_HOTKEYS.get_or_init(|| std::sync::Mutex::new(Vec::new()));

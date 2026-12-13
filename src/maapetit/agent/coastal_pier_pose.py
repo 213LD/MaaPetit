@@ -334,7 +334,11 @@ class CoastalPierLocalizer:
         bev = cv2.warpPerspective(im, atlas.h_ipm, (bev_w, bev_h), flags=cv2.INTER_LINEAR)
         m_bev = cv2.warpPerspective(mask, atlas.h_ipm, (bev_w, bev_h), flags=cv2.INTER_NEAREST)
         m_bev = cv2.erode(m_bev, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
-        gray = self._clahe.apply(cv2.cvtColor(bev, cv2.COLOR_BGR2GRAY))
+        gray_raw = cv2.cvtColor(bev, cv2.COLOR_BGR2GRAY)
+        min_val, max_val, _, _ = cv2.minMaxLoc(gray_raw, mask=m_bev)
+        if min_val == max_val:
+            return None
+        gray = self._clahe.apply(gray_raw)
         kps, desc = self._sift.detectAndCompute(gray, m_bev)
         if not kps or desc is None:
             return None

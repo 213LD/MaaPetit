@@ -501,14 +501,16 @@ pub async fn maa_start_tasks(
     maa_agent::start_tasks_impl(
         events.inner().clone(),
         &state,
-        instance_id,
-        tasks,
-        agent_configs,
-        cwd,
-        tcp_compat_mode,
-        pi_envs,
-        reset_state.unwrap_or(true),
-        controller_info,
+        maa_agent::TaskStart {
+            instance_id,
+            tasks,
+            agent_configs,
+            cwd,
+            tcp_compat_mode,
+            pi_envs,
+            reset_state: reset_state.unwrap_or(true),
+            controller_info,
+        },
     )
     .await
 }

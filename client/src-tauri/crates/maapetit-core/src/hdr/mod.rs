@@ -142,6 +142,12 @@ impl HdrRuntimeConfig {
     }
 }
 
+impl Default for HdrRuntimeConfig {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 static GLOBAL_HDR_CONFIG: HdrRuntimeConfig = HdrRuntimeConfig::new();
 
 /// 获取全局 HDR 运行时配置引用。
@@ -374,7 +380,7 @@ pub fn strip_bgra_to_bgr(
     for y in 0..height {
         let row_start = y * row_pitch;
         let row = &src[row_start..row_start + min_row_bytes];
-        for px in row.chunks_exact(4) {
+        for px in row.as_chunks::<4>().0 {
             dst.push(px[0]);
             dst.push(px[1]);
             dst.push(px[2]);

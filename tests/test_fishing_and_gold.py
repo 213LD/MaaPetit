@@ -912,12 +912,17 @@ class TestCoastalOnlineAdaptation(unittest.TestCase):
         self.assertEqual(t3.branch_scale("day_neutral"), 1.0)
 
     def test_aim_and_cast_reticle_reports_cancel_reason_and_rejected_sources(self) -> None:
+        clock = [0.0]
+
+        def _sleep(seconds: float) -> None:
+            clock[0] += max(0.0, float(seconds))
+
         rt = SimpleNamespace(
             stopped=False,
             controller=object(),
             capture_vertical_scale=1.0,
             capture=lambda: np.zeros((720, 1280, 3), dtype=np.uint8),
-            sleep=lambda _s: None,
+            sleep=_sleep,
             find_text=lambda *a, **kw: None,
             log=lambda *a, **kw: None,
         )
@@ -942,6 +947,7 @@ class TestCoastalOnlineAdaptation(unittest.TestCase):
             patch.object(fv_mod, "set_left_hold", return_value=True),
             patch.object(cv_mod, "segment_open_ocean", return_value=np.ones((720, 1280), dtype=np.uint8) * 255),
             patch.object(cv_mod, "detect_fish_shadows", return_value=[fake_fish]),
+            patch("maapetit.agent.task_control.task_time.monotonic", side_effect=lambda: clock[0]),
         ):
             res_miss = cv_mod.aim_and_cast_reticle(
                 rt,
@@ -971,6 +977,7 @@ class TestCoastalOnlineAdaptation(unittest.TestCase):
             patch.object(fv_mod, "set_left_hold", return_value=True),
             patch.object(cv_mod, "segment_open_ocean", return_value=np.ones((720, 1280), dtype=np.uint8) * 255),
             patch.object(cv_mod, "detect_fish_shadows", return_value=[far_fish]),
+            patch("maapetit.agent.task_control.task_time.monotonic", side_effect=lambda: clock[0]),
         ):
             res_clamp = cv_mod.aim_and_cast_reticle(
                 rt,
@@ -1000,6 +1007,7 @@ class TestCoastalOnlineAdaptation(unittest.TestCase):
         with (
             patch("maapetit.agent.navigation.controller.relative_camera", return_value=True),
             patch.object(fv_mod, "set_left_hold", return_value=True),
+            patch("maapetit.agent.task_control.task_time.monotonic", side_effect=lambda: clock[0]),
         ):
             res_stat = cv_mod.aim_and_cast_reticle(
                 rt,

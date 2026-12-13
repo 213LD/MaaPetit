@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import tomllib
@@ -101,6 +102,27 @@ class ChangelogFragmentParsingTests(unittest.TestCase):
 
 
 class PrepareReleaseWithFragmentsTests(unittest.TestCase):
+    _template_tmp: tempfile.TemporaryDirectory[str]
+    _template_repo: Path
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls._template_tmp = tempfile.TemporaryDirectory()
+        repo = Path(cls._template_tmp.name) / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+        with (repo / ".git" / "config").open("a", encoding="utf-8") as cfg:
+            cfg.write("\n[user]\n\tname = Test User\n\temail = test@example.com\n")
+        (repo / "changelog.d").mkdir()
+        (repo / "changelog.d/README.md").write_text("# Fragments\n", encoding="utf-8")
+        cls._template_repo = repo
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._template_tmp.cleanup()
+        super().tearDownClass()
+
     def _init_repo(
         self,
         root: Path,
@@ -111,9 +133,7 @@ class PrepareReleaseWithFragmentsTests(unittest.TestCase):
         cargo_version: str | None = None,
         fragments: dict[str, str] | None = None,
     ) -> Path:
-        subprocess.run(["git", "init", "-b", "main"], cwd=root, check=True, capture_output=True)
-        subprocess.run(["git", "config", "user.name", "Test User"], cwd=root, check=True)
-        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True)
+        shutil.copytree(self._template_repo, root, dirs_exist_ok=True)
 
         (root / "CHANGELOG.md").write_bytes(changelog_text.replace("\n", "\r\n").encode("utf-8"))
         (root / "interface.json").write_text(
@@ -172,8 +192,6 @@ class PrepareReleaseWithFragmentsTests(unittest.TestCase):
             target.write_text(body, encoding="utf-8")
 
         frag_dir = root / "changelog.d"
-        frag_dir.mkdir(exist_ok=True)
-        (frag_dir / "README.md").write_text("# Fragments\n", encoding="utf-8")
         for name, content in (fragments or {}).items():
             (frag_dir / name).write_text(content, encoding="utf-8")
 

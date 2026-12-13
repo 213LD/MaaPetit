@@ -369,9 +369,8 @@ pub fn migrate_legacy_config(
 
     let mut found: Vec<(CredentialKind, String)> = Vec::new();
     for kind in [CredentialKind::Cdk, CredentialKind::GithubPat] {
-        match legacy_secret(&settings, kind, project)? {
-            Some(secret) => found.push((kind, secret)),
-            None => {}
+        if let Some(secret) = legacy_secret(&settings, kind, project)? {
+            found.push((kind, secret));
         }
     }
 

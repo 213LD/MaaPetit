@@ -19,6 +19,7 @@ import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import cached_property
 
 import cv2
 import numpy as np
@@ -404,23 +405,40 @@ class LineRouteView:
         return min(found, key=lambda b: abs(b.dy)) if found else None
 
 
-_LINE_CACHE: list[tuple[object, tuple[Frame, Frame, Frame]]] = []
+@dataclass(frozen=True, eq=False)
+class _LineScene:
+    """Read-only segmentation and its lazy route view share one cache entry."""
+
+    masks: tuple[Frame, Frame, Frame]
+    light: LineLight
+
+    @cached_property
+    def view(self) -> LineRouteView:
+        return _observe_line_route(*self.masks, self.light)
+
+
+_LINE_CACHE: list[tuple[object, _LineScene]] = []
 
 
 def segment_line_route(frame: Frame) -> tuple[Frame, Frame, Frame]:
-    """Return read-only `uint8` masks `(line, soil, hsv)` for a `1280x720` frame (`hsv` is the converted frame)."""
-    key: object = None
+    """Return read-only masks (line, soil) and the HSV frame."""
+    return _line_scene(frame).masks
+
+
+def _line_scene(frame: Frame) -> _LineScene:
+    light = _light
     try:
-        key = (frame.shape, frame.dtype.str, zlib.crc32(np.ascontiguousarray(frame)), _light)
+        key = (frame.shape, frame.dtype.str, zlib.crc32(np.ascontiguousarray(frame)), light)
     except Exception:
         key = None
     if key is not None:
         for cached_key, cached in _LINE_CACHE:
             if cached_key == key:
                 return cached
-    out = _segment_line_route_uncached(frame, _light)
-    for m in out:
+    masks = _segment_line_route_uncached(frame, light)
+    for m in masks:
         m.flags.writeable = False
+    out = _LineScene(masks, light)
     if key is not None:
         _LINE_CACHE.insert(0, (key, out))
         del _LINE_CACHE[4:]
@@ -444,7 +462,7 @@ def _line_candidates(hsv: Frame, light: LineLight) -> MaskBool:
     return (whiteish | blueish) & (tophat >= LINE_TOPHAT_MIN)
 
 
-def _line_beside_soil(hsv: Frame, soil: Frame) -> Frame:
+def _line_beside_soil(hsv: Frame, soil: Frame, light: LineLight) -> Frame:
     """`uint8` mask of line-colored stretches with soil on at least one side (left or right).
 
     Between two crowns only a sliver of the road shows: the line in it has soil on one side and leaves on the
@@ -452,7 +470,7 @@ def _line_beside_soil(hsv: Frame, soil: Frame) -> Frame:
     a hidden leg goes on, along the leg's own column.
     """
     h, w = soil.shape[:2]
-    cand = _line_candidates(hsv, _light)
+    cand = _line_candidates(hsv, light)
     s8 = (soil > 0).astype(np.uint8)
     k = LINE_FLANK_PX
     left = cv2.dilate(s8, np.ones((1, k), np.uint8), anchor=(k - 1, 0))
@@ -582,9 +600,13 @@ def detect_task_tiles(
 
 def _row_runs(row: Frame, x_off: int) -> list[tuple[int, int]]:
     """`[x0, x1)` runs of nonzero pixels in one mask row (`x_off` added)."""
-    padded = np.concatenate(([0], (row > 0).astype(np.int8), [0]))
-    edges = np.flatnonzero(np.diff(padded))
-    return [(int(a) + x_off, int(b) + x_off) for a, b in zip(edges[::2], edges[1::2])]
+    if not cv2.countNonZero(row):
+        return []
+    # A zero at each end closes runs touching either edge of the search window.
+    padded = np.zeros(row.size + 2, dtype=np.bool_)
+    padded[1:-1] = row
+    edges = (padded[1:] != padded[:-1]).nonzero()[0].tolist()
+    return [(a + x_off, b + x_off) for a, b in zip(edges[::2], edges[1::2])]
 
 
 def _skew_from_slope(slope: float) -> float:
@@ -673,11 +695,14 @@ def observe_line_route(frame: Frame) -> LineRouteView:
     leg through the player's column is fitted from what shows above the head and below the feet, and rows
     under the sprite never count as a gap.
     """
-    h, w = frame.shape[:2]
+    return _line_scene(frame).view
+
+
+def _observe_line_route(line: Frame, soil: Frame, hsv: Frame, light: LineLight) -> LineRouteView:
+    h, w = line.shape[:2]
     ox, oy = PLAYER_TILE_CENTER_XY
-    line, soil, hsv = segment_line_route(frame)
     line_px = int(np.count_nonzero(line))
-    lighting = "dusk" if _light.dusk else line_lighting(hsv, line)
+    lighting = "dusk" if light.dusk else line_lighting(hsv, line)
     sprite = build_player_sprite_mask(h, w) > 0
     visible = line.copy()
     visible[sprite] = 0
@@ -700,7 +725,7 @@ def observe_line_route(frame: Frame) -> LineRouteView:
     fit = _fit_leg(points, ox, oy)
     if fit is None:
         branches = _find_branches(visible, None, oy, sx0, sx1, sy0, sy1)
-        tiles = _task_tiles(hsv, lighting, None, _soil_sv_near(hsv, soil, line, None))
+        tiles = _task_tiles(hsv, lighting, light, soil, line, None)
         # Just turned onto a leg whose near part the sprite covers and a crown the rest: the line straight up
         # the player's column further on still says it goes on.
         resume = _resume_ahead(visible, lambda y: float(ox), oy, sy0 - 1, 0.0)
@@ -727,11 +752,10 @@ def observe_line_route(frame: Frame) -> LineRouteView:
         if y < 0 or y >= h:
             return False
         x = leg_x(y)
-        xa, xb = int(max(0, x - LEG_TRACK_TOL_PX - LINE_RUN_MAX_W)), int(min(w, x + LEG_TRACK_TOL_PX + LINE_RUN_MAX_W))
-        for r0, r1 in _row_runs(visible[y, xa:xb], xa):
-            if r0 - LEG_TRACK_TOL_PX <= x <= r1 - 1 + LEG_TRACK_TOL_PX:
-                return True
-        return False
+        # Any line pixel within tolerance counts here, regardless of run width.
+        xa = max(0, math.ceil(x - LEG_TRACK_TOL_PX))
+        xb = min(w, math.floor(x + LEG_TRACK_TOL_PX) + 1)
+        return xa < xb and bool(cv2.countNonZero(visible[y, xa:xb]))
 
     def extent(direction: int) -> tuple[float, int]:
         """Rows from the feet along the leg (`-1` = up/ahead, `+1` = down/behind) up to its last seen row, and the
@@ -786,7 +810,7 @@ def observe_line_route(frame: Frame) -> LineRouteView:
     resume_ahead = _resume_ahead(visible, leg_x, oy, resume_from, ahead)
     if resume_ahead is None and ahead < RESUME_LOOSE_BELOW_PX:
         # The leg stops close ahead: a sliver of it between crowns, soil on one side only, still says it goes on.
-        loose = _line_beside_soil(hsv, soil)
+        loose = _line_beside_soil(hsv, soil, light)
         loose[sprite] = 0
         resume_ahead = _resume_ahead(loose, leg_x, oy, resume_from, ahead)
     branches = _find_branches(visible, leg_x, oy, sx0, sx1, sy0, sy1)
@@ -828,7 +852,7 @@ def observe_line_route(frame: Frame) -> LineRouteView:
         line_px=line_px,
         under_feet=under_feet,
         lighting=lighting,
-        tiles=_task_tiles(hsv, lighting, leg_x, _soil_sv_near(hsv, soil, line, leg_x)),
+        tiles=_task_tiles(hsv, lighting, light, soil, line, leg_x),
         leg_rows=int(leg_rows),
         gap_behind_px=None if first_below is None else float(first_below - oy),
         behind_capped=behind_capped,
@@ -884,8 +908,6 @@ def estimate_route_yaw_deg(frame: Frame) -> float | None:
 
 def _soil_sv_near(hsv: Frame, soil: Frame, line: Frame, leg_x) -> tuple[float, float] | None:
     """Median (S, V) of the road beside the line around the player's feet; `None` off dusk or too little."""
-    if not _light.dusk:
-        return None
     h, w = hsv.shape[:2]
     ox, oy = PLAYER_TILE_CENTER_XY
     y0, y1 = max(0, oy + SAND_DUSK_SOIL_ROWS[0]), min(h, oy + SAND_DUSK_SOIL_ROWS[1])
@@ -900,10 +922,11 @@ def _soil_sv_near(hsv: Frame, soil: Frame, line: Frame, leg_x) -> tuple[float, f
 
 
 def _task_tiles(
-    hsv: Frame, lighting: str, leg_x, soil_sv: tuple[float, float] | None = None
+    hsv: Frame, lighting: str, light: LineLight, soil: Frame, line: Frame, leg_x
 ) -> tuple[ForwardChopTile, ...]:
     ox, oy = PLAYER_TILE_CENTER_XY
-    mask = detect_task_tiles(hsv, lighting, soil_sv=soil_sv)
+    soil_sv = _soil_sv_near(hsv, soil, line, leg_x) if light.dusk else None
+    mask = detect_task_tiles(hsv, lighting, light, soil_sv=soil_sv)
     n, labels, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
     out: list[ForwardChopTile] = []
     for i in range(1, n):
