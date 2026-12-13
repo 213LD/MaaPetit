@@ -14,6 +14,7 @@ Detects:
    single character and translucent backdrop brightness shifts).
 3. Cooking main-screen controls & fail-closed quality guards for auto-cooking:
    - Bottom-right `开始烹饪` button presence and active yellow state.
+   - Quantity bar `+` button presence & enabled state (anchored relative to `开始烹饪`).
    - Dynamic right-column circular ingredient slot discovery & outer-ring
      rarity classification (`normal` grey / `blue` / `purple` / `gold`, fail-closed)
      evaluated against the user-selected quality cap (`blue`, `purple`, `gold`).
@@ -97,6 +98,44 @@ HQ_CANCEL_CC_THRESHOLD = 0.72
 HQ_STRUCTURAL_TITLE_CC = 0.58
 HQ_STRUCTURAL_CANCEL_CC = 0.65
 
+# Quantity `+` circular button anchored immediately left of `开始烹饪` (1280x720 normalized).
+# Active state renders a bright cream-white circle (~35x35 in 16:9, ~35x32 in 16:10) with a
+# dark `+` cross at its center; disabled/MAX state drops the circle to dark grey (V~61).
+QUANTITY_PLUS_ROI_LEFT_OFFSET = 96
+QUANTITY_PLUS_ROI_RIGHT_OFFSET = 36
+QUANTITY_PLUS_ROI_HALF_H = 26
+QUANTITY_PLUS_EXPECTED_DX = 66
+QUANTITY_PLUS_EXPECTED_DY = 1
+QUANTITY_PLUS_WHITE_MAX_SAT = 70
+QUANTITY_PLUS_WHITE_MIN_VAL = 180
+QUANTITY_PLUS_MIN_W = 22
+QUANTITY_PLUS_MAX_W = 46
+QUANTITY_PLUS_MIN_H = 20
+QUANTITY_PLUS_MAX_H = 46
+QUANTITY_PLUS_MIN_AREA = 240
+QUANTITY_PLUS_MIN_FILL = 0.40
+QUANTITY_PLUS_MAX_FILL = 0.85
+QUANTITY_PLUS_PATCH_RADIUS = 12
+QUANTITY_PLUS_DIAG_MIN_VAL = 180.0
+QUANTITY_PLUS_CROSS_MAX_VAL = 175.0
+QUANTITY_PLUS_CONTRAST_MIN = 45.0
+
+_PLUS_GRID_Y, _PLUS_GRID_X = np.ogrid[
+    -QUANTITY_PLUS_PATCH_RADIUS : QUANTITY_PLUS_PATCH_RADIUS + 1,
+    -QUANTITY_PLUS_PATCH_RADIUS : QUANTITY_PLUS_PATCH_RADIUS + 1,
+]
+_PLUS_DIST = np.hypot(_PLUS_GRID_X, _PLUS_GRID_Y)
+_PLUS_CROSS_MASK = (
+    ((np.abs(_PLUS_GRID_X) <= 2) & (np.abs(_PLUS_GRID_Y) <= 6))
+    | ((np.abs(_PLUS_GRID_Y) <= 2) & (np.abs(_PLUS_GRID_X) <= 6))
+)
+_PLUS_DIAG_MASK = (
+    (_PLUS_DIST >= 6.0)
+    & (_PLUS_DIST <= 11.0)
+    & (np.abs(_PLUS_GRID_X) >= 4)
+    & (np.abs(_PLUS_GRID_Y) >= 4)
+)
+
 # Precomputed left-arc annulus masks (excluding top-right swap icon and bottom-right count badge).
 _SLOT_GRID_Y, _SLOT_GRID_X = np.ogrid[
     -SLOT_PATCH_RADIUS : SLOT_PATCH_RADIUS + 1,
@@ -158,6 +197,13 @@ class CookStartButton:
             and not self.enabled
             and (self.yellow_ratio + self.dimmed_yellow_ratio) >= COOK_START_YELLOW_MIN_RATIO
         )
+
+
+@dataclass(frozen=True)
+class QuantityPlusButton:
+    click_point: tuple[int, int]
+    box: tuple[int, int, int, int]
+    contrast: float
 
 
 @dataclass(frozen=True)
@@ -554,6 +600,93 @@ class CookingVision:
                         dimmed_yellow_ratio=0.0,
                     )
         return None
+
+    def detect_quantity_plus_button(
+        self,
+        frame: Frame,
+        cook_btn: CookStartButton | None = None,
+    ) -> QuantityPlusButton | None:
+        """Detect the active (clickable) white circular `+` button left of `开始烹饪`.
+
+        Returns `None` when the button is dimmed/disabled (already at 5x MAX or max craftable),
+        obscured, or absent. Anchors relative to `cook_btn` so both 16:9 and 16:10 layouts work.
+        """
+        if frame.ndim != 3:
+            return None
+        btn = cook_btn if cook_btn is not None else self.detect_cook_button(frame)
+        if btn is None or not btn.enabled:
+            return None
+
+        frame_h, frame_w = frame.shape[:2]
+        bx = btn.box[0]
+        bcy = btn.click_point[1]
+        x0 = max(0, bx - QUANTITY_PLUS_ROI_LEFT_OFFSET)
+        x1 = min(frame_w, bx - QUANTITY_PLUS_ROI_RIGHT_OFFSET)
+        y0 = max(0, bcy - QUANTITY_PLUS_ROI_HALF_H)
+        y1 = min(frame_h, bcy + QUANTITY_PLUS_ROI_HALF_H)
+        if x1 - x0 < QUANTITY_PLUS_MIN_W or y1 - y0 < QUANTITY_PLUS_MIN_H:
+            return None
+
+        roi_hsv = cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+        white = (
+            (roi_hsv[:, :, 1] <= QUANTITY_PLUS_WHITE_MAX_SAT)
+            & (roi_hsv[:, :, 2] >= QUANTITY_PLUS_WHITE_MIN_VAL)
+        )
+        num_labels, _, stats, centroids = cv2.connectedComponentsWithStats(white.astype(np.uint8))
+        if num_labels <= 1:
+            return None
+
+        rad = QUANTITY_PLUS_PATCH_RADIUS
+        expected_cx = float(bx - QUANTITY_PLUS_EXPECTED_DX)
+        expected_cy = float(bcy + QUANTITY_PLUS_EXPECTED_DY)
+        best: tuple[float, float, QuantityPlusButton] | None = None
+
+        for label_idx in range(1, num_labels):
+            lx = int(stats[label_idx, cv2.CC_STAT_LEFT])
+            ly = int(stats[label_idx, cv2.CC_STAT_TOP])
+            ww = int(stats[label_idx, cv2.CC_STAT_WIDTH])
+            hh = int(stats[label_idx, cv2.CC_STAT_HEIGHT])
+            area = int(stats[label_idx, cv2.CC_STAT_AREA])
+            if (
+                area < QUANTITY_PLUS_MIN_AREA
+                or not (QUANTITY_PLUS_MIN_W <= ww <= QUANTITY_PLUS_MAX_W)
+                or not (QUANTITY_PLUS_MIN_H <= hh <= QUANTITY_PLUS_MAX_H)
+            ):
+                continue
+            aspect = ww / float(hh)
+            fill = area / float(ww * hh)
+            if not (0.65 <= aspect <= 1.45) or not (QUANTITY_PLUS_MIN_FILL <= fill <= QUANTITY_PLUS_MAX_FILL):
+                continue
+
+            abs_cx = int(round(x0 + float(centroids[label_idx, 0])))
+            abs_cy = int(round(y0 + float(centroids[label_idx, 1])))
+            if abs_cx - rad < 0 or abs_cx + rad >= frame_w or abs_cy - rad < 0 or abs_cy + rad >= frame_h:
+                continue
+
+            patch_v = cv2.cvtColor(
+                frame[abs_cy - rad : abs_cy + rad + 1, abs_cx - rad : abs_cx + rad + 1],
+                cv2.COLOR_BGR2HSV,
+            )[:, :, 2]
+            diag_v = float(patch_v[_PLUS_DIAG_MASK].mean())
+            cross_v = float(patch_v[_PLUS_CROSS_MASK].mean())
+            contrast = diag_v - cross_v
+            if (
+                diag_v < QUANTITY_PLUS_DIAG_MIN_VAL
+                or cross_v > QUANTITY_PLUS_CROSS_MAX_VAL
+                or contrast < QUANTITY_PLUS_CONTRAST_MIN
+            ):
+                continue
+
+            dist = float(np.hypot(abs_cx - expected_cx, abs_cy - expected_cy))
+            candidate = QuantityPlusButton(
+                click_point=(abs_cx, abs_cy),
+                box=(x0 + lx, y0 + ly, ww, hh),
+                contrast=contrast,
+            )
+            if best is None or dist < best[0] or (abs(dist - best[0]) < 1.0 and contrast > best[1]):
+                best = (dist, contrast, candidate)
+
+        return best[2] if best is not None else None
 
     def detect_explore_button(self, frame: Frame) -> CookingHit | None:
         """Detect bottom-right `? 探索菜肴` button on unmastered recipe exploration screens."""

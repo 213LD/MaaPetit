@@ -52,6 +52,36 @@
         }
       ]
     },
+    "AutoCook_MaxBatch": {
+      "type": "switch",
+      "label": "$option.AutoCook_MaxBatch.label",
+      "description": "$option.AutoCook_MaxBatch.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_AutoCook": {
+              "custom_action_param": {
+                "auto_max_batch": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_AutoCook": {
+              "custom_action_param": {
+                "auto_max_batch": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "AutoCook_MaxRounds": {
       "type": "select",
       "label": "$option.AutoCook_MaxRounds.label",
@@ -350,6 +380,7 @@
       ],
       "option": [
         "AutoCook_MaxQuality",
+        "AutoCook_MaxBatch",
         "AutoCook_MaxRounds",
         "AutoCook_MiracleFeastScreenshot"
       ]

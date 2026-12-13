@@ -1,19 +1,24 @@
 """Standalone auto-cooking task for 《星布谷地》(Petit Planet).
 
-Starts from the in-game cooking screen after the user has selected a recipe
-(and optional batch count — the game preserves the slider across rounds, so
-the task never clicks or drags the quantity bar and continues even when fewer
-than 5 portions remain).
+Starts from the in-game cooking screen after the user has selected a recipe.
+When `auto_max_batch` is enabled (default), each round first raises the cooking
+quantity to the maximum available (up to 5x) by clicking the active `+` button
+until it dims, handling cases where the game resets the quantity back to 1
+(e.g. recipes using purple-quality ingredients) while still continuing cleanly
+when fewer than 5 portions remain.
 
-Configurable ingredient quality cap (`blue` / `purple` / `gold`, default `blue`):
+Configurable ingredient quality cap (`white` / `blue` / `purple` / `gold`, default `blue`):
 1. Pre-click slot background verification: scans all visible right-column
    ingredient slots and requires two consecutive settled frames where every
-   slot's outer ring falls within the selected quality range (`normal`/`blue`,
-   up to `purple`, or up to `gold`, fail-closed on unknown/missing slots).
+   slot's outer ring falls within the selected quality range (`normal` only,
+   `normal`/`blue`, up to `purple`, or up to `gold`, fail-closed on
+   unknown/missing slots). When `auto_max_batch` adjusts the quantity, slots
+   are re-verified after maximizing before clicking `开始烹饪`.
 2. Post-click confirmation modal handling: watches for the game's
-   `本次烹饪会使用高品质的食材，是否确认？` dialog. Under `blue`, immediately
-   clicks `取消` and stops (also catching mixed stacks). Under `purple` or
-   `gold`, automatically clicks `开始烹饪` inside the modal to continue cooking.
+   `本次烹饪会使用高品质的食材，是否确认？` dialog. Under `white`/`blue`,
+   immediately clicks `取消` and stops (also catching mixed stacks). Under
+   `purple` or `gold`, automatically clicks `开始烹饪` inside the modal to
+   continue cooking.
 """
 from __future__ import annotations
 
@@ -26,9 +31,11 @@ from maa.custom_action import CustomAction
 
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.cooking_vision import (
+    CookStartButton,
     CookingSkipController,
     CookingVision,
     DEFAULT_COOK_MAX_QUALITY,
+    HighQualityWarningHit,
     SAFE_CONTINUE_CLICK,
     normalize_cook_max_quality,
 )
@@ -58,6 +65,8 @@ SKIP_COOLDOWN_SEC = 0.18
 REWARD_COOLDOWN_SEC = 0.40
 STAGE2_COOLDOWN_SEC = 0.06
 MIRACLE_FEAST_PAUSE_SEC = 1.5
+QUANTITY_MAX_PLUS_CLICKS = 6
+QUANTITY_PLUS_CLICK_DELAY_SEC = 0.12
 DEFAULT_MIRACLE_FEAST_SCREENSHOT_DIR = Path("config/cooking_screenshots/miracle_feast")
 
 _QUALITY_SHORT_LABEL: dict[str, str] = {
@@ -83,6 +92,7 @@ class AutoCookResult:
     hq_cancels: int
     esc_presses: int
     hq_confirms: int = 0
+    quantity_clicks: int = 0
 
 
 def _slot_block_message(reason: str, max_quality: str = DEFAULT_COOK_MAX_QUALITY) -> str:
@@ -112,6 +122,41 @@ def _dismiss_hq_warning(
     still_open = vision.detect_high_quality_warning(check_frame, allow_structural_fallback=True)
     if still_open is not None and not runtime.stopped:
         runtime.click(still_open.cancel_point[0], still_open.cancel_point[1], post_delay=0.35)
+
+
+def _maximize_batch_quantity(
+    runtime: Runtime,
+    vision: CookingVision,
+    frame: Frame,
+    cook_btn: CookStartButton,
+    *,
+    max_clicks: int = QUANTITY_MAX_PLUS_CLICKS,
+    click_delay_sec: float = QUANTITY_PLUS_CLICK_DELAY_SEC,
+) -> tuple[Frame, CookStartButton | None, int, HighQualityWarningHit | None]:
+    """Click the active quantity `+` button until disabled (5x MAX / max craftable) or cap reached."""
+    cur_frame = frame
+    cur_btn: CookStartButton | None = cook_btn
+    clicks_done = 0
+    for _ in range(max(0, max_clicks)):
+        if runtime.stopped or cur_btn is None or not cur_btn.enabled:
+            break
+        plus_btn = vision.detect_quantity_plus_button(cur_frame, cur_btn)
+        if plus_btn is None:
+            break
+        runtime.click(
+            plus_btn.click_point[0],
+            plus_btn.click_point[1],
+            post_delay=max(0.0, click_delay_sec),
+        )
+        clicks_done += 1
+        if runtime.stopped:
+            break
+        cur_frame = runtime.capture()
+        hq = vision.detect_high_quality_warning(cur_frame, allow_structural_fallback=False)
+        if hq is not None:
+            return (cur_frame, None, clicks_done, hq)
+        cur_btn = vision.detect_cook_button(cur_frame)
+    return (cur_frame, cur_btn, clicks_done, None)
 
 
 @dataclass
@@ -156,6 +201,7 @@ def run_auto_cook_loop(
     *,
     max_rounds: int = 0,
     max_quality: str = DEFAULT_COOK_MAX_QUALITY,
+    auto_max_batch: bool = True,
     miracle_feast_screenshot_dir: Path | None = None,
     miracle_feast_screenshot_mask_uid: bool = True,
     settle_sec: float = POST_RETURN_SETTLE_SEC,
@@ -167,6 +213,7 @@ def run_auto_cook_loop(
     disabled_confirm_sec: float = POST_CLICK_DISABLED_CONFIRM_SEC,
     hq_confirm_retry_sec: float = HQ_CONFIRM_RETRY_SEC,
     round_clear_timeout_sec: float = ROUND_CLEAR_TIMEOUT_SEC,
+    quantity_click_delay_sec: float = QUANTITY_PLUS_CLICK_DELAY_SEC,
 ) -> AutoCookResult:
     """Execute the auto-cooking state machine on an active `Runtime`."""
     if not vision.auto_cook_ready:
@@ -180,8 +227,10 @@ def run_auto_cook_loop(
     hq_cancels = 0
     hq_confirms = 0
     esc_presses = 0
+    quantity_clicks = 0
     stop_reason = ""
     limit_desc = f"上限 {max_rounds} 轮" if max_rounds > 0 else "不限轮数"
+    batch_desc = "每轮自动拉满数量" if auto_max_batch else "保持当前数量"
     if tier == "white":
         quality_desc = "品质范围：仅白色（普通）（仅普通放行，遇蓝/紫/金槽位或高品质弹窗自动取消并停机）"
     elif tier == "blue":
@@ -190,7 +239,7 @@ def run_auto_cook_loop(
         quality_desc = "品质范围：紫色及以下（普通/蓝/紫色放行并自动确认高品质弹窗，遇金色槽位停机）"
     else:
         quality_desc = "品质范围：金色及以下（全部品质放行并自动确认高品质弹窗）"
-    runtime.log(f"自动做菜已启动（{limit_desc}；{quality_desc}）。")
+    runtime.log(f"自动做菜已启动（{limit_desc}；{batch_desc}；{quality_desc}）。")
 
     # Wait briefly for the cooking screen (or clear a leftover cutscene/reward if started mid-cook).
     start_deadline = task_time.monotonic() + max(0.2, start_wait_sec)
@@ -326,6 +375,46 @@ def run_auto_cook_loop(
                 runtime.log(f"{_slot_block_message(report1.blocked_reason, tier)}（已完成 {rounds} 轮）")
                 break
 
+        if auto_max_batch:
+            frame1, btn1, round_qty_clicks, hq_qty = _maximize_batch_quantity(
+                runtime,
+                vision,
+                frame1,
+                btn1,
+                click_delay_sec=quantity_click_delay_sec,
+            )
+            quantity_clicks += round_qty_clicks
+            if runtime.stopped:
+                break
+            if hq_qty is not None:
+                hq_cancels += 1
+                runtime.log("调整数量时检测到高品质食材确认弹窗，正在点击「取消」并安全停机。")
+                _dismiss_hq_warning(runtime, vision, hq_qty.cancel_point)
+                stop_reason = "hq_warning_modal"
+                break
+            if btn1 is None:
+                stop_reason = "cooking_ui_closed"
+                runtime.log(f"烹饪界面已关闭或离开（已完成 {rounds} 轮），自动做菜安全停止。")
+                break
+            if not btn1.enabled:
+                stop_reason = "ingredients_exhausted"
+                runtime.log(f"「开始烹饪」按钮当前不可用（材料已耗尽或未满足配方，共完成 {rounds} 轮），自动做菜安全停止。")
+                break
+            if round_qty_clicks > 0:
+                runtime.log(f"本轮已自动点击「+」{round_qty_clicks} 次将烹饪数量调至最大。", detail=True)
+                report1 = vision.inspect_slots(frame1, max_quality=tier)
+                if not report1.allowed and report1.blocked_reason == "no_slots":
+                    if double_check_sec > 0:
+                        runtime.sleep(double_check_sec)
+                        if runtime.stopped:
+                            break
+                    frame1 = runtime.capture()
+                    report1 = vision.inspect_slots(frame1, max_quality=tier)
+                if not report1.allowed:
+                    stop_reason = report1.blocked_reason
+                    runtime.log(f"{_slot_block_message(report1.blocked_reason, tier)}（已完成 {rounds} 轮）")
+                    break
+
         # Confirm with a second settled frame so we never click during a post-deduction slot swap.
         if double_check_sec > 0:
             runtime.sleep(double_check_sec)
@@ -352,7 +441,7 @@ def run_auto_cook_loop(
             runtime.log(f"{_slot_block_message(report2.blocked_reason, tier)}（已完成 {rounds} 轮）")
             break
 
-        # ---- Click `开始烹饪` (never touches the quantity bar) ----
+        # ---- Click `开始烹饪` ----
         click_pt = btn2.click_point
         runtime.click(click_pt[0], click_pt[1], post_delay=0.18)
 
@@ -563,6 +652,7 @@ def run_auto_cook_loop(
         hq_cancels=hq_cancels,
         esc_presses=esc_presses,
         hq_confirms=hq_confirms,
+        quantity_clicks=quantity_clicks,
     )
 
 
@@ -574,6 +664,7 @@ class AutoCookAction(CustomAction):
         params = parse_custom_param(argv.custom_action_param, "自动做菜参数")
         max_rounds = max(0, int(params.get("max_rounds", 0) or 0))
         max_quality = normalize_cook_max_quality(params.get("max_quality", DEFAULT_COOK_MAX_QUALITY))
+        auto_max_batch = params.get("auto_max_batch") is not False
         runtime = Runtime(context)
         screenshot_dir = None
         if params.get("auto_miracle_feast_screenshot") is True:
@@ -590,6 +681,7 @@ class AutoCookAction(CustomAction):
             vision,
             max_rounds=max_rounds,
             max_quality=max_quality,
+            auto_max_batch=auto_max_batch,
             miracle_feast_screenshot_dir=screenshot_dir,
             miracle_feast_screenshot_mask_uid=params.get("miracle_feast_screenshot_mask_uid") is not False,
         )
@@ -602,7 +694,9 @@ class AutoCookAction(CustomAction):
             hq_cancels=result.hq_cancels,
             hq_confirms=result.hq_confirms,
             esc_presses=result.esc_presses,
+            quantity_clicks=result.quantity_clicks,
             max_rounds=max_rounds,
             max_quality=max_quality,
+            auto_max_batch=auto_max_batch,
         )
         return result.succeeded

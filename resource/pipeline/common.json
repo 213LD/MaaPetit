@@ -277,7 +277,8 @@
     "custom_action": "maapetit.auto_cook",
     "custom_action_param": {
       "max_rounds": 0,
-      "max_quality": "blue"
+      "max_quality": "blue",
+      "auto_max_batch": true
     },
     "timeout": 3600000
   },
