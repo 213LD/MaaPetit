@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { initializeNestedOptionsForChange, sanitizeOptionValues } from '@/stores/helpers';
+import { initializeAllOptionValues, initializeNestedOptionsForChange, sanitizeOptionValues } from '@/stores/helpers';
 import { validateInstanceInputOptions } from '@/utils/inputOptionValidation';
 import { describe, expect, it } from 'vitest';
 import type { ProjectInterface, SelectedTask } from '@/types/interface';
@@ -168,5 +168,41 @@ describe('pipelineOverride placeholder substitution', () => {
       mod1: 17,
       mod2: 0,
     });
+  });
+});
+
+
+describe('restoring saved tree routes', () => {
+  const tree = JSON.parse(readFileSync(new URL('../../tasks/TreeChopping.json', import.meta.url), 'utf8'));
+  const project: ProjectInterface = { ...testInterface, task: tree.task, option: tree.option };
+
+  it.each([undefined, false, true])('keeps the displayed and executed blind auto-eat setting in sync: %s', (saved) => {
+    const values: SelectedTask['optionValues'] = {
+      TreeChopping_Route: { type: 'select', caseName: 'blind' },
+      TreeChopping_AutoEat: { type: 'switch', value: false },
+    };
+    if (saved !== undefined) values.TreeChopping_BlindAutoEat = { type: 'switch', value: saved };
+    const optionValues = initializeAllOptionValues(tree.task[0].option, tree.option, values);
+    expect(optionValues.TreeChopping_BlindAutoEat).toEqual({ type: 'switch', value: saved ?? true });
+    expect(optionValues.TreeChopping_AutoEat).toEqual({ type: 'switch', value: false });
+    expect(optionValues.TreeChopping_SunHours).toBeUndefined();
+    const task = { id: 'tree', taskName: 'tree_chopping', enabled: true, expanded: false, optionValues };
+    const overrides = JSON.parse(generateTaskPipelineOverride(task, project, 'petit_windows', 'default'));
+    const params = overrides.at(-1).MaaPetit_TreeChopping.custom_action_param;
+    expect(params.route_style).toBe('blind');
+    expect(params.blind_auto_eat).toBe(saved ?? true);
+    expect(params.auto_eat).toBeUndefined();
+  });
+
+  it('expands saved child choices and stops at cycles', () => {
+    const values = initializeAllOptionValues(['parent'], {
+      parent: { type: 'select', cases: [{ name: 'default' }, { name: 'saved', option: ['child'] }] },
+      child: { type: 'switch', cases: [{ name: 'Yes' }, { name: 'No', option: ['parent', 'leaf'] }] },
+      leaf: { type: 'input', inputs: [{ name: 'n', default: '4' }] },
+    }, {
+      parent: { type: 'select', caseName: 'saved' },
+      child: { type: 'switch', value: false },
+    });
+    expect(values.leaf).toEqual({ type: 'input', values: { n: '4' } });
   });
 });

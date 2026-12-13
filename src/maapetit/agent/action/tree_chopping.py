@@ -813,6 +813,10 @@ def _execute_chop_and_pickup(
     preset: TilePreset | None = None,
     forced_tree_dir: str | None = None,
     already_facing_tree: bool = False,
+    face_seconds: float | None = None,
+    face_wait_s: float | None = None,
+    pickup_wait_s: float = 0.22,
+    on_pickup_frame: Callable[[Frame], None] | None = None,
     chop_hits: int,
     chop_interval_s: float,
     pickup_hold_s: float,
@@ -861,8 +865,9 @@ def _execute_chop_and_pickup(
         )
     face_key = DIR_TO_KEY_NAME[tree_dir]
     if not already_facing_tree:
-        _hold_binding_timed(adapter, face_key, 0.06 if forced_tree_dir else 0.075)
-        runtime.sleep(0.12)
+        default_face_s = 0.06 if forced_tree_dir else 0.075
+        _hold_binding_timed(adapter, face_key, face_seconds if face_seconds is not None else default_face_s)
+        runtime.sleep(0.12 if face_wait_s is None else face_wait_s)
     else:
         runtime.sleep(0.06)
 
@@ -870,11 +875,16 @@ def _execute_chop_and_pickup(
         held_outcome, eaten_held = _hold_chop(
             runtime, adapter, vision, food_vision, dialogue_detector,
             hold_s=float(chop_hold_s), face_key=face_key, auto_eat=auto_eat, empty_tile_probe=empty_tile_probe,
+            reface_s=face_seconds if face_seconds is not None else 0.075,
+            reface_wait_s=0.14 if face_wait_s is None else face_wait_s,
         )
         eaten_total += eaten_held
         if held_outcome is not None:
             return (held_outcome, eaten_total, tree_dir)
-        return _pickup_after_chop(runtime, adapter, pickup_detector, pickup_hold_s, eaten_total, tree_dir)
+        return _pickup_after_chop(
+            runtime, adapter, pickup_detector, pickup_hold_s, eaten_total, tree_dir, wait_s=pickup_wait_s,
+            on_pickup_frame=on_pickup_frame,
+        )
 
     swings_done = 0
     stamina_retries = 0
@@ -939,7 +949,10 @@ def _execute_chop_and_pickup(
     _log_taps("")
     if runtime.stopped:
         return ("stopped", eaten_total, tree_dir)
-    return _pickup_after_chop(runtime, adapter, pickup_detector, pickup_hold_s, eaten_total, tree_dir)
+    return _pickup_after_chop(
+        runtime, adapter, pickup_detector, pickup_hold_s, eaten_total, tree_dir, wait_s=pickup_wait_s,
+        on_pickup_frame=on_pickup_frame,
+    )
 
 
 def _pickup_after_chop(
@@ -949,9 +962,14 @@ def _pickup_after_chop(
     pickup_hold_s: float,
     eaten_total: int,
     tree_dir: str,
+    *,
+    wait_s: float = 0.22,
+    on_pickup_frame: Callable[[Frame], None] | None = None,
 ) -> tuple[str, int, str]:
     """Hold `F` for the fallen tree's logs (twice while a pickup prompt still shows)."""
-    runtime.sleep(0.22)
+    runtime.sleep(wait_s)
+    if runtime.stopped:
+        return ("stopped", eaten_total, tree_dir)
     _hold_binding_timed(adapter, "interact", max(0.20, float(pickup_hold_s)))
     runtime.sleep(0.14)
 
@@ -967,10 +985,12 @@ def _pickup_after_chop(
     ):
         _hold_binding_timed(adapter, "interact", 0.50)
         runtime.sleep(0.12)
-        post_frame2 = runtime.capture()
-        if _has_vitality_exhausted_toast(runtime, post_frame2):
+        post_frame = runtime.capture()
+        if _has_vitality_exhausted_toast(runtime, post_frame):
             return ("vitality_exhausted", eaten_total, tree_dir)
 
+    if on_pickup_frame is not None and post_frame is not None:
+        on_pickup_frame(post_frame)
     return ("ok", eaten_total, tree_dir)
 
 
@@ -985,6 +1005,8 @@ def _hold_chop(
     face_key: str,
     auto_eat: bool,
     empty_tile_probe: Callable[[Frame], bool] | None,
+    reface_s: float = 0.075,
+    reface_wait_s: float = 0.14,
 ) -> tuple[str | None, int]:
     """Hold the attack button for `hold_s` in total. Returns `(stop_outcome or None, food eaten)`.
 
@@ -1050,8 +1072,8 @@ def _hold_chop(
         if after_eat is not None and vision.axe_action_ready and not vision.is_axe_equipped(after_eat, runtime=runtime):
             if not ensure_axe_equipped(runtime, adapter, vision, frame=after_eat):
                 return ("axe_lost", eaten)
-        _hold_binding_timed(adapter, face_key, 0.075)
-        runtime.sleep(0.14)
+        _hold_binding_timed(adapter, face_key, reface_s)
+        runtime.sleep(reface_wait_s)
         remaining = min(float(hold_s), remaining - held + SWING_S)
     if runtime.stopped:
         return ("stopped", eaten)
@@ -2435,8 +2457,17 @@ class TreeChoppingAction(CustomAction):
         version = os.environ.get("PI_MAAPETIT_APP_VERSION", "").strip()[:32] or "未知"
         runtime.log(f"自动砍树（版本 {version}）。")
         route_style = str(params.get("route_style") or DEFAULT_ROUTE_STYLE).strip().lower()
+        if route_style == "blind":
+            from .tree_chopping_blind import BlindLayout, run_blind_tree_route
+
+            try:
+                layout = BlindLayout.parse(params)
+            except ValueError as err:
+                runtime.log(f"盲砍配置错误：{err}")
+                return False
+            return run_blind_tree_route(runtime, layout)
         if route_style not in (ROUTE_STYLE_LINE, ROUTE_STYLE_TILES):
-            runtime.log(f"未知的路线方案：{route_style}（可选 line / tiles）。")
+            runtime.log(f"未知的路线方案：{route_style}（可选 line / tiles / blind）。")
             return False
         resolved_preset: TilePreset | None = None
         if route_style == ROUTE_STYLE_TILES:

@@ -867,7 +867,7 @@ class SunHoursOptionTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         task_cfg = json.loads((root / "tasks" / "TreeChopping.json").read_text(encoding="utf-8"))
         cases = {c["name"]: c for c in task_cfg["option"]["TreeChopping_Route"]["cases"]}
-        self.assertEqual(cases["line"]["option"], ["TreeChopping_SunHours"])
+        self.assertEqual(cases["line"]["option"], ["TreeChopping_SunHours", "TreeChopping_ChopHold", "TreeChopping_AutoEat"])
         opt = task_cfg["option"]["TreeChopping_SunHours"]
         defaults = [(i["name"], i["default"]) for i in opt["inputs"]]
         self.assertEqual(defaults, [("sunrise", "07:00"), ("sunset", "16:00")])

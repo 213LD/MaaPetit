@@ -1422,14 +1422,10 @@ export const useAppStore = create<AppState>()(
                 pi,
                 get().projectInterface?.name,
               );
-              const defaultValues =
+              const mergedValues =
                 pretaskItem?.option && pi?.option
-                  ? initializeAllOptionValues(pretaskItem.option, pi.option)
-                  : {};
-              const mergedValues = {
-                ...defaultValues,
-                ...cleanedValues,
-              };
+                  ? initializeAllOptionValues(pretaskItem.option, pi.option, { ...cleanedValues })
+                  : cleanedValues;
               return {
                 id: t.id,
                 taskName: t.taskName,
@@ -1449,16 +1445,11 @@ export const useAppStore = create<AppState>()(
               pi,
               get().projectInterface?.name,
             );
-            // 为缺失的 option 添加默认值（根据 default_case）
-            const defaultValues =
+            // 先恢复保存的路线，再沿实际选中的分支补齐新增的子选项。
+            const mergedValues =
               taskDef?.option && pi?.option
-                ? initializeAllOptionValues(taskDef.option, pi.option)
-                : {};
-            // 用户保存的值优先，缺失的使用默认值
-            const mergedValues = {
-              ...defaultValues,
-              ...cleanedValues,
-            };
+                ? initializeAllOptionValues(taskDef.option, pi.option, { ...cleanedValues })
+                : cleanedValues;
             return {
               id: t.id,
               taskName: t.taskName,
@@ -1728,11 +1719,12 @@ export const useAppStore = create<AppState>()(
           if (!globalKeys || globalKeys.length === 0 || !pi?.option) {
             return restoreOptionValuesFromConfig({ ...legacyFishingOptions(config.instances), ...config.globalOptionValues }, pi, projectName);
           }
-          const defaults = initializeAllOptionValues(globalKeys, pi.option);
-          return {
-            ...defaults,
-            ...restoreOptionValuesFromConfig({ ...legacyFishingOptions(config.instances), ...config.globalOptionValues }, pi, projectName),
-          };
+          const restored = restoreOptionValuesFromConfig(
+            { ...legacyFishingOptions(config.instances), ...config.globalOptionValues },
+            pi,
+            projectName,
+          );
+          return initializeAllOptionValues(globalKeys, pi.option, { ...restored });
         })(),
       };
 

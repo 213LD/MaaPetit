@@ -1833,14 +1833,14 @@ class TreeChoppingLoopTests(unittest.TestCase):
         route_opt = task_cfg["option"]["TreeChopping_Route"]
         self.assertEqual(route_opt["default_case"], "line")
         route_cases = {case["name"]: case for case in route_opt["cases"]}
-        self.assertEqual(route_cases["tiles"]["option"], ["TreeChopping_PathTile", "TreeChopping_ChopTile"])
+        self.assertEqual(route_cases["tiles"]["option"], ["TreeChopping_PathTile", "TreeChopping_ChopTile", "TreeChopping_ChopHold", "TreeChopping_AutoEat"])
         for name, case in route_cases.items():
             self.assertEqual(
                 case["pipeline_override"]["MaaPetit_TreeChopping"]["custom_action_param"]["route_style"], name
             )
-        self.assertIn("TreeChopping_AutoEat", task_map["tree_chopping"]["option"])
+        self.assertIn("TreeChopping_AutoEat", route_cases["line"]["option"])
         # One setting: how long the one press of the attack button lasts per tree (it replaced the tap spacing).
-        self.assertIn("TreeChopping_ChopHold", task_map["tree_chopping"]["option"])
+        self.assertIn("TreeChopping_ChopHold", route_cases["line"]["option"])
         self.assertNotIn("TreeChopping_ChopInterval", task_map["tree_chopping"]["option"])
         hold_input = task_cfg["option"]["TreeChopping_ChopHold"]["inputs"][0]
         self.assertEqual(hold_input["default"], "3.5")
