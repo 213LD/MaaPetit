@@ -2,6 +2,11 @@ export default {
   handbook: {
     advancedIslet: "Advanced",
     notVisited: "Not Visited",
+    fruitIndexPill: "Fruit Index",
+    flowerColorPill: "Flower Colors",
+    recipeCollectionPill: "Recipes",
+    creatureCollectionPill: "Creatures",
+    isletVisitPill: "Islets Visited",
     "candidateFormula": "Candidate formula",
     "freeCooking": "Free cooking",
     "isletTierEstimate": "This islet’s rates are unverified. The chart shows the usual distribution.",
@@ -465,6 +470,7 @@ export default {
     workbenchSaveFailed: 'Collection progress could not be saved. Your changes may be lost when the app closes.',
     confirm: 'Confirm',
     cancel: 'Cancel',
+    done: 'Done',
     undo: 'Undo',
     save: 'Save',
     delete: 'Delete',
@@ -526,6 +532,7 @@ export default {
   // Settings
   settings: {
     title: 'Settings',
+    autoSaveHint: 'All changes saved automatically',
     appearance: 'Appearance',
     aiAssistant: 'AI Assistant',
     hotkeys: 'Hotkeys',
@@ -2429,6 +2436,13 @@ export default {
     formKing: '2×2 Dream King',
     formRadiant: 'Radiant King Inducer',
     otherCropShort: 'Other',
+    cellGiant: 'Giant',
+    cellAlien: 'Alien',
+    cellEmpty: 'Empty',
+    cellPending: 'Target',
+    cellKingShort: 'King',
+    cellGiantShort: 'Giant',
+    cellAlienShort: 'Alien',
     formGiantDesc: '≥3 adjacent same crops grant +10 Giant weight (+5 per neighbor), but raise pest risk—water daily or assign Yunguo / Mian Duoli.',
     formAlienDesc: 'Checkerboard mixed planting: +5 Alien weight per different neighbor, -20 pest risk at ≥3 different neighbors, plus +10 Alien weight if fertilized.',
     formKingDesc: 'Unlocked at Lv.6: keep 1 mature Giant and 1 mature Alien of the same crop inside a 2×2 square so the remaining same-crop tile can mature into a Dream King.',
@@ -2582,6 +2596,7 @@ export default {
       settings: 'Settings',
       expandSidebar: 'Expand sidebar',
       collapseSidebar: 'Collapse sidebar',
+      newInstance: 'New Flow',
       running: 'Running',
     },
     status: {
@@ -2596,6 +2611,8 @@ export default {
       logsDrawer: 'Execution Logs',
       expandLogs: 'Expand logs',
       collapseLogs: 'Collapse logs',
+      selectedRunInOrder: '{{selected}}/{{total}} selected · Run in order',
+      completedProgress: 'Completed {{completed}}/{{total}}',
     },
     hotkey: {
       recording: 'Press a key...',

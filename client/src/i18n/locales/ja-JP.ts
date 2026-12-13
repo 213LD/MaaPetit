@@ -2,6 +2,11 @@ export default {
   handbook: {
     advancedIslet: "上級",
     notVisited: "未訪問",
+    fruitIndexPill: "果実図鑑",
+    flowerColorPill: "花色収集",
+    recipeCollectionPill: "レシピ収集",
+    creatureCollectionPill: "生き物収集",
+    isletVisitPill: "星島探訪",
     "candidateFormula": "候補レシピ",
     "freeCooking": "自由調理",
     "isletTierEstimate": "この島の比率は未確認です。図は一般的な比率です。",
@@ -465,6 +470,7 @@ export default {
     workbenchSaveFailed: 'コレクションの進捗を保存できませんでした。アプリを閉じると今回の変更が失われる可能性があります。',
     confirm: '確定',
     cancel: 'キャンセル',
+    done: '完了',
     undo: '元に戻す',
     save: '保存',
     delete: '削除',
@@ -526,6 +532,7 @@ export default {
   // 設定
   settings: {
     title: '設定',
+    autoSaveHint: 'すべての変更は自動保存されます',
     appearance: '外観',
     aiAssistant: 'AI アシスタント',
     hotkeys: 'ショートカットキー',
@@ -2393,6 +2400,13 @@ export default {
     formKing: '2×2 夢幻フルーツキング',
     formRadiant: '輝くフルーツキング誘発陣',
     otherCropShort: '別種',
+    cellGiant: '豊作',
+    cellAlien: '奇異',
+    cellEmpty: '空欄',
+    cellPending: '候補',
+    cellKingShort: '王',
+    cellGiantShort: '豊',
+    cellAlienShort: '奇',
     formGiantDesc: '周囲に同種が 3 株以上あると巨大化の重みが +10（1 株につき +5）されます。ただし同種密集は虫害リスクが上がるため、ユングォ／ミェンドゥオリに管理を任せるか毎日の水やりを徹底しましょう。',
     formAlienDesc: 'チェッカーボード状の混植：周囲の別種 1 株ごとに変異重み +5、別種 3 株以上で虫害リスク -20。さらに肥料を 1 回与えると変異重みが +10 されます。',
     formKingDesc: '栽培 Lv.6 で解放：2×2 の 4 マス内に成熟した「同種の豊作」1 株と「同種の変異」1 株を残し、残りのマスに同種を植えて成熟させると確率で夢幻フルーツキングに合体します。',
@@ -2541,6 +2555,7 @@ export default {
       settings: '設定',
       expandSidebar: 'サイドバーを展開',
       collapseSidebar: 'サイドバーを折りたたむ',
+      newInstance: '新規フロー',
       running: '実行中',
     },
     status: {
@@ -2555,6 +2570,8 @@ export default {
       logsDrawer: '実行ログ',
       expandLogs: 'ログを展開',
       collapseLogs: 'ログを折りたたむ',
+      selectedRunInOrder: '{{selected}}/{{total}} 選択中・順番に実行',
+      completedProgress: '完了 {{completed}}/{{total}}',
     },
     hotkey: {
       recording: 'キーを押してください...',

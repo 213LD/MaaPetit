@@ -386,7 +386,7 @@ export function CropWorkbenchModal({
             </div>
             <div className="mp-page-header-right">
               <HandbookProgressPill
-                label="果实图鉴"
+                label={t('handbook.fruitIndexPill', '果实图鉴')}
                 current={ownedFruits.size}
                 total={totalFruitsCount}
               />
@@ -1074,7 +1074,21 @@ export function CropWorkbenchModal({
                                       ? selectedCrop.name.slice(0, 2)
                                       : label === 'B'
                                         ? t('cropWorkbench.otherCropShort')
-                                        : label}
+                                        : label === '丰硕'
+                                          ? t('cropWorkbench.cellGiant', '丰硕')
+                                          : label === '奇异'
+                                            ? t('cropWorkbench.cellAlien', '奇异')
+                                            : label === '留空'
+                                              ? t('cropWorkbench.cellEmpty', '留空')
+                                              : label === '待冲'
+                                                ? t('cropWorkbench.cellPending', '待冲')
+                                                : label === '王'
+                                                  ? t('cropWorkbench.cellKingShort', '王')
+                                                  : label === '丰'
+                                                    ? t('cropWorkbench.cellGiantShort', '丰')
+                                                    : label === '奇'
+                                                      ? t('cropWorkbench.cellAlienShort', '奇')
+                                                      : label}
                                 </div>
                               );
                             })}

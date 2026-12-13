@@ -487,7 +487,7 @@ export function CreatureWorkbenchModal({
         isPage ? (
           <>
             <HandbookProgressPill
-              label="生物收集"
+              label={t('handbook.creatureCollectionPill', '生物收集')}
               current={owned.size}
               total={creatures.length}
             />

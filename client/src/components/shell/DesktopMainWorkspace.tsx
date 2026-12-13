@@ -1329,7 +1329,7 @@ export function DesktopMainWorkspace() {
                   type="button"
                   onClick={handleOpenAddFlowMenu}
                   aria-expanded={addFlowOpen}
-                  title={t('tabBar.newInstance', '新建自动流')}
+                  title={t('redesign.nav.newInstance', '新建自动流')}
                   className={clsx(
                     'h-8 px-2 rounded-[8px] inline-flex items-center gap-1 text-[13px] font-medium transition-colors whitespace-nowrap shrink-0',
                     addFlowOpen
@@ -1338,7 +1338,7 @@ export function DesktopMainWorkspace() {
                   )}
                 >
                   <Plus className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t('tabBar.newInstance', '新建自动流')}</span>
+                  <span>{t('redesign.nav.newInstance', '新建自动流')}</span>
                 </button>
               )}
 
@@ -1520,11 +1520,19 @@ export function DesktopMainWorkspace() {
               {isRunning && runProgress ? (
                 <>
                   <span className="tabular-nums text-[12.5px] text-text-secondary truncate">
-                    {enabledCount}/{tasks.length} 已选 · 按顺序执行
+                    {t('redesign.task.selectedRunInOrder', {
+                      selected: enabledCount,
+                      total: tasks.length,
+                      defaultValue: `${enabledCount}/${tasks.length} 已选 · 按顺序执行`,
+                    })}
                   </span>
                   {!isMobile && (
                     <span className="tabular-nums text-[12px] text-text-muted shrink-0">
-                      已完成 {runProgress.completed}/{runProgress.total}
+                      {t('redesign.task.completedProgress', {
+                        completed: runProgress.completed,
+                        total: runProgress.total,
+                        defaultValue: `已完成 ${runProgress.completed}/${runProgress.total}`,
+                      })}
                     </span>
                   )}
                 </>
@@ -1552,7 +1560,11 @@ export function DesktopMainWorkspace() {
                       ) : null}
                     </span>
                     <span className="tabular-nums">
-                      {enabledCount}/{tasks.length} 已选
+                      {t('redesign.mobile.selectedCount', {
+                        selected: enabledCount,
+                        total: tasks.length,
+                        defaultValue: `${enabledCount}/${tasks.length} 已选`,
+                      })}
                     </span>
                   </button>
 
@@ -1958,7 +1970,7 @@ export function DesktopMainWorkspace() {
             {/* Create new flow (blank / presets / import) */}
             <div className="p-3 space-y-1">
               <div className="px-2 pb-1 text-xs font-semibold text-text-muted">
-                {t('tabBar.newInstance', '新建自动流')}
+                {t('redesign.nav.newInstance', '新建自动流')}
               </div>
               <button
                 type="button"

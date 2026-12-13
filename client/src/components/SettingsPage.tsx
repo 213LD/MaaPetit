@@ -317,7 +317,9 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
         </div>
         <div className="mp-page-header-right">
           <span className="text-xs text-text-muted whitespace-nowrap">
-            {isMobile ? t('redesign.mobile.autoSaveShort', '自动保存') : '所有修改自动保存'}
+            {isMobile
+              ? t('redesign.mobile.autoSaveShort', '自动保存')
+              : t('settings.autoSaveHint', '所有修改自动保存')}
           </span>
         </div>
       </header>

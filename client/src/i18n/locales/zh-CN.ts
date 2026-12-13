@@ -2,6 +2,11 @@ export default {
   handbook: {
     advancedIslet: "进阶",
     notVisited: "未探访",
+    fruitIndexPill: "果实图鉴",
+    flowerColorPill: "花色收集",
+    recipeCollectionPill: "食谱收集",
+    creatureCollectionPill: "生物收集",
+    isletVisitPill: "星屿探访",
     "candidateFormula": "候选配方",
     "freeCooking": "自由烹饪",
     "isletTierEstimate": "该岛档次未核实，图中为常见比例。",
@@ -465,6 +470,7 @@ export default {
     workbenchSaveFailed: '收藏进度保存失败。本次更改可能在关闭客户端后丢失。',
     confirm: '确定',
     cancel: '取消',
+    done: '完成',
     undo: '撤销',
     save: '保存',
     delete: '删除',
@@ -526,6 +532,7 @@ export default {
   // 设置
   settings: {
     title: '设置',
+    autoSaveHint: '所有修改自动保存',
     appearance: '外观',
     aiAssistant: 'AI 助手',
     hotkeys: '快捷键',
@@ -2365,6 +2372,13 @@ export default {
     formKing: '2×2 梦幻果王',
     formRadiant: '焕彩果王诱变阵',
     otherCropShort: '异种',
+    cellGiant: '丰硕',
+    cellAlien: '奇异',
+    cellEmpty: '留空',
+    cellPending: '待冲',
+    cellKingShort: '王',
+    cellGiantShort: '丰',
+    cellAlienShort: '奇',
     formGiantDesc: '周围同种 ≥3 株时巨大化权重额外 +10（每株 +5）；但同种密集会增加虫害分，建议派云果/绵朵莉看守作物园或坚持每日浇水。',
     formAlienDesc: '棋盘式异种混种：周围每多 1 株异种奇异权重 +5，异种 ≥3 株直接防虫 -20；若再施 1 次肥，奇异权重额外 +10。',
     formKingDesc: '种植 6 级解锁：在 2×2 四格内同时保留 1 株已成熟的「同类丰硕」+ 1 株已成熟的「同类奇异」，剩余格种同类成熟即有机会合出梦幻果王。',
@@ -2514,6 +2528,7 @@ export default {
       settings: '设置',
       expandSidebar: '展开侧边栏',
       collapseSidebar: '收起侧边栏',
+      newInstance: '新建自动流',
       running: '运行中',
     },
     status: {
@@ -2528,6 +2543,8 @@ export default {
       logsDrawer: '运行日志',
       expandLogs: '展开日志',
       collapseLogs: '收起日志',
+      selectedRunInOrder: '{{selected}}/{{total}} 已选 · 按顺序执行',
+      completedProgress: '已完成 {{completed}}/{{total}}',
     },
     hotkey: {
       recording: '请按下按键...',

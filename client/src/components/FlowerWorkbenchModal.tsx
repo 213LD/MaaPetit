@@ -829,7 +829,7 @@ export function FlowerWorkbenchModal({
             </div>
             <div className="mp-page-header-right">
               <HandbookProgressPill
-                label="花色收集"
+                label={t('handbook.flowerColorPill', '花色收集')}
                 current={owned.size}
                 total={totalCatalogColors}
               />

@@ -2,6 +2,11 @@ export default {
   handbook: {
     advancedIslet: "進階",
     notVisited: "未探訪",
+    fruitIndexPill: "果實圖鑑",
+    flowerColorPill: "花色收集",
+    recipeCollectionPill: "食譜收集",
+    creatureCollectionPill: "生物收集",
+    isletVisitPill: "星嶼探訪",
     "candidateFormula": "候選配方",
     "freeCooking": "自由烹飪",
     "isletTierEstimate": "該島檔次未核實，圖中為常見比例。",
@@ -465,6 +470,7 @@ export default {
     workbenchSaveFailed: '收藏進度儲存失敗。本次變更可能在關閉用戶端後遺失。',
     confirm: '確定',
     cancel: '取消',
+    done: '完成',
     undo: '復原',
     save: '儲存',
     delete: '刪除',
@@ -526,6 +532,7 @@ export default {
   // 設定
   settings: {
     title: '設定',
+    autoSaveHint: '所有變更自動儲存',
     appearance: '外觀',
     aiAssistant: 'AI 助手',
     hotkeys: '快捷鍵',
@@ -2351,6 +2358,13 @@ export default {
     formKing: '2×2 夢幻果王',
     formRadiant: '煥彩果王誘變陣',
     otherCropShort: '異種',
+    cellGiant: '豐碩',
+    cellAlien: '奇異',
+    cellEmpty: '留空',
+    cellPending: '待衝',
+    cellKingShort: '王',
+    cellGiantShort: '豐',
+    cellAlienShort: '奇',
     formGiantDesc: '周圍同種 ≥3 株時巨大化權重額外 +10（每株 +5）；但同種密集會增加蟲害分，建議派雲果／綿朵莉看守作物園或堅持每日澆水。',
     formAlienDesc: '棋盤式異種混種：周圍每多 1 株異種奇異權重 +5，異種 ≥3 株直接防蟲 -20；若再施 1 次肥，奇異權重額外 +10。',
     formKingDesc: '種植 6 級解鎖：在 2×2 四格內同時保留 1 株已成熟的「同類豐碩」＋ 1 株已成熟的「同類奇異」，剩餘格種同類成熟即有機會合出夢幻果王。',
@@ -2499,6 +2513,7 @@ export default {
       settings: '設定',
       expandSidebar: '展開側邊欄',
       collapseSidebar: '收起側邊欄',
+      newInstance: '新增自動流',
       running: '執行中',
     },
     status: {
@@ -2513,6 +2528,8 @@ export default {
       logsDrawer: '執行日誌',
       expandLogs: '展開日誌',
       collapseLogs: '收起日誌',
+      selectedRunInOrder: '{{selected}}/{{total}} 已選 · 依序執行',
+      completedProgress: '已完成 {{completed}}/{{total}}',
     },
     hotkey: {
       recording: '請按下按鍵...',

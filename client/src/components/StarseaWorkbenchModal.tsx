@@ -707,7 +707,7 @@ export function StarseaWorkbenchModal({
           <>
             {!isMobile && (
               <HandbookProgressPill
-                label="星屿探访"
+                label={t('handbook.isletVisitPill', '星屿探访')}
                 current={owned.size}
                 total={IDS.size}
               />

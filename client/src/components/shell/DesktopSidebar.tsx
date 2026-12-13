@@ -42,7 +42,7 @@ const COMMUNITY_TOOL_ITEMS: SidebarNavItem[] = [
     iconSrc: GAME_ICONS.plan,
     desktopOnly: true,
   },
-  { page: 'statistics', labelKey: 'statistics.title', fallback: '统计', iconSrc: GAME_ICONS.cards },
+  { page: 'statistics', labelKey: 'redesign.nav.statistics', fallback: '统计', iconSrc: GAME_ICONS.cards },
 ];
 
 export function DesktopSidebar() {

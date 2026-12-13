@@ -686,7 +686,7 @@ export function CookingWorkbenchModal({
             </div>
             <div className="mp-page-header-right">
               <HandbookProgressPill
-                label="食谱收集"
+                label={t('handbook.recipeCollectionPill', '食谱收集')}
                 current={owned.size}
                 total={totalRecipes}
               />

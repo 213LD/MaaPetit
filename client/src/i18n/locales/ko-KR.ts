@@ -2,6 +2,11 @@ export default {
   handbook: {
     advancedIslet: "고급",
     notVisited: "미방문",
+    fruitIndexPill: "과실 도감",
+    flowerColorPill: "꽃 색상",
+    recipeCollectionPill: "레시피",
+    creatureCollectionPill: "생물 수집",
+    isletVisitPill: "별섬 탐방",
     "candidateFormula": "후보 조합",
     "freeCooking": "자유 요리",
     "isletTierEstimate": "이 섬의 비율은 확인 중입니다. 차트는 일반적인 비율을 표시합니다.",
@@ -465,6 +470,7 @@ export default {
     workbenchSaveFailed: '수집 진행 상황을 저장하지 못했습니다. 앱을 닫으면 변경 사항이 사라질 수 있습니다.',
     confirm: '확인',
     cancel: '취소',
+    done: '완료',
     undo: '실행 취소',
     save: '저장',
     delete: '삭제',
@@ -526,6 +532,7 @@ export default {
   // 설정
   settings: {
     title: '설정',
+    autoSaveHint: '모든 변경 사항은 자동 저장됩니다',
     appearance: '외관',
     aiAssistant: 'AI 도우미',
     hotkeys: '단축키',
@@ -2381,6 +2388,13 @@ export default {
     formKing: '2×2 몽환 과일왕',
     formRadiant: '빛나는 과일왕 유도진',
     otherCropShort: '타작물',
+    cellGiant: '풍성',
+    cellAlien: '기이',
+    cellEmpty: '비움',
+    cellPending: '후보',
+    cellKingShort: '왕',
+    cellGiantShort: '풍',
+    cellAlienShort: '기',
     formGiantDesc: '주변 동일 작물 ≥3그루 시 거대화 가중치 +10(1그루당 +5). 단, 동일 작물 밀집 시 해충 위험이 올라가므로 매일 물을 주거나 윈궈/몐둬리를 배치하세요.',
     formAlienDesc: '체스판 혼합 재배: 인접한 다른 작물 1그루당 기이 가중치 +5, 다른 작물 ≥3그루 시 해충 위험 -20, 비료 1회 시비 시 기이 가중치 +10 추가.',
     formKingDesc: '재배 Lv.6 해금: 2×2 4칸 안에 같은 종류의 성숙한 \'풍작\' 1그루 + 성숙한 \'기이\' 1그루를 유지하면 나머지 칸의 같은 작물이 성숙 시 몽환 과일왕으로 합쳐질 수 있습니다.',
@@ -2529,6 +2543,7 @@ export default {
       settings: '설정',
       expandSidebar: '사이드바 펼치기',
       collapseSidebar: '사이드바 접기',
+      newInstance: '새 흐름',
       running: '실행 중',
     },
     status: {
@@ -2543,6 +2558,8 @@ export default {
       logsDrawer: '실행 로그',
       expandLogs: '로그 펼치기',
       collapseLogs: '로그 접기',
+      selectedRunInOrder: '{{selected}}/{{total}} 선택됨 · 순서대로 실행',
+      completedProgress: '완료 {{completed}}/{{total}}',
     },
     hotkey: {
       recording: '키를 누르세요...',
