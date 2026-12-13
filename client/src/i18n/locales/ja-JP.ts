@@ -476,6 +476,22 @@ export default {
     close: '閉じる',
   },
 
+  // メインウィンドウの最前面固定（Pin）
+  windowPin: {
+    title: 'ウィンドウを最前面に固定',
+    pinned: '最前面に固定中',
+    enable: '常に最前面',
+    hint: 'ウィンドウ表示 / ボーダーレス全画面ならゲームの上に表示されます。排他全画面はシステムが占有するため上に重ねられません。',
+    clickThrough: '固定中のマウス透過',
+    clickThroughHint: 'クリックはそのまま下のゲームに届きます（作物の設置や好感度のタップも遮りません）。固定中のみ有効です。',
+    opacity: '不透明度',
+    altTitle: '固定中は既定でマウス透過になります',
+    altHintBefore: '',
+    altHintAfter: 'を押している間だけ操作できます（移動・不透明度の調整・固定解除）。離すとすぐにマウス透過へ戻ります。',
+    noPersistHint: '固定状態と不透明度は保存されません。',
+    clickThroughRemembered: 'マウス透過の設定だけが記憶されます。',
+  },
+
   // 設定
   settings: {
     title: '設定',

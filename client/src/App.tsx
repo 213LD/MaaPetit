@@ -1,5 +1,6 @@
 import { useAccountStateStore } from '@/stores/accountStateStore';
 import { useFishingOverlaySync } from '@/hooks/useFishingOverlaySync';
+import { useWindowPinSync } from '@/hooks/useWindowPinSync';
 import {
   initializeExploration,
   monitorExploration,
@@ -163,6 +164,7 @@ function App() {
   useEffect(() => monitorIdleRelease(), []);
   const [loadingState, setLoadingState] = useState<LoadingState>('loading');
   useFishingOverlaySync(loadingState === 'success');
+  useWindowPinSync(loadingState === 'success');
   useEffect(() => {
     if (loadingState !== 'success' || !isTauri()) return;
     const runLogMaintenance = async () => {

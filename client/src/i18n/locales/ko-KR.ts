@@ -476,6 +476,22 @@ export default {
     close: '닫기',
   },
 
+  // 메인 창 항상 위(Pin)
+  windowPin: {
+    title: '창 항상 위',
+    pinned: '항상 위 고정됨',
+    enable: '항상 위에 표시',
+    hint: '창 모드 / 테두리 없는 전체 화면에서는 게임 위에 표시됩니다. 독점 전체 화면은 시스템이 점유하므로 덮을 수 없습니다.',
+    clickThrough: '고정 중 마우스 통과',
+    clickThroughHint: '클릭이 그대로 아래 게임으로 전달됩니다(작물 배치, 호감도 터치도 가로막지 않음). 고정 중에만 적용됩니다.',
+    opacity: '불투명도',
+    altTitle: '고정하면 기본적으로 마우스가 통과됩니다',
+    altHintBefore: '',
+    altHintAfter: '를 누르고 있는 동안만 창을 조작할 수 있습니다(이동, 불투명도 조절, 고정 해제). 놓으면 즉시 마우스 통과로 돌아갑니다.',
+    noPersistHint: '고정 상태와 불투명도는 저장되지 않습니다.',
+    clickThroughRemembered: '마우스 통과 설정만 기억됩니다.',
+  },
+
   // 설정
   settings: {
     title: '설정',

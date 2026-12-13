@@ -17,6 +17,7 @@ import { isWin32Instance } from '@/utils/idleRelease';
 import { isTauri } from '@/utils/paths';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { useShell } from './ShellContext';
+import { WindowPinControl } from './WindowPinControl';
 
 const LazyUpdatePanel = lazy(async () => {
   const module = await import('@/components/UpdatePanel');
@@ -307,6 +308,8 @@ export function StatusBar() {
           </span>
 
           <span className="w-px h-3 bg-border-strong shrink-0" aria-hidden="true" />
+
+          {tauriRuntime && <WindowPinControl />}
 
           <button
             type="button"

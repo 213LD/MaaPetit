@@ -19,6 +19,25 @@ Click the gear icon in the top-right title bar to configure appearance themes, i
   - `Berry Crimson`
 - **Custom Accents & Background**: Define custom hex palettes under **Custom Accents**, or set a custom **Background Image** with adjustable **Background Opacity**.
 
+## Keep on Top & Pinned Opacity
+
+Click the pin button on the right side of the status bar to keep the whole MaaPetit window on top while you play, place crops or flowers, or check a guide and friendship levels without alt-tabbing. The popover exposes three options:
+
+- **Always on top**: pins the main window above everything else. This works with **windowed** and **borderless fullscreen** game modes.
+- **Click through while pinned** (on by default): while pinned the window ignores all mouse clicks, so they land on the game underneath — placing crops or flowers and tapping friendship prompts are never blocked. The toggle only applies while pinned and **is remembered** across restarts.
+- **Opacity** (40%–100%): applies only while pinned. Enabling click-through automatically brings translucency along — **80%** if you never moved the slider, otherwise the value you last set.
+
+To interact with the window itself while click-through is on, **hold `Alt`** to temporarily restore interaction (drag it, adjust opacity, unpin); click-through resumes as soon as you release the key.
+
+> [!IMPORTANT]
+> **The pin and opacity are never saved — only the click-through toggle is remembered.** Pin and translucency are transient display state: restarting the client always returns to an unpinned, fully opaque window, so you never come back to a pinned or half-transparent window you don't remember setting.
+>
+> **Exclusive fullscreen cannot be covered.** In that mode the game owns the display output directly and no regular topmost window can appear above it — a Windows limitation. Switch the game to **Windowed** or **Borderless Fullscreen** for the pinned window to float on top.
+>
+> While pinned, the client excludes its own window from screen capture and recording (`WDA_EXCLUDEFROMCAPTURE`) so it cannot pollute recognition frames when it overlaps the game; this is reverted when you unpin. As a result, screenshots or recordings of the MaaPetit window appear blank while pinned — that is expected.
+>
+> **Click-through and pinned opacity are Windows-only.** Other platforms offer just **Always on top**; those two options are not shown in the popover.
+
 ## Game Keybinds & Global Hotkeys
 
 If you changed any default controls inside *Petit Planet*, keep them synced under **Settings -> Task Settings -> Game Keybinds & Dialogue Assist**:

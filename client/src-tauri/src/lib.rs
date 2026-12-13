@@ -450,6 +450,7 @@ pub fn run() {
             commands::debug_overlay::get_debug_overlay_snapshot,
             commands::debug_overlay::push_debug_overlay_ui_log,
             commands::debug_overlay::clear_debug_overlay_logs,
+            commands::window_pin::sync_window_pin,
             commands::core_bridge::list_routes,
             commands::core_bridge::save_user_route,
             commands::core_bridge::delete_user_route,
@@ -598,6 +599,7 @@ pub fn run() {
                 tauri::WindowEvent::Destroyed => {
                     commands::fishing_overlay::destroy_overlay(window.app_handle());
                     commands::debug_overlay::destroy_overlay(window.app_handle());
+                    commands::window_pin::reset(window.app_handle());
                     if let Some(state) = window.try_state::<Arc<MaaState>>() {
                         state.cleanup_all_agent_children();
                     }

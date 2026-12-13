@@ -18,6 +18,7 @@ import type {
   ExternalNotificationDeliverySettings,
   ExternalNotificationSettings,
   FishingOverlaySettings,
+  WindowPinSettings,
   DebugOverlaySettings,
 } from '@/types/config';
 import type {
@@ -547,6 +548,10 @@ export interface AppState {
   setFishingOverlayPreview: (preview: boolean) => void;
   bumpFishingOverlayPreviewReset: () => void;
   resetFishingOverlayPosition: () => void;
+
+  // 主窗口置顶（Pin）与置顶态透明度
+  windowPin: WindowPinSettings;
+  setWindowPin: (patch: Partial<WindowPinSettings>) => void;
 
   // 是否为开机自启动模式（无人值守，跳过阻塞式弹窗）
   isAutoStartMode: boolean;

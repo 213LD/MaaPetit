@@ -476,6 +476,22 @@ export default {
     close: '關閉',
   },
 
+  // 主視窗置頂（Pin）
+  windowPin: {
+    title: '視窗置頂',
+    pinned: '已置頂',
+    enable: '常駐最前',
+    hint: '視窗化 / 無邊框全螢幕下會浮在遊戲之上；獨佔全螢幕由系統接管，無法覆蓋。',
+    clickThrough: '置頂視窗點擊穿透',
+    clickThroughHint: '開啟後點擊直接落到下面的遊戲（擺作物、點好感度都不會被視窗吃掉），穿透只在置頂時生效。',
+    opacity: '不透明度',
+    altTitle: '置頂後視窗預設點擊穿透',
+    altHintBefore: '按住',
+    altHintAfter: '即可臨時操作視窗（拖動、調不透明度、取消置頂），放開後立刻恢復穿透。',
+    noPersistHint: '置頂與不透明度不會被儲存，重新啟動後恢復。',
+    clickThroughRemembered: '「點擊穿透」開關會被記住。',
+  },
+
   // 設定
   settings: {
     title: '設定',

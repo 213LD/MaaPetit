@@ -351,6 +351,34 @@ export const defaultFishingOverlaySettings: FishingOverlaySettings = {
   opacity: 84,
 };
 
+/**
+ * 主窗口置顶（Pin）设置。
+ *
+ * 只有「置顶窗口点击穿透」会被持久化（`settings.windowPinClickThrough`）；
+ * 置顶本身与透明度属于「临时摆一下」的显示态，跨会话残留会让用户下次启动时
+ * 面对一个自己没印象的置顶/半透明窗口，因此只作为运行期状态使用。
+ */
+export interface WindowPinSettings {
+  /** 是否让主窗口常驻最前（浮在窗口化/无边框全屏的游戏之上） */
+  enabled: boolean;
+  /** 置顶态整窗不透明度百分比（40-100，100 表示不透明） */
+  opacity: number;
+  /** 置顶时整窗点击穿透（持久化偏好，默认开启）；按住 Alt 临时恢复交互 */
+  clickThrough: boolean;
+  /** 透明度是否被用户手动调过（仅本次会话有效，用于「首次自动套用 80%」） */
+  opacityCustomized: boolean;
+}
+
+export const defaultWindowPinSettings: WindowPinSettings = {
+  enabled: false,
+  opacity: 100,
+  clickThrough: true,
+  opacityCustomized: false,
+};
+
+/** 开启点击穿透后自动套用的默认不透明度（用户未手动调整过时使用） */
+export const DEFAULT_PIN_CLICK_THROUGH_OPACITY = 80;
+
 // 应用设置
 export interface AppSettings {
   exploration?: import('./exploration').ExplorationSettings;
@@ -411,6 +439,8 @@ export interface AppSettings {
   hdrBrightness?: number;
   /** 钓鱼数据悬浮窗设置（屏幕半透明 HUD） */
   fishingOverlay?: FishingOverlaySettings;
+  /** 置顶窗口是否点击穿透（本功能唯一持久化的字段，默认开启） */
+  windowPinClickThrough?: boolean;
   /** 是否开启海岸与天气视觉采样上报（帮助改进软件），默认 true；调试 / 开发版本强制关闭 */
   helpImproveCoastalSamples?: boolean;
   /** 是否开启祝福闪光匿名统计上报（帮助改进软件），默认 true */

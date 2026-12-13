@@ -592,4 +592,54 @@ describe('multi-client config sync stability (WebUI + Desktop)', () => {
     expect(h.saved).toHaveLength(1);
     expect((h.saved[0].config.settings as Record<string, unknown>).theme).toBe('light');
   });
+
+  it('persists the click-through preference on its own', async () => {
+    setTauriEnv(true);
+    useAppStore.getState().importConfig(makeConfig());
+    useAppStore.getState().setConfigPersistenceReady(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    h.saved.length = 0;
+
+    // 只切穿透开关、不动任何其它设置，也必须落盘——这是持久化订阅漏项时的典型回归。
+    useAppStore.getState().setWindowPin({ clickThrough: false });
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(h.saved).toHaveLength(1);
+    expect((h.saved[0].config.settings as Record<string, unknown>).windowPinClickThrough).toBe(
+      false,
+    );
+  });
+
+  it('keeps runtime pin state when applying a hot-synced config', async () => {
+    setTauriEnv(true);
+    useAppStore.getState().importConfig(makeConfig());
+    useAppStore.getState().setConfigPersistenceReady(true);
+
+    // 桌面端正在置顶并调过透明度
+    useAppStore.getState().setWindowPin({ enabled: true, opacity: 55 });
+    const before = useAppStore.getState().windowPin;
+
+    // 局域网 WebUI / 后端热同步携带 preserveLocal，不能把正在运行的置顶状态清掉
+    useAppStore.getState().importConfig(makeConfig({ settings: { theme: 'light' } }), {
+      preserveLocalState: true,
+    });
+
+    expect(useAppStore.getState().windowPin).toEqual(before);
+    expect(useAppStore.getState().windowPin.enabled).toBe(true);
+    expect(useAppStore.getState().windowPin.opacity).toBe(55);
+  });
+
+  it('resets runtime pin state on a cold import', async () => {
+    setTauriEnv(true);
+    useAppStore.getState().setWindowPin({ enabled: true, opacity: 55 });
+
+    // 冷启动（无 preserveLocal）只恢复持久化的穿透偏好，置顶与透明度回到默认
+    useAppStore.getState().importConfig(makeConfig({ settings: { windowPinClickThrough: false } }));
+
+    const { windowPin } = useAppStore.getState();
+    expect(windowPin.enabled).toBe(false);
+    expect(windowPin.opacity).toBe(100);
+    expect(windowPin.opacityCustomized).toBe(false);
+    expect(windowPin.clickThrough).toBe(false);
+  });
 });
