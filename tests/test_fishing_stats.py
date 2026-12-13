@@ -1115,6 +1115,94 @@ class FishingStatsMultiAccountUidTests(unittest.TestCase):
             day_doc = next(iter(doc["days"].values()))
             self.assertEqual(day_doc["sessions"][0]["new_catches"], 1)
 
+    def test_account_resolver_repairs_truncated_uids_and_guards_switching(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fish_cn = root / "config" / "fishing_stats" / "CN" / "102337275.json"
+            fish_cn.parent.mkdir(parents=True, exist_ok=True)
+            fish_cn.write_text("{}", encoding="utf-8")
+
+            resolver = fs_mod.ResidentAccountResolver(root=root)
+            # Right-edge OCR truncation uniquely matching an existing local UID repairs immediately.
+            self.assertEqual(resolver.resolve("CN:102337"), "CN:102337275")
+            self.assertEqual(resolver.resolve("CN:10233727"), "CN:102337275")
+            self.assertEqual(resolver.resolve("CN:102337"), "CN:102337275")
+            # A single noisy read of a different UID must not switch accounts.
+            self.assertEqual(resolver.resolve("CN:200000002"), "CN:102337275")
+            # A second consecutive hit of the new 9-digit UID confirms the switch.
+            self.assertEqual(resolver.resolve("CN:200000002"), "CN:200000002")
+
+            # Ambiguous prefix matching multiple local accounts is ignored rather than creating a stub file.
+            other_cn = root / "config" / "fishing_stats" / "CN" / "102337999.json"
+            other_cn.write_text("{}", encoding="utf-8")
+            ambig = fs_mod.ResidentAccountResolver(root=root)
+            self.assertIsNone(ambig.resolve("CN:102337"))
+
+            # On a clean directory, a single truncated <9-digit read is suppressed until confirmed or full.
+            empty_root = root / "empty"
+            empty_root.mkdir()
+            fresh = fs_mod.ResidentAccountResolver(root=empty_root)
+            self.assertIsNone(fresh.resolve("CN:102337"))
+            self.assertEqual(fresh.resolve("CN:102337275"), "CN:102337275")
+            self.assertEqual(fresh.resolve("CN:10233727"), "CN:102337275")
+
+    def test_account_resolver_guards_trailing_noise_and_resets_pending_on_prefix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            resolver = fs_mod.ResidentAccountResolver(root=root)
+
+            # Confirm a full 9-digit UID first.
+            self.assertEqual(resolver.resolve("CN:102337275"), "CN:102337275")
+
+            # A single frame with a trailing OCR noise digit (10 digits, unknown) must NOT hijack.
+            self.assertEqual(resolver.resolve("CN:1023372750"), "CN:102337275")
+            # A truncated prefix of the current UID confirms we are still on the same account
+            # and clears pending switch hits so non-consecutive noise cannot accumulate.
+            self.assertEqual(resolver.resolve("CN:10233727"), "CN:102337275")
+            self.assertEqual(resolver.resolve("CN:1023372750"), "CN:102337275")
+            # Reading the real 9-digit UID back also clears pending hits.
+            self.assertEqual(resolver.resolve("CN:102337275"), "CN:102337275")
+            self.assertEqual(resolver.resolve("CN:1023372750"), "CN:102337275")
+            # Only two consecutive reads of the new 10-digit UID confirm a switch.
+            self.assertEqual(resolver.resolve("CN:1023372750"), "CN:1023372750")
+
+            # Non-consecutive unrelated UID separated by a truncated prefix does not switch.
+            other_res = fs_mod.ResidentAccountResolver(root=root)
+            self.assertEqual(other_res.resolve("CN:102337275"), "CN:102337275")
+            self.assertEqual(other_res.resolve("CN:200000002"), "CN:102337275")
+            self.assertEqual(other_res.resolve("CN:102337"), "CN:102337275")
+            self.assertEqual(other_res.resolve("CN:200000002"), "CN:102337275")
+            self.assertEqual(other_res.resolve("CN:200000002"), "CN:200000002")
+
+            # A short (<9-digit) confirmed UID still upgrades to its full UID in a single frame.
+            short_res = fs_mod.ResidentAccountResolver(root=root)
+            self.assertIsNone(short_res.resolve("CN:102337"))
+            self.assertIsNone(short_res.resolve("CN:102337"))
+            self.assertEqual(short_res.resolve("CN:102337"), "CN:102337")
+            self.assertEqual(short_res.resolve("CN:102337275"), "CN:102337275")
+
+            # A known longer UID already on disk still upgrades in a single frame.
+            known_long = root / "config" / "fishing_stats" / "CN" / "1023372750.json"
+            known_long.parent.mkdir(parents=True, exist_ok=True)
+            known_long.write_text("{}", encoding="utf-8")
+            known_res = fs_mod.ResidentAccountResolver(root=root)
+            known_res.confirmed_key = "CN:102337275"
+            self.assertEqual(known_res.resolve("CN:1023372750"), "CN:1023372750")
+
+            # Cold-start resolve() only scans the stats directory once.
+            scan_calls = 0
+            orig_list = fs_mod.list_known_account_uids
+
+            def _counting_list(scan_root=None):
+                nonlocal scan_calls
+                scan_calls += 1
+                return orig_list(scan_root)
+
+            with patch.object(fs_mod, "list_known_account_uids", side_effect=_counting_list):
+                cold_res = fs_mod.ResidentAccountResolver(root=root)
+                self.assertIsNone(cold_res.resolve("CN:999888"))
+                self.assertEqual(scan_calls, 1)
+
 
 class FishingStatsLegacyMigrationTests(unittest.TestCase):
     @staticmethod

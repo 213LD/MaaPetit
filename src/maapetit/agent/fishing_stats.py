@@ -150,6 +150,131 @@ def stats_path(root: Path | None = None, account_key: str = "default") -> Path:
     return base / "default.json"
 
 
+def list_known_account_uids(root: Path | None = None) -> tuple[str, ...]:
+    """Return known numeric UIDs discovered across local fishing stats ledgers.
+
+    Drops any UID that is a strict prefix of a longer UID already on disk so earlier
+    truncated files cannot poison prefix repair.
+    """
+    folder = stats_dir(root) / "CN"
+    if not folder.is_dir():
+        return ()
+    raw_uids: set[str] = set()
+    try:
+        for item in folder.glob("*.json"):
+            uid = item.stem.strip()
+            if 6 <= len(uid) <= 32 and uid.isascii() and uid.isdigit():
+                raw_uids.add(uid)
+    except OSError:
+        return ()
+    canonical = sorted(
+        uid
+        for uid in raw_uids
+        if not any(other != uid and other.startswith(uid) for other in raw_uids)
+    )
+    return tuple(canonical)
+
+
+class ResidentAccountResolver:
+    """Stabilize bottom-right HUD UID OCR against right-edge digit truncation.
+
+    In 16:10 or bright terrain scenes, PaddleOCR can clip the trailing 1-3 digits of
+    the translucent `UID:` watermark (e.g. `102337275` -> `102337` or `10233727`)
+    while still reporting >=0.99 confidence. This resolver:
+    1. Repairs a truncated prefix when it uniquely matches a longer local UID on disk.
+    2. Never downgrades an already-confirmed UID to a shorter prefix of itself.
+    3. Requires consecutive confirmation before switching away from a confirmed UID
+       or accepting an unseen <9-digit UID as a brand-new account.
+    """
+
+    MIN_DIRECT_BIND_DIGITS = 9
+    SWITCH_CONFIRM_COUNT = 2
+    SHORT_UID_CONFIRM_COUNT = 3
+
+    def __init__(self, *, root: Path | None = None) -> None:
+        self.root = root
+        self.confirmed_key: str | None = None
+        self._pending_key: str | None = None
+        self._pending_hits: int = 0
+
+    @staticmethod
+    def _uid_digits(account_key: str | None) -> str | None:
+        norm = normalize_account_key(account_key)
+        if norm.startswith("CN:"):
+            return norm[3:]
+        return None
+
+    @staticmethod
+    def _repair_with_known_uids(digits: str, known: tuple[str, ...]) -> str | None:
+        if not known or digits in known:
+            return digits
+        super_matches = [k for k in known if len(k) > len(digits) and k.startswith(digits)]
+        if len(super_matches) == 1:
+            return super_matches[0]
+        if len(super_matches) > 1:
+            return None
+        return digits
+
+    def resolve(self, raw_detected_key: str | None) -> str | None:
+        raw_digits = self._uid_digits(raw_detected_key)
+        if raw_digits is None:
+            return self.confirmed_key
+
+        known = list_known_account_uids(self.root)
+        repaired = self._repair_with_known_uids(raw_digits, known)
+        if repaired is None:
+            return self.confirmed_key
+        digits = repaired
+        candidate_key = f"CN:{digits}"
+
+        cur_digits = self._uid_digits(self.confirmed_key)
+        if cur_digits is not None:
+            if digits == cur_digits or cur_digits.startswith(digits):
+                self._pending_key = None
+                self._pending_hits = 0
+                return self.confirmed_key
+            if digits.startswith(cur_digits) and (
+                len(cur_digits) < self.MIN_DIRECT_BIND_DIGITS or digits in known
+            ):
+                self.confirmed_key = candidate_key
+                self._pending_key = None
+                self._pending_hits = 0
+                return self.confirmed_key
+            if self._pending_key == candidate_key:
+                self._pending_hits += 1
+            else:
+                self._pending_key = candidate_key
+                self._pending_hits = 1
+            required = (
+                self.SWITCH_CONFIRM_COUNT
+                if len(digits) >= self.MIN_DIRECT_BIND_DIGITS
+                else self.SHORT_UID_CONFIRM_COUNT
+            )
+            if self._pending_hits >= required:
+                self.confirmed_key = candidate_key
+                self._pending_key = None
+                self._pending_hits = 0
+            return self.confirmed_key
+
+        if digits in known or len(digits) >= self.MIN_DIRECT_BIND_DIGITS:
+            self.confirmed_key = candidate_key
+            self._pending_key = None
+            self._pending_hits = 0
+            return self.confirmed_key
+
+        if self._pending_key == candidate_key:
+            self._pending_hits += 1
+        else:
+            self._pending_key = candidate_key
+            self._pending_hits = 1
+        if self._pending_hits >= self.SHORT_UID_CONFIRM_COUNT:
+            self.confirmed_key = candidate_key
+            self._pending_key = None
+            self._pending_hits = 0
+            return self.confirmed_key
+        return None
+
+
 @contextmanager
 def _stats_lock(root: Path | None = None):
     lock_path = stats_dir(root) / "store.lock"
@@ -1131,6 +1256,7 @@ class FishingSessionTracker:
         self.meta: dict[str, Any] = dict(meta or {})
         self.root = root
         self.account_key = normalize_account_key(account_key)
+        self._account_resolver = ResidentAccountResolver(root=root)
         self.min_flush_interval_s = max(0.0, float(min_flush_interval_s))
         # Active running-time clock: callers inside a task session pass
         # `task_control.active_clock()` so pauses are excluded from duration.
@@ -1255,7 +1381,8 @@ class FishingSessionTracker:
     ) -> str:
         """Best-effort UID detection from bottom-right HUD before the first flush."""
         if self.account_key == "default" and not self._flushed_once:
-            detected = detect_account_key(runtime, frame=frame)
+            raw_detected = detect_account_key(runtime, frame=frame)
+            detected = self._account_resolver.resolve(raw_detected)
             if detected:
                 self.bind_account_key(detected)
         return self.account_key

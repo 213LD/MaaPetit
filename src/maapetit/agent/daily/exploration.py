@@ -1911,6 +1911,7 @@ class Exploration(Runtime):
         assist_bg_reels = 0
         assist_fishing_timeouts = 0
         assist_fishing_tracker = None
+        assist_account_resolver = None
         eats = 0
         jumps = 0
         sprints = 0
@@ -1954,6 +1955,7 @@ class Exploration(Runtime):
         def _loop() -> bool:
             nonlocal advances, choice_blocks, pickups, reels, eats, jumps, sprints, catches, bugs, rhythm_runs, cooking_clicks, crafting_clicks
             nonlocal assist_session_reels, assist_bg_reels, assist_fishing_timeouts, assist_fishing_tracker
+            nonlocal assist_account_resolver
             nonlocal footprints_claims, encyclopedia_claims
             nonlocal eat_stall_streak, eat_pending_verify, eat_started_from_zero, eat_retry_armed
             nonlocal last_eat_at, eat_confirmed_at, eat_cooldown_until, last_dialogue_seen_at
@@ -2560,15 +2562,19 @@ class Exploration(Runtime):
                                     caught_name = None
                                 from maapetit.agent.fishing_stats import (
                                     FishingSessionTracker,
+                                    ResidentAccountResolver,
                                     detect_account_key,
                                 )
 
+                                if assist_account_resolver is None:
+                                    assist_account_resolver = ResidentAccountResolver()
                                 uid_probe_frame = (
                                     result.catch_toast_frames[0]
                                     if result.catch_toast_frames
                                     else (result.dialogue_frame if result.dialogue_frame is not None else frame)
                                 )
-                                detected_account_key = detect_account_key(self, frame=uid_probe_frame)
+                                raw_account_key = detect_account_key(self, frame=uid_probe_frame)
+                                detected_account_key = assist_account_resolver.resolve(raw_account_key)
                                 if assist_fishing_tracker is not None and detected_account_key is not None:
                                     current_key = assist_fishing_tracker.account_key or "default"
                                     if current_key == "default":
