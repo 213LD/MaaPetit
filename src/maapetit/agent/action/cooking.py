@@ -39,7 +39,7 @@ from maapetit.agent.cooking_vision import (
     SAFE_CONTINUE_CLICK,
     normalize_cook_max_quality,
 )
-from maapetit.agent.daily.runtime import Runtime
+from maapetit.agent.daily.runtime import Runtime, capture_original_frame
 from maapetit.agent.diagnostics import save_image
 from maapetit.agent.img_types import Frame
 from maapetit.agent.registration import agent_action
@@ -181,7 +181,11 @@ class _MiracleFeastScreenshot:
         runtime.sleep(MIRACLE_FEAST_PAUSE_SEC)
         if runtime.stopped:
             return True
-        screenshot = runtime.capture()
+        # The OCR frame predates the settlement animation. Even the fallback
+        # must be a fresh capture after the pause.
+        screenshot = capture_original_frame(getattr(runtime, "controller", None), frame)
+        if screenshot is None and not runtime.stopped:
+            screenshot = runtime.capture()
         if runtime.stopped:
             return True
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
