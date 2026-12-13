@@ -1812,6 +1812,11 @@ export default {
         shortLabel: '虫取り',
         hint: '虫取り網装備中に黄色の蝶サインが出ると自動で左クリックします',
       },
+      AssistHarvestStats: {
+        label: '常駐採集統計',
+        shortLabel: '採集統計',
+        hint: '獲得トーストと輝き会話を監視し、釣り・潮干狩り・虫取りの成果を自動記録します',
+      },
       AssistRhythm: {
         label: '自動リズムチャレンジ',
         shortLabel: 'リズム',

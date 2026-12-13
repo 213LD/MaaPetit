@@ -465,6 +465,36 @@
         }
       ]
     },
+    "AssistHarvestStats": {
+      "type": "switch",
+      "label": "$option.AssistHarvestStats.label",
+      "description": "$option.AssistHarvestStats.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_Assist_HarvestStats": {
+              "custom_action_param": {
+                "value": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_Assist_HarvestStats": {
+              "custom_action_param": {
+                "value": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "AssistRhythm": {
       "type": "switch",
       "label": "$option.AssistRhythm.label",

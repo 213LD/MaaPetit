@@ -81,7 +81,7 @@ fn session_order_key(day_key: &str, idx: usize, entry: &Value) -> (u8, i64, Stri
 /// Any older `running` session already superseded by a newer record (e.g.
 /// after a sudden crash or power outage) is surfaced as `interrupted` with
 /// `ended_at` backfilled from `updated_at` / `started_at`.
-fn normalize_stale_running_sessions(doc: &mut Value) {
+pub(crate) fn normalize_stale_running_sessions(doc: &mut Value) {
     let Some(days) = doc.get_mut("days").and_then(Value::as_object_mut) else {
         return;
     };

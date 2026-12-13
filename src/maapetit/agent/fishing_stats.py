@@ -151,22 +151,26 @@ def stats_path(root: Path | None = None, account_key: str = "default") -> Path:
 
 
 def list_known_account_uids(root: Path | None = None) -> tuple[str, ...]:
-    """Return known numeric UIDs discovered across local fishing stats ledgers.
+    """Return known numeric UIDs discovered across local fishing and harvest stats ledgers.
 
     Drops any UID that is a strict prefix of a longer UID already on disk so earlier
     truncated files cannot poison prefix repair.
     """
-    folder = stats_dir(root) / "CN"
-    if not folder.is_dir():
-        return ()
+    fishing_dir = stats_dir(root)
     raw_uids: set[str] = set()
-    try:
-        for item in folder.glob("*.json"):
-            uid = item.stem.strip()
-            if 6 <= len(uid) <= 32 and uid.isascii() and uid.isdigit():
-                raw_uids.add(uid)
-    except OSError:
-        return ()
+    for folder in (
+        fishing_dir / "CN",
+        fishing_dir.parent / "harvest_stats" / "CN",
+    ):
+        if not folder.is_dir():
+            continue
+        try:
+            for item in folder.glob("*.json"):
+                uid = item.stem.strip()
+                if 6 <= len(uid) <= 32 and uid.isascii() and uid.isdigit():
+                    raw_uids.add(uid)
+        except OSError:
+            continue
     canonical = sorted(
         uid
         for uid in raw_uids
@@ -1484,6 +1488,30 @@ class FishingSessionTracker:
             caught_at=cur_dt,
         )
         self.flush(force=True)
+
+    def upgrade_recent_catch(
+        self,
+        fish_name: str | None,
+        *,
+        is_radiant: bool = False,
+        is_new: bool = False,
+    ) -> bool:
+        """Annotate a just-recorded toast catch when its radiant/new dialogue arrives."""
+        if not is_radiant and not is_new:
+            return False
+        clean_name = str(fish_name or "").strip()[:24]
+        changed = False
+        if is_radiant:
+            self.note_catch_radiant(clean_name or None)
+            if self.last_catch is not None and (not clean_name or self.last_catch.get("name") == clean_name):
+                self.last_catch["radiant"] = True
+            changed = True
+        if is_new:
+            self.new_catches += 1
+            changed = True
+        if changed:
+            self.flush(force=True)
+        return changed
 
     def flush(self, *, force: bool = False, status: str = "running", stop_reason: str = "", ended_at: str | None = None) -> bool:
         if self.casts <= 0 and self.catches <= 0 and not self._flushed_once:

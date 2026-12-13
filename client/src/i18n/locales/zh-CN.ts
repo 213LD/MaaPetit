@@ -1769,6 +1769,11 @@ export default {
         shortLabel: '捕虫',
         hint: '手持捕虫网且出现黄色蝴蝶提示时自动按左键',
       },
+      AssistHarvestStats: {
+        label: '常驻收获统计',
+        shortLabel: '收获统计',
+        hint: '常驻监测获得提示与焕彩对白，自动统计钓鱼、赶海与捕虫收获',
+      },
       AssistRhythm: {
         label: '自动节奏挑战',
         shortLabel: '节奏',

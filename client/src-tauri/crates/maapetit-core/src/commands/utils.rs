@@ -108,6 +108,7 @@ pub fn handle_task_callback(
     } else {
         super::telemetry::on_task_finished(instance_id, task_id, is_succeeded);
         events.emit(CoreEvent::FishingStatsChanged);
+        events.emit(CoreEvent::HarvestStatsChanged);
         events.emit(CoreEvent::RedeemCodesChanged);
     }
     if all_done {

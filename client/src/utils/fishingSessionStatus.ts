@@ -1,4 +1,4 @@
-import type { FishingDayDoc, FishingSessionEntry } from '@/components/FishingReportPanel';
+import type { FishingDayDoc } from '@/components/FishingReportPanel';
 
 function parseIsoMillis(value?: string | null): number | null {
   if (typeof value !== 'string') return null;
@@ -15,7 +15,18 @@ interface SessionOrderKey {
   idx: number;
 }
 
-function sessionOrderKey(dayKey: string, idx: number, entry: FishingSessionEntry): SessionOrderKey {
+export interface RunningSessionLike {
+  status?: string;
+  started_at?: string | null;
+  updated_at?: string | null;
+  ended_at?: string | null;
+}
+
+export interface RunningDayDocLike {
+  sessions?: RunningSessionLike[];
+}
+
+function sessionOrderKey(dayKey: string, idx: number, entry: RunningSessionLike): SessionOrderKey {
   for (const field of ['started_at', 'updated_at', 'ended_at'] as const) {
     const ms = parseIsoMillis(entry[field]);
     if (ms !== null) {
@@ -38,9 +49,9 @@ function compareOrderKey(a: SessionOrderKey, b: SessionOrderKey): number {
  * 若已存在更新的钓鱼记录，则将更早未终止的 `running` 场次统一视为 `interrupted`（异常中断），
  * 并在缺少 `ended_at` 时回退使用 `updated_at` 或 `started_at`。
  */
-export function reconcileStaleRunningDays(
-  days?: Record<string, FishingDayDoc> | null,
-): Record<string, FishingDayDoc> {
+export function reconcileStaleRunningDays<TDay extends RunningDayDocLike = FishingDayDoc>(
+  days?: Record<string, TDay> | null,
+): Record<string, TDay> {
   if (!days) return {};
 
   let newestKey: SessionOrderKey | null = null;
@@ -71,7 +82,7 @@ export function reconcileStaleRunningDays(
   }
 
   let changedAny = false;
-  const normalized: Record<string, FishingDayDoc> = {};
+  const normalized: Record<string, TDay> = {};
 
   for (const [dayKey, dayDoc] of Object.entries(days)) {
     const sessions = dayDoc?.sessions;
@@ -99,7 +110,7 @@ export function reconcileStaleRunningDays(
         status: 'interrupted',
         ended_at: hasEnded ? entry.ended_at : fallbackEnded,
       };
-    });
+    }) as TDay['sessions'];
 
     if (dayChanged) {
       changedAny = true;

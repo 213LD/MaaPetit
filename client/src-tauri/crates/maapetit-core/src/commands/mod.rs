@@ -13,6 +13,7 @@ mod diagnostic_upload;
 pub mod download;
 pub mod file_ops;
 pub mod fishing_stats;
+pub mod harvest_stats;
 pub mod library_diagnostics;
 pub mod maa_agent;
 pub mod maa_core;

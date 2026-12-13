@@ -1798,6 +1798,11 @@ export default {
         shortLabel: '곤충 채집',
         hint: '포충망을 들고 노란색 나비 안내가 나타나면 자동으로 좌클릭합니다',
       },
+      AssistHarvestStats: {
+        label: '상시 채집 통계',
+        shortLabel: '채집 통계',
+        hint: '획득 알림과 반짝임 대화를 감지해 낚시·갯벌 채집·곤충 채집 기록을 자동 집계합니다',
+      },
       AssistRhythm: {
         label: '자동 리듬 챌린지',
         shortLabel: '리듬',

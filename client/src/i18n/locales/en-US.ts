@@ -1813,6 +1813,11 @@ export default {
         shortLabel: 'Bugs',
         hint: 'Auto left-clicks when holding a Bug Net and the yellow butterfly prompt appears',
       },
+      AssistHarvestStats: {
+        label: 'Resident Harvest Stats',
+        shortLabel: 'Harvest Stats',
+        hint: 'Passively monitors gain toasts and radiant dialogues to track fish, clamming, and bug catches',
+      },
       AssistRhythm: {
         label: 'Auto-Rhythm Challenge',
         shortLabel: 'Rhythm',

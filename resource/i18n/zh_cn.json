@@ -301,6 +301,8 @@
   "option.AssistAutoCatch.description": "画面出现黄色赶海捕捉提示图标时，自动按左键捕捉。",
   "option.AssistAutoBug.label": "自动捕虫",
   "option.AssistAutoBug.description": "画面出现黄色蝴蝶捕捉提示图标时，自动按左键捕捉。",
+  "option.AssistHarvestStats.label": "常驻收获统计",
+  "option.AssistHarvestStats.description": "常驻监测左侧获得提示与焕彩对白，自动统计手动或辅助获得的钓鱼、赶海与捕虫收获。",
   "option.AssistRhythm.label": "自动节奏挑战",
   "option.AssistRhythm.description": "参加星空街市阿莱舞台「节奏挑战」时自动识别主持人动作并按节拍回放 A/W/D，不依赖音频、自适应曲速。",
   "option.AssistCooking.label": "辅助做菜",

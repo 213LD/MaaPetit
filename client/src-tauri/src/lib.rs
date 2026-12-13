@@ -78,6 +78,10 @@ impl events::EventSink for TauriEventSink {
                 "fishing-stats-changed",
                 self.0.emit("fishing-stats-changed", ()),
             ),
+            events::CoreEvent::HarvestStatsChanged => (
+                "harvest-stats-changed",
+                self.0.emit("harvest-stats-changed", ()),
+            ),
             events::CoreEvent::RedeemCodesChanged => (
                 "redeem-codes-changed",
                 self.0.emit("redeem-codes-changed", ()),
@@ -429,6 +433,8 @@ pub fn run() {
             commands::core_bridge::set_redeem_code_status,
             commands::core_bridge::get_fishing_stats,
             commands::core_bridge::clear_fishing_stats,
+            commands::core_bridge::get_harvest_stats,
+            commands::core_bridge::clear_harvest_stats,
             commands::fishing_overlay::sync_fishing_overlay,
             commands::fishing_overlay::get_fishing_overlay_config,
             commands::fishing_overlay::fishing_overlay_set_size,

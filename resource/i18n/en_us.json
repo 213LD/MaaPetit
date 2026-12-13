@@ -301,6 +301,8 @@
   "option.AssistAutoCatch.description": "Automatically left-clicks to catch when the yellow clamming capture icon appears on screen.",
   "option.AssistAutoBug.label": "Auto-Bug Catching",
   "option.AssistAutoBug.description": "Automatically left-clicks to catch when the yellow butterfly capture icon appears on screen.",
+  "option.AssistHarvestStats.label": "Resident Harvest Stats",
+  "option.AssistHarvestStats.description": "Passively monitors left-side gain toasts and radiant catch dialogues to record manual or assisted fish, clamming, and bug catches.",
   "option.AssistRhythm.label": "Auto-Rhythm Challenge",
   "option.AssistRhythm.description": "Visually recognizes host moves in the Galactic Bazaar Alai Stage Rhythm Challenge and replays A/W/D on beat with adaptive tempo and no audio dependency.",
   "option.AssistCooking.label": "Cooking Assist",

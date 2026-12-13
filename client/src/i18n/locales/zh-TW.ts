@@ -1768,6 +1768,11 @@ export default {
         shortLabel: '捕蟲',
         hint: '手持捕蟲網且出現黃色蝴蝶提示時自動按左鍵',
       },
+      AssistHarvestStats: {
+        label: '常駐收穫統計',
+        shortLabel: '收穫統計',
+        hint: '常駐監測獲得提示與煥彩對白，自動統計釣魚、趕海與捕蟲收穫',
+      },
       AssistRhythm: {
         label: '自動節奏挑戰',
         shortLabel: '節奏',

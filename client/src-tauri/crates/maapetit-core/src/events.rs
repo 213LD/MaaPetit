@@ -66,6 +66,8 @@ pub enum CoreEvent {
     SelfStopRequested { instance_id: String },
     /// 钓鱼统计文件更新。
     FishingStatsChanged,
+    /// 常驻收获统计文件更新。
+    HarvestStatsChanged,
     /// 兑换码状态更新。
     RedeemCodesChanged,
     /// 文件下载进度更新。
@@ -99,6 +101,7 @@ impl CoreEvent {
             }),
             Self::SelfStopRequested { .. }
             | Self::FishingStatsChanged
+            | Self::HarvestStatsChanged
             | Self::RedeemCodesChanged
             | Self::DownloadProgress(_)
             | Self::MouseHotkey { .. } => None,
@@ -172,6 +175,7 @@ mod tests {
                 CoreEvent::StateChanged { kind, .. } => format!("state:{kind}"),
                 CoreEvent::SelfStopRequested { instance_id } => format!("self-stop:{instance_id}"),
                 CoreEvent::FishingStatsChanged => "fishing".to_string(),
+                CoreEvent::HarvestStatsChanged => "harvest".to_string(),
                 CoreEvent::RedeemCodesChanged => "redeem".to_string(),
                 CoreEvent::DownloadProgress(p) => format!("dl:{}", p.session_id),
                 CoreEvent::MouseHotkey { action } => format!("hotkey:{action}"),

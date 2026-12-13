@@ -902,6 +902,8 @@ pub async fn start_web_server(
         .route("/redeem-codes/status", post(handle_set_redeem_code_status))
         .route("/fishing-stats", get(handle_get_fishing_stats))
         .route("/fishing-stats/clear", post(handle_clear_fishing_stats))
+        .route("/harvest-stats", get(handle_get_harvest_stats))
+        .route("/harvest-stats/clear", post(handle_clear_harvest_stats))
         .route(
             "/config",
             get(handle_get_config)
@@ -2110,6 +2112,36 @@ async fn handle_clear_fishing_stats(
         .await
         .map(Json)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+#[derive(serde::Deserialize)]
+struct HarvestStatsQuery {
+    #[serde(rename = "accountKey")]
+    account_key: Option<String>,
+    kind: Option<String>,
+}
+
+async fn handle_get_harvest_stats(
+    Query(query): Query<HarvestStatsQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    crate::commands::harvest_stats::get_harvest_stats_impl(query.account_key)
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+async fn handle_clear_harvest_stats(
+    State(state): State<WebState>,
+    Query(query): Query<HarvestStatsQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    crate::commands::harvest_stats::clear_harvest_stats_impl(
+        &state.events,
+        query.account_key,
+        query.kind,
+    )
+    .await
+    .map(Json)
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 
 fn aggregator_http_error(error: AggregatorError) -> axum::response::Response {
