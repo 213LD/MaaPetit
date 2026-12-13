@@ -1,0 +1,184 @@
+name: Issue Triage Commands
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  issues: write
+
+concurrency:
+  group: issue-triage-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  triage-command:
+    name: Handle Issue Triage Slash Commands
+    # Allowlist checked by immutable numeric GitHub user ID:
+    # - 54241665: @CsuCook1e (甜饼cook1e)
+    # - 139700833: @architect9331 (repository owner)
+    if: >-
+      github.repository_owner == 'architect9331' &&
+      !github.event.issue.pull_request &&
+      github.event.comment.user.type != 'Bot' &&
+      (
+        github.event.comment.user.id == 54241665 ||
+        github.event.comment.user.id == 139700833
+      ) &&
+      contains(github.event.comment.body, '/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Parse and execute issue command
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const ALLOWED_USER_IDS = new Map([
+              [54241665, 'CsuCook1e'],
+              [139700833, 'architect9331'],
+            ]);
+
+            const issue = context.payload.issue;
+            const comment = context.payload.comment;
+            if (!issue || issue.pull_request || !comment) {
+              core.info('Not a standard issue comment; skipping.');
+              return;
+            }
+
+            const userId = comment.user?.id;
+            const userLogin = comment.user?.login ?? 'unknown';
+            if (!ALLOWED_USER_IDS.has(userId)) {
+              core.info(`User @${userLogin} (${userId}) is not in triage allowlist; skipping.`);
+              return;
+            }
+
+            const stripFencedCodeAndQuotes = (raw) => {
+              const lines = raw.replace(/\r\n?/g, '\n').split('\n');
+              const kept = [];
+              let activeFence = null;
+              for (const line of lines) {
+                const trimmed = line.trim();
+                const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/);
+                if (fenceMatch) {
+                  const fenceChar = fenceMatch[1][0];
+                  const fenceLen = fenceMatch[1].length;
+                  if (!activeFence) {
+                    activeFence = { char: fenceChar, len: fenceLen };
+                    continue;
+                  }
+                  if (
+                    fenceChar === activeFence.char &&
+                    fenceLen >= activeFence.len &&
+                    trimmed.slice(fenceLen).trim() === ''
+                  ) {
+                    activeFence = null;
+                    continue;
+                  }
+                }
+                if (activeFence) continue;
+                if (/^\s*>/.test(line)) continue;
+                kept.push(line);
+              }
+              return kept;
+            };
+
+            const parseCommands = (rawBody) => {
+              const commands = [];
+              const lines = stripFencedCodeAndQuotes(rawBody);
+              for (const line of lines) {
+                const trimmed = line.trim();
+                if (!trimmed.startsWith('/')) continue;
+
+                const closeMatch = trimmed.match(
+                  /^\/close(?:\s+(completed|not[_-]planned|wontfix|duplicate))?\s*$/i
+                );
+                if (closeMatch) {
+                  const arg = (closeMatch[1] || 'completed').toLowerCase();
+                  let stateReason = 'completed';
+                  if (arg === 'not_planned' || arg === 'not-planned' || arg === 'wontfix') {
+                    stateReason = 'not_planned';
+                  } else if (arg === 'duplicate') {
+                    stateReason = 'duplicate';
+                  }
+                  commands.push({ action: 'close', stateReason });
+                  continue;
+                }
+
+                if (/^\/reopen\s*$/i.test(trimmed)) {
+                  commands.push({ action: 'reopen', stateReason: 'reopened' });
+                }
+              }
+              return commands;
+            };
+
+            const body = typeof comment.body === 'string' ? comment.body : '';
+            const commands = parseCommands(body);
+            if (commands.length === 0) {
+              core.info(`No triage commands found in comment ${comment.id}.`);
+              return;
+            }
+
+            const { owner, repo } = context.repo;
+            const addReaction = async (content) => {
+              try {
+                await github.rest.reactions.createForIssueComment({
+                  owner,
+                  repo,
+                  comment_id: comment.id,
+                  content,
+                });
+              } catch (err) {
+                core.warning(`Failed to add '${content}' reaction: ${err.message}`);
+              }
+            };
+
+            const distinctActions = new Set(commands.map((c) => c.action));
+            if (distinctActions.size > 1) {
+              core.warning(
+                `Conflicting commands in comment ${comment.id} by @${userLogin}; skipping.`
+              );
+              await addReaction('confused');
+              return;
+            }
+
+            const cmd = commands[commands.length - 1];
+            const issueNumber = issue.number;
+
+            if (cmd.action === 'close') {
+              if (issue.state === 'closed' && issue.state_reason === cmd.stateReason) {
+                core.info(
+                  `Issue #${issueNumber} is already closed (${cmd.stateReason}); skipping update.`
+                );
+                await addReaction('eyes');
+                return;
+              }
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: issueNumber,
+                state: 'closed',
+                state_reason: cmd.stateReason,
+              });
+              core.info(
+                `Closed issue #${issueNumber} as '${cmd.stateReason}' per @${userLogin} (${userId}).`
+              );
+              await addReaction('+1');
+              return;
+            }
+
+            if (cmd.action === 'reopen') {
+              if (issue.state === 'open') {
+                core.info(`Issue #${issueNumber} is already open; skipping update.`);
+                await addReaction('eyes');
+                return;
+              }
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: issueNumber,
+                state: 'open',
+                state_reason: 'reopened',
+              });
+              core.info(`Reopened issue #${issueNumber} per @${userLogin} (${userId}).`);
+              await addReaction('+1');
+            }
