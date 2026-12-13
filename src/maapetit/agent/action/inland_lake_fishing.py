@@ -988,6 +988,7 @@ def _fish_confirmed_target(
     target_quality: str,
     verify_fish_before_release: bool,
     predictive_lead: bool,
+    direct_first_move: bool = False,
     bite_timeout: float,
     reel_timeout: float,
     auto_eat: bool,
@@ -1039,6 +1040,7 @@ def _fish_confirmed_target(
             abort_check=lambda _frame, _ret: stop_ctrl.timed_stop(),
             verify_fish_before_release=verify_fish_before_release,
             predictive_lead=predictive_lead,
+            direct_first_move=direct_first_move,
             unhide_upward_on_miss=True,
         )
         if aim_res.status == "stopped" or runtime.stopped:
@@ -1310,6 +1312,7 @@ def _run_confirmed_school_session(
     target_quality: str,
     verify_fish_before_release: bool,
     predictive_lead: bool,
+    direct_first_move: bool = False,
     bite_timeout: float,
     reel_timeout: float,
     auto_eat: bool,
@@ -1369,6 +1372,7 @@ def _run_confirmed_school_session(
             target_quality=target_quality,
             verify_fish_before_release=verify_fish_before_release,
             predictive_lead=predictive_lead,
+            direct_first_move=direct_first_move,
             bite_timeout=bite_timeout,
             reel_timeout=reel_timeout,
             auto_eat=auto_eat,
@@ -1539,7 +1543,7 @@ def run_inland_lake_fishing(
     enable_sprint = bool(params.get("enable_sprint", True))
     approach_shore = bool(params.get("approach_shore", True))
     target_quality = normalize_fish_target_quality(params.get("target_quality", "all"))
-    cast_strategy = resolve_coastal_cast_strategy(params.get("cast_strategy", "center_recheck"))
+    cast_strategy = resolve_coastal_cast_strategy(params.get("cast_strategy"))
     route_end_mode = _normalize_route_end_mode(params.get("route_end_mode", "turnaround"))
     max_grid_steps = max(0, int(params.get("max_grid_steps", 0)))
     footprints_vision = CollectionAssistVision() if bool(params.get("auto_claim_footprints", False)) else None
@@ -1568,6 +1572,7 @@ def run_inland_lake_fishing(
             record_harvest=record_harvest,
             meta={
                 "target_quality": target_quality,
+                "cast_strategy": cast_strategy.key,
                 "route_end_mode": route_end_mode,
                 "patrol_profile": "line_contour_2d",
             },
@@ -1626,7 +1631,8 @@ def run_inland_lake_fishing(
         sprint_zh = "直道自动奔跑" if enable_sprint else "全程步行"
         seg_zh = f"AI 语义分割({inland_seg.backend})" if inland_seg is not None else "纯白线视觉"
         runtime.log(
-            f"鱼塘自动钓鱼已启动（{stop_policy.startup_target_note()}，{quality_zh}，{end_mode_zh}，{sprint_zh}；"
+            f"鱼塘自动钓鱼已启动（{stop_policy.startup_target_note()}，抛竿策略：{cast_strategy.label_zh}，"
+            f"{quality_zh}，{end_mode_zh}，{sprint_zh}；"
             f"2D 连续沿线追踪 + {seg_zh}，{light_zh(light, sunrise_h, sunset_h)}）。"
         )
 
@@ -1738,6 +1744,7 @@ def run_inland_lake_fishing(
                             target_quality=target_quality,
                             verify_fish_before_release=cast_strategy.verify_fish_before_release,
                             predictive_lead=cast_strategy.predictive_lead,
+                            direct_first_move=cast_strategy.direct_first_move,
                             bite_timeout=bite_timeout,
                             reel_timeout=reel_timeout,
                             auto_eat=auto_eat,

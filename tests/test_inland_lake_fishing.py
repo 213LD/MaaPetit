@@ -15,7 +15,15 @@ from maapetit.agent.action.inland_lake_fishing import (
     run_inland_lake_fishing,
 )
 from maapetit.agent.coastal_ai import FishDetection
-from maapetit.agent.coastal_vision import AimResult, CastReticle, FishShadow, aim_and_cast_reticle
+from maapetit.agent.coastal_vision import (
+    COASTAL_CAST_STRATEGY_SPECS,
+    DEFAULT_COASTAL_CAST_STRATEGY,
+    AimResult,
+    CastReticle,
+    CoastalAdaptiveTracker,
+    FishShadow,
+    aim_and_cast_reticle,
+)
 from maapetit.agent.fishing_shared import CastCaught, CastEscaped
 from maapetit.agent.fishing_stats import VALID_MODES, FishingSessionTracker
 from maapetit.agent.fishing_stop import parse_fishing_stop_policy
@@ -222,6 +230,63 @@ class InlandFishingVisionTests(unittest.TestCase):
 
         self.assertEqual(res.status, "hit_cast")
         self.assertTrue(any(dx == 0 and dy < 0 for dx, dy in moves))
+
+    def test_aim_direct_first_move_works_for_straight_ahead_inland_target(self) -> None:
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        target = FishShadow(
+            cx=640.0, cy=180.0, area_px=900, peak_contrast=75.0,
+            box=(610, 160, 60, 40), dist_to_player=240.0, is_gold=False, source="ai_fish",
+        )
+        ocean_side, cancel_dir = infer_cancel_hint(target)
+        self.assertEqual((ocean_side, cancel_dir), (None, "down"))
+
+        for enabled in (True, False):
+            with self.subTest(direct_first_move=enabled):
+                world = _VirtualTileWorld({}, start_xy=(0.0, 0.0), axe_equipped=True, route_style="line")
+                tracker = CoastalAdaptiveTracker()
+                tracker.record_reticle_gain(4.0, 4.0)
+                moves: list[tuple[int, int]] = []
+                rings = iter([
+                    CastReticle("miss", 640, 500, 0.9, 0.4, 8, 50),
+                    CastReticle("hit", 640, 180, 0.95, 0.97, 0, 195),
+                ])
+
+                def _fake_move(_ctrl, dx: int, dy: int = 0, **_kw) -> bool:
+                    moves.append((int(dx), int(dy)))
+                    return True
+
+                with (
+                    patch.object(world, "capture", return_value=frame),
+                    patch("maapetit.agent.navigation.controller.relative_camera", side_effect=_fake_move),
+                    patch(
+                        "maapetit.agent.coastal_vision.detect_runtime_reticle",
+                        side_effect=lambda *_a, **_kw: next(rings),
+                    ),
+                    patch("maapetit.agent.fishing_vision.set_left_hold"),
+                ):
+                    res = aim_and_cast_reticle(
+                        world,
+                        world,
+                        _DummyCoastalVision(),
+                        _DummyFishingVision(),
+                        mode="strict",
+                        initial_target=target,
+                        ocean_side=ocean_side,
+                        cancel_direction=cancel_dir,
+                        tracker=tracker,
+                        fish_detector=lambda _f: [target],
+                        direct_first_move=enabled,
+                        unhide_upward_on_miss=True,
+                    )
+
+                self.assertEqual(res.status, "hit_cast")
+                total_dy = sum(dy for _, dy in moves)
+                if enabled:
+                    self.assertLessEqual(total_dy, -900)
+                    self.assertTrue(any("瞄准[首段直达]" in msg for msg in world.logs))
+                else:
+                    self.assertGreaterEqual(total_dy, -320)
+                    self.assertFalse(any("瞄准[首段直达]" in msg for msg in world.logs))
 
     def test_filter_castable_quality_skip_zones_and_cancel_hint(self) -> None:
         normal_left = FishShadow(cx=350.0, cy=340.0, area_px=900, peak_contrast=62.0, box=(320, 320, 60, 40), dist_to_player=300.0, is_gold=False, source="ai_fish")
@@ -432,6 +497,72 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
         # First fish was on the left -> cancel hint ocean_side="left"; second on the right -> "right".
         self.assertEqual(aim_calls[0]["ocean_side"], "left")
         self.assertEqual(aim_calls[1]["ocean_side"], "right")
+
+    def test_cast_strategy_option_forwards_direct_first_move_and_logs(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -5, -1)}
+        for raw_strategy, expected_direct, expected_label in (
+            (None, True, "甩狙"),
+            ("flick_cast", True, "甩狙"),
+            ("center_recheck", False, "落点复核微调"),
+        ):
+            with self.subTest(cast_strategy=raw_strategy):
+                world = _VirtualTileWorld(
+                    cells,
+                    start_xy=(0.0, 0.0),
+                    axe_equipped=True,
+                    enable_camera_yaw=True,
+                    camera_yaw_deg=0.0,
+                    route_style="line",
+                )
+                aim_calls: list[dict[str, object]] = []
+                caught = [False]
+
+                def _detect_fish(_frame) -> list[FishShadow]:
+                    if caught[0]:
+                        return []
+                    if -2.5 <= world.wy <= -0.8:
+                        return [
+                            FishShadow(
+                                cx=360.0, cy=360.0, area_px=950, peak_contrast=72.0,
+                                box=(330, 340, 60, 40), dist_to_player=286.0, is_gold=False, source="ai_fish",
+                            )
+                        ]
+                    return []
+
+                def _fake_aim(_rt, _ad, _cv, _fv, **kwargs) -> AimResult:
+                    aim_calls.append(kwargs)
+                    return AimResult(
+                        "hit_cast",
+                        world.capture(),
+                        drop_xy=(int(kwargs["initial_target"].cx), int(kwargs["initial_target"].cy)),
+                    )
+
+                def _fake_reel(*_args, **_kwargs):
+                    caught[0] = True
+                    return CastCaught(name="鲤鱼", rarity="blue")
+
+                params: dict[str, object] = {
+                    "route_end_mode": "stop",
+                    "max_grid_steps": 40,
+                    "no_catch_stop_minutes": 0,
+                    "approach_shore": False,
+                }
+                if raw_strategy is not None:
+                    params["cast_strategy"] = raw_strategy
+
+                result = self._run_world(
+                    world,
+                    params=params,
+                    fish_detector_fn=_detect_fish,
+                    aim_side_effect=_fake_aim,
+                    reel_side_effect=_fake_reel,
+                )
+                self.assertTrue(result.succeeded)
+                self.assertEqual(len(aim_calls), 1)
+                self.assertEqual(aim_calls[0]["direct_first_move"], expected_direct)
+                self.assertTrue(aim_calls[0]["verify_fish_before_release"])
+                self.assertFalse(aim_calls[0]["predictive_lead"])
+                self.assertTrue(any(f"抛竿策略：{expected_label}" in msg for msg in world.logs))
 
     def test_dead_end_turnaround_mode_rotates_180_and_catches_on_return_pass(self) -> None:
         cells = {(0, y): "path" for y in range(0, -5, -1)}
@@ -844,15 +975,38 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
 
     def test_task_pipeline_and_action_wiring(self) -> None:
         fishing_cfg = json.loads((ROOT / "tasks" / "Fishing.json").read_text(encoding="utf-8"))
+        zh_i18n = json.loads((ROOT / "resource" / "i18n" / "zh_cn.json").read_text(encoding="utf-8"))
+        en_i18n = json.loads((ROOT / "resource" / "i18n" / "en_us.json").read_text(encoding="utf-8"))
         tasks_by_name = {t["name"]: t for t in fishing_cfg["task"]}
         self.assertIn("fishing_inland_lake", tasks_by_name)
         self.assertEqual(tasks_by_name["fishing_inland_lake"]["entry"], "MaaPetit_InlandLakeFishing")
+        self.assertIn("InlandLakeFishing_CastStrategy", tasks_by_name["fishing_inland_lake"]["option"])
         self.assertIn("InlandLakeFishing_SunHours", tasks_by_name["fishing_inland_lake"]["option"])
+
+        cast_opt = fishing_cfg["option"]["InlandLakeFishing_CastStrategy"]
+        self.assertEqual(cast_opt["type"], "select")
+        self.assertEqual(cast_opt["default_case"], DEFAULT_COASTAL_CAST_STRATEGY)
+        case_names: list[str] = []
+        i18n_refs = [cast_opt["label"], cast_opt["description"]]
+        for case in cast_opt["cases"]:
+            name = case["name"]
+            case_names.append(name)
+            self.assertIn(name, COASTAL_CAST_STRATEGY_SPECS)
+            override = case["pipeline_override"]["MaaPetit_InlandLakeFishing"]["custom_action_param"]
+            self.assertEqual(override["cast_strategy"], name)
+            i18n_refs.append(case["label"])
+        self.assertEqual(case_names, list(COASTAL_CAST_STRATEGY_SPECS))
+        for ref in i18n_refs:
+            self.assertTrue(ref.startswith("$"))
+            key = ref[1:]
+            self.assertIn(key, zh_i18n)
+            self.assertIn(key, en_i18n)
 
         common_pipe = json.loads((ROOT / "resource" / "pipeline" / "common.json").read_text(encoding="utf-8"))
         self.assertIn("MaaPetit_InlandLakeFishing", common_pipe)
         param = common_pipe["MaaPetit_InlandLakeFishing"]["custom_action_param"]
         self.assertEqual(common_pipe["MaaPetit_InlandLakeFishing"]["custom_action"], "maapetit.inland_lake_fishing")
+        self.assertEqual(param["cast_strategy"], DEFAULT_COASTAL_CAST_STRATEGY)
         self.assertEqual((param["sunrise"], param["sunset"]), ("07:00", "16:00"))
 
         main_src = (ROOT / "src" / "maapetit" / "agent" / "main.py").read_text(encoding="utf-8")

@@ -281,7 +281,7 @@
       "reel_timeout": 45.0,
       "auto_eat": true,
       "target_quality": "all",
-      "cast_strategy": "center_recheck",
+      "cast_strategy": "flick_cast",
       "route_end_mode": "turnaround",
       "sunrise": "07:00",
       "sunset": "16:00",

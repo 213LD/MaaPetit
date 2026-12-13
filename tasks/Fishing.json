@@ -1126,6 +1126,36 @@
         }
       ]
     },
+    "InlandLakeFishing_CastStrategy": {
+      "type": "select",
+      "label": "$option.CoastalFishing_CastStrategy.label",
+      "description": "$option.CoastalFishing_CastStrategy.description",
+      "default_case": "flick_cast",
+      "cases": [
+        {
+          "name": "flick_cast",
+          "label": "$option.CoastalFishing_CastStrategy.case.flick_cast",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "cast_strategy": "flick_cast"
+              }
+            }
+          }
+        },
+        {
+          "name": "center_recheck",
+          "label": "$option.CoastalFishing_CastStrategy.case.center_recheck",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "cast_strategy": "center_recheck"
+              }
+            }
+          }
+        }
+      ]
+    },
     "InlandLakeFishing_RouteEndMode": {
       "type": "select",
       "label": "$option.InlandLakeFishing_RouteEndMode.label",
@@ -1580,6 +1610,7 @@
         "InlandLakeFishing_CustomStop",
         "InlandLakeFishing_NoCatchStop",
         "InlandLakeFishing_TargetQuality",
+        "InlandLakeFishing_CastStrategy",
         "InlandLakeFishing_RouteEndMode",
         "InlandLakeFishing_SunHours",
         "InlandLakeFishing_AutoEat",
