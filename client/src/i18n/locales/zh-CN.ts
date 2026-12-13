@@ -546,15 +546,16 @@ export default {
     hotkeysStopTasks: '结束任务快捷键',
     hotkeysHint:
       '仅在主界面中生效，用于开始 / 结束当前自动流的任务。支持组合键（如 Ctrl+F10、Ctrl+Shift+F11），纯 F5/F12 仍保留为系统/浏览器快捷键。',
-    hotkeysConflict: '开始和结束快捷键不应相同，请选择不同的按键',
+    hotkeysConflict: '请为开始任务、结束任务和切换常驻辅助设置不同的快捷键。',
     hotkeysGlobal: '全局快捷键',
-    hotkeysGlobalHint: '开启后窗口失焦时也能使用快捷键',
+    hotkeysGlobalHint:
+      '默认关闭，键盘快捷键仅在 MaaPetit 窗口获得焦点时生效。开启后，即使游戏在前台或 MaaPetit 已最小化，也能启停任务、切换常驻辅助。Windows 下使用鼠标中键或侧键也需开启此项。',
     hotkeysMouseKeysUnsupported: '当前系统只支持键盘按键与组合键；鼠标侧键与中键仅 Windows 可用',
     hotkeysWaylandWarning: '当前是 Wayland 会话：全局快捷键走 X11 抓键，可能显示已启用但实际不触发。建议改用应用内按钮或托盘菜单启停。',
-    hotkeysGlobalOnlyStart: '全局模式下仅开始生效',
+    hotkeysGlobalOnlyStart: '同一按键只执行列表中排在最前的操作',
     hotkeysGlobalConflict:
-      '快捷键 {{combo}} 已被占用，全局快捷键当前未生效。请更换按键，或检查是否有其他程序 / 重复运行的实例占用该组合键。',
-    hotkeysGlobalRegisterFailed: '全局快捷键 {{combo}} 注册失败：{{error}}',
+      '{{combo}} 已被占用，无法在后台使用。其他已注册的快捷键仍有效。请换键，或退出占用该键的程序（包括其他 MaaPetit 实例）后重新开启全局快捷键。',
+    hotkeysGlobalRegisterFailed: '无法注册全局快捷键 {{combo}}。其他已注册的快捷键仍有效。错误信息：{{error}}',
     minimizeToTray: '关闭时最小化到托盘',
     minimizeToTrayHint: '点击关闭按钮时隐藏到系统托盘而非退出程序',
     releaseWindowWhenIdle: '空闲时断开游戏窗口',

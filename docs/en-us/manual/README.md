@@ -18,7 +18,7 @@ The desktop window is split into a top bar and two main columns:
   - Displays the active tab's task list and inline option previews. Drag the handle on the left of any row to change execution order, or click `>` on the right to edit task options.
   - The bottom toolbar contains **Select All**, **Expand All**, **Add Task**, **Schedule**, and **Start Tasks** (default hotkey `F10`; stop hotkey `F11`).
 - **Right Column (Quick Assist, Connection & Logs)**:
-  - **Petit Planet · Quick Assist** tracks the current game day, the `06:00` daily reset countdown, and **Glenn's Market** `12:00` / `20:00` price refresh windows (aligned to server timezone regardless of your PC's local timezone). Below the timers are one-click launchers for the three offline planning workbenches and the **Resident Assist** master switch (default global hotkey `F9`) with its **Manage** button.
+  - **Petit Planet · Quick Assist** tracks the current game day, the `06:00` daily reset countdown, and **Glenn's Market** `12:00` / `20:00` price refresh windows (aligned to server timezone regardless of your PC's local timezone). Below the timers are one-click launchers for the three offline planning workbenches and the **Resident Assist** master switch (default `F9`, requires [Global hotkeys](settings.md) while playing) with its **Manage** button.
   - **Connection Settings** manages attachment to the *Petit Planet* window and recognition resources.
   - **Logs** streams real-time task progress, catch summaries, and diagnostic notices.
 

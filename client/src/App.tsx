@@ -53,15 +53,7 @@ import { initTelemetry, isTelemetryBlockedByBuild } from '@/services/telemetrySe
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { useShallow } from 'zustand/react/shallow';
-// register/unregisterAll 在 useEffect 内动态导入，此处仅声明类型引用
-// （动态导入可避免浏览器环境加载失败）
-let _globalShortcutModule: typeof import('@tauri-apps/plugin-global-shortcut') | null = null;
-async function getGlobalShortcut() {
-  if (!_globalShortcutModule) {
-    _globalShortcutModule = await import('@tauri-apps/plugin-global-shortcut');
-  }
-  return _globalShortcutModule;
-}
+import { bindGlobalHotkeys, isGlobalHotkeyActive } from '@/services/globalHotkeys';
 import { flushFileLogs, logClientDiagnosticContext, loggers } from '@/utils/logger';
 import { collectRuntimeDiagnosticContext } from '@/utils/diagnosticContext';
 import { setBackendPort, getApiBase, apiGet } from '@/utils/backendApi';
@@ -1486,8 +1478,8 @@ function App() {
       }
 
       const { hotkeys } = useAppStore.getState();
-      // 全局快捷键开启时跳过本地监听，避免重复触发
-      if (hotkeys?.globalEnabled) return;
+      // 桌面端仅跳过已成功注册的按键。远程 Web 保持原有的全局模式行为。
+      if (hotkeys?.globalEnabled && (!isTauri() || isGlobalHotkeyActive(combo))) return;
 
       const startKey = hotkeys?.startTasks || 'F10';
       const stopKey = hotkeys?.stopTasks || 'F11';
@@ -1552,23 +1544,13 @@ function App() {
   const hotkeys = useAppStore((state) => state.hotkeys);
   useEffect(() => {
     const { setGlobalHotkeyError } = useAppStore.getState();
-    if (!hotkeys?.globalEnabled) {
-      setGlobalHotkeyError(null);
-      if (isTauri()) {
-        void invoke('set_mouse_hotkeys', { bindings: [] }).catch(() => {});
-      }
-      return;
-    }
-    if (!isTauri()) return; // 浏览器环境不支持全局快捷键
+    setGlobalHotkeyError(null);
+    if (!hotkeys?.globalEnabled || !isTauri()) return;
 
     const startKey = hotkeys.startTasks || 'F10';
     const stopKey = hotkeys.stopTasks || 'F11';
     const toggleDialogueKey = hotkeys.toggleDialogue || 'F9';
-    const mouseVkMap: Record<string, number> = {
-      MouseMiddle: 0x04,
-      MouseX1: 0x05,
-      MouseX2: 0x06,
-    };
+
     const formatHotkeyLabel = (k: string) =>
       k === 'MouseX1'
         ? t('mouseKey.x1')
@@ -1577,9 +1559,6 @@ function App() {
           : k === 'MouseMiddle'
             ? t('mouseKey.middle')
             : k;
-
-    // Ctrl -> CommandOrControl
-    const toTauriKey = (k: string) => k.replace(/^Ctrl\+/i, 'CommandOrControl+');
 
     const GLOBAL_HOTKEY_THROTTLE_MS = 1000;
     const DIALOGUE_TOGGLE_THROTTLE_MS = 400;
@@ -1634,70 +1613,11 @@ function App() {
       }
     };
 
-    let unlistenMouse: (() => void) | null = null;
-    const registerKeys = async () => {
-      let registeringKey = startKey;
-      try {
-        const entries: { action: 'start' | 'stop' | 'toggleDialogue'; key: string }[] = [
-          { action: 'start', key: startKey },
-        ];
-        if (stopKey !== startKey) entries.push({ action: 'stop', key: stopKey });
-        if (toggleDialogueKey !== startKey && toggleDialogueKey !== stopKey) {
-          entries.push({ action: 'toggleDialogue', key: toggleDialogueKey });
-        }
-
-        const mouseBindings: { action: string; vk: number }[] = [];
-        const keyboardEntries: typeof entries = [];
-        for (const item of entries) {
-          const vk = mouseVkMap[item.key];
-          if (vk) mouseBindings.push({ action: item.action, vk });
-          else keyboardEntries.push(item);
-        }
-
-        if (keyboardEntries.length > 0) {
-          const { register } = await getGlobalShortcut();
-          for (const item of keyboardEntries) {
-            registeringKey = item.key;
-            await register(toTauriKey(item.key), () => triggerAction(item.action));
-          }
-        }
-
-        await invoke('set_mouse_hotkeys', { bindings: mouseBindings });
-        if (mouseBindings.length > 0) {
-          const { listen } = await import('@tauri-apps/api/event');
-          unlistenMouse = await listen<string>('mxu-mouse-hotkey', (event) => {
-            const act = event.payload;
-            if (act === 'start' || act === 'stop' || act === 'toggleDialogue') {
-              triggerAction(act);
-            }
-          });
-        }
-
-        log.info('全局快捷键已注册:', startKey, stopKey, toggleDialogueKey);
-        setGlobalHotkeyError(null);
-      } catch (err) {
-        log.error('注册全局快捷键失败:', err);
-
-        const message = err instanceof Error ? err.message : String(err);
-        let conflict = /already registered/i.test(message);
-        if (!conflict) {
-          conflict = await getGlobalShortcut()
-            .then(({ isRegistered }) => isRegistered(toTauriKey(registeringKey)))
-            .catch(() => false);
-        }
-
-        setGlobalHotkeyError({ combo: registeringKey, conflict, message });
-      }
-    };
-
-    registerKeys();
-    return () => {
-      if (unlistenMouse) unlistenMouse();
-      void invoke('set_mouse_hotkeys', { bindings: [] }).catch(() => {});
-      getGlobalShortcut()
-        .then(({ unregisterAll }) => unregisterAll())
-        .catch(() => {});
-    };
+    return bindGlobalHotkeys(
+      { start: startKey, stop: stopKey, toggleDialogue: toggleDialogueKey },
+      triggerAction,
+      setGlobalHotkeyError,
+    );
   }, [hotkeys?.globalEnabled, hotkeys?.startTasks, hotkeys?.stopTasks, hotkeys?.toggleDialogue]);
 
   // 监听托盘菜单事件（开始/停止任务）

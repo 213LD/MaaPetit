@@ -546,15 +546,18 @@ export default {
     hotkeysStopTasks: 'Stop Tasks Hotkey',
     hotkeysHint:
       'Effective only on the main screen, used to start/stop tasks of the current instance. Modifier combinations are supported (e.g. Ctrl+F10, Ctrl+Shift+F11); plain F5/F12 remain reserved by the system/browser.',
-    hotkeysConflict: 'Start and stop hotkeys should not be the same. Please choose different keys.',
+    hotkeysConflict:
+      'Choose different shortcuts for starting tasks, stopping tasks and toggling Resident Assist.',
     hotkeysGlobal: 'Global hotkeys',
-    hotkeysGlobalHint: 'Enable hotkeys when window is not focused',
+    hotkeysGlobalHint:
+      'Off by default. Keyboard shortcuts normally work only when MaaPetit has focus. Turn this on to start or stop tasks and toggle Resident Assist while playing or when MaaPetit is minimized. On Windows, turn this on to use the middle or side mouse buttons.',
     hotkeysMouseKeysUnsupported: 'Only keyboard keys and combos are supported on this platform; side buttons and middle click are Windows-only',
     hotkeysWaylandWarning: 'This is a Wayland session: global shortcuts rely on X11 key grabs and may appear enabled while never firing. Prefer the in-app buttons or the tray menu.',
-    hotkeysGlobalOnlyStart: 'only start works in global mode',
+    hotkeysGlobalOnlyStart: 'Only the first action listed for a shared key will run',
     hotkeysGlobalConflict:
-      'Hotkey {{combo}} is already taken, so global hotkeys are currently inactive. Please pick another key, or check whether another program or a duplicate instance is holding this combination.',
-    hotkeysGlobalRegisterFailed: 'Failed to register global hotkey {{combo}}: {{error}}',
+      '{{combo}} is already in use and cannot work globally. Other registered hotkeys still work. Choose another key, or close the app using it (including other copies of MaaPetit) and turn global hotkeys off and back on.',
+    hotkeysGlobalRegisterFailed:
+      'Could not register {{combo}} globally. Other registered hotkeys still work. {{error}}',
     minimizeToTray: 'Minimize to tray on close',
     minimizeToTrayHint: 'Hide to system tray instead of exiting when clicking close button',
     releaseWindowWhenIdle: 'Release game window when idle',

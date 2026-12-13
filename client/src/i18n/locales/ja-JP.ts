@@ -546,17 +546,16 @@ export default {
     hotkeysStopTasks: 'タスク停止ショートカット',
     hotkeysHint:
       'メイン画面でのみ有効です。現在のインスタンスのタスク開始 / 停止に使用します。Ctrl+F10 や Ctrl+Shift+F11 などの修飾キー付きの組み合わせもサポートします。F5 / F12 単体は引き続きシステム / ブラウザ用に予約されています。',
-    hotkeysConflict:
-      '開始と停止のショートカットは同じキーにしないでください。別のキーを選択してください。',
+    hotkeysConflict: 'タスク開始、タスク停止、常駐アシストの切り替えには別々のキーを割り当ててください。',
     hotkeysGlobal: 'グローバルショートカット',
-    hotkeysGlobalHint: 'ウィンドウ非アクティブ時もショートカットを有効にする',
+    hotkeysGlobalHint:
+      '初期設定はオフです。通常は MaaPetit がアクティブなときだけキー操作が有効です。オンにすると、ゲーム中や最小化中でもタスクの開始・停止や常駐アシストの切り替えができます。Windows でマウスボタンを使う場合もオンにしてください。',
     hotkeysMouseKeysUnsupported: 'この環境ではキーボードのキーと組み合わせのみ使用できます。マウスのサイドボタンと中ボタンは Windows 専用です',
     hotkeysWaylandWarning: '現在は Wayland セッションです。グローバルホットキーは X11 のキーグラブを使うため、「有効」と表示されても実際には反応しない場合があります。アプリ内のボタンかトレイメニューをご利用ください。',
-    hotkeysGlobalOnlyStart: 'グローバルモードでは開始のみ有効',
+    hotkeysGlobalOnlyStart: '同じキーを割り当てると、一覧で一番上の操作だけが実行されます',
     hotkeysGlobalConflict:
-      'ショートカット {{combo}} は既に使用されているため、グローバルショートカットは現在無効です。別のキーに変更するか、他のプログラムや重複起動したインスタンスが占有していないか確認してください。',
-    hotkeysGlobalRegisterFailed:
-      'グローバルショートカット {{combo}} の登録に失敗しました：{{error}}',
+      '{{combo}} は使用中のため、バックグラウンドでは使えません。他の登録済みキーは引き続き使えます。キーを変更するか、このキーを使用しているアプリ（別の MaaPetit を含む）を終了してから、グローバルショートカットをオフにして再度オンにしてください。',
+    hotkeysGlobalRegisterFailed: '{{combo}} をグローバルショートカットに登録できませんでした。他の登録済みキーは引き続き使えます。{{error}}',
     minimizeToTray: '閉じる時にトレイに最小化',
     minimizeToTrayHint: '閉じるボタンをクリックすると、終了せずにシステムトレイに隠れます',
     releaseWindowWhenIdle: 'アイドル時にゲームウィンドウを切断',

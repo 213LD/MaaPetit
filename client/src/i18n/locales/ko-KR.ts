@@ -546,15 +546,16 @@ export default {
     hotkeysStopTasks: '작업 중지 단축키',
     hotkeysHint:
       '메인 화면에서만 동작하며, 현재 인스턴스의 작업 시작 / 중지에 사용됩니다. Ctrl+F10, Ctrl+Shift+F11 과 같은 조합키도 지원합니다. F5 / F12 단독 키는 계속해서 시스템 / 브라우저용으로 예약됩니다.',
-    hotkeysConflict: '시작과 중지 단축키는 서로 다른 키여야 합니다. 다른 키를 선택해 주세요.',
+    hotkeysConflict: '작업 시작, 작업 중지, 상시 어시스트 전환에 서로 다른 단축키를 지정하세요.',
     hotkeysGlobal: '전역 단축키',
-    hotkeysGlobalHint: '창이 비활성화되어도 단축키 사용',
+    hotkeysGlobalHint:
+      '기본값은 꺼짐입니다. 일반적으로 MaaPetit 창이 활성화된 경우에만 키보드 단축키가 작동합니다. 이 옵션을 켜면 게임 중이거나 MaaPetit이 최소화된 상태에서도 작업을 시작하거나 중지하고 상시 어시스트를 켜고 끌 수 있습니다. Windows에서 마우스 단축키를 사용하려면 이 옵션을 켜세요.',
     hotkeysMouseKeysUnsupported: '이 환경에서는 키보드 키와 조합만 지원합니다. 마우스 사이드 버튼과 가운데 버튼은 Windows 전용입니다',
     hotkeysWaylandWarning: '현재 Wayland 세션입니다. 전역 단축키는 X11 키 그랩을 사용하므로 사용 중으로 표시되어도 실제로 동작하지 않을 수 있습니다. 앱 내 버튼이나 트레이 메뉴를 사용하세요.',
-    hotkeysGlobalOnlyStart: '전역 모드에서는 시작만 작동',
+    hotkeysGlobalOnlyStart: '키가 중복되면 목록에서 가장 위에 있는 동작만 실행됩니다',
     hotkeysGlobalConflict:
-      '단축키 {{combo}}이(가) 이미 사용 중이어서 전역 단축키가 현재 작동하지 않습니다. 다른 키로 변경하거나, 다른 프로그램 또는 중복 실행된 인스턴스가 해당 조합을 사용하고 있는지 확인해 주세요.',
-    hotkeysGlobalRegisterFailed: '전역 단축키 {{combo}} 등록 실패: {{error}}',
+      '{{combo}} 키는 이미 사용 중이어서 백그라운드에서 작동하지 않습니다. 다른 등록된 단축키는 계속 작동합니다. 키를 변경하거나 해당 키를 사용하는 프로그램(다른 MaaPetit 포함)을 종료한 뒤 전역 단축키를 껐다가 다시 켜세요.',
+    hotkeysGlobalRegisterFailed: '{{combo}} 키를 전역 단축키로 등록하지 못했습니다. 다른 등록된 단축키는 계속 작동합니다. {{error}}',
     minimizeToTray: '닫을 때 트레이로 최소화',
     minimizeToTrayHint: '닫기 버튼을 클릭하면 종료하지 않고 시스템 트레이에 숨깁니다',
     releaseWindowWhenIdle: '유휴 시 게임 창 연결 해제',

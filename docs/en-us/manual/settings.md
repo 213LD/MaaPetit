@@ -31,14 +31,21 @@ If you changed any default controls inside *Petit Planet*, keep them synced unde
 | **Backpack Key** (`GameKey_Backpack`) | `E (Recommended)`, `B`, `I`, `TAB` | `E` |
 | **Interact Key** (`GameKey_Interact`) | `F`, `E` | `F` |
 
-Configure client shortcuts under **Settings -> Hotkeys**:
+### Using hotkeys while playing
 
-| Action | Default Hotkey | Notes |
+In the desktop client, turn on **Settings → Hotkeys → Global hotkeys**. This setting is off by default, so keyboard shortcuts normally work only when MaaPetit has focus. When enabled, keep MaaPetit running and use the shortcuts while the game has focus, on a second monitor, or with MaaPetit minimized to the tray.
+
+| Default key | Action | When to use it |
 | --- | --- | --- |
-| **Start Tasks Hotkey** | `F10` | Supports single keys or modifier combos (`Ctrl+F10`); `F5` and `F12` are reserved |
-| **Stop Tasks Hotkey** | `F11` | Must differ from the Start Tasks hotkey |
-| **Toggle Resident Assist** | `F9` | Global hotkey; also accepts modifier combos and `Mouse Side 1`, `Mouse Side 2`, or `Middle Click` |
-| **Global hotkeys** | Off | When enabled, triggers **Start Tasks** even while MaaPetit is unfocused |
+| `F9` | Toggle Resident Assist | Select at least one feature in Resident Assist first. Holding and releasing the key toggles it only once. |
+| `F10` | Start the current task queue | Enable at least one runnable task first. |
+| `F11` | Stop tasks | Use while a task is running. |
+
+Click a key field and press a new key or combination such as `Ctrl+F10`. Use a different shortcut for each action and avoid `F5` and `F12`. On Windows, enabling global hotkeys also lets you assign the middle mouse button or either side button.
+
+**If a key does not respond**, check **Settings → Hotkeys** for a conflict. Choose another combination, or close the app using that key (including other copies of MaaPetit in the tray) and turn global hotkeys off and back on. Other registered shortcuts keep working. If the system delivers the key to MaaPetit, you can still use the affected keyboard shortcut with the client in focus.
+
+If the log shows that MaaPetit detected the start or stop hotkey, check the following entries for the game connection and task status. On Linux with Wayland, global shortcuts may be unreliable. Use the client buttons or tray menu instead.
 
 ## General & Local Web Server (`12701`)
 

@@ -546,15 +546,16 @@ export default {
     hotkeysStopTasks: '結束任務快捷鍵',
     hotkeysHint:
       '僅在主畫面中生效，用於開始 / 結束當前執行個體的任務。支援組合鍵（例如 Ctrl+F10、Ctrl+Shift+F11），純 F5/F12 仍保留給系統 / 瀏覽器快捷鍵。',
-    hotkeysConflict: '開始與結束快捷鍵不應相同，請選擇不同的按鍵',
+    hotkeysConflict: '請為開始任務、結束任務和切換常駐輔助設定不同的快捷鍵。',
     hotkeysGlobal: '全域快捷鍵',
-    hotkeysGlobalHint: '開啟後視窗失焦時也能使用快捷鍵',
+    hotkeysGlobalHint:
+      '預設關閉，鍵盤快捷鍵僅在 MaaPetit 視窗取得焦點時生效。開啟後，即使遊戲在前景或 MaaPetit 已最小化，也能啟停任務、切換常駐輔助。Windows 下使用滑鼠中鍵或側鍵也需開啟此項。',
     hotkeysMouseKeysUnsupported: '目前系統只支援鍵盤按鍵與組合鍵；滑鼠側鍵與中鍵僅 Windows 可用',
     hotkeysWaylandWarning: '目前是 Wayland 工作階段：全域快捷鍵走 X11 抓鍵，可能顯示已啟用但實際不觸發。建議改用應用程式內按鈕或托盤選單啟停。',
-    hotkeysGlobalOnlyStart: '全域模式下僅開始生效',
+    hotkeysGlobalOnlyStart: '同一按鍵只會執行清單中排在最前面的操作',
     hotkeysGlobalConflict:
-      '快捷鍵 {{combo}} 已被佔用，全域快捷鍵目前未生效。請更換按鍵，或檢查是否有其他程式 / 重複執行的實例佔用該組合鍵。',
-    hotkeysGlobalRegisterFailed: '全域快捷鍵 {{combo}} 註冊失敗：{{error}}',
+      '{{combo}} 已被佔用，無法在背景使用。其他已註冊的快捷鍵仍有效。請換鍵，或結束佔用該鍵的程式（包括其他 MaaPetit 執行個體）後重新開啟全域快捷鍵。',
+    hotkeysGlobalRegisterFailed: '無法註冊全域快捷鍵 {{combo}}。其他已註冊的快捷鍵仍有效。錯誤訊息：{{error}}',
     minimizeToTray: '關閉時最小化到托盤',
     minimizeToTrayHint: '點選關閉按鈕時隱藏到系統托盤而非退出程式',
     releaseWindowWhenIdle: '閒置時中斷遊戲視窗',
