@@ -16,6 +16,7 @@ import { useAppStore } from '@/stores/appStore';
 import { useShallow } from 'zustand/react/shallow';
 import { maaService } from '@/services/maaService';
 import { isDeveloperTask, isTaskAvailable } from '@/utils/developerTasks';
+import { matchesPinyinQuery } from '@/utils/pinyinSearch';
 import { useResolvedContent } from '@/services/contentResolver';
 import { loggers, generateTaskPipelineOverride } from '@/utils';
 import { getInterfaceLangKey } from '@/i18n';
@@ -260,12 +261,8 @@ export function AddTaskPanel({ desktopMode = false, onDone }: AddTaskPanelProps 
     return projectInterface.task.filter((task) => {
       if (!isTaskAvailable(task, devMode)) return false;
       const label = resolveI18nText(task.label, langKey) || task.name;
-      const searchLower = searchQuery.toLowerCase();
-
-      // 只根据搜索关键词过滤
-      return (
-        task.name.toLowerCase().includes(searchLower) || label.toLowerCase().includes(searchLower)
-      );
+      // 只根据搜索关键词过滤（支持原文、全拼与拼音首字母）
+      return matchesPinyinQuery(searchQuery, task.name, label);
     });
   }, [projectInterface, devMode, searchQuery, resolveI18nText, langKey]);
 
@@ -523,13 +520,9 @@ export function AddTaskPanel({ desktopMode = false, onDone }: AddTaskPanelProps 
   // 将过滤后的任务与前置任务按分组归类
   const filteredPretasks = useMemo(() => {
     if (!instance) return [];
-    const searchLower = searchQuery.toLowerCase();
     return pretasks.filter((item) => {
       const label = resolveI18nText(item.label, langKey) || item.name || item.exec;
-      return (
-        (item.name || '').toLowerCase().includes(searchLower) ||
-        label.toLowerCase().includes(searchLower)
-      );
+      return matchesPinyinQuery(searchQuery, item.name || '', label);
     });
   }, [instance, pretasks, searchQuery, resolveI18nText, langKey]);
 

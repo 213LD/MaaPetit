@@ -925,7 +925,7 @@ export function FlowerWorkbenchModal({
                 <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
                   <HandbookSearch
                     value={query}
-                    placeholder="搜索花色或拼音（如 hrmj）"
+                    placeholder="搜索花色或拼音（如 hryj）"
                     onChange={(value) => {
                       setQuery(value);
                       const match = filteredFamilies.find(({ id }) =>

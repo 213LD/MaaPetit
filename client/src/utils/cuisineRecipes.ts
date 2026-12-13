@@ -9,6 +9,7 @@
  */
 
 import i18n from '@/i18n';
+import { matchesPinyinQuery } from './pinyinSearch';
 import {
   calculateRecipeMaterialCost,
   type RecipeSlotSelections,
@@ -6962,26 +6963,25 @@ export function filterRecipes(options: RecipeFilterOptions): CuisineRecipe[] {
       return false;
     }
     if (q) {
-      const haystack = [
+      const matched = matchesPinyinQuery(
+        q,
         recipe.name,
-        EN_RECIPE_NAMES[recipe.name] ?? '',
+        EN_RECIPE_NAMES[recipe.name],
         getApplianceLabel(recipe.appliance),
-        EN_APPLIANCE_LABELS[recipe.appliance] ?? '',
+        EN_APPLIANCE_LABELS[recipe.appliance],
         getCategoryLabel(recipe.category),
-        EN_CATEGORY_LABELS[recipe.category]?.label ?? '',
+        EN_CATEGORY_LABELS[recipe.category]?.label,
         recipe.buffLabel,
-        EN_BUFF_LABELS[recipe.buffLabel] ?? '',
+        EN_BUFF_LABELS[recipe.buffLabel],
         ...recipe.tags,
-        ...recipe.tags.map((tag) => EN_TAG_LABELS[tag] ?? ''),
+        ...recipe.tags.map((tag) => EN_TAG_LABELS[tag]),
         ...recipe.ingredients.map((s) => s.label),
-        ...recipe.ingredients.map((s) => SEARCH_SYNONYM_MAP[s.label] ?? ''),
-        ...recipe.ingredients.map((s) => EN_SLOT_LABELS[s.label] ?? ''),
+        ...recipe.ingredients.map((s) => SEARCH_SYNONYM_MAP[s.label]),
+        ...recipe.ingredients.map((s) => EN_SLOT_LABELS[s.label]),
         recipe.note,
-        EN_NOTES[recipe.note] ?? '',
-      ]
-        .join(' ')
-        .toLowerCase();
-      if (!haystack.includes(q)) return false;
+        EN_NOTES[recipe.note],
+      );
+      if (!matched) return false;
     }
     return true;
   });

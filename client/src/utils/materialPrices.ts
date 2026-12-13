@@ -15,6 +15,7 @@
 import rawMaterialPrices from '@resource-data/material_prices.json';
 import rawCookingIngredients from '@resource-data/cooking_ingredients.json';
 import type { IngredientId, IngredientSlot } from './cuisineRecipes';
+import { matchesPinyinText } from './pinyinSearch';
 
 export type MaterialCategory =
   | 'aquatic'
@@ -230,7 +231,7 @@ export function getSlotCandidateMaterials(slot: IngredientSlot): readonly Materi
   return result;
 }
 
-/** 按中文名 / 全拼 / 拼音首字母（不区分大小写、包含匹配）过滤材料列表 */
+/** 按中文名 / 全拼 / 拼音首字母 / 中拼混输（不区分大小写、包含匹配）过滤材料列表 */
 export function searchMaterials(
   query: string,
   pool: readonly MaterialPriceEntry[] = MATERIAL_PRICES,
@@ -238,7 +239,11 @@ export function searchMaterials(
   const q = query.trim().toLowerCase();
   if (!q) return pool;
   return pool.filter(
-    (m) => m.name.includes(q) || m.pinyin.includes(q) || m.pinyinInitials.includes(q),
+    (m) =>
+      m.name.includes(q) ||
+      m.pinyin.includes(q) ||
+      m.pinyinInitials.includes(q) ||
+      matchesPinyinText(m.name, q),
   );
 }
 

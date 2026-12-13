@@ -91,6 +91,10 @@ export default defineConfig(async () => ({
             if (normalizedId.includes("/marked/") || normalizedId.includes("/dompurify/")) {
               return "vendor-markdown";
             }
+            // 拼音索引与速查
+            if (normalizedId.includes("/pinyin-pro/")) {
+              return "vendor-pinyin";
+            }
             // 工具库
             if (
               normalizedId.includes("/semver/") ||

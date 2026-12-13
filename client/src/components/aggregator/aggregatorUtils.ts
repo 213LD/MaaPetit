@@ -18,6 +18,7 @@ import type {
   AggregatorMutateResponse,
 } from '@/types/aggregator';
 import { isTauri } from '@/utils/paths';
+import { matchesPinyinQuery } from '@/utils/pinyinSearch';
 
 /** Price listings store their crop names separately from other aggregator items. */
 export function getVegetableReportTarget(item: AggregatorItem, fallback: string): string {
@@ -292,7 +293,7 @@ export function filterClientItems(
         typeof item.title === 'string' ? item.title : '',
         typeof item.content === 'string' ? item.content : '',
       ];
-      return fields.some((field) => field.toLowerCase().includes(keyword));
+      return matchesPinyinQuery(keyword, ...fields);
     });
   }
 

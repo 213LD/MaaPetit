@@ -26,6 +26,7 @@ import {
   type FlowerRecipe,
 } from '@/utils/flowerHybrid';
 import { buildBreedRecommendations, type BreedRecommendation, type FlowerInventory } from '@/utils/flowerBoard';
+import { matchesPinyinQuery } from '@/utils/pinyinSearch';
 
 const STORAGE_KEY = 'maapetit-flower-inventory-v1';
 
@@ -147,11 +148,15 @@ export function FlowerBreedBoard({ onSimulateRecipe }: Props = {}) {
     return FLOWER_FAMILIES.filter((family) => {
       const tiers = getFamilyColorTiers(family.id);
       const matchesQuery = normalizedQuery.length === 0
-        || getFamilyName(family.id).toLowerCase().includes(normalizedQuery)
-        || tiers.some((tier) =>
-          getColorName(family.id, tier.color).toLowerCase().includes(normalizedQuery)
-          // 完整花名（如「青百合」/「White Daisy」）也要能搜到，别只匹配花系名和颜色名。
-          || getFlowerDisplayName(family.id, tier.color).toLowerCase().includes(normalizedQuery));
+        || matchesPinyinQuery(
+          query,
+          getFamilyName(family.id),
+          ...tiers.flatMap((tier) => [
+            getColorName(family.id, tier.color),
+            // 完整花名（如「青百合」/「White Daisy」）也要能搜到，别只匹配花系名和颜色名。
+            getFlowerDisplayName(family.id, tier.color),
+          ]),
+        );
       if (!matchesQuery) return false;
       if (!onlyOwned) return true;
       return tiers.some((tier) => (inventory[flowerKey(family.id, tier.color)] ?? 0) > 0);

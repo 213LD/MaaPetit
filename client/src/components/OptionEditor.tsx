@@ -37,6 +37,7 @@ import {
 } from '@/utils/inputOptionValidation';
 import { screenshotDirectories } from '@/utils/screenshotFolder';
 import { stripInlineRichText } from '@/utils/richText';
+import { matchesPinyinQuery } from '@/utils/pinyinSearch';
 import { SwitchButton, TextInput, FileInput, TimeInput, HotkeyInput } from './FormControls';
 import { GameKeyInput } from './GameKeyInput';
 import { MovementStepsEditor } from './MovementStepsEditor';
@@ -1047,14 +1048,11 @@ function OptionSelectComboBox({
 
   const selectedOption = options.find((opt) => opt.value === value);
 
-  // 过滤选项：label 可能含行内 Markdown（图标等），按去掉标记的纯文本匹配
+  // 过滤选项：label 可能含行内 Markdown（图标等），按去掉标记的纯文本与拼音匹配
   const filteredOptions = useMemo(() => {
     if (!searchQuery.trim()) return options;
-    const query = searchQuery.toLowerCase();
-    return options.filter(
-      (opt) =>
-        stripInlineRichText(opt.label).toLowerCase().includes(query) ||
-        opt.value.toLowerCase().includes(query),
+    return options.filter((opt) =>
+      matchesPinyinQuery(searchQuery, stripInlineRichText(opt.label), opt.value),
     );
   }, [options, searchQuery]);
 

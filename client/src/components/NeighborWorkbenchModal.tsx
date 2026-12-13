@@ -289,7 +289,7 @@ export function NeighborWorkbenchModal({
               <HandbookSearch
                 value={query}
                 onChange={setQuery}
-                placeholder={isPage ? '搜索友邻姓名、昵称或特长' : undefined}
+                placeholder={isPage ? '搜索友邻姓名、昵称、特长或拼音' : undefined}
               />
               <HandbookChoice
                 value={mode}
