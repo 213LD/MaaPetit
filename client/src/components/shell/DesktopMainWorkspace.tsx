@@ -140,6 +140,23 @@ export function computeTabRailWheelScrollDelta(
   return deltaY * scale;
 }
 
+export interface FlowTabCloseState {
+  openInstanceCount: number;
+  isRunning: boolean;
+  isEditing: boolean;
+  isClosing: boolean;
+}
+
+/** Whether a desktop flow tab can be closed without stopping or losing the last flow. */
+export function canCloseFlowTab({
+  openInstanceCount,
+  isRunning,
+  isEditing,
+  isClosing,
+}: FlowTabCloseState): boolean {
+  return openInstanceCount > 1 && !isRunning && !isEditing && !isClosing;
+}
+
 export interface FlowQuickPickItem {
   id: string;
   name: string;
@@ -180,7 +197,16 @@ export function FlowQuickPickMenu({
         return (
           <div
             key={inst.id}
+            onMouseDown={(e) => {
+              if (e.button === 1 && canClose) e.preventDefault();
+            }}
             onContextMenu={onContextMenu ? (e) => onContextMenu(e, inst.id) : undefined}
+            onAuxClick={(e) => {
+              if (e.button !== 1 || !canClose) return;
+              e.preventDefault();
+              e.stopPropagation();
+              onCloseInstance(inst);
+            }}
             className={clsx(
               'group w-full h-8 px-1 rounded-[6px] transition-colors flex items-center gap-1',
               active
@@ -335,6 +361,8 @@ export function DesktopMainWorkspace() {
     () => instances.find((i) => i.id === activeInstanceId) ?? instances[0] ?? null,
     [instances, activeInstanceId],
   );
+  const closingTabSet = useMemo(() => new Set(closingTabIds), [closingTabIds]);
+  const openInstanceCount = instances.filter((instance) => !closingTabSet.has(instance.id)).length;
 
   const langKey = getInterfaceLangKey(language);
   const translations = interfaceTranslations[langKey];
@@ -1041,6 +1069,12 @@ export function DesktopMainWorkspace() {
                   {instances.map((inst) => {
                     const isActive = inst.id === activeInstance?.id;
                     const isEditing = editingId === inst.id;
+                    const canClose = canCloseFlowTab({
+                      openInstanceCount,
+                      isRunning: inst.isRunning,
+                      isEditing,
+                      isClosing: closingTabSet.has(inst.id),
+                    });
                     return (
                       <div
                         key={inst.id}
@@ -1054,6 +1088,15 @@ export function DesktopMainWorkspace() {
                         data-instance-id={inst.id}
                         role="tab"
                         aria-selected={isActive}
+                        onMouseDown={(e) => {
+                          if (e.button === 1 && canClose) e.preventDefault();
+                        }}
+                        onAuxClick={(e) => {
+                          if (e.button !== 1 || !canClose) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          handleRequestCloseInstances([inst.id], inst.name);
+                        }}
                         onClick={() => {
                           if (!isEditing) setActiveInstance(inst.id);
                         }}
@@ -1066,7 +1109,7 @@ export function DesktopMainWorkspace() {
                         className={clsx(
                           'group mp-rail-tab max-w-[168px]',
                           isActive && 'active',
-                          !isEditing && instances.length > 1 && !inst.isRunning && 'mp-rail-tab-closable',
+                          canClose && 'mp-rail-tab-closable',
                         )}
                       >
                         {isEditing ? (
@@ -1101,7 +1144,7 @@ export function DesktopMainWorkspace() {
                             >
                               {inst.name}
                             </span>
-                            {instances.length > 1 && !inst.isRunning && (
+                            {canClose && (
                               <button
                                 type="button"
                                 onClick={(e) => {

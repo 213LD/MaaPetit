@@ -28,7 +28,8 @@ describe('closable desktop flow tab label centering contract (Issue #407)', () =
   });
 
   it('applies closable alignment classes only to non-editing, non-running tabs when multiple flows exist', () => {
-    expect(workspace).toContain("!isEditing && instances.length > 1 && !inst.isRunning && 'mp-rail-tab-closable'");
+    expect(workspace).toContain('const canClose = canCloseFlowTab({');
+    expect(workspace).toContain("canClose && 'mp-rail-tab-closable'");
     expect(workspace).toContain("instances.length > 1 && !inst.isRunning && 'mp-rail-tab-label'");
     expect(workspace).toContain('mp-rail-tab-close w-4 h-4');
   });
