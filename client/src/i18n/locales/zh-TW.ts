@@ -2030,7 +2030,7 @@ export default {
     qqCounts: '{{sessions}} 場 · 拋竿 {{casts}} · 漁獲 {{catches}} · 逃脫 {{escaped}} · 逾時 {{timeouts}}',
     qqCompactQuality: '🟨金色 {{gold}} · 🟪紫色 {{purple}}',
     qqQuality: '🟨金色 {{gold}} · 🟪紫色 {{purple}} · 金邊 {{edge}} · 新魚種 {{fresh}}',
-    qqBindHint: '透過騰訊官方掃碼綁定建立一個僅屬於你的 QQ 機器人：用接收通知的 QQ 掃碼完成綁定，綁定後請在 QQ 中將該機器人加為好友，否則通知傳送會失敗。任務結束時機器人會透過私聊傳送結果。',
+    qqBindHint: '建議為 MaaPetit 單獨建立一個 QQ 機器人。綁定其他應用程式正在使用的機器人，可能會中斷該程式的連線。請用接收通知的 QQ 帳號掃碼，綁定後將機器人加為好友，才能透過私訊收到任務結果。',
     qqScanTip: '請用手機 QQ 掃描 QR 碼',
     qqBindWaiting: '等待掃碼…',
     qqBindScanned: '已掃碼，請在手機上確認',

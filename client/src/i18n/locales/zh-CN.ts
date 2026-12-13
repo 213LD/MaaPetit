@@ -2039,7 +2039,7 @@ export default {
     qqCounts: '{{sessions}} 场 · 抛竿 {{casts}} · 渔获 {{catches}} · 逃脱 {{escaped}} · 超时 {{timeouts}}',
     qqCompactQuality: '🟨金色 {{gold}} · 🟪紫色 {{purple}}',
     qqQuality: '🟨金色 {{gold}} · 🟪紫色 {{purple}} · 金边 {{edge}} · 新鱼种 {{fresh}}',
-    qqBindHint: '通过腾讯官方扫码绑定创建一个仅属于你的 QQ 机器人：用接收通知的 QQ 扫码完成绑定，绑定后请在 QQ 中添加该机器人为好友，否则通知发送会失败。任务结束时机器人会通过私聊发送结果。',
+    qqBindHint: '建议为 MaaPetit 单独创建一个 QQ 机器人。绑定其他应用正在使用的机器人，可能会中断该应用的连接。请用接收通知的 QQ 账号扫码，绑定后将机器人加为好友，才能收到任务结果私信。',
     qqScanTip: '请用手机 QQ 扫描二维码',
     qqBindWaiting: '等待扫码…',
     qqBindScanned: '已扫码，请在手机上确认',

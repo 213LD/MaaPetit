@@ -2092,7 +2092,7 @@ export default {
     qqCounts: 'Sessions {{sessions}} · Casts {{casts}} · Caught {{catches}} · Escaped {{escaped}} · Timeouts {{timeouts}}',
     qqCompactQuality: '🟨Gold {{gold}} · 🟪Purple {{purple}}',
     qqQuality: '🟨Gold {{gold}} · 🟪Purple {{purple}} · Gold edge {{edge}} · New species {{fresh}}',
-    qqBindHint: 'Bind a personal QQ bot through Tencent\'s official QR flow: scan with the QQ account that should receive notifications. After binding, add the bot as a friend in QQ, otherwise sending will fail. The bot messages you the run result in a private chat when a run ends.',
+    qqBindHint: 'We recommend creating a separate QQ bot for MaaPetit. Linking a bot already in use may disconnect it from the other app. Scan with the QQ account that should receive notifications, then add the bot as a friend to receive task results by private message.',
     qqScanTip: 'Scan the QR code with mobile QQ',
     qqBindWaiting: 'Waiting for scan…',
     qqBindScanned: 'Scanned — confirm on your phone',

@@ -2060,7 +2060,7 @@ export default {
     qqCounts: '{{sessions}}회 · 투척 {{casts}} · 어획 {{catches}} · 도주 {{escaped}} · 시간 초과 {{timeouts}}',
     qqCompactQuality: '🟨금색 {{gold}} · 🟪보라색 {{purple}}',
     qqQuality: '🟨금색 {{gold}} · 🟪보라색 {{purple}} · 금테 {{edge}} · 신규 {{fresh}}',
-    qqBindHint: 'Tencent 공식 QR 연동으로 본인 전용 QQ 봇을 만듭니다. 알림을 받을 QQ로 스캔하여 연동하세요. 연동 후 QQ에서 해당 봇을 친구로 추가하지 않으면 전송에 실패합니다. 실행이 끝나면 봇이 개인 채팅으로 결과를 보냅니다.',
+    qqBindHint: 'MaaPetit 전용 QQ 봇을 만드는 것을 권장합니다. 다른 앱에서 사용 중인 봇을 연동하면 해당 앱과의 연결이 끊어질 수 있습니다. 알림을 받을 QQ 계정으로 QR 코드를 스캔한 뒤 봇을 친구로 추가해야 개인 채팅으로 작업 결과를 받을 수 있습니다.',
     qqScanTip: '모바일 QQ로 QR 코드를 스캔하세요',
     qqBindWaiting: '스캔 대기 중…',
     qqBindScanned: '스캔됨 — 휴대폰에서 확인하세요',

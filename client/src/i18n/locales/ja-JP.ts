@@ -2074,7 +2074,7 @@ export default {
     qqCounts: '{{sessions}} 回 · 投げ {{casts}} · 釣果 {{catches}} · 逃げ {{escaped}} · 時間切れ {{timeouts}}',
     qqCompactQuality: '🟨金 {{gold}} · 🟪紫 {{purple}}',
     qqQuality: '🟨金 {{gold}} · 🟪紫 {{purple}} · 金枠 {{edge}} · 新種 {{fresh}}',
-    qqBindHint: 'Tencent 公式の QR 連携で、あなた専用の QQ ボットを作成します。通知を受け取る QQ でスキャンして連携してください。連携後、QQ でそのボットを友達追加しないと送信に失敗します。実行終了時にボットがプライベートチャットで結果を送信します。',
+    qqBindHint: 'MaaPetit 専用の QQ ボットを作成することをおすすめします。他のアプリで使用中のボットを連携すると、そのアプリとの接続が切れる場合があります。通知を受け取る QQ アカウントで QR コードを読み取り、連携後にボットを友だちに追加すると、タスク結果が個人チャットに届きます。',
     qqScanTip: 'モバイル QQ で QR コードをスキャンしてください',
     qqBindWaiting: 'スキャン待ち…',
     qqBindScanned: 'スキャン済み — スマートフォンで確認してください',
