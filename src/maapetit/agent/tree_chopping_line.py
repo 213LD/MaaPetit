@@ -130,6 +130,13 @@ TASK_NIGHT_SHADE_V = (42, 96)
 # saturated count, and only when they are most of the patch (a grey night tile reads S ~13, hue anywhere).
 TASK_NIGHT_COOL_H = (106, 160)
 TASK_NIGHT_HUE_S_MIN = 20
+# At dusk the dark cobbles down the middle of a stone path (石板路) beside the road read as warm and grey as sand in
+# a crown's shade (12-13 16:32: H 5-15, S 45-80, V 64-99), but as a strip along the road: 24-38 px wide and
+# 1.8-3.4 times as tall, and mostly taken by that grey-pink rule alone (`SAND_DUSK_SOIL_S_RATIO`). A tile seen at
+# dusk was never narrower than 36 px or taller than 1.64 times its width, except a sliver of one in a crown's
+# shade (12-12 18:38, 32x66 px), and that one the sand windows took most of.
+TASK_DUSK_STRIP_MAX_W = 40
+TASK_DUSK_STRIP_RATIO = 1.75
 TASK_MIN_AREA_PX = 1200
 # One tile shows at most ~90x70 px: a bigger blob is sunlit bare ground or sky the weaker-sun floor lets in.
 TASK_MAX_BOX_PX = (130, 100)
@@ -175,9 +182,12 @@ TASK_TWILIGHT_V_MIN = 100
 # hour this was measured at (from there `SAND_AFTERNOON` takes over).
 TASK_LOW_SUN_S_RISE = 27
 # Toward the evening the sand's hue drops as well (16:07 H 16-19, 16:57 H 8-11): between the rows of
-# `SAND_AFTERNOON` (`hour, H lo, H hi, S max, V min`) each limit runs on a straight line.
+# `SAND_AFTERNOON` (`hour, H lo, H hi, S max, V min`) each limit runs on a straight line. In between it is at
+# its deepest: 12-13 16:32 the sand read H 12-18, S 161-188, V 103-198 (lower down in a crown's shade), the
+# soil beside it S 198-218, so the cap peaks there.
 SAND_AFTERNOON: tuple[tuple[float, int, int, int, int], ...] = (
     (16.10, 7, 25, 173, 119),
+    (16.55, 6, 19, 192, 100),
     (16.95, 6, 13, 160, 122),
 )
 # Dusk (from the sun's setting, `SUNSET_H`): the yellow flower grass (H 15-24,
@@ -570,10 +580,18 @@ def detect_task_tiles(
     `soil_sv`: median saturation and brightness of the road under the player, for the dusk grey-pink sand
     (`SAND_DUSK_SOIL_S_RATIO`, `SAND_DUSK_SOIL_V_RATIO`).
     """
+    return _task_masks(hsv, lighting, light, soil_sv)[0]
+
+
+def _task_masks(
+    hsv: Frame, lighting: str, light: LineLight | None, soil_sv: tuple[float, float] | None
+) -> tuple[Frame, MaskBool]:
+    """`detect_task_tiles` and, apart, where a color window took the pixel (not only the dusk grey-pink rule)."""
     h, w = hsv.shape[:2]
     hue, sat, val = hsv[..., 0], hsv[..., 1], hsv[..., 2]
     if lighting == "night":
         m = _night_sand(hue, sat, val)
+        windowed = m
     else:
         light = light or _light
         day = (light.task_day_h[0], light.task_day_h[1], TASK_DAY_S[0], light.task_day_s_max, light.task_day_v_min)
@@ -582,6 +600,9 @@ def detect_task_tiles(
         m = np.zeros(hue.shape, bool)
         for h_lo, h_hi, s_lo, s_hi, v_min in windows:
             m |= (hue >= h_lo) & (hue <= h_hi) & (sat >= s_lo) & (sat <= s_hi) & (val >= v_min)
+        if light.dusk:  # Where in the scene night has already fallen: its sand.
+            m |= _night_sand(hue, sat, val, warm=False)
+        windowed = m.copy()
         if light.dusk and soil_sv is not None:
             soil_s, soil_v = soil_sv
             reddish = (hue <= SAND_DUSK_GREY_H[0]) | (hue >= SAND_DUSK_GREY_H[1]) | (sat <= SAND_DUSK_GREY_S_ANY_H)
@@ -589,13 +610,11 @@ def detect_task_tiles(
                 (sat <= soil_s) & (val >= SAND_DUSK_SOIL_V_RATIO * soil_v)
             )
             m |= reddish & paler & (val >= SAND_DUSK_GREY_V[0]) & (val <= SAND_DUSK_GREY_V[1])
-        if light.dusk:  # Where in the scene night has already fallen: its sand.
-            m |= _night_sand(hue, sat, val, warm=False)
     mask = m.astype(np.uint8) * 255
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
     mask[build_chop_hud_mask(h, w) > 0] = 0
     mask[build_player_sprite_mask(h, w) > 0] = 0
-    return mask
+    return mask, windowed
 
 
 def _row_runs(row: Frame, x_off: int) -> list[tuple[int, int]]:
@@ -926,7 +945,7 @@ def _task_tiles(
 ) -> tuple[ForwardChopTile, ...]:
     ox, oy = PLAYER_TILE_CENTER_XY
     soil_sv = _soil_sv_near(hsv, soil, line, leg_x) if light.dusk else None
-    mask = detect_task_tiles(hsv, lighting, light, soil_sv=soil_sv)
+    mask, windowed = _task_masks(hsv, lighting, light, soil_sv)
     n, labels, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
     out: list[ForwardChopTile] = []
     for i in range(1, n):
@@ -935,10 +954,14 @@ def _task_tiles(
             continue
         if lighting in ("night", "dusk"):
             bx, by, bw, bh = (int(v) for v in stats[i, :4])
-            px = hsv[by : by + bh, bx : bx + bw][labels[by : by + bh, bx : bx + bw] == i]
+            blob = labels[by : by + bh, bx : bx + bw] == i
+            px = hsv[by : by + bh, bx : bx + bw][blob]
             tinted = px[px[:, 1] >= TASK_NIGHT_HUE_S_MIN, 0]
             if 2 * tinted.size >= area and TASK_NIGHT_COOL_H[0] <= float(np.median(tinted)) <= TASK_NIGHT_COOL_H[1]:
                 continue  # Paving or cobbles, not sand.
+            if lighting == "dusk" and bw <= TASK_DUSK_STRIP_MAX_W and bh >= TASK_DUSK_STRIP_RATIO * bw:
+                if 2 * int(np.count_nonzero(windowed[by : by + bh, bx : bx + bw][blob])) < area:
+                    continue  # The dark middle of a stone path, not a tile.
         cx, cy = float(cents[i][0]), float(cents[i][1])
         x_line = leg_x(cy) if leg_x is not None else float(ox)
         off = cx - x_line

@@ -301,6 +301,32 @@ class LineRouteVisionTests(unittest.TestCase):
         finally:
             set_line_light(LineLight())
 
+    def test_sand_at_its_deepest_half_past_four_and_no_stone_path_strip(self) -> None:
+        # Live 12-13 16:32 (default 07:00-16:00 daylight): the sand read S 161-188, over the cap the afternoon
+        # rows gave then (~166), so no tile was seen; while the dark middle of a stone path east of the road
+        # (H 5-15, S 45-80) passed the dusk grey-pink rule as a narrow strip, and every chop went into thin air.
+        def hsv_bgr(h: int, s: int, v: int) -> tuple[int, int, int]:
+            return tuple(int(c) for c in cv2.cvtColor(np.uint8([[[h, s, v]]]), cv2.COLOR_HSV2BGR)[0, 0])
+
+        def frame_with(strip: tuple[int, int, int]) -> np.ndarray:
+            frame = np.full((720, 1280, 3), hsv_bgr(56, 180, 55), np.uint8)  # Grass in the long shadows.
+            cv2.rectangle(frame, (OX - 30, 60), (OX + 30, 700), hsv_bgr(11, 208, 80), -1)  # Soil road.
+            cv2.rectangle(frame, (OX - 5, 60), (OX + 5, 700), hsv_bgr(20, 20, 235), -1)  # The line.
+            cv2.rectangle(frame, (OX - 138, OY - 120), (OX - 62, OY - 64), hsv_bgr(14, 178, 150), -1)  # Sand.
+            cv2.rectangle(frame, (OX + 100, OY - 100), (OX + 126, OY - 34), hsv_bgr(*strip), -1)  # 27x67 strip.
+            return frame
+
+        try:
+            set_line_light(line_light(16 + 32 / 60))
+            view = observe_line_route(frame_with((9, 60, 85)))  # Stone path cobbles.
+            self.assertAlmostEqual(view.rail_x, OX, delta=3.0)
+            self.assertEqual([t.side for t in view.side_tiles()], ["west"])
+            # A sliver of sand the sand windows take (lit dusk sand, H 6-12 S 118-160) still counts, narrow or not.
+            sliver = observe_line_route(frame_with((9, 140, 150)))
+            self.assertEqual(sorted(t.side for t in sliver.side_tiles()), ["east", "west"])
+        finally:
+            set_line_light(LineLight())
+
     def test_line_between_sunlit_soil_counts_at_noon_but_ginkgo_leaves_are_not_soil(self) -> None:
         # Live 12-12 11:14 / ~11:32: the soil beside the line read V 180-189 in the noon sun (over the old
         # ceiling of 170), so the line ahead was dropped: a false route end, and pacing back and forth.
