@@ -17,6 +17,7 @@ from maapetit import mcp as mcp_server
 from maapetit.agent import task_control
 from maapetit.agent.action import coastal_fishing as cf_mod
 from maapetit.agent.action import fishing as f_mod
+from maapetit.agent.navigation import controller as nav_ctrl
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -575,7 +576,7 @@ class CoastalFishingCustomStopTests(unittest.TestCase):
             patch.object(cf_mod, "is_idle_hud", return_value=True),
             patch.object(cf_mod, "aim_and_cast_reticle", return_value=fake_aim_res),
             patch.object(cf_mod, "submit_aim_samples", lambda *a, **kw: None),
-            patch.object(cf_mod, "relative_camera", lambda *a, **kw: None),
+            patch.object(nav_ctrl, "relative_camera", lambda *a, **kw: None),
             patch.object(cf_mod, "task_time", fake_task_time),
             patch.object(fishing_stop, "task_time", fake_task_time),
             patch.object(cf_mod, "pitch_to_top_down", lambda *a, **kw: None),

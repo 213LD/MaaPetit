@@ -6,28 +6,21 @@ HSV/ROI boxes, timing constants, and public action registrations.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol, TypeVar, assert_never, cast
+from typing import TYPE_CHECKING, assert_never
 
 from maapetit.agent import debug_hud, fishing_vision as _fv, food_vision as _food_v
-from maapetit.agent.daily.exploration import DialogueDetector
-from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.fishing_vision import (
     BiteHit,
     CENTER_TOAST_ROI,
-    CatchOcrResult,
-    FishingVision,
     MAX_EAT_ATTEMPTS,
     NO_STAMINA_KEYWORDS,
     ReelNetworkStatus,
-    ReelResult,
 )
-from maapetit.agent.food_vision import FoodVision
 from maapetit.agent.img_types import Frame
 from maapetit.agent.navigation import controller as _nav_ctrl
-from maapetit.agent.navigation.controller import ForegroundInput
 from maapetit.agent.network_recovery import (
     NetworkFatal,
     NetworkOk,
@@ -36,182 +29,19 @@ from maapetit.agent.network_recovery import (
     NetworkRecoveryOutcome,
     NetworkStopped,
 )
+from maapetit.agent.protocols import (
+    CoastalVisionProtocol,
+    DialogueDetectorProtocol,
+    FishingVisionProtocol,
+    FoodVisionProtocol,
+    ForegroundInputProtocol,
+    RuntimeProtocol,
+)
 from maapetit.agent.task_control import task_time
 from maapetit.agent.time_budget import timed
 
 if TYPE_CHECKING:
     from maapetit.agent.coastal_vision import CastReticle
-    from maapetit.agent.daily.exploration import DialogueHit
-    from maapetit.agent.fishing_vision import _RetractRuntime
-    from maapetit.agent.navigation.controller import ControllerProtocol
-
-
-_HookT = TypeVar("_HookT")
-
-
-class _FinishCatchDialogueFn(Protocol):
-    def __call__(
-        self,
-        runtime: Runtime,
-        vision: FishingVision,
-        detect_dialogue: Callable[[Frame], DialogueHit | None],
-        *,
-        dialogue_frame: Frame | None = None,
-        toast_frames: Sequence[Frame] = (),
-        recognize_name: bool = False,
-        detect_radiant: bool = False,
-        screenshot_dir: Path | None = None,
-        mask_screenshot_uid: bool = True,
-    ) -> CatchOcrResult: ...
-
-
-class _MakePreEatReadyFn(Protocol):
-    def __call__(
-        self,
-        vision: FishingVision,
-        *,
-        dialogue_detector: DialogueDetector | None = None,
-    ) -> Callable[[Frame], bool] | None: ...
-
-
-class _PerformSafeEatFn(Protocol):
-    def __call__(
-        self,
-        runtime: Runtime,
-        food_vision: FoodVision,
-        ref_frame: Frame,
-        *,
-        max_attempts: int = ...,
-        stamina_toast_active_fn: Callable[[Frame], bool] | None = None,
-        idle_hud_ready_fn: Callable[[Frame], bool] | None = None,
-        pre_eat_ready_fn: Callable[[Frame], bool] | None = None,
-        pre_eat_settle_s: float = ...,
-    ) -> tuple[bool, int, Frame]: ...
-
-
-class _RecognizeCatchInfoFn(Protocol):
-    def __call__(
-        self,
-        runtime: Runtime,
-        *,
-        dialogue_frame: Frame | None = None,
-        toast_frames: Sequence[Frame] = (),
-        live_fallback: bool = True,
-        screenshot_dir: Path | None = None,
-        mask_screenshot_uid: bool = True,
-    ) -> CatchOcrResult: ...
-
-
-class _RetractIfLineActiveFn(Protocol):
-    def __call__(
-        self,
-        runtime: Runtime,
-        adapter: ForegroundInput | None,
-        vision: FishingVision,
-        ref_frame: Frame,
-        *,
-        retract_fn: Callable[[_RetractRuntime, ForegroundInput, FishingVision], bool] | None = None,
-    ) -> Frame: ...
-
-
-class _RunReelLoopFn(Protocol):
-    def __call__(
-        self,
-        adapter: ForegroundInput,
-        vision: FishingVision,
-        *,
-        capture_frame: Callable[[], Frame | None],
-        sleep_fn: Callable[[float], bool | None],
-        is_stopped: Callable[[], bool],
-        now_fn: Callable[[], float],
-        detect_dialogue: Callable[[Frame], DialogueHit | None] | None = None,
-        detect_reticle: Callable[[Frame], CastReticle | None] | None = None,
-        reel_timeout: float = ...,
-        allow_background: bool = ...,
-        red_line_bounds: tuple[int, int, int, int] = ...,
-        dismiss_blocking_popup: Callable[[Frame], bool] | None = None,
-        check_network_disconnect: Callable[[Frame], ReelNetworkStatus | None] | None = None,
-    ) -> ReelResult: ...
-
-
-def _hook_from_namespace(namespace: Mapping[str, object], name: str, default: _HookT) -> _HookT:
-    if name not in namespace:
-        return default
-    return cast(_HookT, namespace[name])
-
-
-@dataclass(frozen=True)
-class FishingRuntimeHooks:
-    """Injectable runtime callables that preserve caller-module monkeypatching."""
-
-    dismiss_fishing_blocking_popup: Callable[[Runtime, Frame | None], tuple[bool, Frame]] = (
-        _fv.dismiss_fishing_blocking_popup
-    )
-    finish_catch_dialogue: _FinishCatchDialogueFn = _fv.finish_catch_dialogue
-    has_fishing_blocking_popup_cue: Callable[[Frame], bool] = _fv.has_fishing_blocking_popup_cue
-    inspect_catch_toast_rarity: Callable[
-        [Sequence[Frame]], tuple[str | None, tuple[int, int, int] | None]
-    ] = _fv.inspect_catch_toast_rarity
-    is_cast_line_active: Callable[[FishingVision, Frame], bool] = _fv.is_cast_line_active
-    is_idle_hud: Callable[[FishingVision, Frame], bool] = _fv.is_idle_hud
-    make_idle_hud_ready_fn: Callable[[FishingVision], Callable[[Frame], bool] | None] = (
-        _fv.make_idle_hud_ready_fn
-    )
-    make_pre_eat_ready_fn: _MakePreEatReadyFn = _fv.make_pre_eat_ready_fn
-    perform_safe_eat: _PerformSafeEatFn = _food_v.perform_safe_eat
-    recognize_catch_info: _RecognizeCatchInfoFn = _fv.recognize_catch_info
-    relative_camera: Callable[[ControllerProtocol, int, int], object] = _nav_ctrl.relative_camera
-    retract_cast_and_wait: Callable[[_RetractRuntime, ForegroundInput, FishingVision], bool] = (
-        _fv.retract_cast_and_wait
-    )
-    retract_if_line_still_active: _RetractIfLineActiveFn = _fv.retract_if_line_still_active
-    run_reel_loop: _RunReelLoopFn = _fv.run_reel_loop
-
-    @classmethod
-    def from_namespace(cls, namespace: Mapping[str, object]) -> FishingRuntimeHooks:
-        return cls(
-            dismiss_fishing_blocking_popup=_hook_from_namespace(
-                namespace, "dismiss_fishing_blocking_popup", _fv.dismiss_fishing_blocking_popup
-            ),
-            finish_catch_dialogue=_hook_from_namespace(
-                namespace, "finish_catch_dialogue", _fv.finish_catch_dialogue
-            ),
-            has_fishing_blocking_popup_cue=_hook_from_namespace(
-                namespace, "has_fishing_blocking_popup_cue", _fv.has_fishing_blocking_popup_cue
-            ),
-            inspect_catch_toast_rarity=_hook_from_namespace(
-                namespace, "inspect_catch_toast_rarity", _fv.inspect_catch_toast_rarity
-            ),
-            is_cast_line_active=_hook_from_namespace(
-                namespace, "is_cast_line_active", _fv.is_cast_line_active
-            ),
-            is_idle_hud=_hook_from_namespace(namespace, "is_idle_hud", _fv.is_idle_hud),
-            make_idle_hud_ready_fn=_hook_from_namespace(
-                namespace, "make_idle_hud_ready_fn", _fv.make_idle_hud_ready_fn
-            ),
-            make_pre_eat_ready_fn=_hook_from_namespace(
-                namespace, "make_pre_eat_ready_fn", _fv.make_pre_eat_ready_fn
-            ),
-            perform_safe_eat=_hook_from_namespace(
-                namespace, "perform_safe_eat", _food_v.perform_safe_eat
-            ),
-            recognize_catch_info=_hook_from_namespace(
-                namespace, "recognize_catch_info", _fv.recognize_catch_info
-            ),
-            relative_camera=_hook_from_namespace(
-                namespace, "relative_camera", _nav_ctrl.relative_camera
-            ),
-            retract_cast_and_wait=_hook_from_namespace(
-                namespace, "retract_cast_and_wait", _fv.retract_cast_and_wait
-            ),
-            retract_if_line_still_active=_hook_from_namespace(
-                namespace, "retract_if_line_still_active", _fv.retract_if_line_still_active
-            ),
-            run_reel_loop=_hook_from_namespace(namespace, "run_reel_loop", _fv.run_reel_loop),
-        )
-
-
-DEFAULT_HOOKS = FishingRuntimeHooks()
 
 
 @dataclass(frozen=True)
@@ -236,7 +66,7 @@ def _noop() -> None:
     return None
 
 
-def is_zero_hunger(food_vision: FoodVision, frame: Frame) -> bool:
+def is_zero_hunger(food_vision: FoodVisionProtocol, frame: Frame) -> bool:
     """Return True when the food HUD is visible and hunger is depleted."""
     if not food_vision.ready:
         return False
@@ -245,14 +75,13 @@ def is_zero_hunger(food_vision: FoodVision, frame: Frame) -> bool:
 
 
 def pitch_to_top_down(
-    runtime: Runtime,
-    adapter: ForegroundInput,
+    runtime: RuntimeProtocol,
+    adapter: ForegroundInputProtocol,
     mode: FishingModeConfig,
     *,
     steps: int | None = None,
     dy_step: int | None = None,
     settle_s: float | None = None,
-    hooks: FishingRuntimeHooks = DEFAULT_HOOKS,
 ) -> None:
     """Push third-person camera pitch smoothly down to the maximum top-down angle."""
     resolved_steps = mode.pitch_steps if steps is None else steps
@@ -264,10 +93,7 @@ def pitch_to_top_down(
             return
         # Already a paced multi-step push (own `steps`/`dy_step`/sleep cadence); skip the
         # humanize sub-stepping so recalibration doesn't balloon from a few 0.03s ticks.
-        if hooks.relative_camera is _nav_ctrl.relative_camera:
-            _nav_ctrl.relative_camera(runtime.controller, 0, resolved_dy, humanize=False)
-        else:
-            hooks.relative_camera(runtime.controller, 0, resolved_dy)
+        _nav_ctrl.relative_camera(runtime.controller, 0, resolved_dy, humanize=False)
         runtime.sleep(0.03)
     runtime.sleep(resolved_settle_s)
 
@@ -288,16 +114,15 @@ EnsureStaminaOutcome = StaminaReady | StaminaExhausted
 
 
 def ensure_stamina(
-    runtime: Runtime,
-    adapter: ForegroundInput,
-    food_vision: FoodVision,
+    runtime: RuntimeProtocol,
+    adapter: ForegroundInputProtocol,
+    food_vision: FoodVisionProtocol,
     frame: Frame,
     *,
     auto_eat: bool,
     mode: FishingModeConfig,
-    fishing_vision: FishingVision,
-    dialogue_detector: DialogueDetector | None = None,
-    hooks: FishingRuntimeHooks = DEFAULT_HOOKS,
+    fishing_vision: FishingVisionProtocol,
+    dialogue_detector: DialogueDetectorProtocol | None = None,
 ) -> EnsureStaminaOutcome:
     """Ensure character is not at 0 hunger, returning a typed stamina outcome."""
     if not food_vision.ready:
@@ -313,13 +138,13 @@ def ensure_stamina(
         runtime.log(f"检测到饥饿值为 0，但快捷栏未配置食物，{mode.mode_label}安全停止。")
         return StaminaExhausted(frame=frame)
     with timed("eat"):
-        ate_ok, eaten_now, latest = hooks.perform_safe_eat(
+        ate_ok, eaten_now, latest = _food_v.perform_safe_eat(
             runtime,
             food_vision,
             frame,
             max_attempts=MAX_EAT_ATTEMPTS,
-            idle_hud_ready_fn=hooks.make_idle_hud_ready_fn(fishing_vision),
-            pre_eat_ready_fn=hooks.make_pre_eat_ready_fn(
+            idle_hud_ready_fn=_fv.make_idle_hud_ready_fn(fishing_vision),
+            pre_eat_ready_fn=_fv.make_pre_eat_ready_fn(
                 fishing_vision, dialogue_detector=dialogue_detector
             ),
             pre_eat_settle_s=0.12,
@@ -365,18 +190,17 @@ FallbackEatOutcome = (
 
 
 def try_fallback_eat(
-    runtime: Runtime,
-    food_vision: FoodVision,
+    runtime: RuntimeProtocol,
+    food_vision: FoodVisionProtocol,
     ref_frame: Frame,
     *,
     auto_eat: bool,
     exhausted_recoveries: int,
     reason: str,
     mode: FishingModeConfig,
-    fishing_vision: FishingVision,
-    adapter: ForegroundInput | None = None,
-    dialogue_detector: DialogueDetector | None = None,
-    hooks: FishingRuntimeHooks = DEFAULT_HOOKS,
+    fishing_vision: FishingVisionProtocol,
+    adapter: ForegroundInputProtocol | None = None,
+    dialogue_detector: DialogueDetectorProtocol | None = None,
 ) -> FallbackEatOutcome:
     """Attempt one fallback `[Z]` eat after a stamina toast."""
     if adapter is not None:
@@ -388,8 +212,8 @@ def try_fallback_eat(
     if st_now is not None and st_now.hud_visible and not st_now.food_configured:
         runtime.log(f"检测到角色没有力气且快捷栏未配置食物，{mode.mode_label}安全停止。")
         return FallbackEatBlocked(next_recoveries=exhausted_recoveries)
-    ref_frame = hooks.retract_if_line_still_active(
-        runtime, adapter, fishing_vision, ref_frame, retract_fn=hooks.retract_cast_and_wait,
+    ref_frame = _fv.retract_if_line_still_active(
+        runtime, adapter, fishing_vision, ref_frame, retract_fn=_fv.retract_cast_and_wait,
     )
     if runtime.stopped:
         return FallbackEatStopped(next_recoveries=exhausted_recoveries)
@@ -400,14 +224,14 @@ def try_fallback_eat(
         )
         is not None
     )
-    recovered, eaten, _ = hooks.perform_safe_eat(
+    recovered, eaten, _ = _food_v.perform_safe_eat(
         runtime,
         food_vision,
         ref_frame,
         max_attempts=1,
         stamina_toast_active_fn=toast_chk,
-        idle_hud_ready_fn=hooks.make_idle_hud_ready_fn(fishing_vision),
-        pre_eat_ready_fn=hooks.make_pre_eat_ready_fn(
+        idle_hud_ready_fn=_fv.make_idle_hud_ready_fn(fishing_vision),
+        pre_eat_ready_fn=_fv.make_pre_eat_ready_fn(
             fishing_vision, dialogue_detector=dialogue_detector
         ),
         pre_eat_settle_s=0.12 if adapter is not None else 0.0,
@@ -420,28 +244,27 @@ def try_fallback_eat(
 
 
 def make_overlay_dismisser(
-    runtime: Runtime, *, hooks: FishingRuntimeHooks = DEFAULT_HOOKS
+    runtime: RuntimeProtocol,
 ) -> Callable[[Frame], bool]:
     """Build a single-arg overlay dismisser for `NetworkReconnectGuard` and `run_reel_loop`."""
-    return lambda img: hooks.dismiss_fishing_blocking_popup(runtime, img)[0]
+    return lambda img: _fv.dismiss_fishing_blocking_popup(runtime, img)[0]
 
 
 def check_network_guard(
     network_guard: NetworkReconnectGuard,
-    runtime: Runtime,
+    runtime: RuntimeProtocol,
     frame: Frame,
-    vision: FishingVision,
-    adapter: ForegroundInput,
+    vision: FishingVisionProtocol,
+    adapter: ForegroundInputProtocol,
     *,
     require_visual_hint: bool = True,
     dismiss_overlay_fn: Callable[[Frame], bool] | None = None,
-    hooks: FishingRuntimeHooks = DEFAULT_HOOKS,
 ) -> NetworkRecoveryOutcome:
     """Run `network_guard.check_and_recover` with the standard fishing overlay dismisser."""
     overlay_fn = (
         dismiss_overlay_fn
         if dismiss_overlay_fn is not None
-        else make_overlay_dismisser(runtime, hooks=hooks)
+        else make_overlay_dismisser(runtime)
     )
     return network_guard.check_and_recover(
         runtime,
@@ -454,14 +277,13 @@ def check_network_guard(
 
 
 def make_reel_network_checker(
-    runtime: Runtime,
-    adapter: ForegroundInput,
-    vision: FishingVision,
+    runtime: RuntimeProtocol,
+    adapter: ForegroundInputProtocol,
+    vision: FishingVisionProtocol,
     network_guard: NetworkReconnectGuard | None,
     *,
     on_fatal: Callable[[str], None] | None = None,
     dismiss_overlay_fn: Callable[[Frame], bool] | None = None,
-    hooks: FishingRuntimeHooks = DEFAULT_HOOKS,
 ) -> Callable[[Frame], ReelNetworkStatus | None] | None:
     """Build the `check_network_disconnect` callback passed to `run_reel_loop`."""
     if network_guard is None:
@@ -469,7 +291,7 @@ def make_reel_network_checker(
     overlay_fn = (
         dismiss_overlay_fn
         if dismiss_overlay_fn is not None
-        else make_overlay_dismisser(runtime, hooks=hooks)
+        else make_overlay_dismisser(runtime)
     )
 
     def _check(img: Frame) -> ReelNetworkStatus | None:
@@ -481,7 +303,6 @@ def make_reel_network_checker(
             adapter,
             require_visual_hint=True,
             dismiss_overlay_fn=overlay_fn,
-            hooks=hooks,
         )
         match net_res:
             case NetworkFatal(message=msg):
@@ -526,8 +347,8 @@ CastConfirmOutcome = (
 
 
 def confirm_cast_entered(
-    runtime: Runtime,
-    vision: FishingVision,
+    runtime: RuntimeProtocol,
+    vision: FishingVisionProtocol,
     *,
     initial_frame: Frame | None = None,
     timeout_s: float = 2.2,
@@ -636,11 +457,11 @@ BiteWaitOutcome = (
 
 
 def wait_for_bite(
-    runtime: Runtime,
-    adapter: ForegroundInput,
-    vision: FishingVision,
-    detector: DialogueDetector,
-    food_vision: FoodVision,
+    runtime: RuntimeProtocol,
+    adapter: ForegroundInputProtocol,
+    vision: FishingVisionProtocol,
+    detector: DialogueDetectorProtocol,
+    food_vision: FoodVisionProtocol,
     *,
     initial_frame: Frame | None,
     bite_timeout: float,
@@ -648,7 +469,6 @@ def wait_for_bite(
     network_guard: NetworkReconnectGuard | None = None,
     check_escape: Callable[[Frame, float, float], bool] = _never_escaped,
     reset_escape: Callable[[], None] = _noop,
-    hooks: FishingRuntimeHooks = DEFAULT_HOOKS,
 ) -> BiteWaitOutcome:
     """Wait for the golden hook bite icon while monitoring popups, network disconnects, and escape."""
     bite_deadline = task_time.monotonic() + bite_timeout
@@ -656,7 +476,7 @@ def wait_for_bite(
     tab_return_streak = occluded_hud_streak = 0
     last_popup_check_at = last_net_check_at = bite_start
     frame = initial_frame
-    dismiss_overlay = make_overlay_dismisser(runtime, hooks=hooks)
+    dismiss_overlay = make_overlay_dismisser(runtime)
 
     def _map_network_outcome(
         outcome: NetworkRecoveryOutcome,
@@ -683,7 +503,6 @@ def wait_for_bite(
             last_net_check_at = now_b
             net_res = check_network_guard(
                 network_guard, runtime, frame, vision, adapter, dismiss_overlay_fn=dismiss_overlay,
-                hooks=hooks,
             )
             early_net = _map_network_outcome(net_res, frame)
             if early_net is not None:
@@ -716,20 +535,20 @@ def wait_for_bite(
 
         if (now_b - last_popup_check_at) >= 1.2:
             last_popup_check_at = now_b
-            popup_hit = hooks.has_fishing_blocking_popup_cue(frame)
+            popup_hit = _fv.has_fishing_blocking_popup_cue(frame)
             rod_occluded = False
             if (
                 not popup_hit
                 and vision.rod_action_ready
-                and not hooks.is_idle_hud(vision, frame)
-                and not hooks.is_cast_line_active(vision, frame)
+                and not _fv.is_idle_hud(vision, frame)
+                and not _fv.is_cast_line_active(vision, frame)
             ):
                 occluded_hud_streak += 1
                 rod_occluded = occluded_hud_streak >= 2
             else:
                 occluded_hud_streak = 0
             if popup_hit or rod_occluded:
-                cleared, after_pop = hooks.dismiss_fishing_blocking_popup(runtime, frame)
+                cleared, after_pop = _fv.dismiss_fishing_blocking_popup(runtime, frame)
                 occluded_hud_streak = 0
                 if cleared:
                     tab_return_streak = 0
@@ -750,13 +569,12 @@ def wait_for_bite(
                             vision,
                             adapter,
                             dismiss_overlay_fn=dismiss_overlay,
-                            hooks=hooks,
                         )
                         early_tab = _map_network_outcome(tab_net, frame)
                         if early_tab is not None:
                             return early_tab
                     if vision.rod_action_ready and not vision.is_fishing_rod_equipped(frame):
-                        cleared_tab, _ = hooks.dismiss_fishing_blocking_popup(runtime, frame)
+                        cleared_tab, _ = _fv.dismiss_fishing_blocking_popup(runtime, frame)
                         if cleared_tab:
                             tab_return_streak = occluded_hud_streak = 0
                             continue
@@ -896,9 +714,9 @@ CastReelOutcome = (
 
 
 def settle_catch_outcome(
-    runtime: Runtime,
-    vision: FishingVision,
-    detector: DialogueDetector,
+    runtime: RuntimeProtocol,
+    vision: FishingVisionProtocol,
+    detector: DialogueDetectorProtocol,
     *,
     reel_outcome: str,
     cast_idx: int,
@@ -911,12 +729,11 @@ def settle_catch_outcome(
     screenshot_dir: Path | None = None,
     mask_screenshot_uid: bool = True,
     incomplete_reel_log_fmt: str | None = None,
-    hooks: FishingRuntimeHooks = DEFAULT_HOOKS,
 ) -> SettleCatchOutcome:
     """Settle a completed reel (`new_catch` / `caught` / incomplete) without mutating harvest counters."""
     if reel_outcome == "new_catch":
-        catch_rarity, catch_badge_bgr = hooks.inspect_catch_toast_rarity(toast_frames)
-        catch_info = hooks.finish_catch_dialogue(
+        catch_rarity, catch_badge_bgr = _fv.inspect_catch_toast_rarity(toast_frames)
+        catch_info = _fv.finish_catch_dialogue(
             runtime,
             vision,
             detector.detect,
@@ -944,12 +761,12 @@ def settle_catch_outcome(
         )
 
     if reel_outcome == "caught":
-        catch_rarity, catch_badge_bgr = hooks.inspect_catch_toast_rarity(toast_frames)
+        catch_rarity, catch_badge_bgr = _fv.inspect_catch_toast_rarity(toast_frames)
         caught_name, caught_radiant = None, False
         if record_harvest or screenshot_dir is not None or detect_radiant:
             if not toast_frames:
                 runtime.sleep(0.25)
-            catch_info = hooks.recognize_catch_info(
+            catch_info = _fv.recognize_catch_info(
                 runtime,
                 toast_frames=toast_frames,
                 live_fallback=not bool(toast_frames),
@@ -982,11 +799,11 @@ def settle_catch_outcome(
 
 
 def finish_cast_and_reel(
-    runtime: Runtime,
-    adapter: ForegroundInput,
-    vision: FishingVision,
-    detector: DialogueDetector,
-    food_vision: FoodVision,
+    runtime: RuntimeProtocol,
+    adapter: ForegroundInputProtocol,
+    vision: FishingVisionProtocol,
+    detector: DialogueDetectorProtocol,
+    food_vision: FoodVisionProtocol,
     *,
     policy: CastReelPolicy,
     bite_timeout: float,
@@ -1001,7 +818,6 @@ def finish_cast_and_reel(
     network_guard: NetworkReconnectGuard | None = None,
     check_escape: Callable[[Frame, float, float], bool] = _never_escaped,
     reset_escape: Callable[[], None] = _noop,
-    hooks: FishingRuntimeHooks = DEFAULT_HOOKS,
 ) -> CastReelOutcome:
     """Confirm cast, wait for bite, reel in with red-line guard, and settle catch dialogue/OCR."""
     with timed("cast"):
@@ -1028,7 +844,6 @@ def finish_cast_and_reel(
             network_guard=network_guard,
             check_escape=check_escape,
             reset_escape=reset_escape,
-            hooks=hooks,
         )
     if isinstance(bite_res, BiteStopped):
         return CastStopped()
@@ -1042,7 +857,7 @@ def finish_cast_and_reel(
         return CastMiss()
     if isinstance(bite_res, BiteDurationReached):
         if not bite_res.cast_cancelled:
-            hooks.retract_cast_and_wait(runtime, adapter, vision)
+            _fv.retract_cast_and_wait(runtime, adapter, vision)
         return CastDurationReached()
     if isinstance(bite_res, (BiteEscaped, BiteTimeout)):
         escaped_retract = isinstance(bite_res, BiteEscaped)
@@ -1053,9 +868,9 @@ def finish_cast_and_reel(
             detail=True,
         )
         idle_frame: Frame | None = None
-        if hooks.retract_cast_and_wait(runtime, adapter, vision) and not runtime.stopped:
+        if _fv.retract_cast_and_wait(runtime, adapter, vision) and not runtime.stopped:
             captured = runtime.capture()
-            if hooks.is_idle_hud(vision, captured):
+            if _fv.is_idle_hud(vision, captured):
                 idle_frame = captured
         return CastEscaped(frame=idle_frame) if escaped_retract else CastMiss(frame=idle_frame)
 
@@ -1074,14 +889,14 @@ def finish_cast_and_reel(
             f"第 {cast_idx} 竿检测到咬钩图标（scale={bite_hit.scale:.2f}），自动收线。",
             detail=True,
         )
-        dismiss_overlay = make_overlay_dismisser(runtime, hooks=hooks)
+        dismiss_overlay = make_overlay_dismisser(runtime)
 
         def _on_fatal(msg: str) -> None:
             nonlocal network_error
             network_error = msg
 
         with timed("reel"):
-            reel_result = hooks.run_reel_loop(
+            reel_result = _fv.run_reel_loop(
                 adapter,
                 vision,
                 capture_frame=runtime.capture,
@@ -1101,7 +916,6 @@ def finish_cast_and_reel(
                     network_guard,
                     on_fatal=_on_fatal,
                     dismiss_overlay_fn=dismiss_overlay,
-                    hooks=hooks,
                 ),
             )
         reel_outcome = reel_result.outcome
@@ -1131,5 +945,4 @@ def finish_cast_and_reel(
         screenshot_dir=screenshot_dir,
         mask_screenshot_uid=mask_screenshot_uid,
         incomplete_reel_log_fmt=policy.incomplete_reel_log_fmt,
-        hooks=hooks,
     )

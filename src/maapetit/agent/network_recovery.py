@@ -23,7 +23,7 @@ from maapetit.agent.task_control import task_time
 
 if TYPE_CHECKING:
     from maapetit.agent.daily.runtime import OCRHit
-    from maapetit.agent.fishing_vision import FishingVision
+    from maapetit.agent.protocols import FishingVisionProtocol
 
 
 class _NodeDataContext(Protocol):
@@ -613,7 +613,7 @@ def _is_main_world_ready(
     runtime: _NetworkRuntime,
     frame: Frame,
     *,
-    fishing_vision: FishingVision | None = None,
+    fishing_vision: FishingVisionProtocol | None = None,
 ) -> bool:
     vscale = _clamp_vscale(runtime.capture_vertical_scale)
     if detect_center_prompt_modal(frame, vertical_scale=vscale):
@@ -692,7 +692,7 @@ class NetworkReconnectGuard:
         runtime: _NetworkRuntime,
         frame: Frame,
         *,
-        fishing_vision: FishingVision | None = None,
+        fishing_vision: FishingVisionProtocol | None = None,
         adapter: _Releasable | None = None,
         require_visual_hint: bool = False,
         force_ocr: bool = False,
@@ -720,7 +720,7 @@ class NetworkReconnectGuard:
         runtime: _NetworkRuntime,
         frame: Frame,
         *,
-        fishing_vision: FishingVision | None = None,
+        fishing_vision: FishingVisionProtocol | None = None,
         adapter: _Releasable | None = None,
         require_visual_hint: bool = False,
         force_ocr: bool = False,
@@ -745,7 +745,7 @@ class NetworkReconnectGuard:
         runtime: _NetworkRuntime,
         frame: Frame,
         *,
-        fishing_vision: FishingVision | None = None,
+        fishing_vision: FishingVisionProtocol | None = None,
         adapter: _Releasable | None = None,
         require_visual_hint: bool = False,
         force_ocr: bool = False,

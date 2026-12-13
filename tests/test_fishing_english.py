@@ -151,7 +151,7 @@ class EnglishFishingStatusTests(unittest.TestCase):
             check_and_recover=lambda *_a, **_kw: bazaar.NetworkOk(frame=frame),
         )
         reel = vision.ReelResult("caught", 0, False)
-        with patch.object(bazaar, "run_reel_loop", return_value=reel):
+        with patch.object(vision, "run_reel_loop", return_value=reel):
             outcome = bazaar.BazaarBridgeFishingAction()._finish_cast_and_reel(
                 rt, SimpleNamespace(), fishing_vision, SimpleNamespace(detect=lambda _f: None),
                 SimpleNamespace(), active_side="left", bite_timeout=5.0, reel_timeout=5.0,

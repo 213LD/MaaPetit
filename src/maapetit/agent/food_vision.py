@@ -14,7 +14,10 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 import math
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
+
+if TYPE_CHECKING:
+    from maapetit.agent.protocols import FoodVisionProtocol
 
 import cv2
 import numpy as np
@@ -440,7 +443,7 @@ class _SafeEatSession:
     """Explicit state machine backing `perform_safe_eat` without nested `nonlocal` closures."""
 
     runtime: _FoodRuntime
-    food_vision: FoodVision
+    food_vision: FoodVisionProtocol
     latest: Frame
     max_attempts: int = 2
     settle_timeout_s: float = EAT_SETTLE_TIMEOUT_S
@@ -782,7 +785,7 @@ class _SafeEatSession:
 
 def perform_safe_eat(
     runtime: _FoodRuntime,
-    food_vision: FoodVision,
+    food_vision: FoodVisionProtocol,
     ref_frame: Frame,
     *,
     max_attempts: int = 2,

@@ -12,6 +12,7 @@ from maapetit.agent import fishing_shared as fs
 from maapetit.agent import fishing_vision as fv
 from maapetit.agent.action import coastal_fishing as cf
 from maapetit.agent.network_recovery import NetworkReconnectGuard
+from tests._fishing_fakes import FakeDialogueDetector, FakeFishingVision
 
 
 class _Runtime:
@@ -98,23 +99,22 @@ class CoastalRadiantEmissionTests(unittest.TestCase):
         recognize = Mock(
             return_value=fv.CatchOcrResult(name="青鱼", is_radiant=True)
         )
-        hooks = fs.FishingRuntimeHooks(
-            inspect_catch_toast_rarity=lambda _frames: (None, None),
-            recognize_catch_info=recognize,
-        )
 
-        result = fs.settle_catch_outcome(
-            runtime,
-            SimpleNamespace(),
-            SimpleNamespace(detect=lambda _frame: None),
-            reel_outcome="caught",
-            cast_idx=1,
-            red_pauses=0,
-            record_harvest=False,
-            detect_radiant=True,
-            toast_frames=("frame",),
-            hooks=hooks,
-        )
+        with (
+            patch.object(fv, "inspect_catch_toast_rarity", return_value=(None, None)),
+            patch.object(fv, "recognize_catch_info", recognize),
+        ):
+            result = fs.settle_catch_outcome(
+                runtime,
+                FakeFishingVision(),
+                FakeDialogueDetector(),
+                reel_outcome="caught",
+                cast_idx=1,
+                red_pauses=0,
+                record_harvest=False,
+                detect_radiant=True,
+                toast_frames=("frame",),
+            )
 
         recognize.assert_called_once()
         self.assertTrue(result.is_radiant)
@@ -130,6 +130,7 @@ class CoastalRadiantEmissionTests(unittest.TestCase):
         with (
             patch.object(fv, "_read_catch_dialogue", return_value=fv.CatchOcrResult("青鱼")),
             patch.object(fv, "recognize_catch_info", return_value=fv.CatchOcrResult("青鱼", True)) as fallback,
+            patch.object(fv, "inspect_catch_toast_rarity", return_value=(None, None)),
         ):
             result = fs.settle_catch_outcome(
                 runtime,
@@ -142,7 +143,6 @@ class CoastalRadiantEmissionTests(unittest.TestCase):
                 detect_radiant=True,
                 dialogue_frame="dialogue",
                 toast_frames=toast_frames,
-                hooks=fs.FishingRuntimeHooks(inspect_catch_toast_rarity=lambda _frames: (None, None)),
             )
 
         fallback.assert_called_once_with(
@@ -153,22 +153,21 @@ class CoastalRadiantEmissionTests(unittest.TestCase):
 
     def test_harvest_recording_off_still_skips_ocr_without_radiant_detection(self) -> None:
         recognize = Mock()
-        hooks = fs.FishingRuntimeHooks(
-            inspect_catch_toast_rarity=lambda _frames: (None, None),
-            recognize_catch_info=recognize,
-        )
 
-        result = fs.settle_catch_outcome(
-            _Runtime(),
-            SimpleNamespace(),
-            SimpleNamespace(detect=lambda _frame: None),
-            reel_outcome="caught",
-            cast_idx=1,
-            red_pauses=0,
-            record_harvest=False,
-            toast_frames=("frame",),
-            hooks=hooks,
-        )
+        with (
+            patch.object(fv, "inspect_catch_toast_rarity", return_value=(None, None)),
+            patch.object(fv, "recognize_catch_info", recognize),
+        ):
+            result = fs.settle_catch_outcome(
+                _Runtime(),
+                FakeFishingVision(),
+                FakeDialogueDetector(),
+                reel_outcome="caught",
+                cast_idx=1,
+                red_pauses=0,
+                record_harvest=False,
+                toast_frames=("frame",),
+            )
 
         recognize.assert_not_called()
         self.assertFalse(result.is_radiant)

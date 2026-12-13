@@ -87,7 +87,6 @@ from maapetit.agent.fishing_shared import (
     FallbackEatStopped,
     FallbackEatUnconfirmed,
     FishingModeConfig,
-    FishingRuntimeHooks,
     StaminaExhausted,
     check_network_guard,
     ensure_stamina,
@@ -98,32 +97,25 @@ from maapetit.agent.fishing_shared import (
 from maapetit.agent.fishing_stats import FishingSessionTracker
 from maapetit.agent.fishing_vision import (
     MULTIPLAYER_VITALITY_EXHAUSTED_KEYWORDS,
-    BiteHit,
-    CATCH_TOAST_ROI,
     CENTER_TOAST_ROI,
-    DIALOGUE_TEXT_ROI,
     FishingVision,
-    MAX_EAT_ATTEMPTS,
-    NO_STAMINA_KEYWORDS,
     dismiss_fishing_blocking_popup,
     has_fishing_blocking_popup_cue,
     ensure_fishing_rod_equipped,
     format_harvest_summary,
-    inspect_catch_toast_rarity,
-    is_cast_line_active,
-    is_idle_hud,
-    make_idle_hud_ready_fn,
-    make_pre_eat_ready_fn,
-    finish_catch_dialogue,
-    recognize_catch_info,
-    retract_cast_and_wait,
-    retract_if_line_still_active,
-    run_reel_loop,
 )
-from maapetit.agent.food_vision import FoodVision, dismiss_overeat_confirm, perform_safe_eat
+from maapetit.agent.food_vision import FoodVision, dismiss_overeat_confirm
 from maapetit.agent.game_keys import Binding
 from maapetit.agent.navigation.beacon_nav import VK_LSHIFT, _is_sprinting
-from maapetit.agent.navigation.controller import ForegroundInput, relative_camera
+from maapetit.agent.navigation import controller as _nav_ctrl
+from maapetit.agent.navigation.controller import ForegroundInput
+from maapetit.agent.protocols import (
+    DialogueDetectorProtocol,
+    FishingVisionProtocol,
+    FoodVisionProtocol,
+    ForegroundInputProtocol,
+    RuntimeProtocol,
+)
 from maapetit.agent.registration import agent_action
 from maapetit.agent.task_control import active_clock, task_time
 
@@ -297,9 +289,6 @@ _BAZAAR_CAST_REEL_POLICY = CastReelPolicy(
 )
 
 
-def _runtime_hooks() -> FishingRuntimeHooks:
-    return FishingRuntimeHooks.from_namespace(globals())
-
 
 @agent_action("maapetit.bazaar_bridge_fishing")
 class BazaarBridgeFishingAction(CustomAction):
@@ -367,11 +356,11 @@ class BazaarBridgeFishingAction(CustomAction):
             if runtime.stopped:
                 return None
             adapter.check()
-            relative_camera(runtime.controller, 190, 0)
+            _nav_ctrl.relative_camera(runtime.controller, 190, 0)
             runtime.sleep(0.09)
             pose, _ = self._estimate_pose(runtime, localizer, None)
             if pose is not None:
-                pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=3, dy_step=180, hooks=_runtime_hooks())
+                pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=3, dy_step=180)
                 pose2, _ = self._estimate_pose(runtime, localizer, (pose.x, pose.y))
                 return pose2 or pose
         return None
@@ -414,7 +403,7 @@ class BazaarBridgeFishingAction(CustomAction):
                 blind_ticks = 0
                 err_deg = wrap_angle_deg(target_yaw_deg - pose.yaw_deg)
                 if abs(err_deg) <= tol_deg:
-                    pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=2, dy_step=160, hooks=_runtime_hooks())
+                    pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=2, dy_step=160)
                     final_pose, _ = self._estimate_pose(runtime, localizer, last_xy)
                     return final_pose or pose
                 # Choose shortest turn direction; when nearly 180 deg away, consistently turn CW (+1).
@@ -426,7 +415,7 @@ class BazaarBridgeFishingAction(CustomAction):
                     dx = int(max(-240, min(240, round(err_deg * 8.2))))
                     if abs(dx) < 18:
                         dx = 18 * turn_sign
-                relative_camera(runtime.controller, dx, 0, humanize=False)
+                _nav_ctrl.relative_camera(runtime.controller, dx, 0, humanize=False)
                 runtime.sleep(0.065 if abs(err_deg) > 25.0 else 0.10)
             else:
                 blind_ticks += 1
@@ -443,12 +432,12 @@ class BazaarBridgeFishingAction(CustomAction):
                     ):
                         squish_recovered = True
                         self._hold_key_timed(adapter, "forward", 0.50)
-                        pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=3, dy_step=180, hooks=_runtime_hooks())
+                        pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=3, dy_step=180)
                         continue
-                relative_camera(runtime.controller, turn_sign * 175, 0, humanize=False)
+                _nav_ctrl.relative_camera(runtime.controller, turn_sign * 175, 0, humanize=False)
                 runtime.sleep(0.065)
 
-        pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=2, dy_step=160, hooks=_runtime_hooks())
+        pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=2, dy_step=160)
         final_pose, _ = self._estimate_pose(runtime, localizer, last_xy)
         return final_pose or last_pose
 
@@ -578,7 +567,7 @@ class BazaarBridgeFishingAction(CustomAction):
                 if abs(yaw_err) > 6.0 and (now_m - last_yaw_at) >= 0.22:
                     yaw_dx = int(max(-140, min(140, round(yaw_err * 6.5))))
                     if abs(yaw_dx) >= 16:
-                        relative_camera(runtime.controller, yaw_dx, 0, humanize=False)
+                        _nav_ctrl.relative_camera(runtime.controller, yaw_dx, 0, humanize=False)
                         last_yaw_at = now_m
 
                 # Project world delta into current camera (right, forward) axes.
@@ -695,11 +684,11 @@ class BazaarBridgeFishingAction(CustomAction):
 
     def _finish_cast_and_reel(
         self,
-        runtime: Runtime,
-        adapter: ForegroundInput,
-        vision: FishingVision,
-        detector: DialogueDetector,
-        food_vision: FoodVision,
+        runtime: RuntimeProtocol,
+        adapter: ForegroundInputProtocol,
+        vision: FishingVisionProtocol,
+        detector: DialogueDetectorProtocol,
+        food_vision: FoodVisionProtocol,
         *,
         active_side: str,
         bite_timeout: float,
@@ -790,7 +779,6 @@ class BazaarBridgeFishingAction(CustomAction):
             network_guard=network_guard,
             check_escape=_check_bazaar_escape,
             reset_escape=_reset_escape,
-            hooks=_runtime_hooks(),
         )
 
     @staticmethod
@@ -917,7 +905,7 @@ class BazaarBridgeFishingAction(CustomAction):
             if (now_spot - last_net_check_at) >= 1.0:
                 last_net_check_at = now_spot
                 spot_net = check_network_guard(
-                    network_guard, runtime, frame, fishing_vision, adapter, hooks=_runtime_hooks(),
+                    network_guard, runtime, frame, fishing_vision, adapter,
                 )
                 match spot_net:
                     case NetworkFatal(message=msg):
@@ -960,7 +948,6 @@ class BazaarBridgeFishingAction(CustomAction):
                     mode=_BAZAAR_MODE_CONFIG,
                     fishing_vision=fishing_vision,
                     dialogue_detector=detector,
-                    hooks=_runtime_hooks(),
                 )
                 frame = stamina.frame
                 if isinstance(stamina, StaminaExhausted):
@@ -1133,7 +1120,6 @@ class BazaarBridgeFishingAction(CustomAction):
                         fishing_vision=fishing_vision,
                         adapter=adapter,
                         dialogue_detector=detector,
-                        hooks=_runtime_hooks(),
                     )
                     exhausted_recoveries = eat_res.next_recoveries
                     if isinstance(eat_res, FallbackEatStopped) or runtime.stopped:
@@ -1292,7 +1278,7 @@ class BazaarBridgeFishingAction(CustomAction):
                     return counters.done()
 
             runtime.sleep(0.35)
-            pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=3, dy_step=160, hooks=_runtime_hooks())
+            pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=3, dy_step=160)
 
         return counters.stopped()
 
@@ -1540,7 +1526,7 @@ class BazaarBridgeFishingAction(CustomAction):
             startup_frame = runtime.capture()
             stats_tracker.try_detect_account(runtime, frame=startup_frame)
             startup_net = check_network_guard(
-                network_guard, runtime, startup_frame, fishing_vision, adapter, hooks=_runtime_hooks(),
+                network_guard, runtime, startup_frame, fishing_vision, adapter,
             )
             match startup_net:
                 case NetworkFatal(message=msg):
@@ -1562,7 +1548,7 @@ class BazaarBridgeFishingAction(CustomAction):
             if runtime.stopped:
                 return False
 
-            pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=7, dy_step=200, hooks=_runtime_hooks())
+            pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=7, dy_step=200)
             if runtime.stopped:
                 return False
 
@@ -1634,7 +1620,7 @@ class BazaarBridgeFishingAction(CustomAction):
 
                         nav_net = check_network_guard(
                             network_guard, runtime, runtime.capture(), fishing_vision, adapter,
-                            require_visual_hint=False, hooks=_runtime_hooks(),
+                            require_visual_hint=False,
                         )
                         match nav_net:
                             case NetworkFatal(message=msg):
@@ -1648,7 +1634,7 @@ class BazaarBridgeFishingAction(CustomAction):
                             case NetworkRecovered():
                                 if not ensure_fishing_rod_equipped(runtime, adapter, fishing_vision):
                                     return False
-                                pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=7, dy_step=200, hooks=_runtime_hooks())
+                                pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=7, dy_step=200)
                                 nav_pose = _reacquire_and_navigate()
                             case NetworkOk():
                                 if dismiss_fishing_blocking_popup(runtime)[0]:
@@ -1717,7 +1703,7 @@ class BazaarBridgeFishingAction(CustomAction):
                     if isinstance(spot_res, SpotNetworkRecovered):
                         if not ensure_fishing_rod_equipped(runtime, adapter, fishing_vision):
                             return False
-                        pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=7, dy_step=200, hooks=_runtime_hooks())
+                        pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=7, dy_step=200)
                         re_pose = self._acquire_initial_pose(runtime, adapter, localizer)
                         if re_pose is not None:
                             pose = re_pose
@@ -1756,7 +1742,7 @@ class BazaarBridgeFishingAction(CustomAction):
                 if next_pose is None:
                     cross_net = check_network_guard(
                         network_guard, runtime, runtime.capture(), fishing_vision, adapter,
-                        require_visual_hint=False, hooks=_runtime_hooks(),
+                        require_visual_hint=False,
                     )
                     match cross_net:
                         case NetworkFatal(message=msg):
@@ -1769,7 +1755,7 @@ class BazaarBridgeFishingAction(CustomAction):
                         case NetworkRecovered():
                             if not ensure_fishing_rod_equipped(runtime, adapter, fishing_vision):
                                 return False
-                            pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=7, dy_step=200, hooks=_runtime_hooks())
+                            pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=7, dy_step=200)
                             if not runtime.stopped:
                                 next_pose = self._acquire_initial_pose(runtime, adapter, localizer)
                         case NetworkOk():

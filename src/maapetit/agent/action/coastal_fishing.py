@@ -117,7 +117,6 @@ from maapetit.agent.fishing_shared import (
     FallbackEatStopped,
     FallbackEatUnconfirmed,
     FishingModeConfig,
-    FishingRuntimeHooks,
     StaminaExhausted,
     _never_expired,
     check_network_guard,
@@ -134,37 +133,33 @@ from maapetit.agent.fishing_stop import (
 )
 from maapetit.agent.fishing_vision import (
     MULTIPLAYER_VITALITY_EXHAUSTED_KEYWORDS,
-    BiteHit,
-    CATCH_TOAST_ROI,
     CENTER_TOAST_ROI,
-    DIALOGUE_TEXT_ROI,
     FishingVision,
-    MAX_EAT_ATTEMPTS,
-    NO_STAMINA_KEYWORDS,
     detect_incoming_call_popup,
     dismiss_fishing_blocking_popup,
     has_fishing_blocking_popup_cue,
     ensure_fishing_rod_equipped,
     format_harvest_summary,
-    inspect_catch_toast_rarity,
     is_cast_line_active,
     is_idle_hud,
     is_map_overlay_frame,
-    make_idle_hud_ready_fn,
-    make_pre_eat_ready_fn,
-    finish_catch_dialogue,
-    recognize_catch_info,
     radiant_screenshot_dir,
     recover_unknown_fishing_overlay,
     retract_cast_and_wait,
-    retract_if_line_still_active,
-    run_reel_loop,
 )
-from maapetit.agent.food_vision import FoodVision, dismiss_overeat_confirm, perform_safe_eat
+from maapetit.agent.food_vision import FoodVision, dismiss_overeat_confirm
 from maapetit.agent.game_keys import Binding
-from maapetit.agent.navigation.controller import ForegroundInput, relative_camera
+from maapetit.agent.navigation import controller as _nav_ctrl
+from maapetit.agent.navigation.controller import ForegroundInput
 from maapetit.agent.navigation.map_return import return_to_coast_via_map
 from maapetit.agent.navigation.smooth_turn import SmoothTurnConfig, SmoothTurnServo
+from maapetit.agent.protocols import (
+    DialogueDetectorProtocol,
+    FishingVisionProtocol,
+    FoodVisionProtocol,
+    ForegroundInputProtocol,
+    RuntimeProtocol,
+)
 from maapetit.agent.registration import agent_action
 from maapetit.agent.task_control import active_clock, task_time
 from maapetit.agent.time_budget import TimeBudget, start_budget, stop_budget, timed, timed_fn
@@ -736,9 +731,6 @@ class _CastTargetLost:
 _COASTAL_MODE_CONFIG = FishingModeConfig(mode_label="海岸巡逻钓鱼")
 
 
-def _runtime_hooks() -> FishingRuntimeHooks:
-    return FishingRuntimeHooks.from_namespace(globals())
-
 
 @agent_action("maapetit.coastal_fishing")
 class CoastalFishingAction(CustomAction):
@@ -811,7 +803,7 @@ class CoastalFishingAction(CustomAction):
         # 2. Shift viewing angle slightly toward the ocean side to confirm from a second angle.
         # Allow one brief re-capture (0.10s) if breaking surf momentarily hides the fish on frame2.
         yaw_dx = -65 if ocean_side == "left" else 65
-        relative_camera(runtime.controller, yaw_dx, 0)
+        _nav_ctrl.relative_camera(runtime.controller, yaw_dx, 0)
         for attempt in range(2):
             runtime.sleep(0.12 if attempt == 0 else 0.10)
             if runtime.stopped:
@@ -833,17 +825,17 @@ class CoastalFishingAction(CustomAction):
                 return (verified, yaw_dx)
 
         # No fish confirmed at second angle -> restore original coastline yaw and keep patrolling.
-        relative_camera(runtime.controller, -yaw_dx, 0)
+        _nav_ctrl.relative_camera(runtime.controller, -yaw_dx, 0)
         runtime.sleep(0.08)
         return (None, 0)
 
     def _finish_cast_and_reel(
         self,
-        runtime: Runtime,
-        adapter: ForegroundInput,
-        vision: FishingVision,
-        detector: DialogueDetector,
-        food_vision: FoodVision,
+        runtime: RuntimeProtocol,
+        adapter: ForegroundInputProtocol,
+        vision: FishingVisionProtocol,
+        detector: DialogueDetectorProtocol,
+        food_vision: FoodVisionProtocol,
         *,
         bite_timeout: float,
         reel_timeout: float,
@@ -905,7 +897,6 @@ class CoastalFishingAction(CustomAction):
             network_guard=network_guard,
             check_escape=_check_coastal_escape,
             reset_escape=_reset_escape,
-            hooks=_runtime_hooks(),
         )
         if (
             isinstance(outcome, CastCaught)
@@ -941,7 +932,7 @@ class CoastalFishingAction(CustomAction):
         rem = -int(yaw_dx)
         while rem != 0 and not runtime.stopped:
             step = max(-240, min(240, rem))
-            relative_camera(runtime.controller, step, 0)
+            _nav_ctrl.relative_camera(runtime.controller, step, 0)
             rem -= step
             runtime.sleep(0.06)
 
@@ -1093,7 +1084,7 @@ class CoastalFishingAction(CustomAction):
             for _ in range(3):
                 if runtime.stopped:
                     return (fallback_side, frame)
-                relative_camera(runtime.controller, -scan_sign * step_dx, 0)
+                _nav_ctrl.relative_camera(runtime.controller, -scan_sign * step_dx, 0)
                 runtime.sleep(0.08)
             chk_f = runtime.capture()
             chk_oc, chk_pr = _seg(chk_f)
@@ -1105,7 +1096,7 @@ class CoastalFishingAction(CustomAction):
             if total_up_dy <= 0 or restored_pitch or runtime.stopped:
                 return
             restore_steps = max(8, int(math.ceil((total_up_dy + 600) / 200.0)))
-            pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=restore_steps, dy_step=200, hooks=_runtime_hooks())
+            pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=restore_steps, dy_step=200)
             restored_pitch = True
 
         try:
@@ -1132,7 +1123,7 @@ class CoastalFishingAction(CustomAction):
                     if runtime.stopped:
                         return (None, False, None)
                     chunk = min(280, rem_up)
-                    relative_camera(runtime.controller, 0, -chunk)
+                    _nav_ctrl.relative_camera(runtime.controller, 0, -chunk)
                     total_up_dy += chunk
                     rem_up -= chunk
                     runtime.sleep(0.05)
@@ -1146,7 +1137,7 @@ class CoastalFishingAction(CustomAction):
                 for step_idx in range(1, total_steps + 1):
                     if runtime.stopped:
                         return (None, False, None)
-                    relative_camera(runtime.controller, scan_sign * step_dx, 0)
+                    _nav_ctrl.relative_camera(runtime.controller, scan_sign * step_dx, 0)
                     runtime.sleep(0.07)
                     f = runtime.capture()
                     oc, pr = _seg(f)
@@ -1178,7 +1169,7 @@ class CoastalFishingAction(CustomAction):
                 for _ in range(rewind_steps):
                     if runtime.stopped:
                         return (None, False, None)
-                    relative_camera(runtime.controller, -scan_sign * step_dx, 0)
+                    _nav_ctrl.relative_camera(runtime.controller, -scan_sign * step_dx, 0)
                     runtime.sleep(0.04)
 
             if raised:
@@ -1270,7 +1261,7 @@ class CoastalFishingAction(CustomAction):
             for _ in range(3):
                 if runtime.stopped:
                     return last_ocean_side
-                relative_camera(runtime.controller, -scan_sign * 240, 0)
+                _nav_ctrl.relative_camera(runtime.controller, -scan_sign * 240, 0)
                 runtime.sleep(0.08)
             chk_f = runtime.capture()
             chk_oc, _ = segment_coastal_scene(chk_f, tracker=tracker)
@@ -1333,12 +1324,12 @@ class CoastalFishingAction(CustomAction):
             for _ in range(3):
                 if runtime.stopped:
                     return (None, False)
-                relative_camera(runtime.controller, scan_sign * 240, 0)
+                _nav_ctrl.relative_camera(runtime.controller, scan_sign * 240, 0)
                 runtime.sleep(0.08)
                 f_turn = runtime.capture()
                 oc_turn, _ = segment_coastal_scene(f_turn, tracker=tracker)
                 if float(np.mean(oc_turn > 0)) >= 0.05:
-                    pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=6, dy_step=220, hooks=_runtime_hooks())
+                    pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=6, dy_step=220)
                     return (_align_side_on_ocean(f_turn, oc_turn), True)
 
             walk_res = self._walk_guarded(
@@ -1355,7 +1346,7 @@ class CoastalFishingAction(CustomAction):
             if walk_res == "ocean":
                 f_hit = runtime.capture()
                 oc_hit, _ = segment_coastal_scene(f_hit, tracker=tracker)
-                pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=6, dy_step=220, hooks=_runtime_hooks())
+                pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=6, dy_step=220)
                 return (_align_side_on_ocean(f_hit, oc_hit), True)
             if walk_res == "stalled":
                 # Blocked by a boulder/tree/fence: immediately back off and sidestep around it.
@@ -1384,7 +1375,7 @@ class CoastalFishingAction(CustomAction):
                 if strafe_res == "ocean":
                     f_hit = runtime.capture()
                     oc_hit, _ = segment_coastal_scene(f_hit, tracker=tracker)
-                    pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=6, dy_step=220, hooks=_runtime_hooks())
+                    pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=6, dy_step=220)
                     return (_align_side_on_ocean(f_hit, oc_hit), True)
 
         return (None, False)
@@ -1457,7 +1448,7 @@ class CoastalFishingAction(CustomAction):
                 # SmoothTurnServo already paces its own S-curve steps against a 4.8s wall-clock
                 # deadline (`cfg.max_duration_s`); stacking humanized sub-stepping on top would
                 # blow that budget and desync the servo's timing-based convergence logic.
-                relative_camera(runtime.controller, int(dx_val), 0, humanize=False)
+                _nav_ctrl.relative_camera(runtime.controller, int(dx_val), 0, humanize=False)
                 sent_yaw_dx += int(dx_val)
                 self._last_smooth_turn_net_yaw_dx = sent_yaw_dx
 
@@ -1554,7 +1545,7 @@ class CoastalFishingAction(CustomAction):
                 return (old_ocean_side, False)
 
             # 压回最俯视后严格复核海面像素/占比、前向岸线与前向走廊水比，防止面向深海或 90° 湾口误报成功。
-            pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=2, dy_step=150, hooks=_runtime_hooks())
+            pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=2, dy_step=150)
             if runtime.stopped:
                 return (old_ocean_side, False)
             post_side: str | None = None
@@ -1785,7 +1776,7 @@ class CoastalFishingAction(CustomAction):
             if init_pose.inliers >= 12:
                 init_align_dx = pier_yaw_align_dx(ocean_side, init_pose.yaw_deg, **yaw_scale_kw)
                 if init_align_dx != 0:
-                    relative_camera(runtime.controller, init_align_dx, 0)
+                    _nav_ctrl.relative_camera(runtime.controller, init_align_dx, 0)
                     init_eff_yaw += init_align_dx / float(yaw_scale_kw.get("px_per_deg", 8.0))
                     # On heavily skewed entries (>= ~30° off shore-parallel, e.g. right after a
                     # curved-coast turnaround), take one brief extra pre-align step before walking
@@ -1795,7 +1786,7 @@ class CoastalFishingAction(CustomAction):
                         if not runtime.stopped:
                             second_dx = pier_yaw_align_dx(ocean_side, init_eff_yaw, **yaw_scale_kw)
                             if second_dx != 0:
-                                relative_camera(runtime.controller, second_dx, 0)
+                                _nav_ctrl.relative_camera(runtime.controller, second_dx, 0)
                                 init_eff_yaw += second_dx / float(yaw_scale_kw.get("px_per_deg", 8.0))
 
             # Start moving immediately on tick 0 using the already-locked initial pose.
@@ -1898,7 +1889,7 @@ class CoastalFishingAction(CustomAction):
                             rem = max(0, 380 - abs(cum_yaw_align_dx))
                             clamped = int(max(-rem, min(rem, align_dx)))
                             if clamped != 0:
-                                relative_camera(runtime.controller, clamped, 0)
+                                _nav_ctrl.relative_camera(runtime.controller, clamped, 0)
                                 cum_yaw_align_dx += clamped
                                 eff_yaw += clamped / float(yaw_scale_kw.get("px_per_deg", 8.0))
                     # Advance through reached waypoints (or waypoints already cleared inland along travel axis).
@@ -2623,7 +2614,7 @@ class CoastalFishingAction(CustomAction):
             for _ in range(4):
                 if runtime.stopped:
                     return new_side
-                relative_camera(runtime.controller, -turn_sign * step_dx, 0)
+                _nav_ctrl.relative_camera(runtime.controller, -turn_sign * step_dx, 0)
                 runtime.sleep(0.075)
             if not runtime.stopped:
                 self._walk_guarded(
@@ -2638,7 +2629,7 @@ class CoastalFishingAction(CustomAction):
             for _ in range(3):
                 if runtime.stopped:
                     return new_side
-                relative_camera(runtime.controller, -turn_sign * step_dx, 0)
+                _nav_ctrl.relative_camera(runtime.controller, -turn_sign * step_dx, 0)
                 runtime.sleep(0.075)
             min_steps = 1
 
@@ -2651,7 +2642,7 @@ class CoastalFishingAction(CustomAction):
         for step in range(1, max_steps + 1):
             if runtime.stopped:
                 return new_side
-            relative_camera(runtime.controller, turn_sign * step_dx, 0)
+            _nav_ctrl.relative_camera(runtime.controller, turn_sign * step_dx, 0)
             total_steps = step
             runtime.sleep(0.085)
             if step >= min_steps:
@@ -2705,11 +2696,11 @@ class CoastalFishingAction(CustomAction):
             for _ in range(total_steps - best_step):
                 if runtime.stopped:
                     return new_side
-                relative_camera(runtime.controller, -turn_sign * step_dx, 0)
+                _nav_ctrl.relative_camera(runtime.controller, -turn_sign * step_dx, 0)
                 runtime.sleep(0.06)
 
         self._last_turnaround_found_coast = bool(locked or best_step is not None)
-        pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=3, dy_step=160, hooks=_runtime_hooks())
+        pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=3, dy_step=160)
         side_cn = "右侧" if new_side == "right" else "左侧"
         if not self._last_turnaround_found_coast:
             runtime.log("掉头环顾暂未看到深海，准备启动绕障寻海恢复。", detail=True)
@@ -2958,7 +2949,7 @@ class CoastalFishingAction(CustomAction):
                 inland_walked_s += inland_dur
 
             if stage_idx <= 1:
-                relative_camera(runtime.controller, inland_yaw, 0)
+                _nav_ctrl.relative_camera(runtime.controller, inland_yaw, 0)
                 applied_yaw += inland_yaw
                 runtime.sleep(0.06)
                 if runtime.stopped:
@@ -3070,7 +3061,7 @@ class CoastalFishingAction(CustomAction):
         if runtime.stopped or res != "done":
             return False
 
-        relative_camera(runtime.controller, inland_yaw, 0)
+        _nav_ctrl.relative_camera(runtime.controller, inland_yaw, 0)
         runtime.sleep(0.06)
         if runtime.stopped:
             return False
@@ -3346,13 +3337,13 @@ class CoastalFishingAction(CustomAction):
                     return None
 
             # Lock camera down to full top-down angle (generous stroke for low-DPI mice) and detect initial ocean side.
-            pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=12, dy_step=240, hooks=_runtime_hooks())
+            pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=12, dy_step=240)
             if runtime.stopped:
                 return None
 
             init_frame = runtime.capture()
             init_net = check_network_guard(
-                network_guard, runtime, init_frame, fishing_vision, adapter, hooks=_runtime_hooks(),
+                network_guard, runtime, init_frame, fishing_vision, adapter,
             )
             match init_net:
                 case NetworkFatal(message=msg):
@@ -3366,7 +3357,7 @@ class CoastalFishingAction(CustomAction):
                 case NetworkRecovered():
                     if not patrol_only and not ensure_fishing_rod_equipped(runtime, adapter, fishing_vision):
                         return None
-                    pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=6, dy_step=200, hooks=_runtime_hooks())
+                    pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=6, dy_step=200)
                     init_frame = runtime.capture()
                 case NetworkOk():
                     pass
@@ -3389,7 +3380,7 @@ class CoastalFishingAction(CustomAction):
             ):
                 cleared_init, _ = dismiss_fishing_blocking_popup(runtime, init_frame)
                 if cleared_init and not runtime.stopped:
-                    pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=3, dy_step=180, hooks=_runtime_hooks())
+                    pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=3, dy_step=180)
                     init_frame = runtime.capture()
             return init_frame
 
@@ -3620,7 +3611,7 @@ class CoastalFishingAction(CustomAction):
                 if (now - last_network_check_at) >= 1.0:
                     last_network_check_at = now
                     net_res = check_network_guard(
-                        network_guard, runtime, frame, fishing_vision, adapter, hooks=_runtime_hooks(),
+                        network_guard, runtime, frame, fishing_vision, adapter,
                     )
                     match net_res:
                         case NetworkFatal(message=msg):
@@ -3637,7 +3628,7 @@ class CoastalFishingAction(CustomAction):
                             _stop_walking()
                             if not patrol_only and not ensure_fishing_rod_equipped(runtime, adapter, fishing_vision):
                                 return False
-                            pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=6, dy_step=200, hooks=_runtime_hooks())
+                            pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=6, dy_step=200)
                             retract_attempts = 0
                             hidden_hud_miss_streak = 0
                             hidden_hud_diag_logged = False
@@ -3689,7 +3680,7 @@ class CoastalFishingAction(CustomAction):
                             hidden_hud_miss_streak = 0
                             hidden_hud_diag_logged = False
                             if not runtime.stopped:
-                                pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=2, dy_step=160, hooks=_runtime_hooks())
+                                pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=2, dy_step=160)
                             prev_motion_frame = None
                             place_history.clear()
                             place_warned = False
@@ -3714,7 +3705,7 @@ class CoastalFishingAction(CustomAction):
                         runtime.click(call_xy[0], call_xy[1], post_delay=0.45, hold_alt=True)
                         if runtime.stopped:
                             return False
-                        pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=2, dy_step=160, hooks=_runtime_hooks())
+                        pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=2, dy_step=160)
                         prev_motion_frame = None
                         turn_in_place_ticks = 0
                         turn_in_place_yaw_accum = 0
@@ -3769,7 +3760,7 @@ class CoastalFishingAction(CustomAction):
                         )
                         if cleared:
                             if not runtime.stopped:
-                                pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=2, dy_step=160, hooks=_runtime_hooks())
+                                pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=2, dy_step=160)
                             retract_attempts = 0
                             hidden_hud_miss_streak = 0
                             blurred_rod_occluded_streak = 0
@@ -3822,7 +3813,7 @@ class CoastalFishingAction(CustomAction):
                                         case NetworkRecovered():
                                             if not patrol_only and not ensure_fishing_rod_equipped(runtime, adapter, fishing_vision):
                                                 return False
-                                            pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=6, dy_step=200, hooks=_runtime_hooks())
+                                            pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=6, dy_step=200)
                                             hidden_hud_miss_streak = 0
                                             hidden_hud_diag_logged = False
                                             prev_motion_frame = None
@@ -3891,7 +3882,6 @@ class CoastalFishingAction(CustomAction):
                         mode=_COASTAL_MODE_CONFIG,
                         fishing_vision=fishing_vision,
                         dialogue_detector=detector,
-                        hooks=_runtime_hooks(),
                     )
                     frame = stamina.frame
                     if isinstance(stamina, StaminaExhausted):
@@ -3925,7 +3915,7 @@ class CoastalFishingAction(CustomAction):
 
                 # 5. Non-blocking periodic downward pitch keep-down (never stops walking or loops on bright surf foam).
                 if now - last_pitch_keep_at >= 6.0:
-                    relative_camera(runtime.controller, 0, 120)
+                    _nav_ctrl.relative_camera(runtime.controller, 0, 120)
                     last_pitch_keep_at = now
 
                 ocean, pier_mask = segment_coastal_scene(frame, tracker=adaptive_tracker)
@@ -4164,7 +4154,6 @@ class CoastalFishingAction(CustomAction):
                                                 fishing_vision=fishing_vision,
                                                 adapter=adapter,
                                                 dialogue_detector=detector,
-                                                hooks=_runtime_hooks(),
                                             )
                                         exhausted_recoveries = eat_res.next_recoveries
                                         if isinstance(eat_res, FallbackEatStopped) or runtime.stopped:
@@ -4248,7 +4237,7 @@ class CoastalFishingAction(CustomAction):
                                 if isinstance(loop_outcome, CastNetworkRecovered):
                                     if not patrol_only and not ensure_fishing_rod_equipped(runtime, adapter, fishing_vision):
                                         return False
-                                    pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=6, dy_step=200, hooks=_runtime_hooks())
+                                    pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=6, dy_step=200)
                                     retract_attempts = 0
                                     hidden_hud_miss_streak = 0
                                     hidden_hud_diag_logged = False
@@ -4260,7 +4249,7 @@ class CoastalFishingAction(CustomAction):
                                     continue
                                 if isinstance(loop_outcome, (_CastLoopStop, _CastTargetLost)):
                                     if verify_yaw:
-                                        relative_camera(runtime.controller, -verify_yaw, 0)
+                                        _nav_ctrl.relative_camera(runtime.controller, -verify_yaw, 0)
                                         runtime.sleep(0.08)
                                     if isinstance(loop_outcome, _CastLoopStop):
                                         stop_reason = "体力不足，未能恢复抛竿"
@@ -4283,7 +4272,7 @@ class CoastalFishingAction(CustomAction):
                                     cancel_reason_str = str(aim_res.cancel_reason or "timeout")
                                     cancel_reasons[cancel_reason_str] += 1
                                     if verify_yaw:
-                                        relative_camera(runtime.controller, -verify_yaw, 0)
+                                        _nav_ctrl.relative_camera(runtime.controller, -verify_yaw, 0)
                                         runtime.sleep(0.08)
                                     # Resume scanning quickly after transient reticle loss; walk past
                                     # confirmed static misses or unreachable targets before re-attempting.
@@ -4378,9 +4367,9 @@ class CoastalFishingAction(CustomAction):
                                 # Restore coastline yaw & top-down pitch after catch animation before resuming patrol.
                                 runtime.sleep(0.45)
                                 if verify_yaw:
-                                    relative_camera(runtime.controller, -verify_yaw, 0)
+                                    _nav_ctrl.relative_camera(runtime.controller, -verify_yaw, 0)
                                     runtime.sleep(0.08)
-                                pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=3, dy_step=160, hooks=_runtime_hooks())
+                                pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=3, dy_step=160)
                                 if (
                                     isinstance(loop_outcome, CastCaught)
                                     and footprints_vision is not None
@@ -4395,7 +4384,7 @@ class CoastalFishingAction(CustomAction):
                                         now_fn=task_time.monotonic,
                                     )
                                     if fp_res.triggered and not runtime.stopped:
-                                        pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=3, dy_step=160, hooks=_runtime_hooks())
+                                        pitch_to_top_down(runtime, adapter, _COASTAL_MODE_CONFIG, steps=3, dy_step=160)
                                         prev_motion_frame = None
                                         last_loop_at = task_time.monotonic()
                                         last_pitch_keep_at = last_loop_at
@@ -4935,7 +4924,7 @@ class CoastalFishingAction(CustomAction):
                             stall_grace_until = task_time.monotonic() + 1.4
                             if not use_contour_2d:
                                 align_inland_dx = 320 if ocean_side == "left" else -320
-                                relative_camera(runtime.controller, align_inland_dx, 0)
+                                _nav_ctrl.relative_camera(runtime.controller, align_inland_dx, 0)
                                 runtime.sleep(0.08)
                             runtime.log("检测到前方远处海面，已直行贴回海岸线继续巡逻。", detail=True)
                             continue
@@ -4962,7 +4951,7 @@ class CoastalFishingAction(CustomAction):
                             prev_motion_frame = None
                             stall_grace_until = task_time.monotonic() + 1.4
                             align_inland_dx = 160 if ocean_side == "left" else -160
-                            relative_camera(runtime.controller, align_inland_dx, 0)
+                            _nav_ctrl.relative_camera(runtime.controller, align_inland_dx, 0)
                             runtime.sleep(0.08)
                             continue
                         if probe_res == "stalled":
@@ -5031,7 +5020,7 @@ class CoastalFishingAction(CustomAction):
                         },
                     )
                     search_dx = -165 if ocean_side == "left" else 165
-                    relative_camera(runtime.controller, search_dx, 0, humanize=False)
+                    _nav_ctrl.relative_camera(runtime.controller, search_dx, 0, humanize=False)
                     runtime.sleep(0.10)
                     continue
                 lost_coast_ticks = 0
@@ -5084,7 +5073,7 @@ class CoastalFishingAction(CustomAction):
                         adapter._up(fwd_b)
                         walking = False
                     dx = steer_dx
-                    relative_camera(runtime.controller, dx, 0, humanize=False)
+                    _nav_ctrl.relative_camera(runtime.controller, dx, 0, humanize=False)
                     last_err_x = err_x
                     prev_motion_frame = None
                     turn_in_place_ticks += 1
@@ -5170,7 +5159,7 @@ class CoastalFishingAction(CustomAction):
                 turn_in_place_yaw_accum = 0
 
                 if steer_dx != 0:
-                    relative_camera(runtime.controller, steer_dx, 0, humanize=False)
+                    _nav_ctrl.relative_camera(runtime.controller, steer_dx, 0, humanize=False)
                 last_err_x = err_x
 
                 # 7. Hold forward key to patrol along the shoreline & sync no-stamina auto-sprint.

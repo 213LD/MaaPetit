@@ -22,6 +22,7 @@ from maapetit.agent.game_keys import Binding
 from maapetit.agent.game_view import scale_bottom_anchored_roi
 from maapetit.agent.jump_vision import has_jump_prompt as _has_jump_prompt
 from maapetit.agent.navigation.controller import ForegroundInput, relative_camera
+from maapetit.agent.protocols import RuntimeProtocol
 from maapetit.agent.task_control import task_time
 
 
@@ -124,7 +125,7 @@ def is_in_bazaar(runtime: Runtime, frame: Frame) -> bool:
     return runtime.find_text("街市导览", roi=BAZAAR_HUD_ROI, frame=frame) is not None
 
 
-def _is_map_open(runtime: Runtime, frame: Frame) -> bool:
+def _is_map_open(runtime: RuntimeProtocol, frame: Frame) -> bool:
     if runtime.find_text(("区域负荷显示", "区域负荷"), roi=MAP_HEADER_ROI, frame=frame) is not None:
         return True
     return runtime.find_text(("友邻", "设施", "房屋"), roi=MAP_TABS_ROI, frame=frame) is not None

@@ -69,7 +69,6 @@ from maapetit.agent.fishing_shared import (
     FallbackEatRecovered,
     FallbackEatStopped,
     FishingModeConfig,
-    FishingRuntimeHooks,
     check_network_guard,
     confirm_cast_entered,
     make_overlay_dismisser,
@@ -93,10 +92,7 @@ from maapetit.agent.fishing_stop import (
 )
 from maapetit.agent.fishing_vision import (
     MULTIPLAYER_VITALITY_EXHAUSTED_KEYWORDS,
-    BiteHit,
-    CATCH_TOAST_ROI,
     CENTER_TOAST_ROI,
-    DIALOGUE_TEXT_ROI,
     FishingVision,
     MAX_EAT_ATTEMPTS,
     NO_STAMINA_KEYWORDS,
@@ -104,15 +100,11 @@ from maapetit.agent.fishing_vision import (
     has_fishing_blocking_popup_cue,
     ensure_fishing_rod_equipped,
     format_harvest_summary,
-    inspect_catch_toast_rarity,
     is_cast_line_active,
     is_idle_hud,
     make_idle_hud_ready_fn,
     make_pre_eat_ready_fn,
-    finish_catch_dialogue,
-    recognize_catch_info,
     retract_cast_and_wait,
-    retract_if_line_still_active,
     run_reel_loop,
     set_left_hold as _set_left_hold,
 )
@@ -122,10 +114,6 @@ from maapetit.agent.task_control import active_clock, task_time
 
 
 _SPOT_MODE_CONFIG = FishingModeConfig(mode_label="自动钓鱼")
-
-
-def _runtime_hooks() -> FishingRuntimeHooks:
-    return FishingRuntimeHooks.from_namespace(globals())
 
 
 @dataclass(frozen=True)
@@ -251,7 +239,7 @@ class FishingAction(CustomAction):
 
                 pre_frame = runtime.capture()
                 pre_net = check_network_guard(
-                    network_guard, runtime, pre_frame, vision, adapter, hooks=_runtime_hooks(),
+                    network_guard, runtime, pre_frame, vision, adapter,
                 )
                 match pre_net:
                     case NetworkFatal(message=msg):
@@ -418,7 +406,6 @@ class FishingAction(CustomAction):
                             fishing_vision=vision,
                             adapter=adapter,
                             dialogue_detector=detector,
-                            hooks=_runtime_hooks(),
                         )
                         exhausted_recoveries = eat_res.next_recoveries
                         if isinstance(eat_res, FallbackEatStopped):
@@ -487,7 +474,6 @@ class FishingAction(CustomAction):
                                 fishing_vision=vision,
                                 adapter=adapter,
                                 dialogue_detector=detector,
-                                hooks=_runtime_hooks(),
                             )
                             exhausted_recoveries = eat_res.next_recoveries
                             if isinstance(eat_res, FallbackEatStopped):
@@ -549,7 +535,6 @@ class FishingAction(CustomAction):
                             fishing_vision=vision,
                             adapter=adapter,
                             dialogue_detector=detector,
-                            hooks=_runtime_hooks(),
                         )
                         exhausted_recoveries = eat_res.next_recoveries
                         if isinstance(eat_res, FallbackEatStopped):
@@ -573,7 +558,6 @@ class FishingAction(CustomAction):
                     casts += 1
 
                 # ── Stage 2: Wait for golden hook bite icon ─────────────────────────
-                spot_hooks = _runtime_hooks()
                 bite_res = wait_for_bite(
                     runtime,
                     adapter,
@@ -584,7 +568,6 @@ class FishingAction(CustomAction):
                     bite_timeout=bite_timeout,
                     duration_expired_fn=stop_ctrl.is_duration_reached,
                     network_guard=network_guard,
-                    hooks=spot_hooks,
                 )
 
                 if runtime.stopped or isinstance(bite_res, BiteStopped):
@@ -623,7 +606,6 @@ class FishingAction(CustomAction):
                         fishing_vision=vision,
                         adapter=adapter,
                         dialogue_detector=detector,
-                        hooks=spot_hooks,
                     )
                     exhausted_recoveries = eat_res.next_recoveries
                     if isinstance(eat_res, FallbackEatStopped):
@@ -673,7 +655,7 @@ class FishingAction(CustomAction):
                         network_error_reason = msg
                         stop_reason = msg
 
-                    dismiss_spot_overlay = make_overlay_dismisser(runtime, hooks=spot_hooks)
+                    dismiss_spot_overlay = make_overlay_dismisser(runtime)
                     reel_result = run_reel_loop(
                         adapter,
                         vision,
@@ -697,7 +679,6 @@ class FishingAction(CustomAction):
                             network_guard,
                             on_fatal=_on_spot_reel_fatal,
                             dismiss_overlay_fn=dismiss_spot_overlay,
-                            hooks=spot_hooks,
                         ),
                     )
                     reel_outcome = reel_result.outcome
@@ -732,7 +713,6 @@ class FishingAction(CustomAction):
                         dialogue_frame=dialogue_catch_frame,
                         toast_frames=toast_catch_frames,
                         new_catch_log_suffix="，自动关闭气泡",
-                        hooks=spot_hooks,
                     )
                     if isinstance(settled, CastCaught):
                         catches += 1

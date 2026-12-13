@@ -37,10 +37,16 @@ from maapetit.paths import app_root
 
 if TYPE_CHECKING:
     from maapetit.agent.coastal_vision import CastReticle
-    from maapetit.agent.daily.exploration import DialogueDetector, DialogueHit
+    from maapetit.agent.daily.exploration import DialogueHit
     from maapetit.agent.daily.runtime import Runtime
     from maapetit.agent.food_vision import OCRHitLike
     from maapetit.agent.navigation.controller import ForegroundInput
+    from maapetit.agent.protocols import (
+        DialogueDetectorProtocol,
+        FishingVisionProtocol,
+        ForegroundInputProtocol,
+        RuntimeProtocol,
+    )
 
 
 type ReelNetworkStatus = Literal["failed", "recovered", "stopped"]
@@ -873,7 +879,7 @@ def wait_for_catch_dialogue_settle(
 
 def finish_catch_dialogue(
     runtime: _FinishCatchDialogueRuntime,
-    vision: FishingVision,
+    vision: FishingVisionProtocol,
     detect_dialogue: Callable[[Frame], DialogueHit | None],
     *,
     dialogue_frame: Frame | None = None,
@@ -1787,7 +1793,7 @@ class FishingVision:
         return None
 
 
-def set_left_hold(adapter: ForegroundInput, held: bool, *, allow_background: bool = False) -> bool:
+def set_left_hold(adapter: ForegroundInputProtocol, held: bool, *, allow_background: bool = False) -> bool:
     """Idempotently hold or release Left Mouse without cursor warping.
 
     Uses foreground `SendInput` when the game window is focused, and seamlessly
@@ -1817,7 +1823,7 @@ def set_left_hold(adapter: ForegroundInput, held: bool, *, allow_background: boo
     return False
 
 
-def is_idle_hud(vision: FishingVision, frame: Frame) -> bool:
+def is_idle_hud(vision: FishingVisionProtocol, frame: Frame) -> bool:
     """Return True when the bottom-right HUD shows the player is back in idle (not cast/reeling)."""
     if vision.tool_tab_ready and vision.is_tool_visible(frame):
         return True
@@ -1829,7 +1835,7 @@ def is_idle_hud(vision: FishingVision, frame: Frame) -> bool:
 _is_idle_hud = is_idle_hud
 
 
-def make_idle_hud_ready_fn(vision: FishingVision) -> Callable[[Frame], bool] | None:
+def make_idle_hud_ready_fn(vision: FishingVisionProtocol) -> Callable[[Frame], bool] | None:
     """Return a frame predicate checking idle gameplay HUD (`Tab`/rod icon) when templates are ready."""
     if not (vision.tool_tab_ready or vision.rod_action_ready):
         return None
@@ -1837,9 +1843,9 @@ def make_idle_hud_ready_fn(vision: FishingVision) -> Callable[[Frame], bool] | N
 
 
 def make_pre_eat_ready_fn(
-    vision: FishingVision,
+    vision: FishingVisionProtocol,
     *,
-    dialogue_detector: DialogueDetector | None = None,
+    dialogue_detector: DialogueDetectorProtocol | None = None,
     check_map: bool = True,
     check_call_popup: bool = True,
 ) -> Callable[[Frame], bool] | None:
@@ -1874,7 +1880,7 @@ def make_pre_eat_ready_fn(
     return _ready
 
 
-def is_cast_line_active(vision: FishingVision, frame: Frame) -> bool:
+def is_cast_line_active(vision: FishingVisionProtocol, frame: Frame) -> bool:
     """Return True only when the HUD confirms a fishing line is actively cast/aiming (not idle/eating)."""
     if is_idle_hud(vision, frame):
         return False
@@ -1885,12 +1891,12 @@ def is_cast_line_active(vision: FishingVision, frame: Frame) -> bool:
 
 def retract_if_line_still_active(
     runtime: _RetractRuntime,
-    adapter: ForegroundInput | None,
-    vision: FishingVision,
+    adapter: ForegroundInputProtocol | None,
+    vision: FishingVisionProtocol,
     ref_frame: Frame,
     *,
     settle_s: float = 0.18,
-    retract_fn: Callable[[_RetractRuntime, ForegroundInput, FishingVision], bool] | None = None,
+    retract_fn: Callable[[_RetractRuntime, ForegroundInputProtocol, FishingVisionProtocol], bool] | None = None,
 ) -> Frame:
     """松键后二次核验鱼线是否真正在水中；仅确认仍激活时才收竿，返回最新帧。
 
@@ -1921,8 +1927,8 @@ def retract_if_line_still_active(
 
 def retract_cast_and_wait(
     runtime: _RetractRuntime,
-    adapter: ForegroundInput,
-    vision: FishingVision,
+    adapter: ForegroundInputProtocol,
+    vision: FishingVisionProtocol,
     *,
     timeout_s: float = 2.4,
     retries: int = 2,
@@ -2003,8 +2009,8 @@ def _detect_windows_hdr_active(controller: _InfoController | None = None) -> boo
 
 
 def run_reel_loop(
-    adapter: ForegroundInput,
-    vision: FishingVision,
+    adapter: ForegroundInputProtocol,
+    vision: FishingVisionProtocol,
     *,
     capture_frame: Callable[[], Frame | None],
     sleep_fn: Callable[[float], bool | None],
@@ -2715,7 +2721,7 @@ def is_map_overlay_frame(bgr: Frame) -> bool:
     return float(np.mean(lap_b[near_ui] <= 2.5)) >= 0.85
 
 
-def _is_map_blocking(runtime: Runtime, frame: Frame) -> bool:
+def _is_map_blocking(runtime: RuntimeProtocol, frame: Frame) -> bool:
     """Return True when `frame` is the full-screen `M` world map overlay."""
     if (
         frame.ndim != 3
@@ -2907,7 +2913,7 @@ def has_fishing_blocking_popup_cue(frame: Frame) -> bool:
     return has_fishing_social_popup(frame) or has_fishing_guide_popup(frame)
 
 
-def _matches_friendship_completion(runtime: Runtime, frame: Frame) -> bool:
+def _matches_friendship_completion(runtime: RuntimeProtocol, frame: Frame) -> bool:
     def letters(roi: tuple[int, int, int, int]) -> str:
         hits = runtime.ocr(roi=roi, frame=frame)
         return re.sub(r"[^a-z]", "", "".join(hit.text for hit in hits).casefold())
@@ -2919,7 +2925,7 @@ def _matches_friendship_completion(runtime: Runtime, frame: Frame) -> bool:
     return any(phrase in footer for phrase in ("clickanywheretoclose", "tapanywheretoclose"))
 
 
-def _dismiss_friendship_completion(runtime: Runtime, frame: Frame, *, max_attempts: int) -> tuple[bool, Frame]:
+def _dismiss_friendship_completion(runtime: RuntimeProtocol, frame: Frame, *, max_attempts: int) -> tuple[bool, Frame]:
     """Click the confirmation's empty lower band and verify that its text has cleared."""
     latest = frame
     for attempt in range(max(1, max_attempts)):
@@ -2971,7 +2977,7 @@ def _find_guide_confirm_click_xy(hits: Sequence[OCRHitLike]) -> tuple[int, int] 
     return None
 
 
-def _default_friend_summary_close_xy(runtime: Runtime) -> tuple[int, int]:
+def _default_friend_summary_close_xy(runtime: RuntimeProtocol) -> tuple[int, int]:
     """Compute fallback 1280x720 close-button coordinates scaled for 16:9 / 16:10 viewports."""
     raw_scale = runtime.capture_vertical_scale
     scale = float(raw_scale) if raw_scale > 0 else 1.0
@@ -2981,7 +2987,7 @@ def _default_friend_summary_close_xy(runtime: Runtime) -> tuple[int, int]:
 
 
 def dismiss_fishing_blocking_popup(
-    runtime: Runtime,
+    runtime: RuntimeProtocol,
     frame: Frame | None = None,
     *,
     max_steps: int = 6,

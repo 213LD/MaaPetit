@@ -1175,11 +1175,13 @@ class TestMonthlyCardAndBlockingPopupRecovery(unittest.TestCase):
                 toast_detected=False,
             )
 
+        from maapetit.agent import fishing_vision as fv_mod
+
         action = cf_mod.CoastalFishingAction()
         with (
-            patch.object(cf_mod, "run_reel_loop", side_effect=_fake_run_reel_loop),
+            patch.object(fv_mod, "run_reel_loop", side_effect=_fake_run_reel_loop),
             patch.object(
-                cf_mod,
+                fv_mod,
                 "dismiss_fishing_blocking_popup",
                 side_effect=[(True, fake_frame), (False, None), (False, None)],
             ),
@@ -1347,13 +1349,15 @@ class TestMonthlyCardAndBlockingPopupRecovery(unittest.TestCase):
             self.assertEqual(frame, "occluded_2")
             return (True, "bite")
 
+        from maapetit.agent import fishing_vision as fv_mod
+
         action = cf_mod.CoastalFishingAction()
         with (
             patch.object(cf_mod.task_time, "monotonic", side_effect=lambda: (clock.__setitem__("t", clock["t"] + 1.3), clock["t"])[1]),
-            patch.object(cf_mod, "dismiss_fishing_blocking_popup", side_effect=_fake_dismiss),
-            patch.object(cf_mod, "has_fishing_blocking_popup_cue", return_value=False),
+            patch.object(fv_mod, "dismiss_fishing_blocking_popup", side_effect=_fake_dismiss),
+            patch.object(fv_mod, "has_fishing_blocking_popup_cue", return_value=False),
             patch.object(
-                cf_mod,
+                fv_mod,
                 "run_reel_loop",
                 return_value=SimpleNamespace(outcome="caught", red_events=0, dialogue_frame=None, catch_toast_frames=(), toast_detected=False),
             ),
