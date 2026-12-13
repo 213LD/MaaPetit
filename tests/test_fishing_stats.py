@@ -1425,5 +1425,179 @@ class FishingStatsLegacyMigrationTests(unittest.TestCase):
             self.assertFalse(fs_mod.stats_path(root3, "CN:100000001").exists())
 
 
+class StaleRunningSessionReconciliationTests(unittest.TestCase):
+    def test_new_running_session_marks_same_day_stale_running_interrupted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fs_mod.upsert_fishing_session(
+                session_id="crash-1",
+                mode="coastal",
+                started_at="2026-04-17T10:00:00+08:00",
+                day_key="2026-04-17",
+                casts=12,
+                catches=10,
+                duration_secs=300,
+                status="running",
+                fish={"沙丁鱼": 10},
+                root=root,
+            )
+            before_doc = json.loads(fs_mod.stats_path(root).read_text(encoding="utf-8"))
+            crash_updated_at = before_doc["days"]["2026-04-17"]["sessions"][0]["updated_at"]
+
+            fs_mod.upsert_fishing_session(
+                session_id="live-2",
+                mode="coastal",
+                started_at="2026-04-17T12:00:00+08:00",
+                day_key="2026-04-17",
+                casts=5,
+                catches=5,
+                duration_secs=120,
+                status="running",
+                fish={"红衫鱼": 5},
+                root=root,
+            )
+
+            doc = json.loads(fs_mod.stats_path(root).read_text(encoding="utf-8"))
+            sessions = doc["days"]["2026-04-17"]["sessions"]
+            self.assertEqual(len(sessions), 2)
+            self.assertEqual(sessions[0]["session_id"], "crash-1")
+            self.assertEqual(sessions[0]["status"], "interrupted")
+            self.assertEqual(sessions[0]["ended_at"], crash_updated_at)
+            self.assertEqual(sessions[1]["session_id"], "live-2")
+            self.assertEqual(sessions[1]["status"], "running")
+            self.assertIsNone(sessions[1]["ended_at"])
+            self.assertEqual(
+                sum(1 for s in sessions if s["status"] == "running"),
+                1,
+            )
+
+    def test_cross_day_stale_running_session_marked_interrupted_on_next_day_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fs_mod.upsert_fishing_session(
+                session_id="power-loss-yesterday",
+                mode="spot",
+                started_at="2026-04-16T22:00:00+08:00",
+                day_key="2026-04-16",
+                casts=20,
+                catches=18,
+                duration_secs=600,
+                status="running",
+                fish={"沙丁鱼": 18},
+                root=root,
+            )
+            fs_mod.upsert_fishing_session(
+                session_id="today-live",
+                mode="coastal",
+                started_at="2026-04-17T08:00:00+08:00",
+                day_key="2026-04-17",
+                casts=8,
+                catches=7,
+                duration_secs=240,
+                status="running",
+                fish={"红衫鱼": 7},
+                root=root,
+            )
+
+            doc = json.loads(fs_mod.stats_path(root).read_text(encoding="utf-8"))
+            old_session = doc["days"]["2026-04-16"]["sessions"][0]
+            new_session = doc["days"]["2026-04-17"]["sessions"][0]
+            self.assertEqual(old_session["status"], "interrupted")
+            self.assertIsNotNone(old_session["ended_at"])
+            self.assertEqual(new_session["status"], "running")
+            self.assertIsNone(new_session["ended_at"])
+            self.assertEqual(doc["totals"]["total_sessions"], 2)
+            self.assertEqual(doc["totals"]["completed_sessions"], 0)
+
+    def test_newer_completed_session_marks_older_running_interrupted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fs_mod.upsert_fishing_session(
+                session_id="stale-run",
+                mode="coastal",
+                started_at="2026-04-17T09:00:00+08:00",
+                day_key="2026-04-17",
+                casts=6,
+                catches=5,
+                duration_secs=180,
+                status="running",
+                root=root,
+            )
+            fs_mod.upsert_fishing_session(
+                session_id="done-later",
+                mode="coastal",
+                started_at="2026-04-17T10:00:00+08:00",
+                ended_at="2026-04-17T10:30:00+08:00",
+                day_key="2026-04-17",
+                casts=30,
+                catches=28,
+                duration_secs=1800,
+                status="completed",
+                root=root,
+            )
+
+            doc = json.loads(fs_mod.stats_path(root).read_text(encoding="utf-8"))
+            sessions = doc["days"]["2026-04-17"]["sessions"]
+            self.assertEqual(sessions[0]["status"], "interrupted")
+            self.assertIsNotNone(sessions[0]["ended_at"])
+            self.assertEqual(sessions[1]["status"], "completed")
+            self.assertEqual(doc["totals"]["completed_sessions"], 1)
+
+    def test_repeated_flushes_keep_single_active_session_running(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tracker = fs_mod.FishingSessionTracker(
+                "coastal",
+                record_harvest=True,
+                root=root,
+                min_flush_interval_s=0.0,
+            )
+            tracker.record_catch("沙丁鱼", casts=1)
+            tracker.flush(force=True)
+            tracker.record_catch("红衫鱼", casts=2)
+            tracker.flush(force=True)
+
+            doc = json.loads(fs_mod.stats_path(root).read_text(encoding="utf-8"))
+            day_doc = next(iter(doc["days"].values()))
+            self.assertEqual(len(day_doc["sessions"]), 1)
+            self.assertEqual(day_doc["sessions"][0]["status"], "running")
+            self.assertIsNone(day_doc["sessions"][0]["ended_at"])
+
+    def test_legacy_migration_reconciles_stale_running_session(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fs_mod.upsert_fishing_session(
+                session_id="legacy-crash",
+                mode="spot",
+                started_at="2026-04-15T20:00:00+08:00",
+                day_key="2026-04-15",
+                casts=10,
+                catches=9,
+                duration_secs=300,
+                status="running",
+                root=root,
+                account_key="default",
+            )
+            # Newer UID session triggers legacy merge.
+            fs_mod.upsert_fishing_session(
+                session_id="uid-completed",
+                mode="coastal",
+                started_at="2026-04-16T09:00:00+08:00",
+                ended_at="2026-04-16T09:30:00+08:00",
+                day_key="2026-04-16",
+                casts=20,
+                catches=19,
+                duration_secs=1800,
+                status="completed",
+                root=root,
+                account_key="CN:100000001",
+            )
+
+            doc = json.loads(fs_mod.stats_path(root, "CN:100000001").read_text(encoding="utf-8"))
+            self.assertEqual(doc["days"]["2026-04-15"]["sessions"][0]["status"], "interrupted")
+            self.assertIsNotNone(doc["days"]["2026-04-15"]["sessions"][0]["ended_at"])
+            self.assertEqual(doc["days"]["2026-04-16"]["sessions"][0]["status"], "completed")
+
+
 if __name__ == "__main__":
     unittest.main()

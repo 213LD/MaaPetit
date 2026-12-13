@@ -2,6 +2,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, NaiveDateTime};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
 
@@ -51,13 +52,110 @@ fn empty_stats(key: &str) -> Value {
     })
 }
 
+fn parse_iso_millis(value: Option<&Value>) -> Option<i64> {
+    let text = value?.as_str()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(text) {
+        return Some(dt.timestamp_millis());
+    }
+    if let Ok(naive) = NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f") {
+        return Some(naive.and_utc().timestamp_millis());
+    }
+    None
+}
+
+fn session_order_key(day_key: &str, idx: usize, entry: &Value) -> (u8, i64, String, usize) {
+    for field in ["started_at", "updated_at", "ended_at"] {
+        if let Some(ms) = parse_iso_millis(entry.get(field)) {
+            return (1, ms, day_key.to_string(), idx);
+        }
+    }
+    (0, 0, day_key.to_string(), idx)
+}
+
+/// Normalize stale `running` sessions on read so at most the single
+/// chronologically newest session in a ledger can remain `running`.
+/// Any older `running` session already superseded by a newer record (e.g.
+/// after a sudden crash or power outage) is surfaced as `interrupted` with
+/// `ended_at` backfilled from `updated_at` / `started_at`.
+fn normalize_stale_running_sessions(doc: &mut Value) {
+    let Some(days) = doc.get_mut("days").and_then(Value::as_object_mut) else {
+        return;
+    };
+
+    let mut newest: Option<((u8, i64, String, usize), String, usize)> = None;
+    for (day_key, day_doc) in days.iter() {
+        let Some(sessions) = day_doc.get("sessions").and_then(Value::as_array) else {
+            continue;
+        };
+        for (idx, entry) in sessions.iter().enumerate() {
+            if !entry.is_object() {
+                continue;
+            }
+            let key = session_order_key(day_key, idx, entry);
+            let is_newer = newest
+                .as_ref()
+                .map(|(best_key, _, _)| key > *best_key)
+                .unwrap_or(true);
+            if is_newer {
+                newest = Some((key, day_key.clone(), idx));
+            }
+        }
+    }
+
+    let Some((_, newest_day, newest_idx)) = newest else {
+        return;
+    };
+
+    for (day_key, day_doc) in days.iter_mut() {
+        let Some(sessions) = day_doc.get_mut("sessions").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for (idx, entry) in sessions.iter_mut().enumerate() {
+            if day_key == &newest_day && idx == newest_idx {
+                continue;
+            }
+            let Some(obj) = entry.as_object_mut() else {
+                continue;
+            };
+            if obj.get("status").and_then(Value::as_str) != Some("running") {
+                continue;
+            }
+            obj.insert(
+                "status".to_string(),
+                Value::String("interrupted".to_string()),
+            );
+            let has_ended = obj
+                .get("ended_at")
+                .and_then(Value::as_str)
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+            if !has_ended {
+                let fallback = ["updated_at", "started_at"].iter().find_map(|field| {
+                    obj.get(*field)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                });
+                if let Some(ts) = fallback {
+                    obj.insert("ended_at".to_string(), Value::String(ts));
+                }
+            }
+        }
+    }
+}
+
 fn read_stats_file(path: &Path, key: &str) -> Result<Value, String> {
-    let Some(doc) = read_json(path)? else {
+    let Some(mut doc) = read_json(path)? else {
         return Ok(empty_stats(key));
     };
     if doc["schema_version"] != 1 || !doc["days"].is_object() {
         return Ok(empty_stats(key));
     }
+    normalize_stale_running_sessions(&mut doc);
     Ok(doc)
 }
 
@@ -170,4 +268,114 @@ pub async fn clear_fishing_stats(
         .map_err(|error| error.to_string())??;
     let _ = app.emit("fishing-stats-changed", ());
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_older_same_day_running_session_interrupted() {
+        let mut doc = json!({
+            "schema_version": 1,
+            "days": {
+                "2026-04-17": {
+                    "sessions": [
+                        {
+                            "session_id": "s1",
+                            "started_at": "2026-04-17T10:00:00+08:00",
+                            "updated_at": "2026-04-17T10:25:00+08:00",
+                            "ended_at": null,
+                            "status": "running"
+                        },
+                        {
+                            "session_id": "s2",
+                            "started_at": "2026-04-17T11:00:00+08:00",
+                            "updated_at": "2026-04-17T11:05:00+08:00",
+                            "ended_at": null,
+                            "status": "running"
+                        }
+                    ]
+                }
+            }
+        });
+
+        normalize_stale_running_sessions(&mut doc);
+
+        let sessions = doc["days"]["2026-04-17"]["sessions"].as_array().unwrap();
+        assert_eq!(sessions[0]["status"], "interrupted");
+        assert_eq!(sessions[0]["ended_at"], "2026-04-17T10:25:00+08:00");
+        assert_eq!(sessions[1]["status"], "running");
+        assert!(sessions[1]["ended_at"].is_null());
+    }
+
+    #[test]
+    fn marks_cross_day_stale_running_session_interrupted_when_newer_completed_exists() {
+        let mut doc = json!({
+            "schema_version": 1,
+            "days": {
+                "2026-04-16": {
+                    "sessions": [
+                        {
+                            "session_id": "old-crash",
+                            "started_at": "2026-04-16T22:00:00+08:00",
+                            "ended_at": null,
+                            "status": "running"
+                        }
+                    ]
+                },
+                "2026-04-17": {
+                    "sessions": [
+                        {
+                            "session_id": "new-done",
+                            "started_at": "2026-04-17T08:00:00+08:00",
+                            "ended_at": "2026-04-17T08:40:00+08:00",
+                            "status": "completed"
+                        }
+                    ]
+                }
+            }
+        });
+
+        normalize_stale_running_sessions(&mut doc);
+
+        let old = &doc["days"]["2026-04-16"]["sessions"][0];
+        let newer = &doc["days"]["2026-04-17"]["sessions"][0];
+        assert_eq!(old["status"], "interrupted");
+        assert_eq!(old["ended_at"], "2026-04-16T22:00:00+08:00");
+        assert_eq!(newer["status"], "completed");
+    }
+
+    #[test]
+    fn keeps_single_newest_running_session_intact() {
+        let mut doc = json!({
+            "schema_version": 1,
+            "days": {
+                "2026-04-17": {
+                    "sessions": [
+                        {
+                            "session_id": "done-1",
+                            "started_at": "2026-04-17T08:00:00+08:00",
+                            "ended_at": "2026-04-17T08:30:00+08:00",
+                            "status": "completed"
+                        },
+                        {
+                            "session_id": "live-1",
+                            "started_at": "2026-04-17T09:00:00+08:00",
+                            "updated_at": "2026-04-17T09:10:00+08:00",
+                            "ended_at": null,
+                            "status": "running"
+                        }
+                    ]
+                }
+            }
+        });
+
+        normalize_stale_running_sessions(&mut doc);
+
+        let sessions = doc["days"]["2026-04-17"]["sessions"].as_array().unwrap();
+        assert_eq!(sessions[0]["status"], "completed");
+        assert_eq!(sessions[1]["status"], "running");
+        assert!(sessions[1]["ended_at"].is_null());
+    }
 }

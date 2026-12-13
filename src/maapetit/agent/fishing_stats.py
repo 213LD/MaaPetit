@@ -666,6 +666,82 @@ def _session_freshness_key(entry: dict[str, object]) -> tuple[float, str]:
     return (float("-inf"), "")
 
 
+def _session_order_key(
+    day_key: str,
+    idx: int,
+    entry: Mapping[Any, Any],
+) -> tuple[int, float, str, int]:
+    """Chronological ordering key for selecting the newest session across all days."""
+    for field in ("started_at", "updated_at", "ended_at"):
+        val = entry.get(field)
+        if isinstance(val, str) and val.strip():
+            epoch = _parse_iso_epoch(val)
+            if epoch is not None:
+                return (1, epoch, day_key, idx)
+    return (0, 0.0, day_key, idx)
+
+
+def _mark_session_interrupted(entry: dict[Any, Any]) -> None:
+    entry["status"] = "interrupted"
+    ended_at = entry.get("ended_at")
+    if not isinstance(ended_at, str) or not ended_at.strip():
+        for field in ("updated_at", "started_at"):
+            val = entry.get(field)
+            if isinstance(val, str) and val.strip():
+                entry["ended_at"] = val.strip()
+                break
+
+
+def _reconcile_running_sessions(
+    days: dict[str, dict[str, Any]],
+    *,
+    active_session_key: tuple[str, str] | None = None,
+) -> set[str]:
+    """Ensure at most one active `running` session exists across all ledger days.
+
+    When `active_session_key` (`(day_key, session_id)`) is provided for an active
+    `running` upsert, every other `running` session across all days is converted
+    to `interrupted`. Otherwise (finished upsert or ledger merge), any `running`
+    session that is not the single chronologically newest session in the ledger
+    is converted to `interrupted`.
+
+    Returns the set of `day_key`s whose session list was mutated.
+    """
+    candidates: list[tuple[str, int, dict[Any, Any]]] = []
+    for raw_day_key in sorted(days.keys()):
+        day_doc = days.get(raw_day_key)
+        if not isinstance(day_doc, dict):
+            continue
+        sessions = day_doc.get("sessions")
+        if not isinstance(sessions, list):
+            continue
+        for idx, entry in enumerate(sessions):
+            if isinstance(entry, dict):
+                candidates.append((raw_day_key, idx, entry))
+
+    if not candidates:
+        return set()
+
+    newest_day_key, newest_idx, _ = max(
+        candidates,
+        key=lambda item: _session_order_key(item[0], item[1], item[2]),
+    )
+
+    touched_days: set[str] = set()
+    for cur_day_key, idx, entry in candidates:
+        if str(entry.get("status") or "") != "running":
+            continue
+        if active_session_key is not None:
+            cur_sid = str(entry.get("session_id") or "")
+            if (cur_day_key, cur_sid) == active_session_key:
+                continue
+        elif (cur_day_key, idx) == (newest_day_key, newest_idx):
+            continue
+        _mark_session_interrupted(entry)
+        touched_days.add(cur_day_key)
+    return touched_days
+
+
 def _ledger_session_count(doc: object) -> int:
     if not isinstance(doc, dict) or doc.get("schema_version") != SCHEMA_VERSION:
         return 0
@@ -775,7 +851,7 @@ def _merge_ledger_docs(
                 if existing is None or _session_freshness_key(copied) >= _session_freshness_key(existing):
                     day_bucket[sid] = copied
 
-    rebuilt_days: dict[str, dict[str, object]] = {}
+    rebuilt_days: dict[str, dict[str, Any]] = {}
     for day_key in sorted(by_day.keys()):
         day_sessions = sorted(
             by_day[day_key].values(),
@@ -786,7 +862,11 @@ def _merge_ledger_docs(
             ),
         )
         if day_sessions:
-            rebuilt_days[day_key] = _recompute_day({"sessions": day_sessions})
+            rebuilt_days[day_key] = {"sessions": day_sessions}
+
+    _reconcile_running_sessions(rebuilt_days)
+    for day_key in list(rebuilt_days.keys()):
+        rebuilt_days[day_key] = _recompute_day(rebuilt_days[day_key])
 
     if len(rebuilt_days) > MAX_DAYS:
         for old_day in sorted(rebuilt_days.keys())[:-MAX_DAYS]:
@@ -1007,7 +1087,14 @@ def upsert_fishing_session(
         if not replaced:
             sessions.append(entry)
         day_doc["sessions"] = sessions
-        days[day_key] = _recompute_day(day_doc)
+        days[day_key] = day_doc
+        active_key = (day_key, str(session_id)) if entry["status"] == "running" else None
+        touched_days = _reconcile_running_sessions(days, active_session_key=active_key)
+        touched_days.add(day_key)
+        for touched_day in touched_days:
+            target_day_doc = days.get(touched_day)
+            if isinstance(target_day_doc, dict):
+                days[touched_day] = _recompute_day(target_day_doc)
         if len(days) > MAX_DAYS:
             for old_day in sorted(days.keys())[:-MAX_DAYS]:
                 del days[old_day]

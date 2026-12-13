@@ -14,6 +14,7 @@ import {
   raritySortRank,
   type FishRarity,
 } from '@/utils/fishRarity';
+import { reconcileStaleRunningDays } from '@/utils/fishingSessionStatus';
 
 /** 估算系数：参考图鉴基础/最高售价的 0.8 折算实际平均售价 */
 export const ESTIMATED_PRICE_FACTOR = 0.8;
@@ -380,7 +381,8 @@ export function buildFishingOverlayViewModel(
   now: Date = new Date(),
 ): FishingOverlayViewModel {
   const dayKey = petitServerDayKey(now.getTime());
-  const dayDoc = response?.stats?.days?.[dayKey];
+  const normalizedDays = reconcileStaleRunningDays(response?.stats?.days);
+  const dayDoc = normalizedDays[dayKey];
   const summary = dayDoc?.summary;
   const sessions = dayDoc?.sessions ?? [];
   const isLiveSession = sessions.some((s) => s.status === 'running');

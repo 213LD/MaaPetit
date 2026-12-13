@@ -34,6 +34,7 @@ import {
   saveFishingProfitSettings,
   type FishingProfitSettings,
 } from '@/utils/fishingProfit';
+import { reconcileStaleRunningDays } from '@/utils/fishingSessionStatus';
 import { ConfirmDialog } from './ConfirmDialog';
 import { FishingProfitCard } from './FishingProfitCard';
 import { Segmented } from './ui/FeaturePage';
@@ -375,7 +376,10 @@ export function FishingReportPanel({
   onChangeProfitSettings?: (next: FishingProfitSettings) => void;
 }) {
   const todayKey = petitServerDayKey();
-  const daysMap = data?.stats?.days ?? {};
+  const daysMap = useMemo(
+    () => reconcileStaleRunningDays(data?.stats?.days),
+    [data?.stats?.days],
+  );
   const availableDayKeys = useMemo(() => Object.keys(daysMap).sort(), [daysMap]);
 
   const [internalMonthKey, setInternalMonthKey] = useState<string>(() => todayKey.slice(0, 7));
@@ -1407,6 +1411,9 @@ export function FishingReportPanel({
                         },
                         profitSettings,
                       );
+                      const sessionEndTime =
+                        session.ended_at ||
+                        (session.status !== 'running' ? session.updated_at : null);
                       return (
                         <div
                           key={session.id}
@@ -1415,7 +1422,11 @@ export function FishingReportPanel({
                           <div className="flex flex-wrap items-center gap-2 text-[13px]">
                             <span className="font-mono text-xs text-text-muted">
                               {formatTimeOnly(session.started_at)}
-                              {session.ended_at ? ` – ${formatTimeOnly(session.ended_at)}` : ' – 进行中'}
+                              {sessionEndTime
+                                ? ` – ${formatTimeOnly(sessionEndTime)}`
+                                : session.status === 'running'
+                                  ? ' – 进行中'
+                                  : ''}
                             </span>
                             <span className="mp-pill mp-pill-accent">{modeInfo.shortLabel}</span>
                             <span className="font-semibold text-text-primary">
