@@ -129,11 +129,11 @@ class FishingStopController:
         self.policy = policy
         self._now_fn = now_fn or task_time.monotonic
         self._started_at: float | None = None
-        self._last_catch_at: float | None = None
+        self._no_catch_since: float | None = None
 
     def start(self) -> float:
         """Anchor active execution start time. Call only after param/template validation."""
-        self._started_at = self._last_catch_at = float(self._now_fn())
+        self._started_at = self._no_catch_since = float(self._now_fn())
         return self._started_at
 
     def elapsed_seconds(self) -> float:
@@ -143,9 +143,12 @@ class FishingStopController:
         return max(0.0, float(self._now_fn()) - self._started_at)
 
     def note_catch(self) -> None:
-        """Restart the no-catch timer after a confirmed catch, not a bite or cast."""
+        self.restart_no_catch_timer()
+
+    def restart_no_catch_timer(self) -> None:
+        """Start a new window after a confirmed catch or successful timeout recovery."""
         if self.policy.no_catch_stop_minutes > 0:
-            self._last_catch_at = float(self._now_fn())
+            self._no_catch_since = float(self._now_fn())
 
     def no_catch_reason_label(self) -> str:
         return f"连续 {self.policy.no_catch_stop_minutes} 分钟未有鱼获"
@@ -156,7 +159,7 @@ class FishingStopController:
         duration_s = self.policy.max_duration_seconds
         no_catch_s = self.policy.no_catch_stop_minutes * 60
         duration_deadline = self._started_at + duration_s if duration_s else float("inf")
-        no_catch_deadline = self._last_catch_at + no_catch_s if self._last_catch_at is not None and no_catch_s else float("inf")
+        no_catch_deadline = self._no_catch_since + no_catch_s if self._no_catch_since is not None and no_catch_s else float("inf")
         deadline = min(duration_deadline, no_catch_deadline)
         if deadline == float("inf") or self._now_fn() < deadline:
             return None

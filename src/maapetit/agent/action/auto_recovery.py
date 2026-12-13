@@ -10,6 +10,7 @@ from maa.custom_action import CustomAction
 
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.daily.runtime import FULL_ROI, OCRHit, Runtime
+from maapetit.agent.navigation.controller import relative_camera
 from maapetit.agent.registration import agent_action
 from maapetit.agent.task_control import task_time
 
@@ -52,6 +53,10 @@ _FRIEND_CARD_TEXT_WIDTH = 246
 _FRIEND_CARD_HALF_HEIGHT = 39
 
 
+def _no_deadline() -> bool:
+    return False
+
+
 def _read_labels(runtime: Runtime, roi: tuple[int, int, int, int], *, frame=None) -> list[tuple[str, OCRHit]]:
     if frame is None:
         frame = runtime.capture()
@@ -75,32 +80,33 @@ def _phone_grid_matches(labels: list[tuple[str, OCRHit]]) -> tuple[bool, OCRHit 
     return phone_open, matches[0] if phone_open and len(matches) == 1 else None
 
 
-def open_recovery_friend_list(runtime: Runtime) -> bool:
-    if runtime.stopped:
+def open_recovery_friend_list(runtime: Runtime, *, expired: Callable[[], bool] = _no_deadline) -> bool:
+    if expired() or runtime.stopped:
         return False
     frame = runtime.capture()
     labels = _read_labels(runtime, _ENTRY_UI_ROI, frame=frame)
-    if runtime.stopped:
+    if expired() or runtime.stopped:
         return False
     if any(label == "星空好友" and _hit_in_roi(hit, _FRIENDS_TAB_ROI) for label, hit in labels):
         runtime.log("自动复位：好友栏已打开，直接继续。")
         return True
     phone_open, hit = _phone_grid_matches(labels)
     if not phone_open:
-        if not runtime.ui.is_main_hud(frame=frame) or runtime.stopped:
-            if not runtime.stopped:
+        if not runtime.ui.is_main_hud(frame=frame) or expired() or runtime.stopped:
+            if not expired() and not runtime.stopped:
                 runtime.log("自动复位：未确认当前界面可打开手机，未按 Esc。")
             return False
         if not runtime.press_key("Esc", post_delay=0.65):
-            runtime.log("自动复位：未能按 Esc 打开手机菜单。")
+            if not expired() and not runtime.stopped:
+                runtime.log("自动复位：未能按 Esc 打开手机菜单。")
             return False
 
     for attempt in range(6):
-        if runtime.stopped:
+        if expired() or runtime.stopped:
             return False
         if attempt > 0 or not phone_open:
             phone_open, hit = _phone_grid_matches(_read_labels(runtime, _PHONE_GRID_ROI))
-        if runtime.stopped:
+        if expired() or runtime.stopped:
             return False
         if hit is not None:
             x, y = hit.center
@@ -109,37 +115,38 @@ def open_recovery_friend_list(runtime: Runtime) -> bool:
                 if runtime.click(x, icon_y, post_delay=0.65) and not runtime.stopped:
                     runtime.log("自动复位：已点击手机菜单中的友呼图标。")
                     return True
-                if not runtime.stopped:
+                if not expired() and not runtime.stopped:
                     runtime.log("自动复位：点击友呼图标失败。")
                 return False
         if attempt < 5:
             runtime.sleep(0.4)
 
-    if not runtime.stopped:
+    if not expired() and not runtime.stopped:
         runtime.log("自动复位：未能确认手机菜单中的唯一友呼入口，未执行点击。")
     return False
 
 
 def _click_friend_ui_label(
     runtime: Runtime, label: str, roi: tuple[int, int, int, int], *, post_delay: float = 0.65,
+    expired: Callable[[], bool] = _no_deadline,
 ) -> bool:
     """Locate a unique, exact label before clicking; wait for the page to settle."""
     for attempt in range(6):
-        if runtime.stopped:
+        if expired() or runtime.stopped:
             return False
         hits = [hit for text, hit in _read_labels(runtime, roi) if text == label]
-        if runtime.stopped:
+        if expired() or runtime.stopped:
             return False
         if len(hits) == 1:
             clicked = runtime.click(*hits[0].center, post_delay=post_delay)
-            if runtime.stopped:
+            if expired() or runtime.stopped:
                 return False
             verb = "已点击" if clicked else "未能点击"
             runtime.log(f"自动复位：{verb}「{label}」。")
             return clicked
         if attempt < 5:
             runtime.sleep(0.4)
-    if not runtime.stopped:
+    if not expired() and not runtime.stopped:
         runtime.log(f"自动复位：未识别到唯一的「{label}」，停止本次操作。")
     return False
 
@@ -175,13 +182,13 @@ def _has_visit_skip_prompt(labels: list[tuple[str, OCRHit]]) -> bool:
 
 
 def _wait_for_visit_result(
-    runtime: Runtime,
+    runtime: Runtime, *, expired: Callable[[], bool] = _no_deadline,
 ) -> tuple[Literal["arrived", "rejected", "timeout", "stopped"], str | None]:
     deadline = task_time.monotonic() + _VISIT_RESULT_TIMEOUT_S
     request_logged = False
-    while not runtime.stopped:
+    while not expired() and not runtime.stopped:
         labels = _read_labels(runtime, FULL_ROI)
-        if runtime.stopped:
+        if expired() or runtime.stopped:
             break
         text = _visit_status_text(labels)
         rejection = _visit_rejection(text)
@@ -199,58 +206,58 @@ def _wait_for_visit_result(
     return "stopped", None
 
 
-def _wait_for_visit_rejection_to_clear(runtime: Runtime) -> bool:
+def _wait_for_visit_rejection_to_clear(runtime: Runtime, *, expired: Callable[[], bool] = _no_deadline) -> bool:
     for _ in range(_VISIT_WARNING_CLEAR_CHECKS):
-        if runtime.stopped:
+        if expired() or runtime.stopped:
             return False
         runtime.sleep(_VISIT_WARNING_INTERVAL_S)
-        if runtime.stopped:
+        if expired() or runtime.stopped:
             return False
         rejected = _visit_rejection(_visit_status_text(_read_labels(runtime, FULL_ROI)))
-        if runtime.stopped:
+        if expired() or runtime.stopped:
             return False
         if rejected is None:
             return True
     return False
 
 
-def _select_visible_friend(runtime: Runtime, center_y: int) -> bool:
+def _select_visible_friend(runtime: Runtime, center_y: int, *, expired: Callable[[], bool] = _no_deadline) -> bool:
     """Click a lower friend card only after checking that the list and row exist."""
-    if runtime.stopped:
+    if expired() or runtime.stopped:
         return False
     tabs = [label for label, _ in _read_labels(runtime, _FRIENDS_TAB_ROI)]
-    if runtime.stopped or tabs.count("星空好友") != 1:
+    if expired() or runtime.stopped or tabs.count("星空好友") != 1:
         return False
     roi = (_FRIEND_CARD_TEXT_X, center_y - _FRIEND_CARD_HALF_HEIGHT,
            _FRIEND_CARD_TEXT_WIDTH, _FRIEND_CARD_HALF_HEIGHT * 2)
     texts = [label for label, _ in _read_labels(runtime, roi)]
-    if runtime.stopped or not any(label and label != "好友申请" for label in texts):
+    if expired() or runtime.stopped or not any(label and label != "好友申请" for label in texts):
         return False
     return runtime.click(_FRIEND_CARD_CLICK_X, center_y, post_delay=0.65) and not runtime.stopped
 
 
-def request_recovery_planet_visit(runtime: Runtime) -> bool:
-    if not open_recovery_friend_list(runtime):
+def request_recovery_planet_visit(runtime: Runtime, *, expired: Callable[[], bool] = _no_deadline) -> bool:
+    if not open_recovery_friend_list(runtime, expired=expired):
         return False
-    if not _click_friend_ui_label(runtime, "星空好友", _FRIENDS_TAB_ROI):
+    if not _click_friend_ui_label(runtime, "星空好友", _FRIENDS_TAB_ROI, expired=expired):
         return False
     for index, center_y in enumerate(_FRIEND_CARD_CENTERS_Y):
         if index > 0:
-            if not _select_visible_friend(runtime, center_y):
-                if not runtime.stopped:
+            if not _select_visible_friend(runtime, center_y, expired=expired):
+                if not expired() and not runtime.stopped:
                     runtime.log("自动复位：无法确认下一个可见好友，停止本次操作。")
                 return False
             runtime.log(f"自动复位：尝试拜访第 {index + 1} 位好友。")
-        if not _click_friend_ui_label(runtime, "互动", _FRIEND_INTERACT_ROI):
+        if not _click_friend_ui_label(runtime, "互动", _FRIEND_INTERACT_ROI, expired=expired):
             return False
-        if not _click_friend_ui_label(runtime, "拜访星球", _VISIT_PLANET_ROI, post_delay=0.0):
+        if not _click_friend_ui_label(runtime, "拜访星球", _VISIT_PLANET_ROI, post_delay=0.0, expired=expired):
             return False
-        result, reason = _wait_for_visit_result(runtime)
-        if result == "stopped" or runtime.stopped:
+        result, reason = _wait_for_visit_result(runtime, expired=expired)
+        if result == "stopped" or expired() or runtime.stopped:
             return False
         if result == "arrived":
             if not runtime.press_key("Esc", post_delay=0.65) or runtime.stopped:
-                if not runtime.stopped:
+                if not expired() and not runtime.stopped:
                     runtime.log("自动复位：已确认拜访成功，但按 Esc 跳过失败。")
                 return False
             runtime.log("自动复位：已确认拜访成功，已按 Esc 跳过。")
@@ -262,11 +269,12 @@ def request_recovery_planet_visit(runtime: Runtime) -> bool:
         if index + 1 == len(_FRIEND_CARD_CENTERS_Y):
             break
         # Don't let the previous request's still-visible toast reject the next one.
-        if not _wait_for_visit_rejection_to_clear(runtime):
-            if not runtime.stopped:
+        if not _wait_for_visit_rejection_to_clear(runtime, expired=expired):
+            if not expired() and not runtime.stopped:
                 runtime.log("自动复位：拜访失败提示持续未消失，停止本次操作。")
             return False
-    runtime.log("自动复位：已尝试当前页面的所有可见好友，未能拜访。")
+    if not expired() and not runtime.stopped:
+        runtime.log("自动复位：已尝试当前页面的所有可见好友，未能拜访。")
     return False
 
 
@@ -302,16 +310,17 @@ def _click_return_step(
     *,
     timeout: float,
     hold_alt: bool = False,
+    expired: Callable[[], bool] = _no_deadline,
 ) -> bool:
     deadline = task_time.monotonic() + timeout
-    while not runtime.stopped:
+    while not expired() and not runtime.stopped:
         point = locate(runtime)
-        if runtime.stopped:
+        if expired() or runtime.stopped:
             return False
         if point is not None:
             if runtime.click(*point, post_delay=0.65, hold_alt=hold_alt) and not runtime.stopped:
                 return True
-            if not runtime.stopped:
+            if not expired() and not runtime.stopped:
                 runtime.log(f"自动复位：未能点击「{label}」。")
             return False
         remaining = deadline - task_time.monotonic()
@@ -322,20 +331,20 @@ def _click_return_step(
     return False
 
 
-def return_to_own_planet(runtime: Runtime) -> bool:
-    if not _click_return_step(runtime, _find_home_button, "回家", timeout=_HOME_BUTTON_TIMEOUT_S, hold_alt=True):
+def return_to_own_planet(runtime: Runtime, *, expired: Callable[[], bool] = _no_deadline) -> bool:
+    if not _click_return_step(runtime, _find_home_button, "回家", timeout=_HOME_BUTTON_TIMEOUT_S, hold_alt=True, expired=expired):
         return False
-    if not _click_return_step(runtime, _find_home_confirmation, "确认回家", timeout=_HOME_DIALOG_TIMEOUT_S):
+    if not _click_return_step(runtime, _find_home_confirmation, "确认回家", timeout=_HOME_DIALOG_TIMEOUT_S, expired=expired):
         return False
     runtime.log("自动复位：已点击确认回家，等待加载完成。")
-    return _wait_for_home_loaded(runtime)
+    return _wait_for_home_loaded(runtime, expired=expired)
 
 
-def _wait_for_home_loaded(runtime: Runtime) -> bool:
+def _wait_for_home_loaded(runtime: Runtime, *, expired: Callable[[], bool] = _no_deadline) -> bool:
     deadline = task_time.monotonic() + _HOME_LOAD_TIMEOUT_S
     ready_frames = 0
     ready_since: float | None = None
-    while not runtime.stopped and task_time.monotonic() < deadline:
+    while not expired() and not runtime.stopped and task_time.monotonic() < deadline:
         frame = runtime.capture()
         # The old planet has a main HUD too, while a loading screen can hide
         # the Return Home label without restoring the playable HUD.
@@ -348,7 +357,7 @@ def _wait_for_home_loaded(runtime: Runtime) -> bool:
             and not runtime.stopped
             and not any(label == "回家" for label, _ in _read_labels(runtime, _RETURN_HOME_ROI, frame=frame))
         )
-        if runtime.stopped:
+        if expired() or runtime.stopped:
             return False
         now = task_time.monotonic()
         remaining = deadline - now
@@ -365,7 +374,7 @@ def _wait_for_home_loaded(runtime: Runtime) -> bool:
                 runtime.log("自动复位：回家后的主界面已稳定。")
                 return True
         runtime.sleep(min(remaining, _HOME_POLL_INTERVAL_S))
-    if not runtime.stopped:
+    if not expired() and not runtime.stopped:
         runtime.log("自动复位：未确认回家加载完成，停止任务。")
     return False
 
@@ -404,20 +413,52 @@ def _home_movements(params: dict[str, object]) -> tuple[tuple[str, float], ...]:
     return tuple(steps)
 
 
-def _move_after_return(runtime: Runtime, steps: tuple[tuple[str, float], ...]) -> bool:
+def _move_after_return(
+    runtime: Runtime, steps: tuple[tuple[str, float], ...], *, expired: Callable[[], bool] = _no_deadline,
+) -> bool:
     for direction, seconds in steps:
-        if runtime.stopped:
+        if expired() or runtime.stopped:
             return False
         if direction == "wait":
             runtime.sleep(seconds)
         elif not runtime.hold_key(direction, seconds):
-            if not runtime.stopped:
+            if not expired() and not runtime.stopped:
                 runtime.log("自动复位：回家后移动失败，停止任务。")
             return False
-    if runtime.stopped:
+    if expired() or runtime.stopped:
         return False
-    runtime.log("自动复位：已完成回家后的移动，结束本次任务。" if steps else "自动复位：已回家，留在落地点。")
+    runtime.log("自动复位：已完成回家后的移动。" if steps else "自动复位：已回家，留在落地点。")
     return True
+
+
+def _face_coast(runtime: Runtime, expired: Callable[[], bool]) -> bool:
+    # 离开码头后沿画面正前方再走一步，仅在钓鱼联动时调整站位和视角。
+    if expired() or runtime.stopped or not runtime.hold_key("forward", 1.0):
+        return False
+    # 与海岸巡逻的 12 步环视一致，正向 3 步约为向右 90°。
+    for _ in range(3):
+        if expired() or runtime.stopped:
+            return False
+        if not relative_camera(runtime.controller, 240, 0):
+            if not expired() and not runtime.stopped:
+                runtime.log("自动复位：向右转动视角失败，停止任务。")
+            return False
+        runtime.sleep(0.06)
+    if expired() or runtime.stopped:
+        return False
+    runtime.log("自动复位：已向前走 1 秒，视角右转约 90°。")
+    return True
+
+
+def recover_position(
+    runtime: Runtime, *, expired: Callable[[], bool] = _no_deadline, for_fishing: bool = False,
+) -> bool:
+    return (
+        request_recovery_planet_visit(runtime, expired=expired)
+        and return_to_own_planet(runtime, expired=expired)
+        and _move_after_return(runtime, _DEFAULT_HOME_MOVEMENTS, expired=expired)
+        and (not for_fishing or _face_coast(runtime, expired))
+    )
 
 
 @agent_action("maapetit.auto_recovery")

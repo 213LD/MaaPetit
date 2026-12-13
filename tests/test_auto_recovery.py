@@ -35,8 +35,26 @@ class AutoRecoveryPhoneTests(TestCase):
             press_key=Mock(return_value=True), click=Mock(return_value=True),
             sleep=Mock(side_effect=sleep), log=Mock(),
             ui=SimpleNamespace(is_main_hud=Mock(return_value=False)),
-            hold_key=Mock(return_value=True),
+            hold_key=Mock(return_value=True), controller=object(),
         )
+
+    def test_fishing_deadline_expires_while_waiting_for_a_visit(self):
+        runtime = self.make_runtime([
+            [self.friends_tab], [self.friends_tab], [self.interact], [self.visit], [],
+        ])
+        expired = lambda: auto_recovery.task_time.monotonic() >= 0.3
+        self.assertFalse(auto_recovery.recover_position(runtime, expired=expired))
+        runtime.press_key.assert_not_called()
+        runtime.hold_key.assert_not_called()
+        self.assertEqual(runtime.click.call_count, 3)
+
+    def test_expiry_during_input_does_not_report_a_failed_recovery(self):
+        runtime = self.make_runtime([[]])
+        runtime.ui.is_main_hud.return_value = True
+        runtime.press_key.return_value = False
+        self.assertFalse(open_recovery_friend_list(runtime, expired=lambda: runtime.press_key.called))
+        runtime.press_key.assert_called_once()
+        runtime.log.assert_not_called()
 
     def test_opens_phone_with_escape_then_clicks_above_the_ocr_label(self):
         runtime = self.make_runtime([[], self.phone_grid + [self.friend]])
@@ -242,6 +260,37 @@ class AutoRecoveryPhoneTests(TestCase):
             call("backward", 2.0), call("right", 0.7), call("backward", 2.5), call("right", 2.0),
         ])
         self.assertIn("已完成回家后的移动", runtime.log.call_args.args[0])
+
+    def test_only_fishing_walks_forward_and_turns_after_recovery(self):
+        for fishing in (False, True):
+            runtime = self.make_runtime([])
+            with (
+                patch.object(auto_recovery, "request_recovery_planet_visit", return_value=True),
+                patch.object(auto_recovery, "return_to_own_planet", return_value=True),
+                patch.object(auto_recovery, "relative_camera", return_value=True) as camera,
+            ):
+                self.assertTrue(auto_recovery.recover_position(runtime, for_fishing=fishing))
+            self.assertEqual(runtime.hold_key.call_count, 5 if fishing else 4)
+            if fishing:
+                runtime.hold_key.assert_called_with("forward", 1.0)
+            self.assertEqual(camera.call_args_list, [call(runtime.controller, 240, 0)] * (3 if fishing else 0))
+
+    def test_no_turn_when_forward_step_fails_or_deadline_expires(self):
+        for moved in (False, True):
+            runtime = self.make_runtime([])
+            runtime.hold_key.return_value = moved
+            with patch.object(auto_recovery, "relative_camera") as camera:
+                self.assertFalse(auto_recovery._face_coast(runtime, lambda: runtime.hold_key.called))
+                runtime.hold_key.assert_called_once()
+                camera.assert_not_called()
+
+    def test_turn_stops_on_camera_failure_or_task_stop(self):
+        for success in (False, True):
+            runtime = self.make_runtime([])
+            runtime.sleep.side_effect = lambda _: setattr(runtime, "stopped", True)
+            with patch.object(auto_recovery, "relative_camera", return_value=success) as camera:
+                self.assertFalse(auto_recovery._face_coast(runtime, lambda: False))
+                camera.assert_called_once_with(runtime.controller, 240, 0)
 
     def test_task_does_not_move_if_home_never_finishes_loading(self):
         home = OCRHit("回家", (785, 64, 27, 15))

@@ -13,7 +13,7 @@ MaaPetit includes three dedicated auto-fishing tasks, each preconfigured as its 
 | **Spot Auto-Fishing** | **Freshwater rivers, ponds, pools, or fixed spots** | Stand facing water with a fishing rod equipped (or cast manually before clicking Start) | Auto-aims at visible fish shadows before releasing (or casts with a fixed charge duration), reels with red-line protection, and auto-switches to canal fish detection at royal-blue Galactic Bazaar pools |
 
 > [!IMPORTANT]
-> Do not start **Coastal Patrol Auto-Fishing** inside town plazas or beside inland freshwater rivers/ponds. If started in town or at a freshwater spot, Coastal Patrol stops safely in place and logs a prompt telling you to switch to **Spot Auto-Fishing** (or **Bazaar Bridge Auto-Fishing** at the Galactic Bazaar).
+> Do not start **Coastal Patrol Auto-Fishing** inside town plazas or beside inland freshwater rivers/ponds. By default, if started in town or at a freshwater spot, Coastal Patrol stops safely in place and logs a prompt telling you to switch to **Spot Auto-Fishing** (or **Bazaar Bridge Auto-Fishing** at the Galactic Bazaar).
 
 ## Coastal Patrol Navigation & Recovery
 
@@ -23,6 +23,8 @@ Coastal Patrol is built for long AFK sessions across starter and expanded Level 
 - **Pier Gliding & Layered Obstacle Bypass**: Follows the water line at a steady seaward viewing angle, skirts around coastal wooden piers, and steps inland around small rocks or deep shallow-water bays before slanting back to the coast.
 - **Smooth 180-Degree Turnaround**: Uses an S-curve camera-turn servo when reversing direction at dead-end reefs or island boundaries, adapting to full-island coastlines and bright nearshore surf bands. If terrain blocks movement repeatedly, it escalates to unstuck recovery and recenters the camera before retrying.
 - **Map-Based Return to Sea (`M` Map Recovery)**: If obstacle detours push your character inland away from the water, MaaPetit opens the world map (`M`), runs multi-ring 2D coastline localization to find the nearest sea direction, walks back to the shore, and clears any temporary map tracking beacon automatically.
+- **Recover on lost coast or no-catch timeout** is off by default. If enabled, the helper requests a friend visit and returns home when the startup sweep finds no coast, both scanning and map recovery fail during patrol, or the no-catch timer expires. A friend must allow visits. Startup, coast loss during patrol and the no-catch timeout share one recovery attempt. Until a fish is caught, another failed search or timeout stops patrol. Disabling the timer does not remove this limit. Each catch restores one attempt.
+- **Resuming fishing**. After leaving the pier, the helper walks forward for one second, turns the camera about 90 degrees right, equips the rod and looks for the coast again, using the map if needed. If recovery or the new search fails, patrol stops. Recovery counts toward the session duration and preserves previous catches.
 
 ## Fishing Options Reference
 
@@ -38,7 +40,7 @@ Coastal Patrol is built for long AFK sessions across starter and expanded Level 
 | **Auto-Eat Food at 0 Stamina** | All 3 modes | `Enabled` (default), `Disabled` | Eats quick-slot food (`Z`) at `0` stamina before casting; stops safely when no food remains |
 | **Log Caught Fish Names** | All 3 modes | `Enabled` (default), `Disabled` | Recognizes caught species names and writes session totals to logs and the Fishing Report |
 | **Custom Stop Condition** | Coastal Patrol & Spot Auto-Fishing | `Disabled` (default), `Enabled` (Target Catches / Max Duration in minutes) | Enter one or both positive integers; whichever is reached first ends the task safely (focus-loss pause and queue wait are excluded from duration; empty casts and line snaps are excluded from catches) |
-| **Stop When No Fish Are Caught** | Coastal Patrol | Minutes (default: 5; 0 disables) | Stops the task with an error after this long without a successful catch. The timer starts with the task and resets on each catch, excluding queue time and focus-loss pauses. |
+| **Stop When No Fish Are Caught** | Coastal Patrol | Minutes (default: 5; 0 disables) | The timer starts with the task and resets on each catch, excluding queue time and focus-loss pauses. By default a timeout stops patrol. If recovery is enabled and available, a timeout starts a recovery or uses one already in progress. The timer restarts at the coast. Reaching the session duration or catch target ends the task successfully. |
 | **Auto-Claim Loomi Footprints** | Coastal Patrol & Spot Auto-Fishing | `Disabled` (default), `Enabled` | Checks the top-right Loomi Footprints gift badge on startup and between catches, claims ready permanent/daily rewards, and restores the camera to keep fishing |
 
 ## Shared Protections
