@@ -2,7 +2,7 @@
 //!
 //! 每个渠道实现同一个 `send` 入口，分发命令并发逐渠道发送、隔离失败：
 //! 单个渠道出错不影响其他渠道，结果逐条按配置顺序返回前端。
-//! 各渠道的地址 / 令牌常内嵌密钥，错误信息一律不带 URL（沿用 `send_run_webhook` 的口径），
+//! 各渠道的地址 / 令牌常内嵌密钥，错误信息一律不带 URL，
 //! 也不回显请求头与请求体内容。
 //!
 //! 批次、QQ 渠道和单请求使用单调时钟的绝对截止。协调器在所有任务退出后汇总投递进度。
@@ -38,7 +38,6 @@ enum NotificationOperation {
     QqToken,
     QqSend,
     CustomWebhook,
-    LegacyWebhook,
 }
 
 impl NotificationOperation {
@@ -49,7 +48,6 @@ impl NotificationOperation {
             Self::QqToken => "qq_token",
             Self::QqSend => "qq_send",
             Self::CustomWebhook => "custom_webhook",
-            Self::LegacyWebhook => "legacy_webhook",
         }
     }
 }
@@ -244,7 +242,7 @@ pub struct NotificationConfig {
     pub id: String,
     #[serde(rename = "type")]
     pub kind: String,
-    // customWebhook / legacyWebhook
+    // customWebhook
     pub url: Option<String>,
     pub headers: Option<String>,
     pub body: Option<String>,
@@ -1122,11 +1120,7 @@ async fn send_webhook(
     deadline: Deadline,
     progress: &Progress,
 ) -> Result<(), Failure> {
-    let operation = if config.kind == "legacyWebhook" {
-        NotificationOperation::LegacyWebhook
-    } else {
-        NotificationOperation::CustomWebhook
-    };
+    let operation = NotificationOperation::CustomWebhook;
     let client = reqwest::Client::builder().build().map_err(|error| {
         (
             DeliveryCode::ClientInit,
@@ -1134,25 +1128,9 @@ async fn send_webhook(
         )
     })?;
     let url = config.url.as_deref().unwrap_or("").trim();
-    let request = if config.kind == "legacyWebhook" {
-        let url = url
-            .replace("{title}", &urlencoding::encode(title))
-            .replace("{content}", &urlencoding::encode(content));
-        ensure_http_url(&url).map_err(|error| (DeliveryCode::InvalidUrl, error))?;
-        let url_bytes = reqwest::Url::parse(&url).map_or(url.len(), |parsed| parsed.as_str().len());
-        if url_bytes > 2_000 {
-            log::warn!(
-                "notification operation=legacy_webhook url_bytes={} above_4096={}",
-                url_bytes,
-                url_bytes > 4_096
-            );
-        }
-        client.get(url).build().map_err(|_| "推送地址无效".into())
-    } else {
-        ensure_http_url(url).map_err(|error| (DeliveryCode::InvalidUrl, error))?;
-        custom_webhook_request(&client, config, title, content)
-    }
-    .map_err(|error| (DeliveryCode::InvalidConfig, error))?;
+    ensure_http_url(url).map_err(|error| (DeliveryCode::InvalidUrl, error))?;
+    let request = custom_webhook_request(&client, config, title, content)
+        .map_err(|error| (DeliveryCode::InvalidConfig, error))?;
     {
         let mut progress = progress.lock().unwrap();
         progress.total = Some(1);
@@ -1516,7 +1494,7 @@ async fn send_one(
                 )
                 .await
             }
-            "customWebhook" | "legacyWebhook" => {
+            "customWebhook" => {
                 send_webhook(config, title, content, deadline, progress).await
             }
             _ => Err((DeliveryCode::InvalidConfig, "不支持的通知渠道类型".into())),
@@ -1668,7 +1646,7 @@ mod tests {
     #[test]
     fn plain_test_notifications_keep_the_source_in_every_locale() {
         for locale in ["zh-CN", "zh-TW", "en-US", "ja-JP", "ko-KR"] {
-            for kind in ["legacyWebhook", "customWebhook", "qqBot"] {
+            for kind in ["customWebhook", "qqBot"] {
                 let mut config = delivery_config(kind);
                 let before = chrono::Local::now().format("%m-%d").to_string();
                 let (title, body) = test_message(&mut config, Some(locale));
@@ -1812,10 +1790,10 @@ mod tests {
     #[test]
     fn validates_channel_config_before_sending() {
         run_async(async {
-            let mut webhook = delivery_config("legacyWebhook");
+            let mut webhook = delivery_config("customWebhook");
             webhook.url = Some("http://".into());
             let results = send_external_notifications_v2(
-                vec![delivery_config("qqBot"), webhook],
+                vec![delivery_config("qqBot"), webhook, delivery_config("legacyWebhook")],
                 "test".into(),
                 "test".into(),
             )
@@ -1832,6 +1810,7 @@ mod tests {
                 results[1].safe_error_code,
                 Some(DeliveryCode::InvalidUrl)
             ));
+            assert!(matches!(results[2].safe_error_code, Some(DeliveryCode::InvalidConfig)));
         });
     }
 
@@ -2079,17 +2058,13 @@ mod tests {
         let slow = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let fast = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let configs = [&slow, &fast].map(|socket| NotificationConfig {
-            url: Some(format!(
-                "http://{}/?title={{title}}&content={{content}}",
-                socket.local_addr().unwrap()
-            )),
-            ..delivery_config("legacyWebhook")
+            url: Some(format!("http://{}/notify", socket.local_addr().unwrap())),
+            body: Some(r#"{"content":"{content}"}"#.into()),
+            ..delivery_config("customWebhook")
         });
         let slow_server = std::thread::spawn(move || {
             let mut socket = accept_with_timeout(slow).expect("slow webhook request");
-            assert!(
-                read_full_http_request(&mut socket).starts_with(b"GET /?title=test&content=a%20b ")
-            );
+            assert!(read_full_http_request(&mut socket).starts_with(b"POST /notify "));
             socket.set_nonblocking(false).unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(3)))
@@ -2313,64 +2288,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_get_attempts_full_encoded_url_at_and_above_warning_thresholds() {
-        use std::io::Write;
-
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            let mut request_lines = Vec::new();
-            for _ in 0..5 {
-                let mut stream = accept_with_timeout(listener.try_clone().unwrap())
-                    .expect("missing GET request");
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let request = String::from_utf8(read_full_http_request(&mut stream)).unwrap();
-                request_lines.push(request.lines().next().unwrap().to_owned());
-                stream
-                    .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
-                    .unwrap();
-            }
-            request_lines
-        });
-        let config: NotificationConfig = serde_json::from_value(serde_json::json!({
-            "id": "mock",
-            "type": "legacyWebhook",
-            "url": format!("http://{address}/通知?t={{title}}&c={{content}}&fixed=yes"),
-        }))
-        .unwrap();
-        let encoded_prefix = "/%E9%80%9A%E7%9F%A5?t=%E9%B1%BC%21&c=%7Btitle%7D%F0%9F%A6%80";
-        let suffix = "&fixed=yes";
-        let fixed_bytes = format!("http://{address}{encoded_prefix}{suffix}").len();
-        let expected: Vec<_> = [2_000, 2_001, 4_096, 4_097, 8_192]
-            .into_iter()
-            .map(|size| {
-                let padding = "a".repeat(size - fixed_bytes);
-                let content = format!("{{title}}🦀{padding}");
-                run_async(async {
-                    let progress = Progress::default();
-                    send_webhook(
-                        &config,
-                        "鱼!",
-                        &content,
-                        Deadline::now() + Duration::from_secs(15),
-                        &progress,
-                    )
-                    .await
-                    .unwrap();
-                    assert_eq!(
-                        progress.lock().unwrap().snapshot(&config, false).status,
-                        DeliveryStatus::Accepted
-                    );
-                });
-                format!("GET {encoded_prefix}{padding}{suffix} HTTP/1.1")
-            })
-            .collect();
-        assert_eq!(server.join().unwrap(), expected);
-    }
-
-    #[test]
     fn custom_post_keeps_headers_and_expands_json_strings_once() {
         use std::io::Write;
 
@@ -2503,7 +2420,7 @@ mod tests {
         );
 
         let build = test_diagnostic(
-            NotificationOperation::LegacyWebhook,
+            NotificationOperation::CustomWebhook,
             RequestStage::ClientBuild,
             false,
             false,

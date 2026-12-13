@@ -82,6 +82,13 @@ fn is_sensitive_config_key(key: &str) -> bool {
             | "credentials"
             | "authorization"
             | "cookie"
+            | "url"
+            | "headers"
+            | "body"
+            | "args"
+            | "runresultwebhook"
+            | "encryptedvalues"
+            | "secretref"
     ) || normalized.ends_with("password")
         || normalized.ends_with("secret")
         || normalized.ends_with("token")
@@ -532,11 +539,17 @@ fn collect_files_recursively(dir: &Path, archive_prefix: &str) -> Result<Vec<Exp
 
         for entry in entries.flatten() {
             let path = entry.path();
+            if path.is_symlink() {
+                continue;
+            }
             if path.is_dir() {
                 if path
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .is_some_and(|name| name == super::storage_cleanup::ROTATE_STAGING_DIR_NAME)
+                    .is_some_and(|name| {
+                        name == super::storage_cleanup::ROTATE_STAGING_DIR_NAME
+                            || name.eq_ignore_ascii_case("ai-backups")
+                    })
                 {
                     continue;
                 }
@@ -1826,7 +1839,7 @@ mod config_redaction_tests {
         assert_eq!(mirror["githubPatEncrypted"], "[REDACTED]");
         assert_eq!(mirror["githubPatLast4"], "[REDACTED]");
         assert_eq!(mirror["channel"], "beta");
-        assert_eq!(value["settings"]["proxy"]["url"], "http://127.0.0.1:7897");
+        assert_eq!(value["settings"]["proxy"]["url"], "[REDACTED]");
         assert_eq!(value["settings"]["nested"][0]["access_token"], "[REDACTED]");
         assert_eq!(value["settings"]["nested"][1]["apiKey"], "[REDACTED]");
     }
@@ -1856,11 +1869,17 @@ mod config_redaction_tests {
       "cdkLast4": "1234",
       "channel": "beta"
     },
-    "proxy": { "url": "http://127.0.0.1:7897" }
+    "proxy": { "url": "http://user:test-secret@proxy" },
+    "externalNotification": {"configs":[{"body":"test-secret", "headers":"test-secret", "url":"test-secret"}]},
+    "runResultWebhook": "test-secret",
+    "encryptedValues": {"x":"test-secret"},
+    "args": "test-secret"
   },
   "instances": []
 }"#;
         fs::write(&original, raw).unwrap();
+        fs::create_dir(dir.join("ai-backups")).unwrap();
+        fs::write(dir.join("ai-backups/history.json"), raw).unwrap();
 
         let (entries, guard) = collect_sanitized_config(&dir, "config").unwrap();
         assert_eq!(entries.len(), 1);
@@ -1873,7 +1892,7 @@ mod config_redaction_tests {
         assert!(!exported.contains("cdk_secret"));
         assert!(!exported.contains("cdk_cipher"));
         assert!(exported.contains("[REDACTED]"));
-        assert!(exported.contains("http://127.0.0.1:7897"));
+        assert!(!exported.contains("test-secret"));
         assert_eq!(fs::read_to_string(&original).unwrap(), raw);
 
         drop(guard);

@@ -299,10 +299,7 @@ fn run(cli: &Cli, dirs: &RuntimeDirs) -> Result<(), String> {
     core_commands::telemetry::init_at_startup(&app_config);
 
     let web_settings = {
-        let config = app_config
-            .config
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let config = app_config.config_snapshot()?;
         resolve_web_settings(cli, &config)
     };
 

@@ -42,6 +42,30 @@ pub fn delete(account: &str) -> Result<(), String> {
     platform::delete(SERVICE, account)
 }
 
+/// 凭据存储边界。生产环境使用系统凭据库，测试使用内存实现。
+pub(crate) trait CredentialStore {
+    fn set(&self, account: &str, secret: &str) -> Result<(), String>;
+    fn get(&self, account: &str) -> Result<Option<String>, String>;
+    fn delete(&self, account: &str) -> Result<(), String>;
+}
+
+/// 生产凭据存储适配器。
+pub(crate) struct OsCredentialStore;
+
+impl CredentialStore for OsCredentialStore {
+    fn set(&self, account: &str, secret: &str) -> Result<(), String> {
+        set(account, secret)
+    }
+
+    fn get(&self, account: &str) -> Result<Option<String>, String> {
+        get(account)
+    }
+
+    fn delete(&self, account: &str) -> Result<(), String> {
+        delete(account)
+    }
+}
+
 /// 当前平台是否存在可用的系统凭据库。
 ///
 /// Windows/macOS 恒定可用；Linux 需要 D-Bus 会话中确实有

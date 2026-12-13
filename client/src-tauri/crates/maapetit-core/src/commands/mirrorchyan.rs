@@ -34,16 +34,16 @@ fn arch_param() -> &'static str {
 /// 读取应用设置里的手动代理。MirrorChyan 请求与 GitHub 请求使用同一个代理配置；
 /// 旧前端通过 `tauriFetch` 走该代理，迁移到 Rust 后不能丢失。
 fn configured_proxy_url(state: &AppConfigState) -> Option<String> {
-    state.config.lock().ok().and_then(|config| {
-        config
-            .get("settings")
-            .and_then(|settings| settings.get("proxy"))
-            .and_then(|proxy| proxy.get("url"))
-            .and_then(|url| url.as_str())
-            .map(str::trim)
-            .filter(|url| !url.is_empty())
-            .map(str::to_string)
-    })
+    state
+        .config_snapshot()
+        .ok()?
+        .get("settings")
+        .and_then(|settings| settings.get("proxy"))
+        .and_then(|proxy| proxy.get("url"))
+        .and_then(|url| url.as_str())
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_string)
 }
 
 /// 检查 MirrorChyan 更新的核心实现（不依赖 Tauri）。

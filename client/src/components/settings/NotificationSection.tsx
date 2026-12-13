@@ -14,7 +14,6 @@ import { SwitchButton } from '@/components/FormControls';
 import { HelpTip } from '@/components/ui/HelpTip';
 import { buildNotificationPreview } from '@/utils/notificationReport';
 import { renderPlain, renderQqMarkdown } from '@/utils/notificationRenderers';
-import { legacyWebhookPreviewLength } from '@/utils/legacyWebhookPreview';
 
 import type { ChannelDeliveryResult, DeliveryStatus } from '@/stores/types';
 import { testExternalNotification } from '@/utils/sendExternalNotification';
@@ -281,16 +280,8 @@ export function NotificationSection() {
     </>
   );
 
-  const channelLabelByType = (type: string) =>
-    t(
-      type === 'customWebhook'
-        ? 'notification.channelCustomWebhook'
-        : type === 'qqBot'
-          ? 'notification.channelQqBot'
-          : 'notification.channelLegacyWebhook',
-    );
-
-  const channelName = (config: ExternalNotificationConfig) => channelLabelByType(config.type);
+  const channelName = (config: ExternalNotificationConfig) =>
+    t(config.type === 'customWebhook' ? 'notification.channelCustomWebhook' : 'notification.channelQqBot');
 
   // 预览依赖当前语言与投递设置，跟随它们重算即可，避免每次渲染重新生成示例数据。
   const sample = useMemo(() => buildNotificationPreview(), [t]);
@@ -453,9 +444,6 @@ export function NotificationSection() {
           ? notificationHistory.channels[config.id]
           : undefined;
         const testing = notificationHistory.pendingTests.has(config.id);
-        const previewBytes = config.type === 'legacyWebhook' && config.url.trim()
-          ? legacyWebhookPreviewLength(config.url, preview)
-          : 0;
         const bindState = config.type === 'qqBot' ? bindStates[config.id] : undefined;
         const configured = isChannelConfigured(config);
         const expanded = isChannelExpanded(config);
@@ -743,39 +731,6 @@ export function NotificationSection() {
                     </div>
                   );
                 })()}
-
-                {config.type === 'legacyWebhook' && (
-                  <div>
-                    <label className={labelClassName}>
-                      <span>{t('notification.webhookUrl')}</span>
-                      <HelpTip alwaysVisible content={t('notification.legacyHint')} />
-                    </label>
-                    <input
-                      type="url"
-                      value={config.url}
-                      onFocus={() => pinChannelExpanded(config.id)}
-                      onChange={(e) => {
-                        pinChannelExpanded(config.id);
-                        updateExternalNotificationConfig(config.id, {
-                          ...config,
-                          url: e.target.value,
-                        });
-                      }}
-                      placeholder="https://"
-                      className={inputClassName}
-                    />
-                    {previewBytes > 0 && (
-                      <p className="text-xs text-text-muted mt-1">
-                        {t('notificationReport.legacyPreviewLength', { bytes: previewBytes })}
-                      </p>
-                    )}
-                    {previewBytes > 2000 && (
-                      <p role="status" className={previewBytes > 4096 ? 'text-xs text-error' : 'text-xs text-amber-500'}>
-                        {t(previewBytes > 4096 ? 'notificationReport.legacyLengthHigh' : 'notificationReport.legacyLengthWarning')}
-                      </p>
-                    )}
-                  </div>
-                )}
               </div>
             )}
 

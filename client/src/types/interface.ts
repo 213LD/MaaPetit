@@ -396,7 +396,7 @@ export type OptionValue =
   | {
       type: 'input';
       values: Record<string, string>;
-      /** 密码字段密文（持久化用，XOR + Base64）；运行时 values 中为明文 */
+      /** 密码字段密文（落盘使用 enc:v2:）；运行时 values 中为明文 */
       encryptedValues?: Record<string, string>;
     }
   | {

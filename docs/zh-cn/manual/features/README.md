@@ -58,7 +58,11 @@ MaaPetit 将自动化能力拆分为可自由拼装的任务单元，并通过�
 ## 定时执行与运行结果推送
 
 - **定时执行**：点击左栏底部的「定时」按钮，可为当前配置页签设定按每日或指定星期几的时间点自动开跑。定时触发要求 MaaPetit 保持运行状态，日常挂机可在「设置 → 通用」中勾选「开机自启动」与「关闭时最小化到托盘」。
-- **运行结果推送**：在「设置 → 通用 → 运行结果推送」中填写 Webhook 地址后，每次队列自然运行结束（手动点击停止除外）都会向该地址发起 `GET` 请求。URL 中可用 `{title}` 与 `{content}` 引用结果标题和完成统计，直接兼容 Server酱（`https://sctapi.ftqq.com/密钥.send?title={title}&desp={content}`）、Bark（`https://api.day.app/密钥/{title}/{content}`）等常见推送服务。
+- **运行结果推送**可在桌面端「设置 → 通知设置」中开启。添加 Custom Webhook（POST JSON）或 QQ 机器人，并选择发送条件。升级时会删除旧版 GET 推送地址，原有地址不会自动转换为新渠道。
+
+| 仅配置了旧版 GET 推送 | 同时配置了其他渠道 |
+| --- | --- |
+| ![删除旧地址后自动关闭外部通知](../../../images/notification-light.png) | ![保留 Custom Webhook 和 QQ 机器人](../../../images/notification-dark.png) |
 
 ## 各功能模块详解
 

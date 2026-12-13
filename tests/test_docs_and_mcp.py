@@ -539,6 +539,51 @@ class McpProcessAndDeveloperGuardTests(unittest.TestCase):
              mock.patch.object(mcp_server.subprocess, "CREATE_NO_WINDOW", 0, create=True):
             self.assertTrue(mcp_server.running())
 
+    def test_backup_refuses_lossy_rollback_and_keeps_sealed_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "mxu-MaaPetit.json"
+            original = {
+                "settings": {"theme": "dark", "mirrorChyan": {"githubPat": "unsafe"},
+                             "externalNotification": {"configs": [{"body": "enc:v1:unsafe",
+                                                                   "url": "enc:v2:sealed"}]},
+                             "proxy": {"url": "http://user:unsafe@proxy"}},
+                "instances": [{"encryptedValues": {"pass": "unsafe"}, "args": "unsafe"}],
+            }
+            config.write_text(json.dumps(original), encoding="utf-8")
+            with mock.patch.multiple(mcp_server, ROOT=root, CONFIG=config, BACKUPS=root / "ai-backups"):
+                with self.assertRaisesRegex(mcp_server.ToolError, "桌面端"):
+                    mcp_server.save_config(original)
+                self.assertEqual(mcp_server.read_json(config), original)
+                self.assertFalse(list((root / "ai-backups").glob("*.json")))
+                original = {"settings": {"theme": "dark"}, "instances": [{"args": "enc:v2:sealed"}]}
+                config.write_text(json.dumps(original), encoding="utf-8")
+                backup = root / mcp_server.save_config(original)
+            saved = backup.read_text(encoding="utf-8")
+            self.assertNotIn("unsafe", saved)
+            self.assertIn("enc:v2:sealed", saved)
+            self.assertIn("dark", saved)
+            self.assertEqual(mcp_server.read_json(config), original)
+
+    def test_retired_webhooks_are_removed_from_live_and_backup_configs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "mxu-MaaPetit.json"
+            config = {"settings": {
+                "runResultWebhook": "old",
+                "externalNotification": {
+                    "delivery": {"enable": True},
+                    "configs": [{"type": "legacyWebhook", "url": "enc:v2:old"}],
+                },
+            }}
+            path.write_text(json.dumps(config), encoding="utf-8")
+            with mock.patch.multiple(mcp_server, ROOT=root, CONFIG=path, BACKUPS=root / "ai-backups"):
+                backup = root / mcp_server.save_config(config)
+            for source in (path, backup):
+                self.assertEqual(mcp_server.read_json(source)["settings"], {
+                    "externalNotification": {"delivery": {"enable": False}, "configs": []},
+                })
+
     def test_visible_blocks_developer_only_and_route_test_tasks(self):
         self.assertFalse(mcp_server.visible({"name": "x", "group": ["daily"], "developer_only": True}))
         self.assertFalse(mcp_server.visible({"name": "y", "group": ["routine"], "entry": "MaaPetit_RouteTest"}))

@@ -204,7 +204,6 @@ fn mxu_launch_action_fn(
     args: &maa_framework::custom::ActionArgs,
 ) -> bool {
     let param_str = args.param;
-    info!("[MXU_LAUNCH] Received param: {}", param_str);
 
     let json: serde_json::Value = match serde_json::from_str(param_str) {
         Ok(v) => v,
@@ -253,8 +252,8 @@ fn mxu_launch_action_fn(
     }
 
     info!(
-        "[MXU_LAUNCH] Launching: program={}, args={}, wait_for_exit={}",
-        program, args_str, wait_for_exit
+        "[MXU_LAUNCH] Launching: program={}, wait_for_exit={}",
+        program, wait_for_exit
     );
 
     let args_vec: Vec<String> = if args_str.trim().is_empty() {
@@ -264,8 +263,8 @@ fn mxu_launch_action_fn(
             Ok(parsed) => parsed,
             Err(e) => {
                 warn!(
-                    "[MXU_LAUNCH] Failed to parse arguments with shell_words ({}); falling back to whitespace split: {}",
-                    e, args_str
+                    "[MXU_LAUNCH] Failed to parse arguments with shell_words ({}); falling back to whitespace split",
+                    e
                 );
                 args_str.split_whitespace().map(|s| s.to_string()).collect()
             }
@@ -321,7 +320,6 @@ fn mxu_webhook_action_fn(
     args: &maa_framework::custom::ActionArgs,
 ) -> bool {
     let param_str = args.param;
-    info!("[MXU_WEBHOOK] Received param: {}", param_str);
 
     let json: serde_json::Value = match serde_json::from_str(param_str) {
         Ok(v) => v,
@@ -339,7 +337,7 @@ fn mxu_webhook_action_fn(
         }
     };
 
-    info!("[MXU_WEBHOOK] Sending GET request to: {}", url);
+    info!("[MXU_WEBHOOK] Sending GET request");
 
     let client = match reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
@@ -364,7 +362,7 @@ fn mxu_webhook_action_fn(
             }
         }
         Err(e) => {
-            log::error!("[MXU_WEBHOOK] Request failed: {}", e);
+            log::error!("[MXU_WEBHOOK] Request failed: {}", e.without_url());
             false
         }
     }

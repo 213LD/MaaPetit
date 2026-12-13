@@ -484,8 +484,8 @@ pub async fn run_action_impl(
     let use_cmd = use_cmd.unwrap_or(false);
 
     info!(
-        "run_action: instance_id={}, program={}, args={}, wait={}, use_cmd={}",
-        instance_id, program, args, wait_for_exit, use_cmd
+        "run_action: instance_id={}, program={}, wait={}, use_cmd={}",
+        instance_id, program, wait_for_exit, use_cmd
     );
 
     // 使用 shell 语义解析参数至数组（支持引号）

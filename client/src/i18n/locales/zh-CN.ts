@@ -1953,9 +1953,6 @@ export default {
 
   // 运行结果推送 & 自定义镜像 & 前台限制 & 错误提示
   extraSettings: {
-    runResultWebhook: '运行结果推送',
-    runResultWebhookHint:
-      '运行结束后向此地址发送 GET 请求，手动停止时不发送。可用 {title} 和 {content} 代表标题和内容，例如 Server酱：https://sctapi.ftqq.com/密钥.send?title={title}&desp={content}；Bark：https://api.day.app/密钥/{title}/{content}。留空则不推送。',
     customMirrorsTitle: '自定义 GitHub 镜像站（可选）',
     customMirrorsCount: '已启用 {{count}} 个',
     customMirrorsPlaceholder: '每行填写一个镜像前缀，例如：\nhttps://gh-proxy.org',
@@ -1991,9 +1988,6 @@ export default {
     previewPolicy: '早间计划',
     previewFailedTask: '启动游戏',
     previewSuccessfulTask: '领取奖励',
-    legacyPreviewLength: '示例 GET 地址编码后长度：{{bytes}} 字节',
-    legacyLengthWarning: '超过 2,000 字节，部分接收端可能拒绝请求。',
-    legacyLengthHigh: '超过 4,096 字节，接收端或代理可能拒绝请求。发送时仍会尝试投递。',
     reportHidden: '已隐藏',
     reportUnknown: '未知',
     reportScheduleSource: '来源：定时策略「{{policy}}」（{{time}}）',
@@ -2034,7 +2028,6 @@ export default {
     sendWhenError: '有任务失败时发送',
     channelCustomWebhook: 'Custom Webhook',
     channelQqBot: 'QQ 机器人',
-    channelLegacyWebhook: '旧版运行结果推送',
     qqBindButton: '扫码绑定',
     qqFormat: '消息格式',
     qqPlain: '纯文本',
@@ -2071,8 +2064,7 @@ export default {
     webhookHeaders: '请求头（可空）',
     webhookHeadersPlaceholder: '每行一个，如 Authorization: Bearer xxx',
     webhookBody: '请求体模板',
-    webhookBodyHint: '支持 {title}、{content}、{time} 占位符（需位于 JSON 字符串值内），按 JSON 字符串自动转义后以 POST 发送，发送前会校验请求体为合法 JSON。请求体可能包含密钥等敏感内容，保存时与地址、请求头一样做混淆存储（非强加密）。',
-    legacyHint: '由旧版「运行结果推送」自动迁移：运行结束后向此地址发送 GET 请求，可用 {title} 和 {content} 代表标题和内容。',
+    webhookBodyHint: '支持 {title}、{content}、{time} 占位符（需位于 JSON 字符串值内），按 JSON 字符串自动转义后以 POST 发送，发送前会校验请求体为合法 JSON。地址、请求头和请求体均使用系统凭据库托管的密钥加密保存。',
   },
 
   taskRuntime: {

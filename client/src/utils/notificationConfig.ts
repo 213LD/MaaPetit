@@ -5,27 +5,14 @@ import type {
 } from '@/types/config';
 import { defaultExternalNotificationSettings } from '@/types/config';
 import { generateId } from '@/stores/helpers';
-import { decryptSecret, encryptSecret } from '@/utils/secretCrypto';
+import { decryptSecret } from '@/utils/secretCrypto';
 
 /**
  * 外部通知配置的加载 / 持久化转换。
  *
- * 运行时 store 中保持明文；落盘时对敏感字段做与 CDK 相同的 XOR + Base64 混淆存储，
- * 前缀 `enc:v1:` 标记。CustomWebhook 的 url、headers、body 均纳入混淆范围——
- * body 是用户自定义模板，可能内嵌固定 Token 等凭据，不能默认其不敏感。
- * 读盘时带前缀的解密、不带前缀的按明文兼容（旧版本落盘的明文 body、手改配置均可读回，
- * 下次保存时自动转为混淆形式）。
- * 注意：XOR + Base64 只是混淆（防随手窥视），不是加密；系统级凭据保护（DPAPI 等）为后续增强项。
+ * 本模块只读取旧版 enc:v1:。配置服务在桌面 IPC 边界统一加解密 enc:v2:。
  *
- * 加载与迁移的行为定义（与方案 §4.3 对应）：
- * - `externalNotification` 结构完好（对象且 configs 为数组或缺省）：以它为准，忽略旧字段。
- *   其中未知 type 的条目会被过滤；缺失的字符串字段补空字符串；缺失的 delivery 字段用默认值。
- * - `externalNotification` 存在但结构损坏（非对象，或 configs 不是数组）：视为损坏，
- *   记警告日志并回退到旧字段迁移，避免静默丢弃可恢复的旧配置。
- * - 无（完好的）`externalNotification` 且旧 `runResultWebhook` 非空：迁成一条 legacyWebhook，
- *   投递条件默认全开，保持老用户的推送行为。迁移只在内存中进行，保存时只写
- *   `externalNotification`（旧字段不再写出），因此重复启动不会重复迁移，
- *   用户删除迁移出的渠道后也不会复活。
+ * 旧版 GET 通知直接丢弃。仅为 Custom Webhook 和 QQ 机器人读取旧密文。
  * - 带 `enc:v1:` 前缀但解密失败的字段：不静默清空，保留前缀后的原始串供用户在设置页
  *   看到并修复，同时记警告日志。
  */
@@ -34,11 +21,6 @@ const BASE_KEY = 'MXU-NOTIFICATION';
 
 function buildKey(projectName?: string): string {
   return projectName ? `${BASE_KEY}-${projectName}` : BASE_KEY;
-}
-
-function encryptField(plaintext: string, projectName?: string): string {
-  if (!plaintext) return '';
-  return ENC_PREFIX + encryptSecret(plaintext, buildKey(projectName));
 }
 
 function decryptField(stored: string, projectName?: string): string {
@@ -60,13 +42,11 @@ function mapConfigFields(
 ): ExternalNotificationConfig {
   switch (config.type) {
     case 'customWebhook':
-      // url / headers / body 都可能内嵌凭据，整体混淆
+      // url / headers / body 都可能内嵌凭据，整体保护
       return { ...config, url: map(config.url), headers: map(config.headers), body: map(config.body) };
     case 'qqBot':
       // 只有 ClientSecret 是凭据；AppID 与 openid 是公开标识，明文保存
       return { ...config, appSecret: map(config.appSecret) };
-    case 'legacyWebhook':
-      return { ...config, url: map(config.url) };
   }
 }
 
@@ -92,8 +72,6 @@ export function withFieldDefaults(config: ExternalNotificationConfig): ExternalN
         appSecret: asString(config.appSecret),
         userOpenid: asString(config.userOpenid),
       };
-    case 'legacyWebhook':
-      return { id, type: config.type, url: asString(config.url) };
   }
 }
 
@@ -113,7 +91,7 @@ function normalizeSettings(
           (c): c is ExternalNotificationConfig =>
             !!c &&
             typeof c === 'object' &&
-            (c.type === 'customWebhook' || c.type === 'qqBot' || c.type === 'legacyWebhook'),
+            (c.type === 'customWebhook' || c.type === 'qqBot'),
         )
         .map((c) =>
           mapConfigFields(
@@ -127,7 +105,7 @@ function normalizeSettings(
     : [];
   return {
     delivery: {
-      enable: raw.delivery?.enable ?? false,
+      enable: configs.length === 0 && raw.configs?.length ? false : raw.delivery?.enable ?? false,
       sendWhenComplete: raw.delivery?.sendWhenComplete ?? true,
       sendWhenError: raw.delivery?.sendWhenError ?? true,
       sendWhenStopped: raw.delivery?.sendWhenStopped === true,
@@ -139,48 +117,21 @@ function normalizeSettings(
   };
 }
 
-/** externalNotification 是否存在但结构损坏（configs 存在却不是数组等）。 */
-function isMalformed(raw: unknown): boolean {
-  if (raw === undefined || raw === null) return false;
-  if (typeof raw !== 'object') return true;
-  const configs = (raw as ExternalNotificationSettings).configs;
-  return configs !== undefined && !Array.isArray(configs);
-}
-
-/**
- * 从落盘的 AppSettings 加载外部通知设置（解密 + 旧配置迁移）。
- * 旧 `runResultWebhook` 仅在没有完好的 externalNotification 时迁成一条 legacyWebhook 配置，
- * 迁移后总开关默认开启，以保持老用户原有的推送行为不变。
- */
 export function loadExternalNotificationSettings(
   settings: AppSettings,
   projectName?: string,
 ): ExternalNotificationSettings {
-  if (settings.externalNotification && !isMalformed(settings.externalNotification)) {
-    return normalizeSettings(settings.externalNotification, (v) =>
-      decryptField(v, projectName),
-    );
+  const raw = settings.externalNotification;
+  if (raw?.configs !== undefined && !Array.isArray(raw.configs)) {
+    console.warn('[notification] externalNotification 配置结构损坏，已关闭外部通知');
+    return normalizeSettings(undefined, (v) => v);
   }
-  if (isMalformed(settings.externalNotification)) {
-    console.warn('[notification] externalNotification 配置结构损坏，已回退到旧版推送配置迁移');
-  }
-  const legacyUrl = asString(settings.runResultWebhook).trim();
-  if (legacyUrl) {
-    return {
-      delivery: { ...defaultExternalNotificationSettings.delivery, enable: true },
-      configs: [{ id: generateId(), type: 'legacyWebhook', url: legacyUrl }],
-    };
-  }
-  return {
-    delivery: { ...defaultExternalNotificationSettings.delivery },
-    configs: [],
-  };
+  return normalizeSettings(raw, (v) => decryptField(v, projectName));
 }
 
-/** 将运行时设置转换为落盘形式（敏感字段混淆）。 */
+/** 生成内存快照。写文件前由 configService 调用 Rust 加密。 */
 export function serializeExternalNotificationSettings(
   settings: ExternalNotificationSettings,
-  projectName?: string,
 ): ExternalNotificationSettings {
-  return normalizeSettings(settings, (v) => encryptField(v, projectName));
+  return normalizeSettings(settings, (v) => v);
 }

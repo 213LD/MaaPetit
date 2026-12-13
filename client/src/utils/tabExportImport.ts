@@ -1,6 +1,6 @@
 import type { SavedTask } from '@/types/config';
 import type { ActionConfig, Instance, OptionDefinition, OptionValue } from '@/types/interface';
-import { encryptPasswordOptionValues } from '@/utils/passwordOptionValues';
+import { findMxuOptionByKey } from '@/types/specialTasks';
 import { isTauri } from '@/utils/paths';
 import { cacheTaskEnabledForController } from '@/utils/taskControllerCache';
 import { toast } from 'sonner';
@@ -29,7 +29,7 @@ type WireOptionValue =
   | { t: 's'; c: string } // select:   caseName
   | { t: 'cb'; c: string[] } // checkbox: caseNames
   | { t: 'sw'; v: boolean } // switch:   value
-  | { t: 'in'; v: Record<string, string>; ev?: Record<string, string> } // input: values + encryptedValues
+  | { t: 'in'; v: Record<string, string>; ev?: Record<string, string> } // input: values + ignored legacy encryptedValues
   | { t: 'hk'; v: Record<string, string> };
 
 interface WireTask {
@@ -69,13 +69,8 @@ function encodeOptionValue(v: OptionValue): WireOptionValue {
       return { t: 'cb', c: v.caseNames };
     case 'switch':
       return { t: 'sw', v: v.value };
-    case 'input': {
-      const wire: Extract<WireOptionValue, { t: 'in' }> = { t: 'in', v: v.values };
-      if (v.encryptedValues && Object.keys(v.encryptedValues).length > 0) {
-        wire.ev = v.encryptedValues;
-      }
-      return wire;
-    }
+    case 'input':
+      return { t: 'in', v: v.values };
     case 'hotkey':
       return { t: 'hk', v: v.values };
     default:
@@ -102,7 +97,7 @@ function encodeAction(action: ActionConfig): WireAction {
     i: action.id,
     e: action.enabled,
     p: action.program,
-    a: action.args,
+    a: '',
     w: action.waitForExit,
     s: action.skipIfRunning,
     u: action.useCmd,
@@ -135,7 +130,6 @@ function decodeOptionValue(w: WireOptionValue): OptionValue {
       return {
         type: 'input',
         values: w.v,
-        ...(w.ev && Object.keys(w.ev).length > 0 ? { encryptedValues: w.ev } : {}),
       };
     case 'hk':
       return { type: 'hotkey', values: w.v };
@@ -247,6 +241,33 @@ function fromBase64Url(str: string): Uint8Array {
   return bytes;
 }
 
+function shareableOptions(
+  options: Record<string, OptionValue>,
+  definitions?: Record<string, OptionDefinition>,
+): Record<string, OptionValue> {
+  const result: Record<string, OptionValue> = {};
+  for (const [key, option] of Object.entries(options)) {
+    if (option.type !== 'input') {
+      result[key] = option;
+      continue;
+    }
+    // 没有定义时无法判断哪些输入为密码，只分享已知的普通字段。
+    const def = findMxuOptionByKey(key) ?? definitions?.[key];
+    if (def?.type !== 'input') continue;
+    const values: Record<string, string> = {};
+    for (const input of def.inputs) {
+      if (input.password || input.name in (option.encryptedValues ?? {})) continue;
+      if (key === '__MXU_WEBHOOK_OPTION__' && input.name === 'url') continue;
+      if (key === '__MXU_LAUNCH_OPTION__' && input.name === 'args') continue;
+      if (Object.prototype.hasOwnProperty.call(option.values, input.name)) {
+        values[input.name] = option.values[input.name];
+      }
+    }
+    result[key] = { type: 'input', values };
+  }
+  return result;
+}
+
 // ── 公开 API ──────────────────────────────────────────────────────────────────
 
 /**
@@ -276,9 +297,7 @@ export async function buildTabConfigExportText(
         instance.controllerName,
         t.enabled,
       ),
-      optionValues: allOptions
-        ? encryptPasswordOptionValues(t.optionValues, allOptions, projectName)
-        : t.optionValues,
+      optionValues: shareableOptions(t.optionValues, allOptions),
     })),
     preActions: instance.preActions,
   };

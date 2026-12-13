@@ -28,7 +28,7 @@ it('uses the selected format once without a legacy probe on lost IPC response', 
 it('keeps plain and webhook channels unchanged in a single batch', async () => {
   invoke.mockClear().mockResolvedValueOnce([]);
   const plain = { ...qq, id: 'plain', format: 'plain' } as const;
-  const hook = { id: 'hook', type: 'legacyWebhook', url: 'https://example.org' } as const;
+  const hook = { id: 'hook', type: 'customWebhook', headers: '', body: '{}', url: 'https://example.org' } as const;
   await dispatchExternalNotification([qq, plain, hook], 'title', 'content', 'run', {
     report: buildNotificationPreview(), delivery: defaultExternalNotificationSettings.delivery,
   });

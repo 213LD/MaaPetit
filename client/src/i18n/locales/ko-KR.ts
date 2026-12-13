@@ -1976,8 +1976,6 @@ export default {
 
   // 추가 설정
   extraSettings: {
-    runResultWebhook: '실행 결과 Webhook',
-    runResultWebhookHint: '작업 실행 완료 후 이 URL로 GET 요청을 보냅니다(수동 중지 시 미전송). 제목과 내용 자리표시자로 {title} 및 {content}를 사용할 수 있습니다(예: Bark: https://api.day.app/KEY/{title}/{content}). 비워 두면 비활성화됩니다.',
     customMirrorsTitle: '사용자 지정 GitHub 미러 (선택 사항)',
     customMirrorsCount: '{{count}}개 활성',
     customMirrorsPlaceholder: '한 줄에 하나의 미러 접두사를 입력하세요. 예:\nhttps://gh-proxy.org',
@@ -2012,9 +2010,6 @@ export default {
     previewPolicy: '아침 일정',
     previewFailedTask: '게임 실행',
     previewSuccessfulTask: '보상 수령',
-    legacyPreviewLength: '예시 GET URL 인코딩 길이: {{bytes}}바이트',
-    legacyLengthWarning: '2,000바이트를 초과합니다. 일부 수신 측에서 요청을 거부할 수 있습니다.',
-    legacyLengthHigh: '4,096바이트를 초과합니다. 수신 측 또는 프록시가 요청을 거부할 수 있습니다. 전송은 계속 시도합니다.',
     reportHidden: '숨김',
     reportUnknown: '알 수 없음',
     reportScheduleSource: '출처: 예약 정책 "{{policy}}" ({{time}})',
@@ -2055,7 +2050,6 @@ export default {
     sendWhenError: '작업 실패 시 전송',
     channelCustomWebhook: 'Custom Webhook',
     channelQqBot: 'QQ 봇',
-    channelLegacyWebhook: '기존 실행 결과 푸시',
     qqBindButton: 'QR 코드로 연동',
     qqFormat: '메시지 형식',
     qqPlain: '일반 텍스트',
@@ -2092,8 +2086,7 @@ export default {
     webhookHeaders: '헤더(선택)',
     webhookHeadersPlaceholder: '한 줄에 하나씩, 예: Authorization: Bearer xxx',
     webhookBody: '본문 템플릿',
-    webhookBodyHint: '{title}, {content}, {time} 자리표시자를 지원합니다(JSON 문자열 값 안에 있어야 합니다). JSON 문자열로 이스케이프하여 POST로 전송하며, 전송 전에 본문이 유효한 JSON인지 검증합니다. 본문에 비밀 정보가 포함될 수 있어 URL, 헤더와 마찬가지로 난독화되어 저장됩니다(강력한 암호화는 아닙니다).',
-    legacyHint: '기존 "실행 결과 푸시"에서 자동 이전되었습니다. 실행 종료 후 이 URL로 GET 요청을 보내며 {title} 및 {content} 자리표시자를 사용할 수 있습니다.',
+    webhookBodyHint: '{title}, {content}, {time} 자리표시자를 지원합니다(JSON 문자열 값 안에 있어야 합니다). JSON 문자열로 이스케이프하여 POST로 전송하며, 전송 전에 본문이 유효한 JSON인지 검증합니다. URL, 헤더, 본문은 시스템 자격 증명 저장소에 보관된 키로 암호화하여 저장합니다.',
   },
 
   taskRuntime: {

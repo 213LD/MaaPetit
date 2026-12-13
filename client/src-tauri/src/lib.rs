@@ -271,7 +271,9 @@ pub fn run() {
                 let aggregator_clone = aggregator.clone();
                 let restart_handle = app.handle().clone();
 
-                let settings = app_config.config.lock().unwrap();
+                let settings = app_config
+                    .config_snapshot()
+                    .map_err(std::io::Error::other)?;
                 let settings_obj = settings.get("settings");
 
                 let web_server_enabled = settings_obj
@@ -292,8 +294,6 @@ pub fn run() {
                     .unwrap_or(web_server::DEFAULT_PORT);
 
                 web_server::set_web_server_enabled(web_server_enabled);
-
-                drop(settings);
 
                 if web_server_enabled {
                     tauri::async_runtime::spawn(async move {
@@ -514,6 +514,7 @@ pub fn run() {
             // 凭据与 MirrorChyan 更新命令（secret 只存在系统凭据库）
             commands::core_bridge::set_credential,
             commands::core_bridge::delete_credential,
+            commands::core_bridge::open_config_secrets,
             commands::core_bridge::credential_status,
             commands::core_bridge::check_mirrorchyan_update,
             // 更新安装命令
@@ -574,7 +575,7 @@ pub fn run() {
             commands::tray::update_tray_tooltip,
             commands::tray::update_tray_menu,
             // 配置同步命令（WebUI 实时同步）
-            commands::core_bridge::notify_config_changed,
+            commands::core_bridge::save_desktop_config,
             commands::core_bridge::take_config_recovery_notice,
             // 匿名遥测命令
             commands::core_bridge::telemetry_init,

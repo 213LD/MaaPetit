@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
-import { legacyWebhookPreviewLength } from '@/utils/legacyWebhookPreview';
 import { buildNotificationPreview, buildNotificationReport } from '@/utils/notificationReport';
 import { renderPlain, renderQqMarkdown } from '@/utils/notificationRenderers';
 
@@ -141,22 +140,6 @@ describe('plain notification report', () => {
     expect(JSON.stringify(report)).not.toMatch(secrets);
     expect(renderPlain(report).content).not.toMatch(secrets);
     expect(renderPlain(buildNotificationPreview()).content).not.toMatch(secrets);
-  });
-});
-
-describe('legacy GET preview', () => {
-  it('counts the encoded UTF-8 URL without exposing the template or expanding inserted placeholders', () => {
-    const template = ' https://test.invalid/鱼?title={title}&c={content}&t={time} ';
-    const expected = 'https://test.invalid/%E9%B1%BC?title=%E9%B1%BC%21&c=%7Btitle%7D%F0%9F%A6%80&t={time}';
-    expect(legacyWebhookPreviewLength(template, { title: '鱼!', content: '{title}🦀' }))
-      .toBe(Buffer.byteLength(expected));
-  });
-
-  it.each([2000, 2001, 4096, 4097, 8192])('returns the full %i-byte sample length', (size) => {
-    const base = 'https://test.invalid/?q=';
-    expect(legacyWebhookPreviewLength(base + '{content}', {
-      title: '', content: 'a'.repeat(size - base.length),
-    })).toBe(size);
   });
 });
 

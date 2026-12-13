@@ -213,7 +213,7 @@ describe('whitelisted client snapshot', () => {
   it('summarizes disabled and empty notification setups', () => {
     const disabled: ExternalNotificationSettings = {
       delivery: { enable: false, sendWhenComplete: true, sendWhenError: true },
-      configs: [{ id: 'webhook', type: 'legacyWebhook', url: 'https://example.com/x' }],
+      configs: [{ id: 'webhook', type: 'customWebhook', headers: '', body: '{}', url: 'https://example.com/x' }],
     };
     expect(entries({ externalNotification: disabled }).externalNotification).toBe('disabled');
     expect(

@@ -455,8 +455,8 @@ export const maaService = {
       instanceId,
       ', 入口:',
       entry,
-      ', pipelineOverride:',
-      pipelineOverride,
+      ', override length:',
+      pipelineOverride.length,
     );
     if (!isTauri()) {
       const result = await apiPost<{ taskIds: number[] }>(
@@ -524,8 +524,8 @@ export const maaService = {
       instanceId,
       ', taskId:',
       taskId,
-      ', override:',
-      pipelineOverride,
+      ', override length:',
+      pipelineOverride.length,
     );
     const success = isTauri()
       ? await invoke<boolean>('maa_override_pipeline', {
@@ -636,6 +636,10 @@ export const maaService = {
     };
     log.info('启动任务, 实例:', instanceId, ', 任务数:', tasks.length, ', cwd:', cwd || '.');
     tasks.forEach((task, i) => {
+      if (task.entry === 'MXU_LAUNCH' || task.entry === 'MXU_WEBHOOK') {
+        log.debug(`  任务[${i}]: entry=${task.entry}`);
+        return;
+      }
       const override =
         logRedactSecrets && logRedactSecrets.length > 0
           ? redactSecretsInText(task.pipeline_override, logRedactSecrets)
@@ -970,7 +974,7 @@ export const maaService = {
     if (!isTauri()) {
       throw new Error('此功能仅在 Tauri 环境中可用');
     }
-    log.info('执行动作:', program, args, '等待:', waitForExit, '使用cmd:', useCmd);
+    log.info('执行动作:', program, '等待:', waitForExit, '使用cmd:', useCmd);
     try {
       const exitCode = await invoke<number>('run_action', {
         instanceId,

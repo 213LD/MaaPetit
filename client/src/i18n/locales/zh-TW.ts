@@ -1946,8 +1946,6 @@ export default {
 
   // 擴充設定
   extraSettings: {
-    runResultWebhook: '執行結果推播',
-    runResultWebhookHint: '執行結束後向此網址發送 GET 請求，手動停止時不發送。可用 {title} 和 {content} 代表標題和內容，例如 Server酱：https://sctapi.ftqq.com/金鑰.send?title={title}&desp={content}；Bark：https://api.day.app/金鑰/{title}/{content}。留空則不推播。',
     customMirrorsTitle: '自訂 GitHub 鏡像站（可選）',
     customMirrorsCount: '已啟用 {{count}} 個',
     customMirrorsPlaceholder: '每行填寫一個鏡像前綴，例如：\nhttps://gh-proxy.org',
@@ -1982,9 +1980,6 @@ export default {
     previewPolicy: '早間計畫',
     previewFailedTask: '啟動遊戲',
     previewSuccessfulTask: '領取獎勵',
-    legacyPreviewLength: '範例 GET 網址編碼後長度：{{bytes}} 位元組',
-    legacyLengthWarning: '超過 2,000 位元組，部分接收端可能拒絕請求。',
-    legacyLengthHigh: '超過 4,096 位元組，接收端或代理可能拒絕請求。發送時仍會嘗試投遞。',
     reportHidden: '已隱藏',
     reportUnknown: '未知',
     reportScheduleSource: '來源：定時策略「{{policy}}」（{{time}}）',
@@ -2025,7 +2020,6 @@ export default {
     sendWhenError: '有任務失敗時發送',
     channelCustomWebhook: 'Custom Webhook',
     channelQqBot: 'QQ 機器人',
-    channelLegacyWebhook: '舊版執行結果推播',
     qqBindButton: '掃碼綁定',
     qqFormat: '訊息格式',
     qqPlain: '純文字',
@@ -2062,8 +2056,7 @@ export default {
     webhookHeaders: '請求標頭（可空）',
     webhookHeadersPlaceholder: '每行一個，如 Authorization: Bearer xxx',
     webhookBody: '請求內文模板',
-    webhookBodyHint: '支援 {title}、{content}、{time} 佔位符（需位於 JSON 字串值內），按 JSON 字串自動跳脫後以 POST 發送，發送前會校驗請求體為合法 JSON。請求體可能包含密鑰等敏感內容，保存時與地址、請求頭一樣做混淆儲存（非強加密）。',
-    legacyHint: '由舊版「執行結果推播」自動遷移：執行結束後向此網址發送 GET 請求，可用 {title} 和 {content} 代表標題和內容。',
+    webhookBodyHint: '支援 {title}、{content}、{time} 佔位符（需位於 JSON 字串值內），按 JSON 字串自動跳脫後以 POST 發送，發送前會校驗請求體為合法 JSON。網址、請求標頭和請求本文均使用系統憑證庫保管的金鑰加密儲存。',
   },
 
   taskRuntime: {

@@ -257,16 +257,62 @@ def checked_value(key, definition, value):
     raise ToolError(f"选项 {key} 的类型 {kind} 暂不支持修改。")
 
 
+_BACKUP_SECRETS = {"cdk", "cdkEncrypted", "githubPat", "githubPatEncrypted"}
+_BACKUP_METADATA = {"cdkLast4", "cdkConfigured", "githubPatLast4", "githubPatConfigured"}
+
+
+def _remove_legacy_webhooks(config):
+    settings = config.get("settings")
+    if not isinstance(settings, dict):
+        return
+    had_url = "runResultWebhook" in settings
+    settings.pop("runResultWebhook", None)
+    notification = settings.get("externalNotification")
+    if not isinstance(notification, dict) or not isinstance(notification.get("configs"), list):
+        return
+    channels = notification["configs"]
+    kept = [c for c in channels if not isinstance(c, dict) or c.get("type") != "legacyWebhook"]
+    notification["configs"] = kept
+    if not kept and (channels or had_url) and isinstance(notification.get("delivery"), dict):
+        notification["delivery"]["enable"] = False
+
+
+def _prepare_backup(value, parent=""):
+    """Keep local v2 envelopes for rollback, never copy legacy secrets."""
+    if isinstance(value, list):
+        for item in value:
+            _prepare_backup(item, parent)
+    elif isinstance(value, dict):
+        for key, child in list(value.items()):
+            sensitive = (
+                parent == "encryptedValues"
+                or key in {"runResultWebhook", "appSecret", "headers", "body", "args"}
+                or (key == "url" and (parent != "proxy" or "@" in str(child)))
+            )
+            sealed = isinstance(child, str) and child.startswith("enc:v2:")
+            secret = key in _BACKUP_SECRETS
+            if child and (secret or (sensitive and not sealed)):
+                raise ToolError("旧配置含无法完整备份的敏感字段，请先在桌面端保存配置并关闭软件，再重试。")
+            if secret or key in _BACKUP_METADATA:
+                del value[key]
+            else:
+                _prepare_backup(child, key)
+
+
 def save_config(config):
     """Back up, then replace in one step, so a failure leaves the old file intact."""
     BACKUPS.mkdir(parents=True, exist_ok=True)
     backup = BACKUPS / f"mxu-MaaPetit-{datetime.now():%Y%m%d-%H%M%S}-{uuid4().hex[:6]}.json"
-    backup.write_bytes(CONFIG.read_bytes())
+    previous = read_json(CONFIG)
+    _remove_legacy_webhooks(previous)
+    _prepare_backup(previous)
+    backup.write_text(json.dumps(previous, ensure_ascii=False, indent=2), encoding="utf-8")
     for old in sorted(BACKUPS.glob("mxu-MaaPetit-*.json"))[:-MAX_BACKUPS]:
         old.unlink(missing_ok=True)
     handle, temp = tempfile.mkstemp(dir=CONFIG.parent, prefix=".mxu-ai-", suffix=".json")
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            _remove_legacy_webhooks(config)
             json.dump(config, stream, ensure_ascii=False, indent=2)
         os.replace(temp, CONFIG)
     except BaseException:

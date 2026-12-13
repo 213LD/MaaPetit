@@ -67,7 +67,7 @@ import {
 } from '@/utils/notificationConfig';
 import {
   decryptPasswordOptionValues,
-  encryptPasswordOptionValues,
+  preparePasswordOptionValues,
 } from '@/utils/passwordOptionValues';
 import { loggers } from '@/utils/logger';
 import { create } from 'zustand';
@@ -304,10 +304,9 @@ function restoreOptionValuesFromConfig(
 function persistOptionValues(
   optionValues: Record<string, OptionValue>,
   pi: ProjectInterface | null,
-  projectName?: string,
 ): Record<string, OptionValue> {
   if (!pi?.option) return optionValues;
-  return encryptPasswordOptionValues(optionValues, pi.option, projectName);
+  return preparePasswordOptionValues(optionValues, pi.option);
 }
 
 function updateSelectedName(
@@ -2752,12 +2751,11 @@ function canPersistConfig(state: AppState): state is AppState & { projectInterfa
 function generateConfig(): MxuConfig {
   const state = useAppStore.getState();
   const pi = state.projectInterface;
-  const projectName = pi?.name;
   const isWebUI = !isTauri();
   const persistTasks = (tasks: SavedTask[]): SavedTask[] =>
     tasks.map((t) => ({
       ...t,
-      optionValues: persistOptionValues(t.optionValues, pi, projectName),
+      optionValues: persistOptionValues(t.optionValues, pi),
     }));
   return {
     version: '1.0',
@@ -2844,17 +2842,16 @@ function generateConfig(): MxuConfig {
           onboardingCompleted: state.onboardingCompleted,
           setupVersion: state.setupVersion,
           preflightAcks: state.preflightAcks,
-          externalNotification: serializeExternalNotificationSettings(
-            state.externalNotification,
-            state.projectInterface?.name,
-          ),
+          externalNotification: isWebUI
+            ? undefined
+            : serializeExternalNotificationSettings(state.externalNotification),
           preActionConnectDelaySec: state.preActionConnectDelaySec,
           hotkeys: state.hotkeys,
         },
         customAccents: ba?.customAccents ?? state.customAccents,
       };
     })(),
-    globalOptionValues: persistOptionValues(state.globalOptionValues, pi, projectName),
+    globalOptionValues: persistOptionValues(state.globalOptionValues, pi),
     recentlyClosed: state.recentlyClosed.map((rc) => ({
       ...rc,
       tasks: persistTasks(rc.tasks),

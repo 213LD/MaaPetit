@@ -6,6 +6,7 @@ pub mod utils;
 pub mod account_state;
 pub mod aggregator;
 pub mod app_config;
+pub mod config_secrets;
 pub mod credential;
 pub(crate) mod credential_store;
 mod diagnostic_images;

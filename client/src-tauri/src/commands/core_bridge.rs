@@ -16,6 +16,7 @@ use maapetit_core::commands::{
         AggregatorMutateResponse, AggregatorState,
     },
     app_config::{self, AppConfigState, ConfigRecoveryNotice},
+    config_secrets,
     credential::{self, CredentialStatus},
     download::{self, GitHubFetchError},
     file_ops::{self, ExportClientContext},
@@ -686,6 +687,14 @@ pub fn clear_instance_logs(
 // ============================================================================
 
 #[tauri::command]
+pub fn open_config_secrets(
+    state: State<'_, Arc<AppConfigState>>,
+    config: Value,
+) -> Result<Value, String> {
+    state.transform_config(config, config_secrets::Operation::Open)
+}
+
+#[tauri::command]
 pub fn set_credential(
     events: State<'_, Arc<EventBus>>,
     state: State<'_, Arc<AppConfigState>>,
@@ -931,12 +940,12 @@ pub async fn qq_bind_poll(session_id: String) -> Result<QqBindPollResult, String
 // ============================================================================
 
 #[tauri::command]
-pub fn notify_config_changed(
+pub fn save_desktop_config(
     events: State<'_, Arc<EventBus>>,
     state: State<'_, Arc<AppConfigState>>,
     config: serde_json::Value,
 ) -> Result<(), String> {
-    app_config::notify_config_changed_impl(&events, &state, config)
+    app_config::save_desktop_config_impl(&events, &state, config)
 }
 
 #[tauri::command]

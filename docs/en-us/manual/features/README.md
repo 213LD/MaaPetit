@@ -55,10 +55,14 @@ Add these from **Add Task -> Game Control** (or **Pre-tasks**) for end-to-end un
 - **Launch Game** (`start_game`, Pre-task): Runs before regular queue items. Leave **Official Launcher Path** empty to auto-detect `launcher.exe` (or browse to it manually). Handles launcher updates, game restarts, and main-screen entry within **Launch Timeout (seconds)** (`30` to `900`, default `900`). The timeout clock pauses automatically whenever the game window loses focus.
 - **Close Game** (`close_game`): Place at the bottom of your queue. **Close Method** defaults to `Graceful close, force kill on timeout (Recommended)` (or `Graceful close only`). Force-termination targets only the specific *Petit Planet* process ID attached to the current session and never kills unrelated windows by name.
 
-## Schedules & Run Result Webhooks
+## Schedules & Run Result Notifications
 
 - **Scheduled Tasks**: Click **Schedule** on the bottom bar to add one or more policies by **Repeat Days** and **Start Time** (evaluated in your PC's local timezone). Keep MaaPetit open or enable **Settings -> General -> Minimize to tray on close**. To run tasks automatically after Windows boots, configure **Launch at startup** and **Auto-execute on startup** under **Settings -> General**.
-- **Run Result Webhook**: Enter an HTTPS/HTTP endpoint under **Settings -> General -> Run Result Webhook** to receive an HTTP `GET` request whenever a task run finishes (skipped if you stop tasks manually). Use `{title}` and `{content}` placeholders in the URL, for example `https://api.day.app/YOUR_KEY/{title}/{content}` for Bark notifications.
+- **Run result notifications** are available under **Settings → Notifications** in the desktop app. Add a Custom Webhook (POST JSON) or a QQ Bot and choose when to send results. Upgrading removes legacy GET endpoints without converting them to new channels.
+
+| Only legacy GET configured | Other channels configured |
+| --- | --- |
+| ![Notifications disabled after removal](../../../images/notification-light.png) | ![Custom Webhook and QQ Bot retained](../../../images/notification-dark.png) |
 
 ## Feature Guides
 

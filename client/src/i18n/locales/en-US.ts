@@ -2006,9 +2006,6 @@ export default {
 
   // Webhook & Custom Mirrors
   extraSettings: {
-    runResultWebhook: 'Run Result Webhook',
-    runResultWebhookHint:
-      'Sends a GET request to this URL when a run finishes (skipped on manual stop). Use {title} and {content} as placeholders, e.g. Bark: https://api.day.app/KEY/{title}/{content}. Leave empty to disable.',
     customMirrorsTitle: 'Custom GitHub Mirrors (Optional)',
     customMirrorsCount: '{{count}} active',
     customMirrorsPlaceholder: 'Enter one mirror prefix per line, e.g.:\nhttps://gh-proxy.org',
@@ -2046,9 +2043,6 @@ export default {
     previewPolicy: 'Morning schedule',
     previewFailedTask: 'Open the game',
     previewSuccessfulTask: 'Collect rewards',
-    legacyPreviewLength: 'Sample GET URL after encoding: {{bytes}} bytes',
-    legacyLengthWarning: 'Above 2,000 bytes. Some receivers may reject this request.',
-    legacyLengthHigh: 'Above 4,096 bytes. The receiver or a proxy may reject the request. Sending will still be attempted.',
     reportHidden: 'Hidden',
     reportUnknown: 'Unknown',
     reportScheduleSource: 'Source: schedule “{{policy}}” ({{time}})',
@@ -2089,7 +2083,6 @@ export default {
     sendWhenError: 'Send when any task fails',
     channelCustomWebhook: 'Custom Webhook',
     channelQqBot: 'QQ Bot',
-    channelLegacyWebhook: 'Legacy run-result push',
     qqBindButton: 'Bind by QR code',
     qqFormat: 'Message format',
     qqPlain: 'Plain text',
@@ -2126,8 +2119,7 @@ export default {
     webhookHeaders: 'Headers (optional)',
     webhookHeadersPlaceholder: 'One per line, e.g. Authorization: Bearer xxx',
     webhookBody: 'Body template',
-    webhookBodyHint: 'Supports {title}, {content} and {time} placeholders (they must sit inside JSON string values); values are JSON-escaped and sent via POST, and the rendered body is validated as JSON before sending. The body may contain secrets, so like the URL and headers it is stored obfuscated (not strong encryption).',
-    legacyHint: 'Migrated automatically from the legacy run-result push: a GET request is sent to this URL when a run ends; {title} and {content} placeholders are supported.',
+    webhookBodyHint: 'Supports {title}, {content} and {time} placeholders (they must sit inside JSON string values); values are JSON-escaped and sent via POST, and the rendered body is validated as JSON before sending. The URL, headers and body are encrypted using a key held in the system credential store.',
   },
 
   taskRuntime: {

@@ -1156,22 +1156,42 @@ async fn handle_ws_connection(mut socket: WebSocket, state: WebState) {
 /// GET /api/interface
 /// 返回已处理的 interface.json 内容、翻译文件及路径信息
 async fn handle_get_interface(State(state): State<WebState>) -> impl IntoResponse {
-    let (pi, translations, base_path, data_path) = match (
-        state.app_config.project_interface.lock(),
-        state.app_config.translations.lock(),
-        state.app_config.base_path.lock(),
-        state.app_config.data_path.lock(),
-    ) {
-        (Ok(pi), Ok(translations), Ok(base_path), Ok(data_path)) => (
-            pi.clone(),
-            translations.clone(),
-            base_path.clone(),
-            data_path.clone(),
-        ),
-        _ => {
+    let pi = match state.app_config.interface_snapshot() {
+        Ok(interface) => interface,
+        Err(_) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": "读取 interface 状态失败" })),
+            )
+                .into_response();
+        }
+    };
+    let translations = match state.app_config.translations_snapshot() {
+        Ok(translations) => translations,
+        Err(error) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": error })),
+            )
+                .into_response();
+        }
+    };
+    let base_path = match state.app_config.base_path() {
+        Ok(path) => path,
+        Err(error) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": error })),
+            )
+                .into_response();
+        }
+    };
+    let data_path = match state.app_config.data_path() {
+        Ok(path) => path,
+        Err(error) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": error })),
             )
                 .into_response();
         }
@@ -1197,18 +1217,25 @@ async fn handle_get_interface(State(state): State<WebState>) -> impl IntoRespons
 }
 
 /// GET /api/config
-/// 返回当前 MXU 配置（JSON 原文）
+/// 通知设置只在桌面端读写。
 async fn handle_get_config(State(state): State<WebState>) -> impl IntoResponse {
-    let config = match state.app_config.config.lock() {
-        Ok(config) => config.clone(),
-        Err(_) => {
+    let mut config = match state.app_config.config_snapshot() {
+        Ok(config) => config,
+        Err(error) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "读取配置状态失败" })),
+                Json(serde_json::json!({ "error": error })),
             )
                 .into_response();
         }
     };
+    if let Some(settings) = config
+        .get_mut("settings")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        settings.remove("externalNotification");
+        settings.remove("runResultWebhook");
+    }
     Json(config).into_response()
 }
 
@@ -1218,7 +1245,10 @@ async fn handle_put_config(
     State(state): State<WebState>,
     Json(new_config): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    match state.app_config.save_config(new_config) {
+    if !new_config["settings"].is_object() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    match state.app_config.save_web_config(new_config) {
         Ok(()) => {
             // 通知所有客户端（WS 浏览器 + 桌面端宿主）配置已变更
             emit_config_changed(&state.events);
@@ -1441,12 +1471,12 @@ async fn handle_connect_controller(
     axum::extract::Path(instance_id): axum::extract::Path<String>,
     Json(config): Json<ControllerConfig>,
 ) -> impl IntoResponse {
-    let project_interface = match state.app_config.project_interface.lock() {
-        Ok(pi) => pi.clone(),
-        Err(_) => {
+    let project_interface = match state.app_config.interface_snapshot() {
+        Ok(pi) => pi,
+        Err(error) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "读取 interface 状态失败" })),
+                Json(serde_json::json!({ "error": error })),
             )
                 .into_response();
         }
@@ -1507,12 +1537,12 @@ async fn handle_load_resource(
         }
     };
 
-    let base_path = match state.app_config.base_path.lock() {
-        Ok(base_path) => base_path.clone(),
-        Err(_) => {
+    let base_path = match state.app_config.base_path() {
+        Ok(base_path) => base_path,
+        Err(error) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "读取基础路径失败" })),
+                Json(serde_json::json!({ "error": error })),
             )
                 .into_response();
         }
@@ -1559,8 +1589,28 @@ async fn handle_load_resource(
 async fn handle_run_task(
     State(state): State<WebState>,
     axum::extract::Path(instance_id): axum::extract::Path<String>,
-    Json(tasks): Json<Vec<TaskConfig>>,
+    Json(mut tasks): Json<Vec<TaskConfig>>,
 ) -> impl IntoResponse {
+    let saved_config = match state.app_config.config_snapshot() {
+        Ok(config) => config,
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "读取配置状态失败" })),
+            )
+                .into_response();
+        }
+    };
+    if crate::commands::config_secrets::open_web_tasks(
+        &state.app_config.project_name(),
+        &saved_config,
+        &instance_id,
+        &mut tasks,
+    )
+    .is_err()
+    {
+        return (StatusCode::CONFLICT, Json(serde_json::json!({ "error": "无法验证任务配置，请刷新后重试" }))).into_response();
+    }
     let mut task_ids = Vec::new();
     let maa = state.maa_state;
 
@@ -1613,17 +1663,44 @@ struct StartTasksRequest {
 async fn handle_start_tasks(
     State(state): State<WebState>,
     axum::extract::Path(instance_id): axum::extract::Path<String>,
-    Json(body): Json<StartTasksRequest>,
+    Json(mut body): Json<StartTasksRequest>,
 ) -> impl IntoResponse {
-    let (base_path, project_interface) = match (
-        state.app_config.base_path.lock(),
-        state.app_config.project_interface.lock(),
-    ) {
-        (Ok(base_path), Ok(pi)) => (base_path.clone(), pi.clone()),
-        _ => {
+    let saved_config = match state.app_config.config_snapshot() {
+        Ok(config) => config,
+        Err(_) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "读取服务端配置状态失败" })),
+                Json(serde_json::json!({ "error": "读取配置状态失败" })),
+            )
+                .into_response();
+        }
+    };
+    if crate::commands::config_secrets::open_web_tasks(
+        &state.app_config.project_name(),
+        &saved_config,
+        &instance_id,
+        &mut body.tasks,
+    )
+    .is_err()
+    {
+        return (StatusCode::CONFLICT, Json(serde_json::json!({ "error": "无法验证任务配置，请刷新后重试" }))).into_response();
+    }
+    let base_path = match state.app_config.base_path() {
+        Ok(path) => path,
+        Err(error) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": error })),
+            )
+                .into_response();
+        }
+    };
+    let project_interface = match state.app_config.interface_snapshot() {
+        Ok(interface) => interface,
+        Err(error) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": error })),
             )
                 .into_response();
         }
@@ -1899,12 +1976,12 @@ async fn handle_screenshot_unsubscribe(
 /// GET /api/background-image
 /// 读取配置中的背景图路径并返回图片二进制数据
 async fn handle_get_background_image(State(state): State<WebState>) -> impl IntoResponse {
-    let config = match state.app_config.config.lock() {
-        Ok(config) => config.clone(),
-        Err(_) => {
+    let config = match state.app_config.config_snapshot() {
+        Ok(config) => config,
+        Err(error) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "读取背景图配置失败" })),
+                Json(serde_json::json!({ "error": error })),
             )
                 .into_response();
         }

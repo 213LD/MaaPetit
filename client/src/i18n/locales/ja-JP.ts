@@ -1988,8 +1988,6 @@ export default {
 
   // 追加設定
   extraSettings: {
-    runResultWebhook: '実行結果 Webhook 通知',
-    runResultWebhookHint: '実行完了時にこの URL へ GET リクエストを送信します（手動停止時は送信しません）。{title} と {content} をプレースホルダーとして使用できます（例：Bark の場合 https://api.day.app/KEY/{title}/{content}）。空欄で無効化。',
     customMirrorsTitle: 'カスタム GitHub ミラー（任意）',
     customMirrorsCount: '{{count}} 件有効',
     customMirrorsPlaceholder: '1 行につき 1 つのミラー接頭辞を入力してください。例：\nhttps://gh-proxy.org',
@@ -2024,9 +2022,6 @@ export default {
     previewPolicy: '朝のスケジュール',
     previewFailedTask: 'ゲームを起動',
     previewSuccessfulTask: '報酬を受け取る',
-    legacyPreviewLength: 'サンプル GET URL のエンコード後サイズ：{{bytes}} バイト',
-    legacyLengthWarning: '2,000 バイトを超えています。一部の受信側でリクエストが拒否される可能性があります。',
-    legacyLengthHigh: '4,096 バイトを超えています。受信側またはプロキシでリクエストが拒否される可能性があります。送信は引き続き試行します。',
     reportHidden: '非表示',
     reportUnknown: '不明',
     reportScheduleSource: 'ソース：スケジュール「{{policy}}」（{{time}}）',
@@ -2067,7 +2062,6 @@ export default {
     sendWhenError: 'タスク失敗時に送信',
     channelCustomWebhook: 'Custom Webhook',
     channelQqBot: 'QQ ボット',
-    channelLegacyWebhook: '旧・実行結果プッシュ',
     qqBindButton: 'QR コードで連携',
     qqFormat: 'メッセージ形式',
     qqPlain: 'プレーンテキスト',
@@ -2104,8 +2098,7 @@ export default {
     webhookHeaders: 'ヘッダー（任意）',
     webhookHeadersPlaceholder: '1 行に 1 つ、例：Authorization: Bearer xxx',
     webhookBody: 'ボディテンプレート',
-    webhookBodyHint: '{title}、{content}、{time} プレースホルダー対応（JSON 文字列値の中に置いてください）。JSON 文字列としてエスケープして POST 送信し、送信前に本文が正しい JSON か検証します。本文には秘密情報が含まれる場合があるため、URL やヘッダーと同様に難読化して保存します（強力な暗号化ではありません）。',
-    legacyHint: '旧「実行結果プッシュ」から自動移行されました。実行終了時にこの URL へ GET リクエストを送信します。{title} と {content} が使用できます。',
+    webhookBodyHint: '{title}、{content}、{time} プレースホルダー対応（JSON 文字列値の中に置いてください）。JSON 文字列としてエスケープして POST 送信し、送信前に本文が正しい JSON か検証します。URL、ヘッダー、本文はシステムの資格情報ストアに保管された鍵で暗号化して保存します。',
   },
 
   taskRuntime: {
