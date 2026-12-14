@@ -1,1 +1,0 @@
-- (AI 助手) 修复中文 Windows 下启用 Python UTF-8 模式时，查询 MaaPetit 运行状态可能导致 MCP 服务退出的问题。 @zoumkfl

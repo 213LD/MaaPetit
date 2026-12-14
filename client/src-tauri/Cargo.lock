@@ -2969,7 +2969,7 @@ dependencies = [
 
 [[package]]
 name = "maapetit-core"
-version = "2.7.1-maapetit.26"
+version = "2.7.1-maapetit.27"
 dependencies = [
  "aes-gcm",
  "axum",
@@ -3012,7 +3012,7 @@ dependencies = [
 
 [[package]]
 name = "maapetit-daemon"
-version = "2.7.1-maapetit.26"
+version = "2.7.1-maapetit.27"
 dependencies = [
  "chrono",
  "clap",
@@ -3174,7 +3174,7 @@ dependencies = [
 
 [[package]]
 name = "mxu"
-version = "2.7.1-maapetit.26"
+version = "2.7.1-maapetit.27"
 dependencies = [
  "base64 0.22.1",
  "log",

@@ -1,1 +1,0 @@
-- 修复 Windows 卸载程序遗漏高权限开机自启计划任务（`MXU` / `MXU-MaaPetit`）、旧版注册表启动项、`debug_exports` 运行期目录以及主安装实例在“删除数据”模式下未清理系统凭据与配置主密钥的问题，并增加便携版共存防误清保护与跨平台 `--clear-credentials` 维护入口 @yayoinoyume
