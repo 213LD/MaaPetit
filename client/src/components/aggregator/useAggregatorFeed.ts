@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { aggregatorFetch, aggregatorCacheStatus, aggregatorClearCache, aggregatorWindowKey, aggregatorWindowJitter, clearAggregatorOwnerTokens } from '@/services/aggregatorService';
-import type { AggregatorFetchRequest, AggregatorFetchResponse, AggregatorListData, AggregatorItem, AggregatorCacheStatus, ShopHotData, VegetablePresetData } from '@/types/aggregator';
+import type { AggregatorFetchRequest, AggregatorFetchResponse, AggregatorListData, AggregatorItem, AggregatorCacheStatus, VegetablePresetData } from '@/types/aggregator';
 import { scheduleResetReload } from './resetScheduler';
 
 export function responseBelongsToWindow(response: AggregatorFetchResponse, now: number) {
@@ -10,7 +10,7 @@ export function useAggregatorFeed(request: AggregatorFetchRequest) {
   const [response, setResponse] = useState<AggregatorFetchResponse<AggregatorListData> | null>(null);
   const [loading, setLoading] = useState(true), [error, setError] = useState(''), [reset, setReset] = useState(false);
   const [now, setNow] = useState(Date.now()), [visible, setVisible] = useState(() => document.visibilityState !== 'hidden');
-  const [status, setStatus] = useState<AggregatorCacheStatus | null>(null), [crops, setCrops] = useState<string[]>([]), [hot, setHot] = useState<string[]>([]);
+  const [status, setStatus] = useState<AggregatorCacheStatus | null>(null), [crops, setCrops] = useState<string[]>([]);
   const sequence = useRef(0), inFlight = useRef(false), alive = useRef(true);
   const [metadataReset, setMetadataReset] = useState(0);
   const lastQuery = useRef('');
@@ -24,16 +24,13 @@ export function useAggregatorFeed(request: AggregatorFetchRequest) {
   useEffect(() => {
     if (lastMetadataEndpoint.current !== request.endpoint) {
       lastMetadataEndpoint.current = request.endpoint;
-      setCrops([]); setHot([]);
+      setCrops([]);
     }
     if (!visible) return;
     let cancelled = false;
     void (async () => {
       try {
-        if (request.endpoint === 'shop_items') {
-          const r = await aggregatorFetch<ShopHotData>({ endpoint: 'shop_hot' });
-          if (!cancelled) setHot((r.data.searched ?? []).map(v => v.keyword).slice(0, 6));
-        } else if (request.endpoint === 'vegetable_prices') {
+        if (request.endpoint === 'vegetable_prices') {
           const r = await aggregatorFetch<VegetablePresetData>({ endpoint: 'vegetable_preset' });
           if (!cancelled && responseBelongsToWindow(r, Date.now())) setCrops(r.data.crops ?? []);
         }
@@ -105,5 +102,5 @@ export function useAggregatorFeed(request: AggregatorFetchRequest) {
     return () => { cancelled = true; sequence.current++; inFlight.current = false; cancelReload(); window.clearInterval(timer); };
   }, [load, request.endpoint, visible]);
   const updateItem = (id: string, update: (item: AggregatorItem) => AggregatorItem) => setResponse(r => r && r.endpoint === request.endpoint ? { ...r, data: { ...r.data, items: (r.data.items ?? []).map(item => String(item.id) === id ? update(item) : item) } } : r);
-  return { response, loading, error, reset, now, status, crops, hot, load, updateItem, visible, resetPending: pendingReset.current?.endpoint === request.endpoint };
+  return { response, loading, error, reset, now, status, crops, load, updateItem, visible, resetPending: pendingReset.current?.endpoint === request.endpoint };
 }
