@@ -933,6 +933,36 @@
         }
       ]
     },
+    "InlandLakeFishing_EnableSprint": {
+      "type": "switch",
+      "label": "$option.InlandLakeFishing_EnableSprint.label",
+      "description": "$option.InlandLakeFishing_EnableSprint.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "enable_sprint": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "enable_sprint": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "InlandLakeFishing_SunHours": {
       "type": "input",
       "label": "$option.TreeChopping_SunHours.label",
@@ -1479,6 +1509,7 @@
         "InlandLakeFishing_TargetQuality",
         "InlandLakeFishing_CastStrategy",
         "InlandLakeFishing_RouteEndMode",
+        "InlandLakeFishing_EnableSprint",
         "InlandLakeFishing_SunHours",
         "InlandLakeFishing_AutoEat",
         "InlandLakeFishing_RecordHarvest",

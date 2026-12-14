@@ -267,6 +267,7 @@
       "target_quality": "all",
       "cast_strategy": "flick_cast",
       "route_end_mode": "turnaround",
+      "enable_sprint": true,
       "sunrise": "07:00",
       "sunset": "16:00",
       "record_harvest": true,

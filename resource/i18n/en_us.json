@@ -238,6 +238,8 @@
   "option.InlandLakeFishing_RouteEndMode.description": "What to do when reaching the end of an open (non-loop) white line: defaults to turning 180 degrees to patrol back and forth continuously. Closed loops naturally keep turning corners forever.",
   "option.InlandLakeFishing_RouteEndMode.case.turnaround": "Turn 180° and patrol back and forth (Recommended)",
   "option.InlandLakeFishing_RouteEndMode.case.stop": "Stop cleanly at the end of the line",
+  "option.InlandLakeFishing_EnableSprint.label": "Auto-Sprint on Patrol",
+  "option.InlandLakeFishing_EnableSprint.description": "When enabled (default), automatically presses Shift to sprint along straight white-line stretches and slows down for corners, dead ends, or fish shadows; turn off to walk normally throughout the patrol.",
   "option.Inspect_Tag.label": "Capture Tag",
   "option.Inspect_Tag.description": "Filename prefix saved under debug/calibration/ for ROI and template calibration.",
   "option.Inspect_Tag.input.tag.label": "Tag name",

@@ -238,6 +238,8 @@
   "option.InlandLakeFishing_RouteEndMode.description": "若白线未铺成闭环，走到尽头时的处理方式：默认旋转 180° 掉头沿白线往返巡逻；环湖闭环路线会自动沿转角持续循环，不受此项限制。",
   "option.InlandLakeFishing_RouteEndMode.case.turnaround": "终点掉头往返（推荐，适合持续挂机）",
   "option.InlandLakeFishing_RouteEndMode.case.stop": "走到白线终点自动停止",
+  "option.InlandLakeFishing_EnableSprint.label": "巡逻自动疾跑",
+  "option.InlandLakeFishing_EnableSprint.description": "开启后在沿白线直道巡逻时自动按 Shift 疾跑加速，遇弯道、终点或鱼影自动切回步行（默认）；关闭后全程正常步行巡逻。",
   "option.Inspect_Tag.label": "采样标签",
   "option.Inspect_Tag.description": "保存到 debug/calibration/ 的文件名前缀，方便后续校准 ROI 与模板。",
   "option.Inspect_Tag.input.tag.label": "标签名",
