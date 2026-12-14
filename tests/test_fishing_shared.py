@@ -735,7 +735,7 @@ class FishingSharedTests(unittest.TestCase):
             submitted_samples[0]["extra_meta"],
             {
                 "target_quality": "all",
-                "cast_strategy": "flick_cast",
+                "cast_strategy": "center_recheck",
                 "ocean_side": "right",
                 "ocean_mode": "ai_seg",
             },

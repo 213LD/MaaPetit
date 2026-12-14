@@ -145,20 +145,20 @@ class CoastalCastStrategySpec:
     direct_first_move: bool = False
 
 
-DEFAULT_COASTAL_CAST_STRATEGY = "flick_cast"
+DEFAULT_COASTAL_CAST_STRATEGY = "center_recheck"
 COASTAL_CAST_STRATEGY_SPECS: dict[str, CoastalCastStrategySpec] = {
+    "center_recheck": CoastalCastStrategySpec(
+        key="center_recheck",
+        label_zh="落点复核微调",
+        verify_fish_before_release=True,
+        predictive_lead=False,
+    ),
     "flick_cast": CoastalCastStrategySpec(
         key="flick_cast",
         label_zh="甩狙",
         verify_fish_before_release=True,
         predictive_lead=False,
         direct_first_move=True,
-    ),
-    "center_recheck": CoastalCastStrategySpec(
-        key="center_recheck",
-        label_zh="落点复核微调",
-        verify_fish_before_release=True,
-        predictive_lead=False,
     ),
 }
 

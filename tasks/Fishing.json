@@ -460,19 +460,8 @@
       "type": "select",
       "label": "$option.CoastalFishing_CastStrategy.label",
       "description": "$option.CoastalFishing_CastStrategy.description",
-      "default_case": "flick_cast",
+      "default_case": "center_recheck",
       "cases": [
-        {
-          "name": "flick_cast",
-          "label": "$option.CoastalFishing_CastStrategy.case.flick_cast",
-          "pipeline_override": {
-            "MaaPetit_CoastalFishing": {
-              "custom_action_param": {
-                "cast_strategy": "flick_cast"
-              }
-            }
-          }
-        },
         {
           "name": "center_recheck",
           "label": "$option.CoastalFishing_CastStrategy.case.center_recheck",
@@ -480,6 +469,17 @@
             "MaaPetit_CoastalFishing": {
               "custom_action_param": {
                 "cast_strategy": "center_recheck"
+              }
+            }
+          }
+        },
+        {
+          "name": "flick_cast",
+          "label": "$option.CoastalFishing_CastStrategy.case.flick_cast",
+          "pipeline_override": {
+            "MaaPetit_CoastalFishing": {
+              "custom_action_param": {
+                "cast_strategy": "flick_cast"
               }
             }
           }
@@ -510,17 +510,6 @@
             "MaaPetit_CoastalFishing": {
               "custom_action_param": {
                 "pier_bypass_mode": "3dof"
-              }
-            }
-          }
-        },
-        {
-          "name": "coast_arc",
-          "label": "$option.CoastalFishing_PierBypassMode.case.coast_arc",
-          "pipeline_override": {
-            "MaaPetit_CoastalFishing": {
-              "custom_action_param": {
-                "pier_bypass_mode": "coast_arc"
               }
             }
           }
@@ -921,19 +910,8 @@
       "type": "select",
       "label": "$option.CoastalFishing_CastStrategy.label",
       "description": "$option.CoastalFishing_CastStrategy.description",
-      "default_case": "flick_cast",
+      "default_case": "center_recheck",
       "cases": [
-        {
-          "name": "flick_cast",
-          "label": "$option.CoastalFishing_CastStrategy.case.flick_cast",
-          "pipeline_override": {
-            "MaaPetit_InlandLakeFishing": {
-              "custom_action_param": {
-                "cast_strategy": "flick_cast"
-              }
-            }
-          }
-        },
         {
           "name": "center_recheck",
           "label": "$option.CoastalFishing_CastStrategy.case.center_recheck",
@@ -941,6 +919,17 @@
             "MaaPetit_InlandLakeFishing": {
               "custom_action_param": {
                 "cast_strategy": "center_recheck"
+              }
+            }
+          }
+        },
+        {
+          "name": "flick_cast",
+          "label": "$option.CoastalFishing_CastStrategy.case.flick_cast",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "cast_strategy": "flick_cast"
               }
             }
           }
