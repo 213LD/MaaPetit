@@ -105,7 +105,13 @@ function renderReport(
   const failed = failures.length - conflicts;
   let title: string;
   if (report.status) {
-    const status = t(report.status === 'progress' ? 'notification.progressTitle' : 'notification.stoppedTitle');
+    const status = t(
+      report.status === 'progress'
+        ? (report.progressMode === 'inland_lake'
+          ? 'notification.pondProgressTitle'
+          : 'notification.progressTitle')
+        : 'notification.stoppedTitle',
+    );
     title = t('notificationReport.reportDateTitle', {
       date,
       title: name ? name + ' · ' + status : status,

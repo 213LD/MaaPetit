@@ -2110,6 +2110,7 @@ export default {
     enableHint: '実行中の進捗や終了時の結果を送信します。',
     sendWhenStopped: '手動停止時に送信',
     progressTitle: '海岸巡回釣り実行中',
+    pondProgressTitle: '釣り堀の自動釣り実行中',
     stoppedTitle: 'タスクを手動で停止しました',
     sendWhenComplete: '失敗が記録されずに実行が終了したときに送信',
     sendWhenError: 'タスク失敗時に送信',

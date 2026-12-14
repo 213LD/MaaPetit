@@ -316,6 +316,10 @@ export function createRunResultNotifier(): () => void {
     endedAt: number,
     status?: 'progress' | 'stopped',
     scheduleMark?: ReturnType<typeof consumeScheduleTrigger>,
+    progressContext?: {
+      scope: 'coastal_progress' | 'inland_lake_progress';
+      mode: 'coastal' | 'inland_lake';
+    },
   ) {
     const latest = useAppStore.getState();
     const { delivery, configs } = latest.externalNotification;
@@ -325,7 +329,7 @@ export function createRunResultNotifier(): () => void {
     const fishing = startedAt === undefined || delivery.includeFishingStats === false
       ? null
       : status === 'progress'
-        ? await loadFishingAggregate(startedAt, endedAt, 'coastal_progress')
+        ? await loadFishingAggregate(startedAt, endedAt, progressContext?.scope ?? 'coastal_progress')
         : await loadFishingAggregate(startedAt, endedAt);
     const current = useAppStore.getState();
     if (cancelled || generation !== runGeneration.get(instanceId)) return;
@@ -337,6 +341,7 @@ export function createRunResultNotifier(): () => void {
     if (!recipients.length) return;
     const report = buildNotificationReport({
       status,
+      progressMode: status === 'progress' ? progressContext?.mode : undefined,
       kind: 'run_result',
       completeness: 'unknown',
       instanceName: instance?.name,
@@ -354,10 +359,30 @@ export function createRunResultNotifier(): () => void {
   }
 
   // The queue can contain several tasks. Start the interval only when the
-  // backend marks this particular Coastal Patrol task as running.
+  // backend marks a supported fishing patrol task as running.
+  const INTERVAL_NOTIFY_SPECS = [
+    {
+      taskName: 'fishing_coastal',
+      toggleKey: 'CoastalFishing_IntervalNotify',
+      minutesKey: 'CoastalFishing_IntervalMinutes',
+      scope: 'coastal_progress' as const,
+      mode: 'coastal' as const,
+      warnMessage: '[notifier] 海岸巡逻进度通知生成失败',
+    },
+    {
+      taskName: 'fishing_inland_lake',
+      toggleKey: 'InlandLakeFishing_IntervalNotify',
+      minutesKey: 'InlandLakeFishing_IntervalMinutes',
+      scope: 'inland_lake_progress' as const,
+      mode: 'inland_lake' as const,
+      warnMessage: '[notifier] 鱼塘自动钓鱼进度通知生成失败',
+    },
+  ] as const;
+
   const timers = new Map<string, {
     taskId: string;
     minutes: number;
+    scope: 'coastal_progress' | 'inland_lake_progress';
     handle: ReturnType<typeof setInterval>;
   }>();
   const stopProgress = (id: string) => {
@@ -371,18 +396,29 @@ export function createRunResultNotifier(): () => void {
     if (externalNotification.delivery.enable && externalNotification.configs.length) {
       for (const { id, isRunning, selectedTasks } of instances) {
         if (!isRunning) continue;
-        const task = selectedTasks.find((item) => item.taskName === 'fishing_coastal' &&
-          instanceTaskRunStatus[id]?.[item.id] === 'running');
-        if (!task) continue;
-        const toggle = task.optionValues.CoastalFishing_IntervalNotify;
+        let matched: {
+          task: (typeof selectedTasks)[number];
+          spec: (typeof INTERVAL_NOTIFY_SPECS)[number];
+        } | null = null;
+        for (const item of selectedTasks) {
+          if (instanceTaskRunStatus[id]?.[item.id] !== 'running') continue;
+          const spec = INTERVAL_NOTIFY_SPECS.find((candidate) => candidate.taskName === item.taskName);
+          if (spec) {
+            matched = { task: item, spec };
+            break;
+          }
+        }
+        if (!matched) continue;
+        const { task, spec } = matched;
+        const toggle = task.optionValues[spec.toggleKey];
         if (toggle?.type !== 'switch' || !toggle.value) continue;
-        const input = task.optionValues.CoastalFishing_IntervalMinutes;
+        const input = task.optionValues[spec.minutesKey];
         const value = input?.type === 'input' ? input.values.minutes ?? '30' : '30';
         if (!/^[1-9][0-9]{0,3}$/.test(value)) continue;
         const minutes = Number(value);
         active.add(id);
         const previous = timers.get(id);
-        if (previous?.taskId === task.id && previous.minutes === minutes) continue;
+        if (previous?.taskId === task.id && previous.minutes === minutes && previous.scope === spec.scope) continue;
         stopProgress(id);
         const startedAt = Date.now();
         let sending = false;
@@ -390,14 +426,17 @@ export function createRunResultNotifier(): () => void {
           if (sending || timers.get(id)?.handle !== handle) return;
           sending = true;
           try {
-            await sendReport(id, startedAt, [], Date.now(), 'progress');
+            await sendReport(id, startedAt, [], Date.now(), 'progress', undefined, {
+              scope: spec.scope,
+              mode: spec.mode,
+            });
           } catch {
-            log.warn('[notifier] 海岸巡逻进度通知生成失败');
+            log.warn(spec.warnMessage);
           } finally {
             sending = false;
           }
         }, minutes * 60_000);
-        timers.set(id, { taskId: task.id, minutes, handle });
+        timers.set(id, { taskId: task.id, minutes, scope: spec.scope, handle });
       }
     }
     for (const id of timers.keys()) {

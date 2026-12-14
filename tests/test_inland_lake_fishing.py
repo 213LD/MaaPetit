@@ -1072,9 +1072,32 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
         self.assertIn("fishing_inland_lake", tasks_by_name)
         self.assertEqual(tasks_by_name["fishing_inland_lake"]["entry"], "MaaPetit_InlandLakeFishing")
         self.assertIn("InlandLakeFishing_CastStrategy", tasks_by_name["fishing_inland_lake"]["option"])
+        self.assertIn("InlandLakeFishing_IntervalNotify", tasks_by_name["fishing_inland_lake"]["option"])
         self.assertIn("InlandLakeFishing_EnableSprint", tasks_by_name["fishing_inland_lake"]["option"])
         self.assertIn("InlandLakeFishing_SunHours", tasks_by_name["fishing_inland_lake"]["option"])
         self.assertIn("InlandLakeFishing_AutoRadiantScreenshot", tasks_by_name["fishing_inland_lake"]["option"])
+
+        notify_opt = fishing_cfg["option"]["InlandLakeFishing_IntervalNotify"]
+        self.assertEqual(notify_opt["type"], "switch")
+        self.assertEqual(notify_opt["default_case"], "No")
+        notify_cases = {c["name"]: c for c in notify_opt["cases"]}
+        self.assertEqual(notify_cases["Yes"]["option"], ["InlandLakeFishing_IntervalMinutes"])
+        minutes_opt = fishing_cfg["option"]["InlandLakeFishing_IntervalMinutes"]
+        self.assertEqual(minutes_opt["type"], "input")
+        self.assertEqual(minutes_opt["inputs"][0]["name"], "minutes")
+        self.assertEqual(minutes_opt["inputs"][0]["default"], "30")
+        self.assertEqual(minutes_opt["inputs"][0]["verify"], "^[1-9][0-9]{0,3}$")
+        for ref in (
+            notify_opt["label"],
+            notify_opt["description"],
+            minutes_opt["label"],
+            minutes_opt["inputs"][0]["label"],
+            minutes_opt["inputs"][0]["pattern_msg"],
+        ):
+            self.assertTrue(ref.startswith("$"))
+            key = ref[1:]
+            self.assertIn(key, zh_i18n)
+            self.assertIn(key, en_i18n)
 
         sprint_opt = fishing_cfg["option"]["InlandLakeFishing_EnableSprint"]
         self.assertEqual(sprint_opt["type"], "switch")

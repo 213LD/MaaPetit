@@ -2098,6 +2098,7 @@ export default {
     enableHint: '실행 중 진행 상황과 종료 시 결과를 전송합니다.',
     sendWhenStopped: '수동 중지 시 전송',
     progressTitle: '해안 순찰 낚시 진행 중',
+    pondProgressTitle: '연못 자동 낚시 진행 중',
     stoppedTitle: '작업 수동 중지',
     sendWhenComplete: '실패 기록 없이 실행이 끝나면 전송',
     sendWhenError: '작업 실패 시 전송',

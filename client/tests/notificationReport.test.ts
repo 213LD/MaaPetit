@@ -264,6 +264,24 @@ it('dates progress and stopped titles and keeps completeness warnings out of pro
     expect(md).not.toContain('无法确认本轮所有任务');
   }
 
+  const pondProgress = buildNotificationReport({
+    kind: 'run_result',
+    status: 'progress',
+    progressMode: 'inland_lake',
+    completeness: 'unknown',
+    instanceName: '主账号',
+    time,
+    tasks: [],
+  });
+  for (const detailLevel of ['detailed', 'compact'] as const) {
+    const plain = renderPlain(pondProgress, { detailLevel });
+    const md = renderQqMarkdown(pondProgress, { detailLevel });
+    expect(plain.title).toBe('12-12：主账号 · 鱼塘自动钓鱼中');
+    expect(md.split('\n')[0]).toBe('**12-12：主账号 · 鱼塘自动钓鱼中**');
+    expect(plain.content).not.toContain('无法确认本轮所有任务');
+    expect(md).not.toContain('无法确认本轮所有任务');
+  }
+
   const stopped = buildNotificationReport({
     kind: 'run_result',
     status: 'stopped',

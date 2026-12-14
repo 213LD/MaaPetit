@@ -144,6 +144,7 @@ The task stops when reaching the target catch count or custom stop limit, when t
 | --- | --- | --- |
 | **Target Catch Count** | `Unlimited patrol (Recommended)` | Patrols continuously until the backpack is full, food runs out, or another stop condition triggers; can also be set to 20, 50, or 100 fish. |
 | **Custom Stop Condition** | `Off` | When enabled, lets you specify a custom target catch count and/or max duration (minutes); whichever is reached first stops cleanly. |
+| **Interval notifications** | `Off` | When enabled, lets you configure an interval (default `30` minutes) to send periodic pond fishing progress updates through your configured external notification channels only while Pond Auto-Fishing is running; stops automatically when the task ends, fails, or is stopped manually. |
 | **Stop When No Fish Are Caught** | `5 minutes` | Stops automatically if no fish is caught for the given number of minutes; set `0` to disable. |
 | **Fish Shadow Priority** | `All fish shadows (Default)` | Choose between catching all fish, prioritizing golden-rim shadows, or catching golden-rim shadows only. |
 | **Cast Strategy** | `Flick Cast` | Defaults to Flick Cast, moving quickly toward a confirmed distant fish and waiting for the reticle to settle before correcting; can be switched to Center Recheck for smaller steps. Both strategies verify the landing point before release. |

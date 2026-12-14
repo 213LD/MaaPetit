@@ -713,7 +713,19 @@ describe('自定义通知', () => {
     })] })]);
   }
 
-  function status(value: 'running' | 'pending' | 'succeeded') {
+  function startPondFishing(minutes: string, enabled = true, taskName = 'fishing_inland_lake') {
+    setNotification();
+    startNotifier();
+    startInstances([buildInstance({ selectedTasks: [buildSelectedTask(FIRST_TASK_SELECTED_ID, {
+      taskName,
+      optionValues: {
+        InlandLakeFishing_IntervalNotify: { type: 'switch', value: enabled },
+        InlandLakeFishing_IntervalMinutes: { type: 'input', values: { minutes } },
+      },
+    })] })]);
+  }
+
+  function status(value: 'running' | 'pending' | 'succeeded' | 'failed') {
     useAppStore.setState({ instanceTaskRunStatus: { [INSTANCE_ID]: { [FIRST_TASK_SELECTED_ID]: value } } });
   }
 
@@ -761,6 +773,52 @@ describe('自定义通知', () => {
   ] as const)('关闭、非法间隔或非巡逻任务不发送 %s %s %s', async (minutes, enabled, name) => {
     vi.useFakeTimers();
     startFishing(minutes, enabled, name);
+    status('running');
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(h.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('仅在鱼塘自动钓鱼实际运行期间计时，失败或停止后立即停止并丢弃迟到进度', async () => {
+    vi.useFakeTimers();
+    startPondFishing('2');
+    status('pending');
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(h.dispatch).not.toHaveBeenCalled();
+
+    status('running');
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(h.dispatch).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.fishingSummary).toHaveBeenCalledWith(expect.any(Number), expect.any(Number), 'inland_lake_progress');
+    expect(h.dispatch).toHaveBeenCalledTimes(1);
+    expect(firstReport().title).toBe('12-12：主账号 · 鱼塘自动钓鱼中');
+    expect(firstReport().content).not.toContain('无法确认本轮所有任务');
+    expect(h.dispatch.mock.calls[0][4]).toMatchObject({
+      report: { status: 'progress', progressMode: 'inland_lake' },
+    });
+
+    // In-flight progress report resolves after failure -> must be discarded
+    let finish!: () => void;
+    h.fishingSummary.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve(null);
+    }));
+    await vi.advanceTimersByTimeAsync(120_000);
+    status('failed');
+    finish();
+    await flushFake();
+    expect(h.dispatch).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(h.dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['1', false],
+    ['0', true],
+    ['1.5', true],
+  ] as const)('鱼塘自动钓鱼关闭或非法间隔不发送 %s %s', async (minutes, enabled) => {
+    vi.useFakeTimers();
+    startPondFishing(minutes, enabled);
     status('running');
     await vi.advanceTimersByTimeAsync(180_000);
     expect(h.dispatch).not.toHaveBeenCalled();

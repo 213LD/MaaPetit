@@ -2076,6 +2076,7 @@ export default {
     enableHint: '运行期间可推送进度，结束时可推送结果。',
     sendWhenStopped: '手动停止任务时发送',
     progressTitle: '海岸巡逻钓鱼中',
+    pondProgressTitle: '鱼塘自动钓鱼中',
     stoppedTitle: '任务已手动停止',
     sendWhenComplete: '运行结束且未记录失败时发送',
     sendWhenError: '有任务失败时发送',

@@ -19,6 +19,7 @@ export interface TaskReportEvidence {
 interface RunResultFacts extends ReportContext {
   kind: 'run_result';
   status?: 'progress' | 'stopped';
+  progressMode?: 'coastal' | 'inland_lake';
   tasks: readonly TaskReportEvidence[];
   completeness: 'unknown';
   time?: { startedAt?: number; endedAt: number; approximate: true };

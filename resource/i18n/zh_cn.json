@@ -375,6 +375,7 @@
   "option.CoastalFishing_AutoRecover.description": "默认关闭。开局寻岸失败、巡逻中地图返岸失败或无鱼获超时时，拜访好友并回家重新寻岸。需要有允许拜访的好友。钓获前最多复位一次，复位失败或再次寻岸失败时停止。每次钓获后恢复一次机会。",
   "option.CoastalFishing_IntervalNotify.label": "间隔通知",
   "option.CoastalFishing_IntervalNotify.description": "仅在海岸巡逻自动钓鱼运行期间按间隔发送进度。请先在设置中启用外部通知并配置渠道。",
+  "option.InlandLakeFishing_IntervalNotify.description": "仅在鱼塘自动钓鱼运行期间按间隔发送进度。请先在设置中启用外部通知并配置渠道。",
   "option.CoastalFishing_IntervalMinutes.label": "通知间隔（分钟）",
   "option.CoastalFishing_IntervalMinutes.error": "请输入 1 到 9999 的整数。",
   "option.CoastalFishing_NoCatchStop.label": "长时间未有鱼获停止",

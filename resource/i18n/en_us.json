@@ -375,6 +375,7 @@
   "option.CoastalFishing_AutoRecover.description": "Off by default. Visit a friend and return home if the initial search fails, map recovery fails or the no-catch timer expires. Requires a friend who allows visits. All triggers share one attempt per catch. Stop if recovery or another search fails.",
   "option.CoastalFishing_IntervalNotify.label": "Interval notifications",
   "option.CoastalFishing_IntervalNotify.description": "Send progress updates only while Coastal Patrol fishing is running. Enable external notifications and configure a channel in Settings first.",
+  "option.InlandLakeFishing_IntervalNotify.description": "Send progress updates only while Pond Auto-Fishing is running. Enable external notifications and configure a channel in Settings first.",
   "option.CoastalFishing_IntervalMinutes.label": "Notification interval (minutes)",
   "option.CoastalFishing_IntervalMinutes.error": "Enter a whole number from 1 to 9999.",
   "option.CoastalFishing_NoCatchStop.label": "Stop When No Fish Are Caught",

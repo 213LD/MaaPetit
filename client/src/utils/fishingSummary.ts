@@ -297,9 +297,14 @@ function combineAvailability(a: NumericAggregate, b: NumericAggregate): DataAvai
   return 'partial';
 }
 
-type FishingScope = 'completed' | 'coastal_progress';
+export type FishingScope = 'completed' | 'coastal_progress' | 'inland_lake_progress';
 
-/** 结束报告只取已结束场次。巡逻进度只取本次运行中的海岸钓鱼记录。 */
+const PROGRESS_SCOPE_MODE: Readonly<Record<Exclude<FishingScope, 'completed'>, string>> = {
+  coastal_progress: 'coastal',
+  inland_lake_progress: 'inland_lake',
+};
+
+/** 结束报告只取已结束场次。巡逻进度只取本次运行中的对应模式钓鱼记录。 */
 export function collectFishingSessions(
   stats: FishingStatsResponse,
   runStartMs: number,
@@ -311,8 +316,8 @@ export function collectFishingSessions(
   const runStartSecMs = Math.floor(runStartMs / 1000) * 1000;
   for (const day of Object.values(stats.stats.days ?? {})) {
     for (const session of day.sessions ?? []) {
-      if (scope === 'coastal_progress') {
-        if (session.mode !== 'coastal' || session.status !== 'running') continue;
+      if (scope !== 'completed') {
+        if (session.mode !== PROGRESS_SCOPE_MODE[scope] || session.status !== 'running') continue;
       } else if (session.status === 'running') continue;
       const started = parseTime(session.started_at);
       if (started === null) continue;
@@ -617,10 +622,11 @@ export async function loadFishingAggregate(
 ): Promise<FishingAggregate | null> {
   try {
     const accountKey = useAccountStateStore.getState().data?.account_key ?? null;
+    const isProgress = scope !== 'completed';
     // Without a key the backend selects the first ledger, which may belong to another account.
-    if (scope === 'coastal_progress' && !accountKey) return null;
+    if (isProgress && !accountKey) return null;
     const first = await invoke<FishingStatsResponse>('get_fishing_stats', { accountKey });
-    if (scope === 'coastal_progress' && (first.selected_key !== accountKey ||
+    if (isProgress && (first.selected_key !== accountKey ||
         useAccountStateStore.getState().data?.account_key !== accountKey)) return null;
     let sessions = collectFishingSessions(first, runStartMs, runEndMs, scope);
     if (scope === 'completed' && sessions.length === 0) {

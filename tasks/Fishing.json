@@ -810,6 +810,39 @@
         }
       }
     },
+    "InlandLakeFishing_IntervalNotify": {
+      "type": "switch",
+      "label": "$option.CoastalFishing_IntervalNotify.label",
+      "description": "$option.InlandLakeFishing_IntervalNotify.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "option": [
+            "InlandLakeFishing_IntervalMinutes"
+          ]
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off"
+        }
+      ]
+    },
+    "InlandLakeFishing_IntervalMinutes": {
+      "type": "input",
+      "label": "$option.CoastalFishing_IntervalMinutes.label",
+      "inputs": [
+        {
+          "name": "minutes",
+          "label": "$option.CoastalFishing_IntervalMinutes.label",
+          "default": "30",
+          "pipeline_type": "int",
+          "verify": "^[1-9][0-9]{0,3}$",
+          "pattern_msg": "$option.CoastalFishing_IntervalMinutes.error"
+        }
+      ]
+    },
     "InlandLakeFishing_NoCatchStop": {
       "type": "input",
       "label": "$option.CoastalFishing_NoCatchStop.label",
@@ -1505,6 +1538,7 @@
       "option": [
         "InlandLakeFishing_MaxCatches",
         "InlandLakeFishing_CustomStop",
+        "InlandLakeFishing_IntervalNotify",
         "InlandLakeFishing_NoCatchStop",
         "InlandLakeFishing_TargetQuality",
         "InlandLakeFishing_CastStrategy",

@@ -140,6 +140,30 @@ describe('collectFishingSessions', () => {
     expect(mockInvoke).toHaveBeenCalledTimes(2);
   });
 
+  it('鱼塘进度只汇总当前账号运行中的鱼塘场次，不混入海岸场次且不回查其他账号', async () => {
+    mockGetState.mockReturnValue({ data: null } as never);
+    expect(await loadFishingAggregate(RUN_START, RUN_END, 'inland_lake_progress')).toBeNull();
+    expect(mockInvoke).not.toHaveBeenCalled();
+
+    mockGetState.mockReturnValue({ data: { account_key: 'default' } } as never);
+    const livePond = rawSession({ mode: 'inland_lake', status: 'running', ended_at: null, catches: 9, casts: 12 });
+    const stats = makeStats([
+      livePond,
+      rawSession({ mode: 'inland_lake', status: 'completed', catches: 50 }),
+      rawSession({ mode: 'coastal', status: 'running', ended_at: null, catches: 20 }),
+      rawSession({ ...livePond, started_at: '2025-12-31T10:00:00+08:00', updated_at: '2025-12-31T11:00:00+08:00' }),
+    ]);
+    mockInvoke.mockResolvedValueOnce(stats);
+    const result = await loadFishingAggregate(RUN_START, RUN_END, 'inland_lake_progress');
+    expect(result?.catches.total).toBe(9);
+    expect(result?.casts.total).toBe(12);
+    mockInvoke.mockResolvedValueOnce(makeStats([], {
+      accounts: [...stats.accounts, { ...stats.accounts[0], key: 'other' }],
+    }));
+    expect(await loadFishingAggregate(RUN_START, RUN_END, 'inland_lake_progress')).toBeNull();
+    expect(mockInvoke).toHaveBeenCalledTimes(2);
+  });
+
   it('挑出与运行窗口重叠的已结束场次，忽略运行中与窗口外的场次', () => {
     const before = rawSession({
       id: 'before',

@@ -2131,6 +2131,7 @@ export default {
     enableHint: 'Send progress during a run and results when it ends.',
     sendWhenStopped: 'Send when stopped manually',
     progressTitle: 'Coastal Patrol fishing in progress',
+    pondProgressTitle: 'Pond Auto-Fishing in progress',
     stoppedTitle: 'Run stopped manually',
     sendWhenComplete: 'Send when a run ends with no recorded failures',
     sendWhenError: 'Send when any task fails',
