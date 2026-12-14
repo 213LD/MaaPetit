@@ -11,6 +11,7 @@ import {
 } from '@/utils/controller';
 import { computeResourcePaths } from '@/utils/resourcePath';
 import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
+import { findLockedRunBlocker } from '@/utils/lockedSecrets';
 import { buildPiEnvVars } from '@/utils/piEnv';
 import i18n, { getInterfaceLangKey } from '@/i18n';
 import { isTauri } from '@/utils/paths';
@@ -209,6 +210,16 @@ async function reconcile() {
     language: state.language, maaVersion: state.maaVersion,
     translations: state.interfaceTranslations[getInterfaceLangKey(state.language)],
   });
+  const lockedBlocker = findLockedRunBlocker(
+    { id: instanceId },
+    [task],
+    [],
+    state.lockedSecrets,
+    runtimeInterface,
+  );
+  if (lockedBlocker) {
+    throw new Error(i18n.t('config.lockedRunBlocked', { label: lockedBlocker.label }));
+  }
   state.registerEntryTaskName('MaaPetit_Exploration', assistTaskLabel);
   needsStop = true;
   const ids = await maaService.startTasks(instanceId, [{

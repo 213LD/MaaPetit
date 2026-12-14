@@ -74,6 +74,7 @@ import { stripInlineRichText } from '@/utils/richText';
 import clsx from 'clsx';
 import { loggers } from '@/utils/logger';
 import { isPasswordInput } from '@/utils/passwordOptionValues';
+import { isSealedSecretValue } from '@/utils/lockedSecrets';
 
 /** Artideck circular medallion / system icon badge for desktop queue rows, add-task catalog, and detail header */
 export function TaskMedallion({
@@ -949,7 +950,10 @@ export function TaskItem({
             previews.push({
               key: optionKey,
               label: optionLabel,
-              value: isPasswordInput(firstInput) ? '••••' : inputValue,
+              value:
+                isPasswordInput(firstInput) || isSealedSecretValue(inputValue)
+                  ? '••••'
+                  : inputValue,
               type: 'input',
             });
           }

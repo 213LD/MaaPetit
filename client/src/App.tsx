@@ -56,7 +56,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { bindGlobalHotkeys, isGlobalHotkeyActive } from '@/services/globalHotkeys';
 import { flushFileLogs, logClientDiagnosticContext, loggers } from '@/utils/logger';
 import { collectRuntimeDiagnosticContext } from '@/utils/diagnosticContext';
-import { setBackendPort, getApiBase, apiGet } from '@/utils/backendApi';
+import { setBackendPort, getApiBase } from '@/utils/backendApi';
 import { getAllLogsFromBackend, type LogEntryDto } from '@/utils/logStdout';
 import { cleanupExpiredLogs, cleanupOrphanCache, trimLogBudgets } from '@/utils/logRetention';
 import { useMaaCallbackLogger, useMaaAgentLogger } from '@/utils/useMaaCallbackLogger';
@@ -222,6 +222,7 @@ function App() {
     setConfigPersistenceReady,
     basePath,
     importConfig,
+    setLockedSecretStatus,
     createInstance,
     theme,
     currentPage,
@@ -260,6 +261,7 @@ function App() {
       setConfigPersistenceReady: state.setConfigPersistenceReady,
       basePath: state.basePath,
       importConfig: state.importConfig,
+      setLockedSecretStatus: state.setLockedSecretStatus,
       createInstance: state.createInstance,
       theme: state.theme,
       currentPage: state.currentPage,
@@ -376,7 +378,45 @@ function App() {
   }, [setCurrentPage]);
 
   const initialized = useRef(false);
+  // 启动阶段（LoadingScreen）与主界面是两棵不同的树，Toaster 会随切换重挂；
+  // 加载期间弹出的 toast 会随之丢失，因此先记录，等主界面挂载后再提示。
+  const pendingLockedBannerRef = useRef(0);
+  const pendingRecoveryRef = useRef<ConfigRecoveryNotice | null>(null);
   const [updateStartupReady, setUpdateStartupReady] = useState(false);
+
+  useEffect(() => {
+    if (loadingState !== 'success') return;
+    const lockedCount = pendingLockedBannerRef.current;
+    if (lockedCount > 0) {
+      pendingLockedBannerRef.current = 0;
+      toast.warning(
+        i18n.t('config.lockedSecretsBanner', { count: lockedCount }),
+        isTauri()
+          ? {
+              duration: 10000,
+              action: {
+                label: i18n.t('config.resetLockedSecretsButton'),
+                onClick: () => {
+                  useAppStore.getState().setSettingsTargetSection('notification');
+                  useAppStore.getState().setCurrentPage('settings');
+                },
+              },
+            }
+          : undefined,
+      );
+    }
+    const recovery = pendingRecoveryRef.current;
+    if (recovery) {
+      pendingRecoveryRef.current = null;
+      if (recovery.kind === 'restored') {
+        toast.warning(
+          i18n.t('config.recoveredFromBackup', { time: recovery.backupTime ?? '' }),
+        );
+      } else {
+        toast.error(i18n.t('config.recoveryFailed'));
+      }
+    }
+  }, [loadingState]);
   useEffect(() => {
     if (
       !updateStartupReady
@@ -546,13 +586,19 @@ function App() {
 
       // 加载用户配置（mxu-{项目名}.json）- 从数据目录加载
       const projectName = result.interface.name;
-      let config = await loadConfig(result.dataPath, projectName);
+      const loaded = await loadConfig(result.dataPath, projectName);
+      let config = loaded.config;
 
       // loadConfig 已保证返回结构有效，这里再兜一层，避免任何路径把非法值传到下游
       if (!isValidMxuConfig(config)) {
         log.error('配置结构异常，回退到默认配置');
         config = defaultConfig;
       }
+
+      setLockedSecretStatus({
+        lockedSecrets: loaded.lockedSecrets,
+        storeError: loaded.storeError,
+      });
 
       let recovery: ConfigRecoveryNotice | null = null;
       if (isTauri()) {
@@ -564,16 +610,20 @@ function App() {
           log.debug('获取后端配置自愈通知失败:', err);
         }
       }
-      if (recovery?.kind === 'restored') {
-        toast.warning(t('config.recoveredFromBackup', { time: recovery.backupTime ?? '' }));
-      } else if (recovery?.kind === 'reset') {
-        toast.error(t('config.recoveryFailed'));
+      if (recovery) {
+        pendingRecoveryRef.current = recovery;
       }
 
-      // 应用配置
-      const migratedFlows = config.instances.length || config.recentlyClosed?.length
-        ? importConfig(config)
-        : [];
+      pendingLockedBannerRef.current = loaded.lockedSecrets.length;
+
+      // 应用配置（含空实例但存在锁定项/外部通知/全局选项的场景）
+      const shouldImport =
+        config.instances.length > 0 ||
+        (config.recentlyClosed?.length ?? 0) > 0 ||
+        loaded.lockedSecrets.length > 0 ||
+        (config.settings.externalNotification?.configs?.length ?? 0) > 0 ||
+        Object.keys(config.globalOptionValues ?? {}).length > 0;
+      const migratedFlows = shouldImport ? importConfig(config) : [];
 
       // 初始化匿名遥测（仅当 interface 声明了 telemetry.sentry.dsn 且非调试 / 开发版本）
       // 即便用户当前关闭，也传入配置以便后端缓存，用户在设置中开启时无需重启
@@ -1165,18 +1215,42 @@ function App() {
       }
       log.info('收到 config-changed（来自其他客户端），重新拉取配置...');
       try {
-        const config = isTauri()
-          ? await loadConfig(
-              useAppStore.getState().dataPath,
-              useAppStore.getState().projectInterface?.name,
-            )
-          : await apiGet<import('@/types/config').MxuConfig>('/config');
+        // 外部变更重新同步时必须走后端权威快照：禁止回退到静态文件或默认配置，
+        // 否则后端短暂不可用会用空实例列表覆盖当前界面。
+        const loaded = await loadConfig(
+          useAppStore.getState().dataPath,
+          useAppStore.getState().projectInterface?.name,
+          { allowFallback: false },
+        );
         if (hasPendingConfigSave()) {
           log.debug('拉取配置期间本端产生新的未落盘修改，跳过旧快照导入');
           return;
         }
-        if (config) {
-          useAppStore.getState().importConfig(config, { preserveLocalState: true });
+        if (loaded?.config) {
+          const storeState = useAppStore.getState();
+          const hadLocked = storeState.lockedSecrets.length > 0;
+          storeState.setLockedSecretStatus({
+            lockedSecrets: loaded.lockedSecrets,
+            storeError: loaded.storeError,
+          });
+          if (!hadLocked && loaded.lockedSecrets.length > 0) {
+            toast.warning(
+              i18n.t('config.lockedSecretsBanner', { count: loaded.lockedSecrets.length }),
+              isTauri()
+                ? {
+                    duration: 10000,
+                    action: {
+                      label: i18n.t('config.resetLockedSecretsButton'),
+                      onClick: () => {
+                        useAppStore.getState().setSettingsTargetSection('notification');
+                        useAppStore.getState().setCurrentPage('settings');
+                      },
+                    },
+                  }
+                : undefined,
+            );
+          }
+          storeState.importConfig(loaded.config, { preserveLocalState: true });
           log.info(isTauri() ? '配置已从磁盘重新同步' : '配置已从后端重新同步');
         }
         // importConfig 后立即从后端刷新真实运行时状态

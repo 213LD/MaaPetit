@@ -910,6 +910,7 @@ pub async fn start_web_server(
                 .put(handle_put_config)
                 .post(handle_put_config),
         )
+        .route("/config/secret-status", get(handle_get_config_secret_status))
         .route("/background-image", get(handle_get_background_image))
         // WebSocket 实时推送
         .route("/ws", get(handle_ws_upgrade))
@@ -1239,6 +1240,31 @@ async fn handle_get_config(State(state): State<WebState>) -> impl IntoResponse {
     Json(config).into_response()
 }
 
+fn strip_webui_hidden_locks(status: &mut crate::commands::config_secrets::SecretLockStatus) {
+    status.locked_secrets.retain(|entry| {
+        !matches!(
+            entry.scope,
+            crate::commands::config_secrets::LockedSecretScope::ExternalNotification { .. }
+        )
+    });
+}
+
+/// GET /api/config/secret-status
+/// 返回当前配置中被其他账户加密锁定的敏感项清单（绝不返回明文或密文）
+async fn handle_get_config_secret_status(State(state): State<WebState>) -> impl IntoResponse {
+    match state.app_config.secret_lock_status() {
+        Ok(mut status) => {
+            strip_webui_hidden_locks(&mut status);
+            Json(status).into_response()
+        }
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response(),
+    }
+}
+
 /// PUT/POST /api/config
 /// 更新配置：写入内存 + 持久化到磁盘 + 广播 ConfigChanged 给所有 WS 客户端
 async fn handle_put_config(
@@ -1249,16 +1275,35 @@ async fn handle_put_config(
         return StatusCode::BAD_REQUEST.into_response();
     }
     match state.app_config.save_web_config(new_config) {
-        Ok(()) => {
+        Ok(mut lock_status) => {
+            strip_webui_hidden_locks(&mut lock_status);
             // 通知所有客户端（WS 浏览器 + 桌面端宿主）配置已变更
             emit_config_changed(&state.events);
-            (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ok": true,
+                    "lockedSecrets": lock_status.locked_secrets,
+                    "storeError": lock_status.store_error,
+                })),
+            )
+                .into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => {
+            let status = match e.error_kind() {
+                Some(
+                    crate::commands::config_secrets::SecretErrorKind::MixedKeyRejected
+                    | crate::commands::config_secrets::SecretErrorKind::LockedDeleteForbidden
+                    | crate::commands::config_secrets::SecretErrorKind::StaleDegradedView,
+                ) => StatusCode::CONFLICT,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            let mut body = serde_json::json!({ "error": e.message() });
+            if let Some(kind) = e.error_kind() {
+                body["errorKind"] = serde_json::json!(kind);
+            }
+            (status, Json(body)).into_response()
+        }
     }
 }
 
@@ -1586,6 +1631,31 @@ async fn handle_load_resource(
 /// POST /api/maa/instances/:id/tasks/run
 /// 运行一批任务（不启动 agent，适用于已连接的实例）
 /// Body: `[{"entry": "TaskName", "pipelineOverride": "{}", "selected_task_id": "..." }]`
+fn open_web_tasks_error_response(
+    err: crate::commands::config_secrets::SecretError,
+) -> axum::response::Response {
+    let (status, message) = match err.kind {
+        crate::commands::config_secrets::SecretErrorKind::StoreUnavailable => (
+            StatusCode::LOCKED,
+            "系统凭据库当前不可用，无法解密任务中的敏感配置，请先解锁系统凭据库后重试",
+        ),
+        crate::commands::config_secrets::SecretErrorKind::WebUiPasswordUnsupported => (
+            StatusCode::CONFLICT,
+            "WebUI 暂不支持运行包含密码选项的任务，请在桌面端启动",
+        ),
+        kind if kind.is_key_or_store_issue() => (
+            StatusCode::LOCKED,
+            "任务包含由其他系统账户加密的敏感配置，当前账户无法解密运行，请在原账户运行或先在桌面端重置已锁定的加密配置",
+        ),
+        _ => (StatusCode::CONFLICT, "无法验证任务配置，请刷新后重试"),
+    };
+    (
+        status,
+        Json(serde_json::json!({ "error": message, "errorKind": err.kind })),
+    )
+        .into_response()
+}
+
 async fn handle_run_task(
     State(state): State<WebState>,
     axum::extract::Path(instance_id): axum::extract::Path<String>,
@@ -1601,15 +1671,13 @@ async fn handle_run_task(
                 .into_response();
         }
     };
-    if crate::commands::config_secrets::open_web_tasks(
+    if let Err(err) = crate::commands::config_secrets::open_web_tasks(
         &state.app_config.project_name(),
         &saved_config,
         &instance_id,
         &mut tasks,
-    )
-    .is_err()
-    {
-        return (StatusCode::CONFLICT, Json(serde_json::json!({ "error": "无法验证任务配置，请刷新后重试" }))).into_response();
+    ) {
+        return open_web_tasks_error_response(err);
     }
     let mut task_ids = Vec::new();
     let maa = state.maa_state;
@@ -1677,15 +1745,13 @@ async fn handle_start_tasks(
                 .into_response();
         }
     };
-    if crate::commands::config_secrets::open_web_tasks(
+    if let Err(err) = crate::commands::config_secrets::open_web_tasks(
         &state.app_config.project_name(),
         &saved_config,
         &instance_id,
         &mut body.tasks,
-    )
-    .is_err()
-    {
-        return (StatusCode::CONFLICT, Json(serde_json::json!({ "error": "无法验证任务配置，请刷新后重试" }))).into_response();
+    ) {
+        return open_web_tasks_error_response(err);
     }
     let base_path = match state.app_config.base_path() {
         Ok(path) => path,
@@ -1807,6 +1873,18 @@ async fn handle_override_pipeline(
     axum::extract::Path((instance_id, task_id)): axum::extract::Path<(String, i64)>,
     Json(body): Json<OverridePipelineRequest>,
 ) -> impl IntoResponse {
+    if let Err(msg) =
+        crate::commands::config_secrets::reject_sealed_payload(&body.pipeline_override)
+    {
+        return (
+            StatusCode::LOCKED,
+            Json(serde_json::json!({
+                "error": msg,
+                "errorKind": crate::commands::config_secrets::SecretErrorKind::DecryptFailed,
+            })),
+        )
+            .into_response();
+    }
     match override_pipeline_impl(
         &state.maa_state,
         &instance_id,

@@ -71,8 +71,8 @@ describe('configService.saveConfig concurrency safety', () => {
     firstWriteGate.resolve();
     const [ok1, ok2] = await Promise.all([olderSave, newerSave]);
 
-    expect(ok1).toBe(true);
-    expect(ok2).toBe(true);
+    expect(ok1.ok).toBe(true);
+    expect(ok2.ok).toBe(true);
     expect(invoke).toHaveBeenNthCalledWith(2, 'save_desktop_config', {
       config: makeConfig('dark', 'en-US'),
     });
@@ -86,8 +86,8 @@ describe('configService.saveConfig concurrency safety', () => {
       saveConfig('/mock/app', makeConfig('dark', 'en-US'), 'MaaPetit'),
     ]);
 
-    expect(firstOk).toBe(false);
-    expect(secondOk).toBe(true);
+    expect(firstOk.ok).toBe(false);
+    expect(secondOk.ok).toBe(true);
 
     expect(invoke).toHaveBeenNthCalledWith(2, 'save_desktop_config', {
       config: makeConfig('dark', 'en-US'),

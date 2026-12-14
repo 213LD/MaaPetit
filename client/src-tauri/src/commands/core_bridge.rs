@@ -16,7 +16,7 @@ use maapetit_core::commands::{
         AggregatorMutateResponse, AggregatorState,
     },
     app_config::{self, AppConfigState, ConfigRecoveryNotice},
-    config_secrets,
+    config_secrets::{OpenConfigResponse, SecretLockStatus},
     credential::{self, CredentialStatus},
     download::{self, GitHubFetchError},
     file_ops::{self, ExportClientContext},
@@ -390,6 +390,7 @@ pub fn maa_run_task(
     selected_task_id: Option<String>,
 ) -> Result<i64, String> {
     info!("maa_run_task called, entry: {}", entry);
+    maapetit_core::commands::config_secrets::reject_sealed_payload(&pipeline_override)?;
     let result = maa_core::run_task_impl(
         events.inner(),
         state.inner(),
@@ -439,6 +440,7 @@ pub fn maa_override_pipeline(
     task_id: i64,
     pipeline_override: String,
 ) -> Result<bool, String> {
+    maapetit_core::commands::config_secrets::reject_sealed_payload(&pipeline_override)?;
     maa_core::override_pipeline_impl(&state, &instance_id, task_id, &pipeline_override)
 }
 
@@ -531,6 +533,9 @@ pub async fn maa_start_tasks(
     keep_awake: Option<String>,
     controller_info: Option<ControllerInfo>,
 ) -> Result<Vec<i64>, String> {
+    for task in &tasks {
+        maapetit_core::commands::config_secrets::reject_sealed_payload(&task.pipeline_override)?;
+    }
     maa_agent::start_tasks_impl(
         events.inner().clone(),
         &state,
@@ -724,8 +729,15 @@ pub fn clear_instance_logs(
 pub fn open_config_secrets(
     state: State<'_, Arc<AppConfigState>>,
     config: Value,
-) -> Result<Value, String> {
-    state.transform_config(config, config_secrets::Operation::Open)
+) -> Result<OpenConfigResponse, String> {
+    Ok(state.open_config_lenient(config))
+}
+
+#[tauri::command]
+pub fn load_desktop_config(
+    state: State<'_, Arc<AppConfigState>>,
+) -> Result<OpenConfigResponse, String> {
+    state.load_desktop_config()
 }
 
 #[tauri::command]
@@ -1056,8 +1068,16 @@ pub fn save_desktop_config(
     events: State<'_, Arc<EventBus>>,
     state: State<'_, Arc<AppConfigState>>,
     config: serde_json::Value,
-) -> Result<(), String> {
+) -> Result<SecretLockStatus, String> {
     app_config::save_desktop_config_impl(&events, &state, config)
+}
+
+#[tauri::command]
+pub fn reset_locked_config_secrets(
+    events: State<'_, Arc<EventBus>>,
+    state: State<'_, Arc<AppConfigState>>,
+) -> Result<OpenConfigResponse, String> {
+    app_config::reset_locked_config_secrets_impl(&events, &state)
 }
 
 #[tauri::command]

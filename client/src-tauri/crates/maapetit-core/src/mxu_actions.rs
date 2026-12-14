@@ -227,6 +227,11 @@ fn mxu_launch_action_fn(
         .unwrap_or("")
         .to_string();
 
+    if crate::commands::config_secrets::has_sealed_prefix(&args_str) {
+        warn!("[MXU_LAUNCH] Refusing to execute sealed enc:v2: args");
+        return false;
+    }
+
     let wait_for_exit = json
         .get("wait_for_exit")
         .and_then(|v| v.as_bool())
@@ -336,6 +341,11 @@ fn mxu_webhook_action_fn(
             return false;
         }
     };
+
+    if crate::commands::config_secrets::has_sealed_prefix(&url) {
+        warn!("[MXU_WEBHOOK] Refusing to send request with sealed enc:v2: url");
+        return false;
+    }
 
     info!("[MXU_WEBHOOK] Sending GET request");
 

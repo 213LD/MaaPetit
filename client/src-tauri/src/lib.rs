@@ -580,7 +580,9 @@ pub fn run() {
             commands::tray::update_tray_tooltip,
             commands::tray::update_tray_menu,
             // 配置同步命令（WebUI 实时同步）
+            commands::core_bridge::load_desktop_config,
             commands::core_bridge::save_desktop_config,
+            commands::core_bridge::reset_locked_config_secrets,
             commands::core_bridge::take_config_recovery_notice,
             // 匿名遥测命令
             commands::core_bridge::telemetry_init,

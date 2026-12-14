@@ -10,6 +10,7 @@ import { notificationSecrets, sanitizeNotificationText } from '@/utils/notificat
 import i18n from '@/i18n';
 import { loggers } from '@/utils/logger';
 import { normalizeDeliveryResult, type LegacyChannelResult } from '@/utils/notificationDeliveryHistory';
+import { isChannelLocked } from '@/utils/lockedSecrets';
 
 async function deliver(
   configs: { id: string; type: string }[],
@@ -60,7 +61,15 @@ export function dispatchExternalNotification(
   source: DeliverySource = 'run',
   context?: DeliveryContext,
 ): Promise<boolean> {
-  const enabledConfigs = configs.filter((config) => config.enabled !== false);
+  const state = useAppStore.getState();
+  const storeConfigs = state.externalNotification?.configs;
+  const enabledConfigs = configs.filter((config, index) => {
+    const storeIdx = storeConfigs ? storeConfigs.indexOf(config) : index;
+    return (
+      config.enabled !== false &&
+      !isChannelLocked(state.lockedSecrets, config.id, storeIdx >= 0 ? storeIdx : index)
+    );
+  });
   const wx = reportRecipient(source, context);
   return deliver(wx ? [...enabledConfigs, wx] : enabledConfigs, source, () => {
     let markdown: string | undefined;
@@ -75,6 +84,11 @@ export function dispatchExternalNotification(
 }
 
 export function testExternalNotification(config: ExternalNotificationConfig, locale?: string) {
+  const state = useAppStore.getState();
+  const idx = state.externalNotification?.configs?.indexOf(config) ?? -1;
+  if (isChannelLocked(state.lockedSecrets, config.id, idx >= 0 ? idx : undefined)) {
+    return Promise.resolve();
+  }
   return testChannel(withFieldDefaults(config), locale);
 }
 

@@ -1417,6 +1417,9 @@ pub async fn run_action_impl(
 ) -> Result<i32, String> {
     let use_cmd = use_cmd.unwrap_or(false);
 
+    super::config_secrets::reject_sealed_payload(&program)?;
+    super::config_secrets::reject_sealed_payload(&args)?;
+
     info!(
         "run_action: instance_id={}, program={}, wait={}, use_cmd={}",
         instance_id, program, wait_for_exit, use_cmd
@@ -1501,9 +1504,13 @@ pub async fn run_pretask_impl(
     cancel_on_stop: Option<bool>,
 ) -> Result<i32, String> {
     info!(
-        "run_pretask: instance_id={}, program={}, args={:?}, cwd={:?}",
-        instance_id, program, args, cwd
+        "run_pretask: instance_id={}, program={}, args_count={}, cwd={:?}",
+        instance_id, program, args.len(), cwd
     );
+    super::config_secrets::reject_sealed_payload(&program)?;
+    for arg in &args {
+        super::config_secrets::reject_sealed_payload(arg)?;
+    }
 
     // Windows 下相对可执行路径会相对“父进程当前目录”解析，而非下方设置的 `current_dir`，
     // 因此必须先基于 cwd 把相对 exec（如 `agent/go-service`）拼成绝对路径，复用 Agent

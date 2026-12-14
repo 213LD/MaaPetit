@@ -1499,8 +1499,28 @@ async fn send_one(
     deadline: Deadline,
     progress: &Progress,
 ) {
+    let has_sealed_field = [
+        config.url.as_deref(),
+        config.headers.as_deref(),
+        config.body.as_deref(),
+        config.app_secret.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(super::config_secrets::has_sealed_prefix);
+
     let started = Deadline::now();
-    let result = if started >= deadline {
+    let result = if has_sealed_field {
+        log::warn!(
+            "notification_blocked_sealed_secret channel_id={} kind={}",
+            config.id,
+            config.kind
+        );
+        Err((
+            DeliveryCode::InvalidConfig,
+            "通知渠道包含尚未解密的锁定密文，无法在当前账户发送".into(),
+        ))
+    } else if started >= deadline {
         Err((DeliveryCode::Deadline, "通知发送总超时".into()))
     } else {
         match config.kind.as_str() {

@@ -13,6 +13,7 @@ import { buildNotificationReport, type TaskReportEvidence } from '@/utils/notifi
 import { renderPlain } from '@/utils/notificationRenderers';
 import { notificationSecrets } from '@/utils/notificationText';
 import { dispatchExternalNotification } from '@/utils/sendExternalNotification';
+import { isChannelLocked } from '@/utils/lockedSecrets';
 
 import { isTauri } from '@/utils/paths';
 
@@ -336,13 +337,20 @@ export function createRunResultNotifier(): () => void {
     const event = status === 'progress' ? null : status === 'stopped' ? 'sendWhenStopped'
       : evidence.some((task) => task.seenFailed) ? 'sendWhenError' : 'sendWhenComplete';
     if (!initial.enable || (event && !initial[event])) return;
-    // 渠道编辑会替换配置对象。只有事件发生时启用且至今未变的渠道可以接收报告。
-    const eligibleRecipients = ({ delivery, configs: current }: ExternalNotificationSettings) => {
+    // 渠道编辑会替换配置对象。只有事件发生时启用且至今未变、且未被其他账户锁定的渠道可以接收报告。
+    const eligibleRecipients = (
+      { delivery, configs: current }: ExternalNotificationSettings,
+      lockedSecrets: ReturnType<typeof useAppStore.getState>['lockedSecrets'],
+    ) => {
       if (!delivery.enable || (event && !delivery[event])) return null;
-      const recipients = configs.filter((config) => config.enabled !== false && current.includes(config));
+      const recipients = configs.filter((config) => {
+        if (config.enabled === false) return false;
+        const storeIdx = current.indexOf(config);
+        return storeIdx >= 0 && !isChannelLocked(lockedSecrets, config.id, storeIdx);
+      });
       return recipients.length || (weixinId && weixinId === automaticWeixin()?.id) ? recipients : null;
     };
-    if (!eligibleRecipients(latest.externalNotification)) return;
+    if (!eligibleRecipients(latest.externalNotification, latest.lockedSecrets)) return;
     const instance = latest.instances.find((item) => item.id === instanceId);
     const generation = runGeneration.get(instanceId);
     let fishing = null;
@@ -364,7 +372,7 @@ export function createRunResultNotifier(): () => void {
     if (cancelled || generation !== runGeneration.get(instanceId)) return;
     if (progress && patrols.get(instanceId) !== progress) return;
     const { delivery } = current.externalNotification;
-    const recipients = eligibleRecipients(current.externalNotification);
+    const recipients = eligibleRecipients(current.externalNotification, current.lockedSecrets);
     if (!recipients) return;
     const report = buildNotificationReport({
       status,
@@ -423,8 +431,15 @@ export function createRunResultNotifier(): () => void {
     patrols.delete(id);
   };
   const syncProgress = (previousInstances: ReturnType<typeof useAppStore.getState>['instances'] = []) => {
-    const { instances, instanceTaskRunStatus, externalNotification } = useAppStore.getState();
+    const { instances, instanceTaskRunStatus, externalNotification, lockedSecrets } =
+      useAppStore.getState();
     const enabled = canAutoSend(externalNotification);
+    const hasRunnableChannel =
+      automaticWeixin() !== null ||
+      externalNotification.configs.some(
+        (config, index) =>
+          config.enabled !== false && !isChannelLocked(lockedSecrets, config.id, index),
+      );
     const active = new Set<string>();
     for (const { id, isRunning, selectedTasks } of instances) {
       if (!isRunning) continue;
@@ -437,7 +452,7 @@ export function createRunResultNotifier(): () => void {
       const toggle = task.optionValues[spec.toggleKey];
       const input = task.optionValues[spec.minutesKey];
       const value = input?.type === 'input' ? input.values.minutes ?? '30' : '30';
-      const minutes = enabled && toggle?.type === 'switch' && toggle.value && /^[1-9][0-9]{0,3}$/.test(value)
+      const minutes = enabled && hasRunnableChannel && toggle?.type === 'switch' && toggle.value && /^[1-9][0-9]{0,3}$/.test(value)
         ? Number(value) : undefined;
       const previous = patrols.get(id);
       const sameTask = previous?.taskId === task.id && previous.spec === spec;
@@ -472,7 +487,8 @@ export function createRunResultNotifier(): () => void {
   const unsubscribeProgress = useAppStore.subscribe((state, previous) => {
     if (state.instances !== previous.instances ||
         state.instanceTaskRunStatus !== previous.instanceTaskRunStatus ||
-        state.externalNotification !== previous.externalNotification) syncProgress(previous.instances);
+        state.externalNotification !== previous.externalNotification ||
+        state.lockedSecrets !== previous.lockedSecrets) syncProgress(previous.instances);
   });
   syncProgress();
 

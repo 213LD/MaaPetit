@@ -56,6 +56,7 @@ import { getInterfaceLangKey } from '@/i18n';
 import { resolveI18nText } from '@/services/contentResolver';
 import { isTaskAvailable } from '@/utils/developerTasks';
 import { decryptPasswordOptionValues } from '@/utils/passwordOptionValues';
+import { stripPlaintextSecretsForDegradedImport } from '@/utils/lockedSecrets';
 import {
   exportFileWithToast,
   exportWithToast,
@@ -790,13 +791,20 @@ export function DesktopMainWorkspace() {
         })
         .filter((task): task is SavedTask & { expanded: boolean } => task !== null);
 
+      const degradedImport =
+        useAppStore.getState().lockedSecrets.length > 0
+          ? stripPlaintextSecretsForDegradedImport(importedTasks, payload.preActions, mergedOptions)
+          : { tasks: importedTasks, preActions: payload.preActions, stripped: false };
+      if (degradedImport.stripped) {
+        toast.warning(t('config.lockedImportSecretsStripped'));
+      }
       const displayName = tabName || t('instance.defaultName');
       const newId = createInstance(displayName, true, { blank: true });
       updateInstance(newId, {
-        selectedTasks: importedTasks,
+        selectedTasks: degradedImport.tasks,
         ...(payload.controllerName !== undefined && { controllerName: payload.controllerName }),
         ...(payload.resourceName !== undefined && { resourceName: payload.resourceName }),
-        ...(payload.preActions !== undefined && { preActions: payload.preActions }),
+        ...(degradedImport.preActions !== undefined && { preActions: degradedImport.preActions }),
       });
       if (payload.controllerName) {
         setSelectedController(newId, payload.controllerName);

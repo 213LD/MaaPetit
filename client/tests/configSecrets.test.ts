@@ -28,7 +28,7 @@ describe('config secret boundaries', () => {
     const setItem = vi.fn();
     vi.stubGlobal('localStorage', { setItem });
     try {
-      expect(await saveConfig('', defaultConfig, 'project')).toBe(false);
+      expect((await saveConfig('', defaultConfig, 'project')).ok).toBe(false);
       expect(setItem).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
