@@ -136,6 +136,8 @@ class _FakeStatsTracker:
         self.clock = clock
         self.new_catches = 0
         self.finished_kwargs: dict | None = None
+        self.meta = meta
+        self.progress: list[tuple[int, int, int, int]] = []
 
     def record_catch(self, *args, **kwargs) -> None:
         pass
@@ -150,10 +152,10 @@ class _FakeStatsTracker:
         pass
 
     def sync(self, *args, **kwargs) -> None:
-        pass
+        self.snapshot = (kwargs["casts"], kwargs["catches"], kwargs["escaped"], kwargs["timeouts"])
 
     def flush(self, *, force: bool = False) -> None:
-        pass
+        self.progress.append(self.snapshot)
 
     def finish(self, **kwargs) -> None:
         self.finished_kwargs = kwargs
@@ -381,7 +383,7 @@ class CoastalFishingCustomStopTests(unittest.TestCase):
         with ExitStack() as stack:
             for ctx in patches:
                 stack.enter_context(ctx)
-            argv = SimpleNamespace(custom_action_param=json.dumps(params), node_name="MaaPetit_CoastalFishing")
+            argv = SimpleNamespace(custom_action_param=json.dumps(params), node_name="MaaPetit_CoastalFishing", task_detail=SimpleNamespace(task_id=101))
             result = action.run(SimpleNamespace(), argv)
 
         return result, runtime, adapter, stats_holder[0] if stats_holder else None
@@ -488,6 +490,8 @@ class CoastalFishingCustomStopTests(unittest.TestCase):
             outcomes=["miss", "escaped", "caught"] * 15,
         )
         self.assertTrue(result)
+        self.assertEqual(stats.meta["maa_task_id"], 101)
+        self.assertEqual(stats.progress[:3], [(1, 0, 0, 1), (2, 0, 1, 1), (3, 1, 1, 1)])
         self.assertEqual(stats.finished_kwargs["catches"], 13)
         self.assertGreater(stats.finished_kwargs["casts"], 20)
         self.assertEqual(stats.finished_kwargs["stop_reason"], "已钓够 13 条")

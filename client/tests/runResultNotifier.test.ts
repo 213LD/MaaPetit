@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fishing from '../../tasks/Fishing.json';
 
 // ---------------------------------------------------------------------------
 // The notifier is the only place where "what was reported" is decided. These
@@ -9,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   callback: null as null | ((message: string, details: any) => void),
   stopRequests: new Set<string>(),
+  takeStopRequest: vi.fn<(instanceId: string) => Promise<boolean>>(),
   manualStop: false,
   scheduleMark: null as null | { policyName: string; slotLabel: string; at: number },
   dispatch: vi.fn(async (..._args: unknown[]) => {}),
@@ -54,7 +56,7 @@ vi.mock('@/services/maaService', () => ({
         if (h.callback === callback) h.callback = null;
       });
     },
-    takeStopRequest: async (instanceId: string) => h.stopRequests.delete(instanceId),
+    takeStopRequest: h.takeStopRequest,
   },
 }));
 
@@ -224,6 +226,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date(2026, 11, 12, 12));
   h.callback = null;
   h.stopRequests.clear();
+  h.takeStopRequest.mockImplementation(async (id) => h.stopRequests.delete(id));
   h.manualStop = false;
   h.scheduleMark = null;
   h.dispatch.mockClear();
@@ -649,6 +652,37 @@ describe('自定义通知', () => {
     expect(h.dispatch.mock.calls[0][4]).toMatchObject({ report: { status: 'stopped' } });
   });
 
+  it.each(['替换渠道', '开启总开关', '开启完成通知', '新增渠道'])('等待停止标记时%s，旧报告仅发给停止时已启用且未变的渠道', async (change) => {
+    setNotification({ enable: change !== '开启总开关', sendWhenComplete: change !== '开启完成通知' });
+    startNotifier();
+    startInstances();
+    mapTasks({ 101: FIRST_TASK_SELECTED_ID });
+    fire(SUCCEEDED, 101);
+    let finish!: () => void;
+    const waiting = new Promise<void>((started) => {
+      h.takeStopRequest.mockImplementationOnce(() => new Promise((resolve) => {
+        finish = () => resolve(false);
+        started();
+      }));
+    });
+    stopInstances();
+    await waiting;
+    const store = useAppStore.getState();
+    const replacement = { id: 'config-1', type: 'customWebhook', url: 'new', headers: '', body: '' } as const;
+    if (change === '替换渠道') store.updateExternalNotificationConfig(replacement.id, replacement);
+    else if (change === '新增渠道') store.addExternalNotificationConfig({ ...replacement, id: 'new' });
+    else setNotification();
+    finish();
+    await flush();
+    if (change === '新增渠道') {
+      expect(h.dispatch).toHaveBeenCalledTimes(1);
+      expect(h.dispatch.mock.calls[0][0]).toEqual([CONFIG]);
+    } else {
+      expect(h.dispatch).not.toHaveBeenCalled();
+      expect(h.fishingSummary).not.toHaveBeenCalled();
+    }
+  });
+
   it('读取渔获时关闭 QQ，仍向原 Webhook 发送一次，新增渠道不接收旧报告', async () => {
     setNotification();
     const qq = { id: 'qq', type: 'qqBot', appId: 'demo', appSecret: 'sample-secret', userOpenid: 'demo' } as const;
@@ -729,9 +763,155 @@ describe('自定义通知', () => {
     useAppStore.setState({ instanceTaskRunStatus: { [INSTANCE_ID]: { [FIRST_TASK_SELECTED_ID]: value } } });
   }
 
-  it('读取渔获期间不重复请求，任务结束后丢弃迟到的进度', async () => {
+  const intervalTasks = fishing.task.flatMap(({ name, option }) =>
+    (option ?? []).filter((key) => key.endsWith('_IntervalNotify')).map((toggle) => ({ name, toggle })),
+  );
+
+  function setPatrol(name: string, toggle: string, minutes = '1') {
+    startInstances([buildInstance({ selectedTasks: [buildSelectedTask(FIRST_TASK_SELECTED_ID, {
+      taskName: name,
+      optionValues: {
+        [toggle]: { type: 'switch', value: true },
+        [toggle.replace(/Notify$/, 'Minutes')]: { type: 'input', values: { minutes } },
+      },
+    })] })]);
+  }
+
+  it.each([
+    [SUCCEEDED, false, { sendWhenStopped: false }, 1],
+    [SUCCEEDED, false, { enable: false }, 0],
+    [SUCCEEDED, false, { sendWhenComplete: false }, 0],
+    [FAILED, false, { sendWhenError: false }, 0],
+    [SUCCEEDED, true, { sendWhenStopped: false }, 0],
+    [SUCCEEDED, false, { includeFishingStats: false }, 1],
+  ] as const)('读取统计时按事件复核设置 %s stopped=%s %j', async (message, manual, patch, count) => {
+    setNotification({ sendWhenStopped: true });
+    startNotifier();
+    startInstances();
+    mapTasks({ 101: FIRST_TASK_SELECTED_ID });
+    fire(message, 101);
+    h.manualStop = manual;
+    let finish!: () => void;
+    const reading = new Promise<void>((started) => {
+      h.fishingSummary.mockImplementationOnce(() => new Promise((resolve) => {
+        finish = () => resolve({ catches: 3, rareFish: [] });
+        started();
+      }));
+    });
+    stopInstances();
+    await reading;
+    useAppStore.getState().setExternalNotificationDelivery(patch);
+    finish();
+    await flush();
+    expect(h.fishingSummary).toHaveBeenCalledTimes(1);
+    expect(h.dispatch).toHaveBeenCalledTimes(count);
+    if ('includeFishingStats' in patch) {
+      expect(firstReport().content).not.toContain('渔获：3 条');
+      expect(h.dispatch.mock.calls[0][4]).toMatchObject({ report: { fishing: undefined } });
+    }
+  });
+
+  it('无自动渠道时跳过结束报告的统计读取', async () => {
+    setNotification();
+    useAppStore.getState().updateExternalNotificationConfig('config-1', {
+      id: 'config-1', type: 'customWebhook', enabled: false, url: '', headers: '', body: '',
+    });
+    startNotifier();
+    startInstances();
+    mapTasks({ 101: FIRST_TASK_SELECTED_ID });
+    fire(SUCCEEDED, 101);
+    stopInstances();
+    await flush();
+    expect(h.fishingSummary).not.toHaveBeenCalled();
+    expect(h.dispatch).not.toHaveBeenCalled();
+  });
+
+  it.each(intervalTasks)('$name 重开通知及改间隔保留任务起点，下一轮重置', async ({ name, toggle }) => {
     vi.useFakeTimers();
-    startFishing('1');
+    setNotification();
+    startNotifier();
+    setPatrol(name, toggle);
+    await vi.advanceTimersByTimeAsync(30_000);
+    const start = Date.now();
+    status('running');
+    await vi.advanceTimersByTimeAsync(20_000);
+    useAppStore.getState().setExternalNotificationDelivery({ enable: false });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(h.fishingSummary).not.toHaveBeenCalled();
+    useAppStore.getState().setExternalNotificationDelivery({ enable: true });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.dispatch.mock.calls[0][4]).toMatchObject({ report: { time: { startedAt: start, endedAt: Date.now() } } });
+    setPatrol(name, toggle, '2');
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(h.dispatch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.dispatch.mock.calls[1][4]).toMatchObject({ report: { time: { startedAt: start } } });
+    status('succeeded');
+    const next = Date.now();
+    status('running');
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(h.dispatch.mock.calls[2][4]).toMatchObject({ report: { time: { startedAt: next } } });
+  });
+
+  it.each(intervalTasks)('$name 无自动渠道时不计时，恢复后从原任务起点汇总', async ({ name, toggle }) => {
+    vi.useFakeTimers();
+    setNotification();
+    const autoSend = (enabled: boolean) => useAppStore.getState().updateExternalNotificationConfig('config-1', {
+      id: 'config-1', type: 'customWebhook', enabled, url: '', headers: '', body: '',
+    });
+    autoSend(false);
+    startNotifier();
+    setPatrol(name, toggle);
+    const before = vi.getTimerCount();
+    const start = Date.now();
+    status('running');
+    expect(vi.getTimerCount()).toBe(before);
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(h.fishingSummary).not.toHaveBeenCalled();
+    autoSend(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.fishingSummary).toHaveBeenCalledWith(start, Date.now(), name.replace(/^fishing_/, '') + '_progress');
+    expect(h.dispatch).toHaveBeenCalledTimes(1);
+    autoSend(false);
+    expect(vi.getTimerCount()).toBe(before);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.fishingSummary).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(intervalTasks)('$name 恢复后端运行状态时按原任务编号查询', async ({ name, toggle }) => {
+    vi.useFakeTimers();
+    setNotification();
+    setPatrol(name, toggle);
+    stopInstances();
+    startNotifier();
+    const restoredAt = Date.now();
+    useAppStore.getState().restoreBackendStates({
+      instances: {
+        [INSTANCE_ID]: {
+          connected: true, resourceLoaded: true, taskerInited: true, isRunning: true,
+          taskRunState: {
+            statuses: { [FIRST_TASK_SELECTED_ID]: 'running' },
+            mappings: { '101': FIRST_TASK_SELECTED_ID },
+            pendingTaskIds: [101], currentTaskIndex: 0, overallStatus: null,
+          },
+        },
+      },
+      cachedAdbDevices: [], cachedWin32Windows: [], cachedWlrootsSockets: [], cachedGamescopeInstances: [],
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.fishingSummary).toHaveBeenCalledWith(restoredAt, Date.now(), name.replace(/^fishing_/, '') + '_progress', {
+      taskId: 101, runStartedAt: restoredAt, restored: true,
+    });
+  });
+
+  it.each(intervalTasks)('$name 按任务读取渔获，避免重复请求和迟到进度', async ({ name, toggle }) => {
+    vi.useFakeTimers();
+    setNotification();
+    startNotifier();
+    setPatrol(name, toggle);
+    mapTasks({ 101: FIRST_TASK_SELECTED_ID });
+    const runStart = Date.now();
+    await vi.advanceTimersByTimeAsync(5_000);
     let finish!: () => void;
     h.fishingSummary.mockImplementationOnce(() => new Promise((resolve) => {
       finish = () => resolve(null);
@@ -739,7 +919,10 @@ describe('自定义通知', () => {
     status('running');
     await vi.advanceTimersByTimeAsync(180_000);
     expect(h.fishingSummary).toHaveBeenCalledTimes(1);
-    expect(h.fishingSummary).toHaveBeenCalledWith(expect.any(Number), expect.any(Number), 'coastal_progress');
+    const scope = name.replace(/^fishing_/, '') + '_progress';
+    expect(h.fishingSummary).toHaveBeenCalledWith(runStart + 5_000, expect.any(Number), scope, {
+      taskId: 101, runStartedAt: runStart, restored: false,
+    });
     status('succeeded');
     finish();
     await flushFake();

@@ -168,6 +168,8 @@ function renderReport(
     lines.push('');
     if (markdown) lines.push(...qqFishingLines(report.fishing, isCompact));
     else lines.push(formatFishingSummary(report.fishing, isCompact));
+  } else if (report.status === 'progress' && settings.includeFishingStats !== false) {
+    lines.push('', t('notification.progressStatsUnavailable'));
   }
   return finish(title);
 }

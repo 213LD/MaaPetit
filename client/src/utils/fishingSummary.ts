@@ -614,22 +614,65 @@ function isProvenNoFishingActivity(aggregate: FishingAggregate): boolean {
   );
 }
 
-/** 读取本轮时间窗口内有重叠的钓鱼场次并聚合。 */
+export type FishingProgressScope = Exclude<FishingScope, 'completed'>;
+
+type ProgressTask = { taskId: number; runStartedAt: number; restored?: boolean };
+
+/** HUD 识别的账号可能与缓存不同，跨账本只接受唯一的任务编号匹配。 */
+async function loadTaskProgress(
+  scope: FishingProgressScope,
+  taskStart: number, end: number, accountKey: string | null, task?: ProgressTask,
+): Promise<FishingSessionEntry | null> {
+  if (!accountKey && !task) return null;
+  const read = (key: string) => invoke<FishingStatsResponse>('get_fishing_stats', { accountKey: key });
+  const key = accountKey ?? 'default';
+  const first = await read(key);
+  if (first.selected_key !== key) return null;
+  const start = task?.runStartedAt ?? taskStart;
+  const live = (stats: FishingStatsResponse) => collectFishingSessions(stats, start, end, scope);
+  const current = live(first);
+  if (task) {
+    const startSecond = Math.floor(start / 1000) * 1000;
+    const matches = (session: FishingSessionEntry) => {
+      if (session.meta?.maa_task_id !== task.taskId) return false;
+      if ((parseTime(session.started_at) ?? 0) >= startSecond) return true;
+      // 刷新后恢复的场次早于前端计时起点，必须看到起点之后的新写入。
+      const updated = parseTime(session.updated_at);
+      return task.restored === true && updated !== null && updated > start && updated <= end;
+    };
+    const found = current.filter(matches);
+    for (const account of first.accounts) {
+      if (account.key === key || (parseTime(account.updated_at) ?? 0) < startSecond) continue;
+      const stats = await read(account.key);
+      if (stats.selected_key !== account.key) return null;
+      found.push(...live(stats).filter(matches));
+    }
+    if (found.length) return found.length === 1 ? found[0] : null;
+  }
+  // 旧账本没有编号，只接受当前账号在该任务开始后新开的唯一场次。
+  if (!accountKey) return null;
+  const taskSecond = Math.floor(taskStart / 1000) * 1000;
+  const candidates = current.filter((session) => (parseTime(session.started_at) ?? 0) >= taskSecond);
+  return candidates.length === 1 && candidates[0].meta?.maa_task_id == null ? candidates[0] : null;
+}
+
+/** 进度按当前钓鱼任务查询，结束小结按整轮查询。 */
 export async function loadFishingAggregate(
-  runStartMs: number,
+  startMs: number,
   runEndMs: number,
   scope: FishingScope = 'completed',
+  task?: ProgressTask,
 ): Promise<FishingAggregate | null> {
   try {
     const accountKey = useAccountStateStore.getState().data?.account_key ?? null;
-    const isProgress = scope !== 'completed';
-    // Without a key the backend selects the first ledger, which may belong to another account.
-    if (isProgress && !accountKey) return null;
+    if (scope !== 'completed') {
+      const session = await loadTaskProgress(scope, startMs, runEndMs, accountKey, task);
+      if (!session || (useAccountStateStore.getState().data?.account_key ?? null) !== accountKey) return null;
+      return aggregateFishingSessions([session]);
+    }
     const first = await invoke<FishingStatsResponse>('get_fishing_stats', { accountKey });
-    if (isProgress && (first.selected_key !== accountKey ||
-        useAccountStateStore.getState().data?.account_key !== accountKey)) return null;
-    let sessions = collectFishingSessions(first, runStartMs, runEndMs, scope);
-    if (scope === 'completed' && sessions.length === 0) {
+    let sessions = collectFishingSessions(first, startMs, runEndMs);
+    if (sessions.length === 0) {
       // 优先查最近有记录的账号，最后检查没有更新时间的旧账本。
       const accounts = first.accounts
         .filter(({ key }) => key !== first.selected_key)
@@ -640,7 +683,7 @@ export async function loadFishingAggregate(
         .sort((a, b) => b.updatedAt - a.updatedAt);
       for (const { key } of accounts) {
         const stats = await invoke<FishingStatsResponse>('get_fishing_stats', { accountKey: key });
-        sessions = collectFishingSessions(stats, runStartMs, runEndMs);
+        sessions = collectFishingSessions(stats, startMs, runEndMs);
         if (sessions.length > 0) break;
       }
     }

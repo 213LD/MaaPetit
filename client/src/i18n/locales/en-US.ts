@@ -2152,6 +2152,7 @@ export default {
     enable: 'Enable external notifications',
     enableHint: 'Send progress during a run and results when it ends.',
     sendWhenStopped: 'Send when stopped manually',
+    progressStatsUnavailable: 'Fishing stats for this session are not yet available.',
     progressTitle: 'Coastal Patrol fishing in progress',
     pondProgressTitle: 'Pond Auto-Fishing in progress',
     stoppedTitle: 'Run stopped manually',

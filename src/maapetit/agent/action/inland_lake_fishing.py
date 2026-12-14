@@ -247,7 +247,6 @@ class _SessionCounters:
     cancel_reasons: Counter[str] = field(default_factory=Counter)
     escaped: int = 0
     misses: int = 0
-    timeouts: int = 0
     stop_reason: str = ""
     telemetry_stop_reason: str = ""
     post_eat_grace_until: float = 0.0
@@ -1212,7 +1211,7 @@ def _fish_confirmed_target(
                 is_new=loop_outcome.is_new,
                 casts=counters.casts,
                 eats=counters.eats,
-                timeouts=counters.timeouts,
+                timeouts=counters.misses,
             )
             if loop_outcome.stopped or runtime.stopped:
                 counters.stop_reason = "手动停止"
@@ -1233,13 +1232,19 @@ def _fish_confirmed_target(
                     )
             return _FishAttemptOutcome("caught")
 
-        counters.timeouts += 1
         if isinstance(loop_outcome, CastEscaped):
             counters.escaped += 1
             bite_out_tag = "escaped"
         else:
             counters.misses += 1
             bite_out_tag = "miss"
+        # 补抛可能紧接着开始，先保存本竿结果，避免等到下一次钓获才更新。
+        stats_tracker.try_detect_account(runtime, frame=cur_frame)
+        stats_tracker.sync(
+            casts=counters.casts, eats=counters.eats,
+            escaped=counters.escaped, timeouts=counters.misses,
+        )
+        stats_tracker.flush(force=True)
         if sampler is not None:
             submit_aim_samples(
                 sampler,
@@ -1936,6 +1941,7 @@ def run_inland_lake_fishing(
     fish_detector_fn: FishDetectorFn | None = None,
     inland_segmenter: InlandSegmenterAI | None = None,
     stats_tracker: FishingSessionTracker | None = None,
+    maa_task_id: int | None = None,
 ) -> InlandLakeFishingResult:
     """Execute smooth 2D Pure Pursuit white-line inland-lake auto-fishing loop."""
     del observe_route  # retained in signature for backwards compatibility
@@ -2075,6 +2081,7 @@ def run_inland_lake_fishing(
                 "cast_strategy": cast_strategy.key,
                 "route_end_mode": route_end_mode,
                 "patrol_profile": "line_contour_2d",
+                "maa_task_id": maa_task_id,
             },
             clock=active_clock(),
         )
@@ -2455,7 +2462,8 @@ def run_inland_lake_fishing(
             catches=counters.catches,
             gold_catches=counters.gold_catches,
             eats=counters.eats,
-            timeouts=counters.timeouts,
+            escaped=counters.escaped,
+            timeouts=counters.misses,
             fish=harvest_counts,
         )
         from maapetit.agent.telemetry import record_task_metrics
@@ -2474,7 +2482,7 @@ def run_inland_lake_fishing(
             cancel_reasons=dict(counters.cancel_reasons),
             escaped=counters.escaped,
             misses=counters.misses,
-            timeouts=counters.timeouts,
+            timeouts=counters.misses,
             target_quality=target_quality,
             cast_strategy=cast_strategy.key,
             route_end_mode=route_end_mode,
@@ -2496,5 +2504,8 @@ class InlandLakeFishingAction(CustomAction):
         runtime = Runtime(context)
         adapter = runtime._foreground_input()
         params = parse_custom_param(argv.custom_action_param)
-        result = run_inland_lake_fishing(runtime, adapter, params, context=context)
+        result = run_inland_lake_fishing(
+            runtime, adapter, params, context=context,
+            maa_task_id=getattr(getattr(argv, "task_detail", None), "task_id", None),
+        )
         return bool(result.succeeded)

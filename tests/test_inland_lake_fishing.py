@@ -1069,16 +1069,23 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
             cast_count[0] += 1
             if cast_count[0] == 1:
                 return CastEscaped(frame=None)
+            snapshot = save.call_args.kwargs
+            self.assertEqual(snapshot["status"], "running")
+            self.assertEqual((snapshot["casts"], snapshot["catches"]), (1, 0))
+            self.assertEqual((snapshot["escaped"], snapshot["timeouts"]), (1, 0))
             caught_once[0] = True
             return CastCaught(name="青鱼", rarity="green")
 
-        res = self._run_world(
-            world,
-            params={"route_end_mode": "stop", "max_grid_steps": 50, "approach_shore": False},
-            fish_detector_fn=_detect,
-            aim_side_effect=lambda *_a, **_kw: AimResult("hit_cast", world.capture(), drop_xy=(850, 400)),
-            reel_side_effect=_fake_reel,
-        )
+        with patch("maapetit.agent.fishing_stats.try_upsert_fishing_session", return_value=True) as save:
+            res = self._run_world(
+                world,
+                params={"route_end_mode": "stop", "max_grid_steps": 50, "approach_shore": False},
+                fish_detector_fn=_detect,
+                aim_side_effect=lambda *_a, **_kw: AimResult("hit_cast", world.capture(), drop_xy=(850, 400)),
+                reel_side_effect=_fake_reel,
+            )
+        self.assertEqual(save.call_args.kwargs["escaped"], 1)
+        self.assertEqual(save.call_args.kwargs["timeouts"], 0)
         self.assertTrue(res.succeeded)
         self.assertEqual(res.casts, 2)
         self.assertEqual(res.catches, 1)

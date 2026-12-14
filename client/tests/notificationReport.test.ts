@@ -262,6 +262,10 @@ it('dates progress and stopped titles and keeps completeness warnings out of pro
     expect(md.split('\n')[0]).toBe('**12-12：主账号 · 海岸巡逻钓鱼中**');
     expect(plain.content).not.toContain('无法确认本轮所有任务');
     expect(md).not.toContain('无法确认本轮所有任务');
+    const unavailable = '暂未获取到本次钓鱼统计。';
+    expect(plain.content).toContain(unavailable);
+    expect(md).toContain(unavailable);
+    expect(renderPlain(progress, { detailLevel, includeFishingStats: false }).content).not.toContain(unavailable);
   }
 
   const pondProgress = buildNotificationReport({
