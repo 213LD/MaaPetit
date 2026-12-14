@@ -138,6 +138,346 @@
           }
         }
       }
+    },
+    "NpcChat_Target": {
+      "type": "select",
+      "label": "$option.NpcChat_Target.label",
+      "description": "$option.NpcChat_Target.description",
+      "default_case": "yunguo",
+      "cases": [
+        {
+          "name": "yunguo",
+          "label": "$option.NpcChat_Target.case.yunguo",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "target_mode": "云果"
+              }
+            }
+          }
+        },
+        {
+          "name": "mianduoli",
+          "label": "$option.NpcChat_Target.case.mianduoli",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "target_mode": "绵朵莉"
+              }
+            }
+          }
+        },
+        {
+          "name": "huanxue",
+          "label": "$option.NpcChat_Target.case.huanxue",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "target_mode": "幻雪"
+              }
+            }
+          }
+        },
+        {
+          "name": "yizuoqi",
+          "label": "$option.NpcChat_Target.case.yizuoqi",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "target_mode": "伊佐奇"
+              }
+            }
+          }
+        },
+        {
+          "name": "duojielang",
+          "label": "$option.NpcChat_Target.case.duojielang",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "target_mode": "多杰朗"
+              }
+            }
+          }
+        },
+        {
+          "name": "manman",
+          "label": "$option.NpcChat_Target.case.manman",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "target_mode": "蛮蛮"
+              }
+            }
+          }
+        },
+        {
+          "name": "rebeier",
+          "label": "$option.NpcChat_Target.case.rebeier",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "target_mode": "热贝尔"
+              }
+            }
+          }
+        },
+        {
+          "name": "heyu",
+          "label": "$option.NpcChat_Target.case.heyu",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "target_mode": "鹤玉"
+              }
+            }
+          }
+        },
+        {
+          "name": "safeili",
+          "label": "$option.NpcChat_Target.case.safeili",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "target_mode": "萨飞里"
+              }
+            }
+          }
+        },
+        {
+          "name": "hapeinuo",
+          "label": "$option.NpcChat_Target.case.hapeinuo",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "target_mode": "哈佩诺"
+              }
+            }
+          }
+        },
+        {
+          "name": "tika",
+          "label": "$option.NpcChat_Target.case.tika",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "target_mode": "缇卡"
+              }
+            }
+          }
+        },
+        {
+          "name": "naleina",
+          "label": "$option.NpcChat_Target.case.naleina",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "target_mode": "纳蕾娜"
+              }
+            }
+          }
+        },
+        {
+          "name": "bayan",
+          "label": "$option.NpcChat_Target.case.bayan",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "target_mode": "巴彦"
+              }
+            }
+          }
+        },
+        {
+          "name": "aisashani",
+          "label": "$option.NpcChat_Target.case.aisashani",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "target_mode": "艾莎莎尼"
+              }
+            }
+          }
+        },
+        {
+          "name": "mobai",
+          "label": "$option.NpcChat_Target.case.mobai",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "target_mode": "莫白"
+              }
+            }
+          }
+        },
+        {
+          "name": "gelian",
+          "label": "$option.NpcChat_Target.case.gelian",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "target_mode": "格连"
+              }
+            }
+          }
+        },
+        {
+          "name": "moersi",
+          "label": "$option.NpcChat_Target.case.moersi",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "target_mode": "墨尔斯"
+              }
+            }
+          }
+        },
+        {
+          "name": "custom",
+          "label": "$option.NpcChat_Target.case.custom",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "target_mode": "custom"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "NpcChat_CustomName": {
+      "type": "input",
+      "label": "$option.NpcChat_CustomName.label",
+      "description": "$option.NpcChat_CustomName.description",
+      "inputs": [
+        {
+          "name": "custom_name",
+          "label": "$option.NpcChat_CustomName.input.custom_name.label",
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_NpcChat": {
+          "custom_action_param": {
+            "custom_name": "{custom_name}"
+          }
+        }
+      }
+    },
+    "NpcChat_Rounds": {
+      "type": "select",
+      "label": "$option.NpcChat_Rounds.label",
+      "description": "$option.NpcChat_Rounds.description",
+      "default_case": "rounds_5",
+      "cases": [
+        {
+          "name": "rounds_1",
+          "label": "$option.NpcChat_Rounds.case.rounds_1",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "max_rounds": 1
+              }
+            }
+          }
+        },
+        {
+          "name": "rounds_3",
+          "label": "$option.NpcChat_Rounds.case.rounds_3",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "max_rounds": 3
+              }
+            }
+          }
+        },
+        {
+          "name": "rounds_5",
+          "label": "$option.NpcChat_Rounds.case.rounds_5",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "max_rounds": 5
+              }
+            }
+          }
+        },
+        {
+          "name": "rounds_10",
+          "label": "$option.NpcChat_Rounds.case.rounds_10",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "max_rounds": 10
+              }
+            }
+          }
+        },
+        {
+          "name": "rounds_20",
+          "label": "$option.NpcChat_Rounds.case.rounds_20",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "max_rounds": 20
+              }
+            }
+          }
+        },
+        {
+          "name": "rounds_50",
+          "label": "$option.NpcChat_Rounds.case.rounds_50",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "max_rounds": 50
+              }
+            }
+          }
+        },
+        {
+          "name": "rounds_0",
+          "label": "$option.NpcChat_Rounds.case.rounds_0",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "max_rounds": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    "NpcChat_NavMode": {
+      "type": "select",
+      "label": "$option.NpcChat_NavMode.label",
+      "description": "$option.NpcChat_NavMode.description",
+      "default_case": "auto",
+      "cases": [
+        {
+          "name": "auto",
+          "label": "$option.NpcChat_NavMode.case.auto",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "nav_mode": "auto"
+              }
+            }
+          }
+        },
+        {
+          "name": "nearby_only",
+          "label": "$option.NpcChat_NavMode.case.nearby_only",
+          "pipeline_override": {
+            "MaaPetit_NpcChat": {
+              "custom_action_param": {
+                "nav_mode": "nearby_only"
+              }
+            }
+          }
+        }
+      ]
     }
   },
   "task": [
@@ -236,6 +576,27 @@
       "option": [
         "Nav_Mode",
         "Nav_CustomNpc"
+      ]
+    },
+    {
+      "name": "npc_chat",
+      "label": "$task.npc_chat.label",
+      "description": "$task.npc_chat.description",
+      "group": [
+        "routine"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_NpcChat",
+      "controller": [
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal"
+      ],
+      "option": [
+        "NpcChat_Target",
+        "NpcChat_CustomName",
+        "NpcChat_Rounds",
+        "NpcChat_NavMode"
       ]
     },
     {

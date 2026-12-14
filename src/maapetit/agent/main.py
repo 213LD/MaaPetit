@@ -34,6 +34,7 @@ import maapetit.agent.action.daily_tasks
 import maapetit.agent.action.exploration
 import maapetit.agent.action.game_key
 import maapetit.agent.action.inland_lake_fishing
+import maapetit.agent.action.npc_chat
 import maapetit.agent.action.shop_bulk_buy
 import maapetit.agent.action.recipe_hint
 import maapetit.agent.action.recipe_explore

@@ -28,6 +28,7 @@ import numpy as np
 
 from maapetit.agent.img_types import F32Array, Frame, I16Array, MaskBool
 from maapetit.agent.client_config import node_action_params
+from maapetit.agent.daily.catalog import DEFAULT_DIALOGUE_CHOICE_BLACKLIST
 from maapetit.agent.daily.runtime import OCRHit, RESOURCE, Runtime
 from maapetit.agent.game_keys import Binding
 from maapetit.agent.game_view import (
@@ -95,145 +96,6 @@ PICKUP_LABEL_HARVEST = "采摘"
 PICKUP_LABEL_SNOWBALL = "拾取雪球"
 PICKUP_LABEL_OPEN = "打开"
 DEFAULT_PICKUP_EXACT_LABELS: tuple[str, ...] = (PICKUP_LABEL_PICK,)
-DEFAULT_DIALOGUE_CHOICE_BLACKLIST: tuple[str, ...] = (
-    # 友邻（邻居）一级入口与日常互动菜单（覆盖解包全部随机句式变体）
-    "有事找你",
-    "有点事找你",
-    "找你有点事",
-    "聊一聊",
-    "闲聊",
-    "聊天",
-    "和你聊聊",
-    "陪我聊聊",
-    "找你聊聊",
-    "聊点什么",
-    "送礼",
-    "赠礼",
-    "送礼物",
-    "送份礼物",
-    "赠送礼物",
-    "送你礼物",
-    "礼物送你",
-    "礼物请收下",
-    "聚餐",
-    "一起去玩",
-    "陪我逛一逛",
-    "玩游戏吧",
-    "玩小游戏",
-    "查看指南",
-    "开始游戏",
-    "友邻服饰",
-    "友邻衣橱",
-    "推荐穿搭",
-    "推荐新衣服",
-    "推荐你一套新衣服",
-    "换装",
-    "搬家",
-    "搬迁计划",
-    "确认搬迁",
-    "定居",
-    "邀请入住",
-    "一起散步",
-    "邀你同行",
-    "合影",
-    # 友邻邀约控制与专属交互
-    "原地等我",
-    "跟紧我",
-    "自由活动",
-    "先玩到这",
-    "下次再一起玩",
-    "下次一起玩",
-    "退出邀约",
-    "进入邀约",
-    "占卜一下",
-    "兑换玩偶",
-    "换个玩偶",
-    "探险整备",
-    "探险计划",
-    "出去探险",
-    "这次的探险",
-    "斗虫",
-    "听你唱歌",
-    "海边唱歌",
-    "交通问答",
-    "猜个石",
-    "猜猜石",
-    "过两招",
-    "切磋",
-    "咏春",
-    "买帽子",
-    "继续除草",
-    "先不除草",
-    "暂停种植",
-    "继续种植",
-    "今天我生日",
-    "今天你生日",
-    "星订单",
-    "牵星日的拥抱",
-    "去看流星雨",
-    # 友邻议价与买卖确认
-    "再便宜",
-    "便宜点",
-    "便宜一点",
-    "便宜一些",
-    "谈钱吧",
-    "不想参加竞价",
-    # 功能 NPC / 商店 / 万象馆 / 航行传送菜单
-    "星海旅行",
-    "星海航行",
-    "去星海",
-    "去星空街市",
-    "星空街市",
-    "返回星球",
-    "拜访好友",
-    "送我回家",
-    "晚点再出发",
-    "逛街",
-    "商店",
-    "购买",
-    "买点什么",
-    "我想买点",
-    "买东西",
-    "出售",
-    "卖东西",
-    "卖闲置",
-    "高价收购",
-    "菜价",
-    "今日菜市",
-    "碎钱铺",
-    "捐赠",
-    "时光手簿",
-    "生态建议",
-    "万象礼券",
-    "缔结挚友",
-    "开石",
-    "扩建",
-    "改造",
-    "兑换",
-    # 友邻与功能菜单常见退回/收尾/二次确认项
-    "没什么事",
-    "没事了",
-    "现在没事了",
-    "暂时没事",
-    "有其他的事",
-    "还有其他事",
-    "下次再说",
-    "下次再来",
-    "下次聊",
-    "晚点再聊",
-    "我想好再找你",
-    "先不了",
-    "先不玩",
-    "再见",
-    "回见",
-    "我随便逛逛",
-    "我再想想",
-    "让我再想想",
-    # 进食确认对话，避免自动对话误点继续食用浪费食物
-    "继续食用",
-    "确定食用",
-    "确认食用",
-)
 _KEYWORD_SPLIT_RE = re.compile(r"[,，、;；\s]+")
 _PICKUP_SEP_RE = re.compile(r"[\s·•:：]+")
 _CHOICE_NORM_RE = re.compile(r"[\s·•:：，,。.!！?？~～…]+")
@@ -703,12 +565,18 @@ class DialogueDetector:
         v = max(0.5, min(1.5, float(vertical_scale)))
         return 1.0 if abs(v - 1.0) < 1e-4 else round(v, 4)
 
-    def _resolve_horizontal_scale(self) -> float:
-        scale_fn = self._horizontal_scale_fn
-        try:
-            value = float(scale_fn()) if scale_fn is not None else 1.0
-        except Exception:
-            return 1.0
+    def _resolve_horizontal_scale(self, horizontal_scale: float | None = None) -> float:
+        if horizontal_scale is None:
+            scale_fn = self._horizontal_scale_fn
+            try:
+                value = float(scale_fn()) if scale_fn is not None else 1.0
+            except Exception:
+                return 1.0
+        else:
+            try:
+                value = float(horizontal_scale)
+            except Exception:
+                return 1.0
         return value if 0.2 <= value <= 1.0 else 1.0
 
     @staticmethod
@@ -741,30 +609,32 @@ class DialogueDetector:
     def _templates_for_scale(
         self,
         vertical_scale: float,
+        *,
+        horizontal_scale: float | None = None,
     ) -> tuple[
         tuple[str, Frame, Frame] | None,
         list[tuple[str, Frame, Frame]],
         list[tuple[str, Frame, Frame]],
     ]:
-        horizontal_scale = self._resolve_horizontal_scale()
-        if abs(vertical_scale - 1.0) < 1e-6 and abs(horizontal_scale - 1.0) < 1e-6:
+        h_scale = self._resolve_horizontal_scale(horizontal_scale)
+        if abs(vertical_scale - 1.0) < 1e-6 and abs(h_scale - 1.0) < 1e-6:
             return (self._quote_template, self._arrow_templates, self._dots_templates)
-        key = (vertical_scale, round(horizontal_scale, 4))
+        key = (vertical_scale, round(h_scale, 4))
         cache = self._scaled_templates
         cached = cache.get(key)
         if cached is not None:
             return cached
         quote = (
-            self._scale_template_vertical(self._quote_template, vertical_scale, horizontal_scale)
+            self._scale_template_vertical(self._quote_template, vertical_scale, h_scale)
             if self._quote_template is not None
             else None
         )
         arrows = [
-            self._scale_template_vertical(item, vertical_scale, horizontal_scale)
+            self._scale_template_vertical(item, vertical_scale, h_scale)
             for item in self._arrow_templates
         ]
         dots = [
-            self._scale_template_vertical(item, vertical_scale, horizontal_scale)
+            self._scale_template_vertical(item, vertical_scale, h_scale)
             for item in self._dots_templates
         ]
         scaled = (quote, arrows, dots)
@@ -793,8 +663,9 @@ class DialogueDetector:
         frame: Frame,
         *,
         vertical_scale: float = 1.0,
+        horizontal_scale: float | None = None,
     ) -> tuple[float, float] | None:
-        quote_tpl, _, _ = self._templates_for_scale(vertical_scale)
+        quote_tpl, _, _ = self._templates_for_scale(vertical_scale, horizontal_scale=horizontal_scale)
         if quote_tpl is None:
             return None
         qx, qy, qw, qh = scale_bottom_anchored_roi(QUOTE_ROI, vertical_scale, pad_y=4)
@@ -832,6 +703,7 @@ class DialogueDetector:
         *,
         min_h: int,
         max_h: int,
+        min_w: int = 85,
         min_row_px: int = 32,
     ) -> list[tuple[int, int, int, int]]:
         """Extract capsule bounding boxes from a flat UI-color mask, splitting thin 3D-scenery bridges."""
@@ -839,7 +711,7 @@ class DialogueDetector:
         boxes: list[tuple[int, int, int, int]] = []
         for i in range(1, count):
             x, y, w, h, area = stats[i]
-            if w < 85:
+            if w < min_w:
                 continue
             if min_h <= h <= max_h and area / float(w * h) >= 0.50:
                 boxes.append((int(x), int(y), int(w), int(h)))
@@ -857,7 +729,7 @@ class DialogueDetector:
                 sub_count, _, sub_stats, _ = cv2.connectedComponentsWithStats(pruned)
                 for j in range(1, sub_count):
                     sx, sy, sw, sh, sarea = sub_stats[j]
-                    if sw >= 85 and min_h <= sh <= max_h and sarea / float(sw * sh) >= 0.50:
+                    if sw >= min_w and min_h <= sh <= max_h and sarea / float(sw * sh) >= 0.50:
                         boxes.append((int(x + sx), int(y + sy), int(sw), int(sh)))
         return boxes
 
@@ -867,6 +739,7 @@ class DialogueDetector:
         frame: Frame,
         *,
         vertical_scale: float = 1.0,
+        horizontal_scale: float = 1.0,
     ) -> list[tuple[int, int, int, int]]:
         """Detect right-side dialogue choice capsules (golden quest pills & charcoal normal pills).
 
@@ -874,19 +747,26 @@ class DialogueDetector:
         ahead of charcoal normal pills (solid BGR ~ [42, 46, 53] with white text).
         """
         cx, cy, cw, ch = CHOICE_ROI
+        h_scale = min(1.0, max(0.4, float(horizontal_scale)))
+        if h_scale < 0.999:
+            left = min(cx, panel_x(cx, h_scale))
+            right = max(cx + cw, panel_x(cx + cw, h_scale))
+            cx, cw = left, right - left
         roi = frame[cy : cy + ch, cx : cx + cw]
         b = roi[:, :, 0].astype(np.int16)
         g = roi[:, :, 1].astype(np.int16)
         r = roi[:, :, 2].astype(np.int16)
         min_h = max(20, int(round(30 * vertical_scale)))
         max_h = max(min_h + 10, int(round(96 * vertical_scale)))
+        min_w = max(50, int(round(85 * h_scale)))
+        min_row_px = max(20, int(round(32 * h_scale)))
         found: list[tuple[int, int, int, int, int]] = []
 
         # 1. Golden quest / task completion pills (e.g. "家具做好了！", "关于友邻服饰。").
         # Tight tolerance (±4 around flat UI fill [106, 211, 244]) keeps the capsule cleanly
         # separated from shaded yellow 3D scenery (like cottage doors) behind it.
         gold = ((np.abs(b - 106) <= 4) & (np.abs(g - 211) <= 4) & (np.abs(r - 244) <= 4)).astype(np.uint8)
-        for x, y, w, h in cls._extract_pill_boxes(gold, min_h=min_h, max_h=max_h):
+        for x, y, w, h in cls._extract_pill_boxes(gold, min_h=min_h, max_h=max_h, min_w=min_w, min_row_px=min_row_px):
             patch = roi[y : y + h, x : x + w]
             dark = (patch[:, :, 0] < 120) & (patch[:, :, 1] < 120) & (patch[:, :, 2] < 130)
             if float(dark.mean()) >= 0.015:
@@ -896,7 +776,7 @@ class DialogueDetector:
         # Tight tolerance (±5 around flat UI fill [42, 46, 53]) plus thin-bridge pruning keeps
         # stacked choice pills cleanly separated from dark shaded 3D interiors (e.g. Glen's shop).
         charcoal = ((np.abs(b - 42) <= 5) & (np.abs(g - 46) <= 5) & (np.abs(r - 53) <= 5)).astype(np.uint8)
-        for x, y, w, h in cls._extract_pill_boxes(charcoal, min_h=min_h, max_h=max_h):
+        for x, y, w, h in cls._extract_pill_boxes(charcoal, min_h=min_h, max_h=max_h, min_w=min_w, min_row_px=min_row_px):
             patch = roi[y : y + h, x : x + w]
             white = (patch[:, :, 0] > 190) & (patch[:, :, 1] > 190) & (patch[:, :, 2] > 190)
             if float(white.mean()) >= 0.015:
@@ -905,7 +785,13 @@ class DialogueDetector:
         found.sort(key=lambda item: (item[0], item[2]))
         return [(x, y, w, h) for _, x, y, w, h in found]
 
-    def _has_waiting_dots(self, frame: Frame, *, vertical_scale: float = 1.0) -> bool:
+    def _has_waiting_dots(
+        self,
+        frame: Frame,
+        *,
+        vertical_scale: float = 1.0,
+        horizontal_scale: float | None = None,
+    ) -> bool:
         """Detect the 3-dot waiting wave (`○ ○ ○`) that cannot be sped up with F.
 
         Uses both animation-invariant blob geometry (3 aligned dots inside the
@@ -933,7 +819,7 @@ class DialogueDetector:
 
         dx, dy, dw, dh = scale_bottom_anchored_roi(DOTS_ROI, vertical_scale, pad_y=4)
         dots_crop = frame[dy : dy + dh, dx : dx + dw]
-        _, _, dots_templates = self._templates_for_scale(vertical_scale)
+        _, _, dots_templates = self._templates_for_scale(vertical_scale, horizontal_scale=horizontal_scale)
         for _, bgr, alpha in dots_templates:
             sq, cc = self._match_masked(dots_crop, bgr, alpha)
             if sq >= DOTS_SQ_THRESHOLD and cc >= DOTS_CC_THRESHOLD:
@@ -1009,25 +895,41 @@ class DialogueDetector:
         v_scale = self._resolve_vertical_scale(vertical_scale)
         return self._has_interact_f_prompt(frame, vertical_scale=v_scale)
 
+    def find_choice_pills(
+        self,
+        frame: Frame | None,
+        *,
+        vertical_scale: float | None = None,
+        horizontal_scale: float | None = None,
+    ) -> list[tuple[int, int, int, int]]:
+        """Public wrapper for right-side capsule detection with active display scaling applied."""
+        if frame is None or frame.ndim != 3 or frame.shape[0] < 720 or frame.shape[1] < 1280:
+            return []
+        v_scale = self._resolve_vertical_scale(vertical_scale)
+        h_scale = self._resolve_horizontal_scale(horizontal_scale)
+        return self._find_choice_pills(frame, vertical_scale=v_scale, horizontal_scale=h_scale)
+
     def detect(
         self,
         frame: Frame,
         *,
         include_waiting: bool = False,
         vertical_scale: float | None = None,
+        horizontal_scale: float | None = None,
     ) -> DialogueHit | None:
         if frame.ndim != 3 or frame.shape[0] < 720 or frame.shape[1] < 1280:
             return None
         v_scale = self._resolve_vertical_scale(vertical_scale)
+        h_scale = self._resolve_horizontal_scale(horizontal_scale)
         if not self._has_cream_bubble_body(frame, vertical_scale=v_scale):
             return None
-        quote_scores = self._match_bubble_quote(frame, vertical_scale=v_scale)
+        quote_scores = self._match_bubble_quote(frame, vertical_scale=v_scale, horizontal_scale=h_scale)
         if self._quote_template is not None and quote_scores is None:
             return None
         if self._has_interact_f_prompt(frame, vertical_scale=v_scale):
             return None
         # Return choice pills first so Exploration can click or pause per user setting.
-        pills = self._find_choice_pills(frame, vertical_scale=v_scale)
+        pills = self._find_choice_pills(frame, vertical_scale=v_scale, horizontal_scale=h_scale)
         if pills:
             return DialogueHit(
                 "choice",
@@ -1039,14 +941,14 @@ class DialogueDetector:
                 choice_boxes=tuple(pills),
             )
         # Pause cleanly on the 3-dot waiting indicator (`○ ○ ○`).
-        if self._has_waiting_dots(frame, vertical_scale=v_scale):
+        if self._has_waiting_dots(frame, vertical_scale=v_scale, horizontal_scale=h_scale):
             if include_waiting:
                 return DialogueHit("waiting", "continue_dots.png", 1.0, 1.0)
             return None
 
         ax, ay, aw, ah = scale_bottom_anchored_roi(ARROW_ROI, v_scale, pad_y=4)
         arrow_crop = frame[ay : ay + ah, ax : ax + aw]
-        _, arrow_templates, _ = self._templates_for_scale(v_scale)
+        _, arrow_templates, _ = self._templates_for_scale(v_scale, horizontal_scale=h_scale)
         best_arrow: DialogueHit | None = None
         for name, bgr, alpha in arrow_templates:
             sq, cc = self._match_masked(arrow_crop, bgr, alpha)

@@ -12,18 +12,23 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import time as wall_time
+from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
 
-from maapetit.agent.img_types import Frame, MaskBool
+from maapetit.agent.daily.catalog import DIALOGUE_SPEAKER_ROI, check_dialogue_speaker
 from maapetit.agent.daily.runtime import RESOURCE, Runtime
 from maapetit.agent.game_keys import Binding
 from maapetit.agent.game_view import hud_x, scale_bottom_anchored_roi
+from maapetit.agent.img_types import Frame, MaskBool
 from maapetit.agent.jump_vision import has_jump_prompt as _has_jump_prompt
 from maapetit.agent.navigation.controller import ForegroundInput, relative_camera
 from maapetit.agent.protocols import RuntimeProtocol
 from maapetit.agent.task_control import task_time
+
+if TYPE_CHECKING:
+    from maapetit.agent.daily.exploration import DialogueDetector
 
 
 # Calibrated 1280x720 ROIs from real 《星布谷地》 screenshots.
@@ -32,8 +37,9 @@ MAP_TABS_ROI = (50, 500, 440, 88)  # "友邻" | "设施" | "房屋"
 MAP_PORTRAITS_ROI = (30, 570, 1020, 125)
 MAP_PORTRAIT_Y = 628
 MAP_PORTRAIT_XS = (107, 211, 315, 418, 521, 625, 729, 833, 937)
-MAP_SELECTED_NAME_ROI = (990, 425, 270, 75)
-MAP_TRACK_BTN_ROI = (990, 485, 270, 90)
+# 覆盖有亲密度栏的友邻（名字被顶至 y≈315..365）与无亲密度栏的功能 NPC（y≈444..482）。
+MAP_SELECTED_NAME_ROI = (960, 260, 310, 240)
+MAP_TRACK_BTN_ROI = (960, 475, 310, 115)
 MAP_TRACK_BTN_FALLBACK = (1135, 527)
 MAP_CLOSE_PT = (1222, 40)
 
@@ -44,8 +50,11 @@ BEACON_PITCH_MIN_Y = 175
 BEACON_PITCH_MAX_Y = 310
 BEACON_PITCH_TARGET_Y = 235
 BEACON_BEHIND_Y = 555
+BEACON_START_WALK_ERR_X = 95
 
 SPRINT_GLOW_ROI = (1205, 655, 43, 40)
+SPRINT_MIN_WALK_S = 1.1
+SUPPRESS_SPRINT_AFTER_NEAR_S = 4.5
 
 INTERACT_F_ROI = (830, 340, 50, 180)
 INTERACT_F_THRESHOLD = 0.84
@@ -147,6 +156,8 @@ def open_map(runtime: Runtime) -> bool:
         if runtime.stopped:
             return False
         frame = runtime.capture()
+        if _is_dialogue_open_for_runtime(runtime, frame):
+            return False
         if _is_map_open(runtime, frame):
             return True
         if attempt < 2:
@@ -195,22 +206,31 @@ def _close_map_safe(runtime: Runtime, *, max_attempts: int = 3) -> bool:
     return not _is_map_open(runtime, final_f)
 
 
-def _select_map_target(runtime: Runtime, target_name: str, *, category: str = "友邻") -> bool:
-    """在已打开的大地图底部列表中选中指定目标（先模板快速匹配，再头像槽 OCR 扫描）。"""
+def _select_map_target(
+    runtime: Runtime,
+    target_name: str,
+    *,
+    category: str = "友邻",
+    aliases: tuple[str, ...] = (),
+) -> bool:
+    """在已打开的大地图底部列表中选中指定目标或别名（先模板快速匹配，再头像槽 OCR 扫描）。"""
+    names = _dedupe_target_names(target_name, aliases)
+    if not names:
+        return False
     frame = runtime.capture()
     if category:
         runtime.click_text(category, roi=MAP_TABS_ROI, post_delay=0.45, frame=frame)
         frame = runtime.capture()
 
-    tpl_rel = _NPC_TEMPLATES.get(target_name)
+    tpl_rel = next((_NPC_TEMPLATES[n] for n in names if n in _NPC_TEMPLATES), None)
     if tpl_rel:
         tpl = _load_bgr(tpl_rel)
         hit = _match_template(frame, tpl, MAP_PORTRAITS_ROI, threshold=0.80) if tpl is not None else None
         if hit is not None:
             runtime.click(hit[0], hit[1], post_delay=0.6)
             check = runtime.capture()
-            # 严格校验右侧已选名称命中 target_name，防止模板误点邻近居民槽位却因出现「寻找友邻」误判选中。
-            if runtime.find_text(target_name, roi=MAP_SELECTED_NAME_ROI, frame=check) is not None:
+            # 严格校验右侧已选名称命中目标或别名，防止模板误点邻近居民槽位却因出现「寻找友邻」误判选中。
+            if runtime.find_text(names, roi=MAP_SELECTED_NAME_ROI, frame=check) is not None:
                 return True
 
     frame = runtime.capture()
@@ -221,7 +241,7 @@ def _select_map_target(runtime: Runtime, target_name: str, *, category: str = "�
             continue
         runtime.click(sx, MAP_PORTRAIT_Y, post_delay=0.45)
         check = runtime.capture()
-        if runtime.find_text(target_name, roi=MAP_SELECTED_NAME_ROI, frame=check) is not None:
+        if runtime.find_text(names, roi=MAP_SELECTED_NAME_ROI, frame=check) is not None:
             return True
     return False
 
@@ -242,25 +262,29 @@ def start_map_tracking(
     *,
     category: str = "友邻",
     map_already_open: bool = False,
+    aliases: tuple[str, ...] = (),
 ) -> bool:
-    """Open Map (or reuse open Map when `map_already_open=True`), select `target_name`, and start tracking."""
+    """Open Map (or reuse open Map when `map_already_open=True`), select `target_name` (or alias), and start tracking."""
+    names = _dedupe_target_names(target_name, aliases)
+    if not names:
+        return False
     if map_already_open:
         cur = runtime.capture()
         if not _is_map_open(runtime, cur):
-            if _is_already_tracking_on_hud(runtime, cur, target_name):
+            if any(_is_already_tracking_on_hud(runtime, cur, n) for n in names):
                 return True
             if not open_map(runtime):
                 runtime.log("未能打开地图界面，无法启动自动寻路。")
                 return False
     else:
         initial = runtime.capture()
-        if _is_already_tracking_on_hud(runtime, initial, target_name):
+        if any(_is_already_tracking_on_hud(runtime, initial, n) for n in names):
             return True
         if not open_map(runtime):
             runtime.log("未能打开地图界面，无法启动自动寻路。")
             return False
 
-    if not _select_map_target(runtime, target_name, category=category):
+    if not _select_map_target(runtime, target_name, category=category, aliases=aliases):
         runtime.log(f"未在地图「{category}」列表中找到「{target_name}」。")
         _close_map_safe(runtime)
         return False
@@ -272,19 +296,27 @@ def start_map_tracking(
             runtime.click(MAP_TRACK_BTN_FALLBACK[0], MAP_TRACK_BTN_FALLBACK[1], post_delay=0.9)
 
     # 此时游戏内追踪已处于激活态；若关图失败或抛错，先取消追踪再返回 False，防止青色信标孤儿残留。
+    def _cancel_tracking_best_effort() -> None:
+        if aliases:
+            cancel_map_tracking(
+                runtime, target_name=target_name, category=category, map_already_open=True, aliases=aliases,
+            )
+        else:
+            cancel_map_tracking(runtime, target_name=target_name, category=category, map_already_open=True)
+
     try:
         closed = _close_map_safe(runtime)
     except Exception:
         if not runtime.stopped:
             try:
-                cancel_map_tracking(runtime, target_name=target_name, category=category, map_already_open=True)
+                _cancel_tracking_best_effort()
             except Exception:
                 pass
         raise
     if not closed:
         if not runtime.stopped:
             try:
-                cancel_map_tracking(runtime, target_name=target_name, category=category, map_already_open=True)
+                _cancel_tracking_best_effort()
             except Exception:
                 pass
         return False
@@ -297,6 +329,7 @@ def cancel_map_tracking(
     target_name: str | None = None,
     category: str = "友邻",
     map_already_open: bool = False,
+    aliases: tuple[str, ...] = (),
 ) -> bool:
     """在大地图中取消当前「寻找友邻/追踪」信标并安全关闭地图，避免青色信标常驻 HUD。"""
     if runtime.stopped:
@@ -315,7 +348,7 @@ def cancel_map_tracking(
         if _click_cancel_track_btn(runtime, frame):
             canceled = True
         if not canceled and target_name:
-            if _select_map_target(runtime, target_name, category=category):
+            if _select_map_target(runtime, target_name, category=category, aliases=aliases):
                 canceled = _click_cancel_track_btn(runtime, runtime.capture())
         if not canceled:
             # 按名选人 OCR 漏字或点击后未出现取消按钮时，兜底遍历有头像槽位查找带取消按钮的目标。
@@ -554,13 +587,56 @@ def _compute_pitch_dy(frame: Frame, by: int, err_x: float, pitch_sign: int) -> i
     return 0
 
 
-def _is_dialogue_open(frame: Frame) -> bool:
-    """Fast warm-cream dialogue bubble check matching exploration.py."""
-    rx, ry, rw, rh = DIALOGUE_BUBBLE_ROI
-    roi = frame[ry : ry + rh, rx : rx + rw]
-    b, g, r = roi[:, :, 0], roi[:, :, 1], roi[:, :, 2]
-    cream = (r >= 220) & (g >= 210) & (b >= 175) & (r >= b)
-    return float(np.mean(cream)) >= 0.55
+_DIALOGUE_DETECTOR: DialogueDetector | None = None
+
+
+def _get_dialogue_detector() -> DialogueDetector:
+    global _DIALOGUE_DETECTOR
+    if _DIALOGUE_DETECTOR is None:
+        from maapetit.agent.daily.exploration import DialogueDetector
+
+        _DIALOGUE_DETECTOR = DialogueDetector()
+    return _DIALOGUE_DETECTOR
+
+
+def _is_dialogue_open(
+    frame: Frame,
+    *,
+    vertical_scale: float = 1.0,
+    horizontal_scale: float = 1.0,
+) -> bool:
+    """复用 DialogueDetector 严格判定对话气泡（暖米白上下界 + 墨迹 + 引号水印 + [F] 淡出抑制）。"""
+    if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[0] < 720 or frame.shape[1] < 1280:
+        return False
+    detector = _get_dialogue_detector()
+    if detector.ready:
+        return (
+            detector.detect(
+                frame,
+                include_waiting=True,
+                vertical_scale=vertical_scale,
+                horizontal_scale=horizontal_scale,
+            )
+            is not None
+        )
+    return detector.has_bubble_body(frame, vertical_scale=vertical_scale)
+
+
+def _is_dialogue_open_for_runtime(runtime: object, frame: Frame) -> bool:
+    return _is_dialogue_open(
+        frame,
+        vertical_scale=getattr(runtime, "capture_vertical_scale", 1.0),
+        horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0),
+    )
+
+
+def _dedupe_target_names(target_name: str, aliases: tuple[str, ...] = ()) -> tuple[str, ...]:
+    ordered: list[str] = []
+    for raw in (target_name, *aliases):
+        name = str(raw or "").strip()
+        if name and name not in ordered:
+            ordered.append(name)
+    return tuple(ordered)
 
 
 class BeaconNavigator:
@@ -604,12 +680,37 @@ class BeaconNavigator:
             keywords.append(target_name[-2:])
         return self.runtime.find_text(tuple(keywords), roi=pill_roi, frame=frame) is not None
 
+    def _matches_target(self, frame: Frame, names: tuple[str, ...]) -> bool:
+        if not names:
+            return self.detect_target_interact(frame, "")
+        return any(self.detect_target_interact(frame, name) for name in names)
+
+    def _is_dialogue_speaker_compatible(self, frame: Frame, names: tuple[str, ...]) -> bool:
+        """已开对话时校验名牌：仅明确识别出非目标友邻时返回 False，避免盲目判为到达目标。"""
+        status, speaker = check_dialogue_speaker(self.runtime, frame, names)
+        if status == "other":
+            log_fn = getattr(self.runtime, "log", None)
+            if callable(log_fn):
+                log_fn(f"寻路中止：当前已打开非目标友邻「{speaker}」的对话（目标「{names[0]}」）。")
+            return False
+        return True
+
     def _tap_key(self, adapter: ForegroundInput, vk: int, hold_s: float = 0.05) -> None:
         if self.runtime.stopped or not adapter.foreground():
             return
-        self.runtime.controller.post_key_down(vk).wait()
-        wall_time.sleep(hold_s)
-        self.runtime.controller.post_key_up(vk).wait()
+        raised = False
+        try:
+            self.runtime.controller.post_key_down(vk).wait()
+            wall_time.sleep(hold_s)
+        except BaseException:
+            raised = True
+            raise
+        finally:
+            try:
+                self.runtime.controller.post_key_up(vk).wait()
+            except Exception:
+                if not raised:
+                    raise
 
     def _flank_unstick(
         self,
@@ -623,6 +724,7 @@ class BeaconNavigator:
         clear_shoreline_water: bool = False,
         max_back_s: float = 0.0,
         allow_post_back_reorient: bool = True,
+        aliases: tuple[str, ...] = (),
     ) -> tuple[bool, int]:
         """Back cleanly inland (`S`), then run strictly 90-deg perpendicular (`D`/`A`, no `W`).
 
@@ -631,6 +733,7 @@ class BeaconNavigator:
         the true ramp direction accurately.
         Returns `(arrived, actual_direction)`.
         """
+        names = _dedupe_target_names(target_name, aliases)
         back_b = Binding("key", VK_S)
         hard_back_limit = max(back_s, max_back_s) if clear_shoreline_water else back_s
         actual_dir = 1 if direction >= 0 else -1
@@ -648,7 +751,9 @@ class BeaconNavigator:
                 if elapsed >= hard_back_limit:
                     break
                 frame = self.runtime.capture()
-                if self.detect_target_interact(frame, target_name):
+                if _is_dialogue_open_for_runtime(self.runtime, frame):
+                    return (self._is_dialogue_speaker_compatible(frame, names), actual_dir)
+                if self._matches_target(frame, names):
                     return (True, actual_dir)
                 if clear_shoreline_water:
                     _, _, water_tot = _shoreline_water_metrics(frame)
@@ -671,7 +776,9 @@ class BeaconNavigator:
             # Re-evaluate ocean side from the clear dry-beach vantage point after backing away from the pier wall.
             if allow_post_back_reorient:
                 post_frame = self.runtime.capture()
-                if self.detect_target_interact(post_frame, target_name):
+                if _is_dialogue_open_for_runtime(self.runtime, post_frame):
+                    return (self._is_dialogue_speaker_compatible(post_frame, names), actual_dir)
+                if self._matches_target(post_frame, names):
                     return (True, actual_dir)
                 post_bias = _water_side_bias(post_frame)
                 if post_bias != 0:
@@ -688,7 +795,9 @@ class BeaconNavigator:
                 if self.runtime.stopped:
                     return (False, actual_dir)
                 frame = self.runtime.capture()
-                if self.detect_target_interact(frame, target_name):
+                if _is_dialogue_open_for_runtime(self.runtime, frame):
+                    return (self._is_dialogue_speaker_compatible(frame, names), actual_dir)
+                if self._matches_target(frame, names):
                     return (True, actual_dir)
                 if _has_jump_prompt(frame, vertical_scale=getattr(self.runtime, "capture_vertical_scale", 1.0)):
                     self._tap_key(adapter, VK_SPACE)
@@ -717,6 +826,7 @@ class BeaconNavigator:
         target_name: str,
         *,
         timeout_s: float = 65.0,
+        aliases: tuple[str, ...] = (),
         arrival_check_fn: Callable[[Frame], bool] | None = None,
     ) -> bool:
         """Steer and sprint toward the active cyan tracking beacon until `[F] <target_name>` appears.
@@ -729,6 +839,11 @@ class BeaconNavigator:
         if self._beacon_tpl is None:
             self.runtime.log("缺少寻路信标模板（nav/beacon_bullseye.png），无法执行自动寻路。")
             return False
+
+        names = _dedupe_target_names(target_name, aliases)
+
+        def _matches_target(img: Frame) -> bool:
+            return self._matches_target(img, names)
 
         self.runtime._foreground_guard(require_foreground=True)
         adapter = self.runtime._foreground_input()
@@ -754,14 +869,38 @@ class BeaconNavigator:
         lost_sweeps = 0
         behind_ticks = 0
         walking_forward = False
+        walk_started_at = 0.0
+        suppress_sprint_until = 0.0
+        last_sprint_cancel_at = -1e9
+        last_beacon_at = 0.0
+        nudged_after_loss = False
 
         try:
             while not self.runtime.stopped and task_time.monotonic() < deadline:
                 self.runtime._foreground_guard(require_foreground=True)
                 frame = self.runtime.capture()
 
-                # 1. Arrival check: `[F] <target_name>` visible!
-                if self.detect_target_interact(frame, target_name):
+                # 对话已打开时先松键；仅当名牌兼容目标友邻（或无法读出名牌）时才判为到达。
+                if _is_dialogue_open_for_runtime(self.runtime, frame):
+                    adapter.release()
+                    return self._is_dialogue_speaker_compatible(frame, names)
+
+                # 1. 到达检测：`[F] <target_name>`（含别名）；移动中命中先松键停稳复检，防止冲过交互区。
+                if _matches_target(frame):
+                    if walking_forward:
+                        adapter.release()
+                        walking_forward = False
+                        prev_motion_frame = None
+                        free_motion_since = None
+                        wall_time.sleep(0.16)
+                        settled = self.runtime.capture()
+                        if _is_dialogue_open_for_runtime(self.runtime, settled):
+                            return self._is_dialogue_speaker_compatible(settled, names)
+                        if _matches_target(settled):
+                            return True
+                        # 刹车惯性带离交互区：短时禁止冲刺，保留 last_sprint_cancel_at 防止连续过冲绕过节流。
+                        suppress_sprint_until = wall_time.monotonic() + SUPPRESS_SPRINT_AFTER_NEAR_S
+                        continue
                     adapter.release()
                     return True
 
@@ -788,11 +927,55 @@ class BeaconNavigator:
                     if walking_forward:
                         adapter._up(fwd_b)
                         walking_forward = False
+                    # 极近距信标刚淡出且朝向大致居中、前方无近岸水体时，轻步前挪转正角色并补齐最后约 0.8m。
+                    if (
+                        not nudged_after_loss
+                        and last_beacon_at > 0.0
+                        and (now - last_beacon_at) <= 2.0
+                        and abs(last_err_x) <= 140.0
+                        and _shoreline_water_metrics(frame)[2] < 0.08
+                    ):
+                        nudged_after_loss = True
+                        suppress_sprint_until = now + SUPPRESS_SPRINT_AFTER_NEAR_S
+                        last_sprint_cancel_at = -1e9
+                        if _is_sprinting(
+                            frame,
+                            vertical_scale=getattr(self.runtime, "capture_vertical_scale", 1.0),
+                            horizontal_scale=getattr(self.runtime, "capture_horizontal_scale", 1.0),
+                        ):
+                            self._tap_key(adapter, VK_LSHIFT, hold_s=0.04)
+                            last_sprint_toggle = now
+                            last_sprint_cancel_at = now
+                        adapter._down(fwd_b)
+                        try:
+                            for _ in range(2):
+                                if self.runtime.stopped:
+                                    break
+                                wall_time.sleep(0.12)
+                                probe = self.runtime.capture()
+                                if _is_dialogue_open_for_runtime(self.runtime, probe) or _matches_target(probe):
+                                    break
+                        finally:
+                            adapter._up(fwd_b)
+                        wall_time.sleep(0.14)
+                        settled = self.runtime.capture()
+                        if _is_dialogue_open_for_runtime(self.runtime, settled):
+                            adapter.release()
+                            return self._is_dialogue_speaker_compatible(settled, names)
+                        if _matches_target(settled):
+                            adapter.release()
+                            return True
+                        prev_motion_frame = None
+                        free_motion_since = None
+                        pending_pitch = None
+                        continue
                     lost_sweeps += 1
                     if lost_sweeps > 12:
                         # If tracking banner vanished, maybe we already arrived right next to NPC.
                         if self.runtime.find_text("正在寻找", roi=(15, 130, 260, 120), frame=frame) is None:
-                            return self.detect_target_interact(frame, target_name)
+                            if _is_dialogue_open_for_runtime(self.runtime, frame):
+                                return self._is_dialogue_speaker_compatible(frame, names)
+                            return _matches_target(frame)
                         lost_sweeps = 0
                     # Combine horizontal sweep with gentle vertical pitch recovery in case camera stared at floor/sky.
                     sweep_dy = 0
@@ -806,6 +989,8 @@ class BeaconNavigator:
                     pending_pitch = None
                     continue
                 lost_sweeps = 0
+                last_beacon_at = now
+                nudged_after_loss = False
                 bx, by, _ = beacon
                 err_x = float(bx - 640)
 
@@ -824,8 +1009,9 @@ class BeaconNavigator:
                         elif delta_by * expected_dir >= 10:
                             wrong_pitch_streak = 0
 
-                # 4. Large heading error or beacon at bottom edge (behind player or camera looking at sky): turn in place.
-                if abs(err_x) > 240 or by > BEACON_BEHIND_Y:
+                # 4. 静止起步前先收紧对准（<= BEACON_START_WALK_ERR_X），行进中保持 240 避免中途急停。
+                align_limit = 240 if walking_forward else BEACON_START_WALK_ERR_X
+                if abs(err_x) > align_limit or by > BEACON_BEHIND_Y:
                     if walking_forward:
                         adapter._up(fwd_b)
                         walking_forward = False
@@ -836,9 +1022,10 @@ class BeaconNavigator:
                         dy = 75 * pitch_sign if behind_ticks == 1 else 0
                     else:
                         behind_ticks = 0
-                        dx = int(max(-360, min(360, err_x * 0.45)))
-                        if abs(dx) < 90:
-                            dx = 120 if err_x >= 0 else -120
+                        dx = int(max(-360, min(360, err_x * 0.48)))
+                        min_step = 120 if abs(err_x) > 150 else 75
+                        if abs(dx) < min_step:
+                            dx = min_step if err_x >= 0 else -min_step
                         dy = _compute_pitch_dy(frame, by, err_x, pitch_sign)
                     relative_camera(self.runtime.controller, dx, dy, humanize=False)
                     last_err_x = err_x
@@ -862,22 +1049,32 @@ class BeaconNavigator:
                         pending_pitch = (dy, by)
                 last_err_x = err_x
 
-                # 6. Hold W to run toward the beacon.
+                # 6. 抑冲窗口内若仍处于冲刺态，先轻点 Shift 解除冲刺再按 W 慢走靠近。
+                sprinting = _is_sprinting(
+                    frame,
+                    vertical_scale=getattr(self.runtime, "capture_vertical_scale", 1.0),
+                    horizontal_scale=getattr(self.runtime, "capture_horizontal_scale", 1.0),
+                )
+                if now < suppress_sprint_until and sprinting and (now - last_sprint_cancel_at) >= 0.45:
+                    self._tap_key(adapter, VK_LSHIFT, hold_s=0.04)
+                    last_sprint_toggle = now
+                    last_sprint_cancel_at = now
+                    sprinting = False
+
                 if not walking_forward:
                     adapter._down(fwd_b)
                     walking_forward = True
+                    walk_started_at = now
                     prev_motion_frame = frame
                     prev_motion_at = now
                     free_motion_since = None
                     stall_ticks = 0
 
-                # 7. Auto-enable sprint via LShift (toggle) on open runs, staying controlled right after pier unsticking.
+                # 7. 起步满 SPRINT_MIN_WALK_S 且不在近距抑冲期才允许 LShift 冲刺，防止短距掠过目标。
                 if (
-                    not _is_sprinting(
-                        frame,
-                        vertical_scale=getattr(self.runtime, "capture_vertical_scale", 1.0),
-                        horizontal_scale=getattr(self.runtime, "capture_horizontal_scale", 1.0),
-                    )
+                    not sprinting
+                    and (now - walk_started_at) >= SPRINT_MIN_WALK_S
+                    and now >= suppress_sprint_until
                     and now - last_sprint_toggle >= 1.8
                     and now - last_unstick_at >= 3.0
                     and flank_attempts == 0
@@ -972,9 +1169,23 @@ class BeaconNavigator:
                             clear_shoreline_water=in_pier_water,
                             max_back_s=max_back_s,
                             allow_post_back_reorient=not force_flip,
+                            aliases=aliases,
                         )
                         if arrived:
-                            return True
+                            # 脱困移动命中后同样等待刹车惯性停稳复检，丢 [F] 则抑冲继续重靠。
+                            wall_time.sleep(0.16)
+                            settled = self.runtime.capture()
+                            if _is_dialogue_open_for_runtime(self.runtime, settled):
+                                return self._is_dialogue_speaker_compatible(settled, names)
+                            if _matches_target(settled):
+                                return True
+                            suppress_sprint_until = wall_time.monotonic() + SUPPRESS_SPRINT_AFTER_NEAR_S
+                            last_sprint_cancel_at = -1e9
+                            last_unstick_at = wall_time.monotonic()
+                            stall_ticks = 0
+                            prev_motion_frame = None
+                            free_motion_since = None
+                            continue
                         if used_dir == last_flank_dir:
                             same_dir_fails += 1
                         else:
@@ -1034,7 +1245,7 @@ def travel_to_bazaar(runtime: Runtime, *, timeout_s: float = 70.0) -> bool:
             selected_bazaar = True
             continue
 
-        if _is_dialogue_open(frame):
+        if _is_dialogue_open_for_runtime(runtime, frame):
             runtime.press_key(VK_F, post_delay=0.7)
             continue
 
