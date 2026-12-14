@@ -153,7 +153,7 @@ The task stops when reaching the target catch count or custom stop limit, when t
 | **In-game Daylight (Sunrise / Sunset)** | `07:00` / `16:00` | Enter the sunrise/sunset from Weather Clock → Daylight (server time UTC+8). Keep default if unchanged; see [Setting the Daylight Hours](#setting-the-daylight-hours). |
 | **Auto-Eat Food at 0 Stamina** | `On (Recommended)` | Presses `Z` to eat quick-bar food at 0 stamina; stops safely when no food remains. |
 | **Log Caught Fish Names** | `On (Recommended)` | Recognizes caught species names and rarity and writes them to the dedicated Pond Fishing report. |
-| **Auto-save Radiant Catch Screenshots (experimental)** | `Off` | Saves one PNG per detected Radiant catch (independent of species-name logging), with a customizable folder and bottom-right UID masking (on by default). |
+| **Auto-save Radiant Catch Screenshots** | `Off` | Saves one PNG per detected Radiant catch (independent of species-name logging), with a customizable folder and bottom-right UID masking (on by default). |
 | **Auto-Claim Loomi Footprints** | `Off` | Periodically claims ready Loomi Footprints rewards during the run. |
 
 ### Setting the Daylight Hours
