@@ -2760,8 +2760,18 @@ class Exploration(Runtime):
                                     used_background=bool(result.used_background),
                                     now=wall_time.monotonic(),
                                 )
-                            elif result.outcome in ("timeout", "focus_lost"):
-                                harvest_coord.record_assist_fishing_timeout()
+                            else:
+                                uid_probe_frame = (
+                                    result.catch_toast_frames[0]
+                                    if result.catch_toast_frames
+                                    else (result.dialogue_frame if result.dialogue_frame is not None else frame)
+                                )
+                                harvest_coord.record_assist_fishing_uncaught_reel(
+                                    self,
+                                    probe_frame=uid_probe_frame,
+                                    used_background=bool(result.used_background),
+                                    timed_out=result.outcome in ("timeout", "focus_lost"),
+                                )
                             radiant_tag = "【焕彩】" if caught_radiant else ""
                             name_tag = f"{caught_name}{radiant_tag}，" if caught_name else (f"{radiant_tag}，" if radiant_tag else "")
                             bg_tag = "，后台收线" if result.used_background else ""

@@ -35,6 +35,7 @@ import {
   type FishingProfitSettings,
 } from '@/utils/fishingProfit';
 import { reconcileStaleRunningDays } from '@/utils/fishingSessionStatus';
+import { calculateCatchRatePct } from '@/utils/fishingStats';
 import { ConfirmDialog } from './ConfirmDialog';
 import { FishingProfitCard } from './FishingProfitCard';
 import { Segmented } from './ui/FeaturePage';
@@ -526,7 +527,7 @@ export function FishingReportPanel({
       activeDays,
       filteredFishTotal,
       topSpecies,
-      catchRate: casts > 0 ? Math.round((catches / casts) * 100) : 0,
+      catchRate: calculateCatchRatePct(catches, casts),
       goldRate: catches > 0 ? Math.round((gold / catches) * 100) : 0,
       cph: calcCatchesPerHour(catches, durationSecs),
     };

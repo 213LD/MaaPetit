@@ -15,6 +15,7 @@ import {
   type FishRarity,
 } from '@/utils/fishRarity';
 import { reconcileStaleRunningDays } from '@/utils/fishingSessionStatus';
+import { calculateCatchRatePct } from '@/utils/fishingStats';
 
 /** 估算系数：参考图鉴基础/最高售价的 0.8 折算实际平均售价 */
 export const ESTIMATED_PRICE_FACTOR = 0.8;
@@ -395,8 +396,7 @@ export function buildFishingOverlayViewModel(
   const timeouts = summary?.timeouts ?? 0;
   const avgCastsPerSession =
     sessionsCount > 0 ? Math.round((totalCasts / sessionsCount) * 10) / 10 : 0;
-  const catchRatePct =
-    totalCasts > 0 ? Math.min(100, Math.round((totalCatches / totalCasts) * 1000) / 10) : 0;
+  const catchRatePct = calculateCatchRatePct(totalCatches, totalCasts, 1);
 
   const primary = pickPrimaryMode(dayDoc);
   const primaryModeCph =

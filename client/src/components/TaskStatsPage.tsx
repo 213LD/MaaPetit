@@ -29,6 +29,7 @@ import { MobileSheet } from '@/components/shell/MobileSheet';
 import { useExplorationStore } from '@/services/explorationService';
 import { apiGet, apiPost } from '@/utils/backendApi';
 import { isTauri } from '@/utils/paths';
+import { calculateCatchRatePct } from '@/utils/fishingStats';
 import { matchesPinyinText } from '@/utils/pinyinSearch';
 import {
   calcCatchesPerHour,
@@ -322,7 +323,7 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
   const activeDays = totals?.active_days ?? 0;
   const bestCph = totals?.best_catches_per_hour ?? 0;
   const avgCph = calcCatchesPerHour(totalCatches, totalDuration);
-  const catchRate = totalCasts > 0 ? Math.round((totalCatches / totalCasts) * 100) : 0;
+  const catchRate = calculateCatchRatePct(totalCatches, totalCasts);
   const goldRate = totalCatches > 0 ? Math.round((totalGold / totalCatches) * 100) : 0;
   const daysWithUser = companionDays(totals?.first_recorded_at, activeDays);
 

@@ -265,6 +265,112 @@ class ResidentHarvestWatcherTests(unittest.TestCase):
 
 
 class HarvestLedgerTests(unittest.TestCase):
+    def test_assist_fishing_catch_flushes_after_reel_is_counted_in_memory(self) -> None:
+        from unittest.mock import patch
+
+        from maapetit.agent.fishing_stats import FishingSessionTracker, stats_path
+        from maapetit.agent.resident_harvest import ResidentHarvestCoordinator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            coord = ResidentHarvestCoordinator(harvest_stats_on=False, root=root)
+            tracker = FishingSessionTracker("assist", root=root)
+            coord.fishing_tracker = tracker
+            coord.session_reels = 1
+            tracker.record_catch("蓝唐王鱼", casts=1)
+
+            with patch.object(tracker, "flush", wraps=tracker.flush) as flush:
+                coord.record_assist_fishing_reel(used_background=False)
+                flush.assert_not_called()
+                coord.record_assist_fishing_catch(
+                    _FakeOcrRuntime(),
+                    probe_frame=None,
+                    caught_name="金鱼",
+                    rarity=None,
+                    is_radiant=False,
+                    is_new=False,
+                    red_events=0,
+                    used_background=False,
+                    now=1.0,
+                )
+                flush.assert_called_once_with(force=True)
+
+            doc = json.loads(stats_path(root).read_text(encoding="utf-8"))
+            session = doc["days"][tracker.day_key]["sessions"][0]
+            self.assertEqual(session["casts"], 2)
+            self.assertEqual(session["catches"], 2)
+
+    def test_assist_fishing_progress_is_flushed_without_another_catch(self) -> None:
+        from maapetit.agent.fishing_stats import FishingSessionTracker, stats_path
+        from maapetit.agent.resident_harvest import ResidentHarvestCoordinator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            coord = ResidentHarvestCoordinator(harvest_stats_on=False, root=root)
+            tracker = FishingSessionTracker("assist", root=root)
+            coord.fishing_tracker = tracker
+            coord.session_reels = 1
+            tracker.record_catch("蓝唐王鱼", casts=1)
+
+            coord.record_assist_fishing_reel(used_background=True)
+            doc = json.loads(stats_path(root).read_text(encoding="utf-8"))
+            session = doc["days"][tracker.day_key]["sessions"][0]
+            self.assertEqual(session["casts"], 1)
+
+            coord.record_assist_fishing_uncaught_reel(
+                _FakeOcrRuntime(),
+                probe_frame=None,
+                used_background=True,
+                timed_out=True,
+            )
+            doc = json.loads(stats_path(root).read_text(encoding="utf-8"))
+            session = doc["days"][tracker.day_key]["sessions"][0]
+            self.assertEqual(session["casts"], 2)
+            self.assertEqual(session["timeouts"], 1)
+
+    def test_uncaught_reel_rolls_over_account_and_day_with_current_cast(self) -> None:
+        from unittest.mock import patch
+
+        from maapetit.agent.fishing_stats import FishingSessionTracker, stats_path
+        from maapetit.agent.resident_harvest import ResidentHarvestCoordinator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old_key = "CN:100000001"
+            new_key = "CN:200000002"
+            coord = ResidentHarvestCoordinator(harvest_stats_on=False, root=root)
+            tracker = FishingSessionTracker("assist", root=root, account_key=old_key)
+            coord.fishing_tracker = tracker
+            coord.last_known_account_key = old_key
+            coord.session_reels = 1
+            tracker.record_catch("蓝唐王鱼", casts=1)
+
+            coord.record_assist_fishing_reel(used_background=False)
+            with (
+                patch("maapetit.agent.resident_harvest.server_day_key", return_value="2099-01-02"),
+                patch.object(coord, "resolve_account_key", return_value=new_key),
+            ):
+                coord.record_assist_fishing_uncaught_reel(
+                    _FakeOcrRuntime(),
+                    probe_frame=_make_blank_frame(),
+                    used_background=False,
+                    timed_out=True,
+                )
+
+            old_doc = json.loads(stats_path(root, old_key).read_text(encoding="utf-8"))
+            old_sessions = old_doc["days"][tracker.day_key]["sessions"]
+            self.assertEqual(len(old_sessions), 1)
+            self.assertEqual(old_sessions[0]["casts"], 1)
+
+            current_tracker = coord.fishing_tracker
+            self.assertIsNotNone(current_tracker)
+            assert current_tracker is not None
+            new_doc = json.loads(stats_path(root, new_key).read_text(encoding="utf-8"))
+            new_sessions = new_doc["days"][current_tracker.day_key]["sessions"]
+            self.assertEqual(len(new_sessions), 1)
+            self.assertEqual(new_sessions[0]["casts"], 1)
+            self.assertEqual(new_sessions[0]["timeouts"], 1)
+
     def test_tracker_records_upgrades_migrates_and_reconciles(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
