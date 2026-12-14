@@ -1999,17 +1999,17 @@ export default {
 
   // AI 助手接入
   aiAssistantSection: {
-    title: 'AI 助手 / Agent 操控',
+    title: 'AI 助手',
     description:
-      '默认启用内置本地 MCP Agent 服务，支持你自己的 Codex、Claude Code 或其他 MCP 客户端热同步配置并实时操控《星布谷地》角色移动与 M 大地图；软件本身不调用外部大模型，也不上传数据。',
-    allowWrite: '启用配置热修改与游戏实时操控（默认开启）',
+      '让你自己的 Codex 或 Claude Code 帮你完成配置。它们通过 MCP 读取任务、选项和手册；软件不会调用任何模型，也不会上传内容。',
+    allowWrite: '允许 AI 修改配置',
     allowWriteHint:
-      '默认开启：写入配置前自动备份并支持与运行中的 MaaPetit 实时同步，同时开放角色八向移动/冲刺/跳跃/转镜、M 大地图开关/平移/缩放/闭环寻人及 A* 导航工具；关闭则追加 --read-only 仅允许只读查询。',
+      '开启后生成的命令可以写入任务勾选和选项。写入前自动备份，关闭 MaaPetit 后才能写入；AI 无法启动任务或操作游戏。',
     codexTitle: 'Codex（~/.codex/config.toml）',
     skillTitle: 'Skill：复制到 ~/.claude/skills 或 ~/.codex/skills',
     promptTitle: '然后可以这样说',
     promptSample:
-      '请用 maapetit 看看当前游戏画面和角色位置，打开 M 大地图定位我并放大居中，然后关闭地图操控角色向前冲刺 5 米。',
+      '请用 maapetit 帮我完成 MaaPetit 的首次配置，我想每天跑完《星布谷地》日常并开启常驻自动对话。',
     copy: '复制',
     copied: '已复制',
     copyAria: '复制{{title}}',

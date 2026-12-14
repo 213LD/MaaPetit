@@ -49,8 +49,8 @@ pub const DEFAULT_PORT: u16 = 12701;
 /// 端口搜索范围上限
 const MAX_PORT_ATTEMPTS: u16 = 10;
 
-/// 全局存储 Web 服务器是否已启用（默认开启本机 127.0.0.1 回环服务，使内置 MCP Agent 与热配置同步开箱即用）
-static WEB_SERVER_ENABLED: AtomicBool = AtomicBool::new(true);
+/// 全局存储 Web 服务器是否已启用（由配置控制，默认关闭以缩小本地攻击面）
+static WEB_SERVER_ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// 绑定成功后同时发布实际端口和监听范围，避免混用待重启的配置。
 static LISTENER: Mutex<Option<(u16, bool)>> = Mutex::new(None);
@@ -157,7 +157,6 @@ fn server_lifecycle() -> &'static ServerLifecycle {
 
 /// 停止内置 Web 服务器并等待监听端口释放（退出 / 重启前调用）。
 pub fn shutdown_web_server() {
-    crate::mcp_bridge::shutdown_mcp_bridge();
     server_lifecycle().shutdown(Duration::from_secs(2));
 }
 
@@ -992,8 +991,6 @@ pub async fn start_web_server(
         )
         // 心跳
         .route("/heartbeat", get(handle_heartbeat))
-        // 内置 MCP Agent JSON-RPC 端点（/api/mcp）
-        .route("/mcp", get(handle_mcp_http_get).post(handle_mcp_http_post))
         // 系统信息
         .route("/system/is-elevated", get(handle_is_elevated))
         .route(
@@ -1006,18 +1003,10 @@ pub async fn start_web_server(
             state.clone(),
             enforce_api_origin,
         ))
-        .with_state(state.clone());
-
-    let mcp_top_route = Router::new()
-        .route("/mcp", get(handle_mcp_http_get).post(handle_mcp_http_post))
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            enforce_api_origin,
-        ))
         .with_state(state);
 
-    // 主路由：API + 顶层 /mcp + 静态前端页面
-    let mut app: Router = Router::new().nest("/api", api_routes).merge(mcp_top_route);
+    // 主路由：API + 静态前端页面
+    let mut app: Router = Router::new().nest("/api", api_routes);
 
     // dev 构建：反向代理到 Vite dev server，实现实时 HMR
     #[cfg(debug_assertions)]
@@ -1063,8 +1052,6 @@ pub async fn start_web_server(
             header::CONTENT_TYPE,
             header::ACCEPT,
             header::AUTHORIZATION,
-            axum::http::HeaderName::from_static("mcp-protocol-version"),
-            axum::http::HeaderName::from_static("mcp-session-id"),
         ]);
 
     let app = app.layer(cors);
@@ -2039,20 +2026,6 @@ async fn handle_get_background_image(State(state): State<WebState>) -> impl Into
         }
         None => (StatusCode::NOT_FOUND, "未设置背景图片").into_response(),
     }
-}
-
-/// GET /mcp & /api/mcp
-async fn handle_mcp_http_get(headers: HeaderMap) -> impl IntoResponse {
-    crate::mcp_bridge::handle_mcp_get(headers).await
-}
-
-/// POST /mcp & /api/mcp
-async fn handle_mcp_http_post(
-    State(state): State<WebState>,
-    Json(body): Json<serde_json::Value>,
-) -> impl IntoResponse {
-    let base_path = state.app_config.base_path().unwrap_or_default();
-    crate::mcp_bridge::handle_mcp_post(base_path, body).await
 }
 
 /// GET /api/local-file?path=relative/path

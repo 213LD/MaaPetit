@@ -12,8 +12,6 @@ import cv2
 import numpy as np
 import pytest
 
-from maapetit import mcp as mcp_server
-from maapetit.agent.live_control import LiveGameAgentSession
 from maapetit.agent.navigation import (
     AxisIntersectionCalibrator,
     CoordinateMapper,
@@ -586,31 +584,24 @@ def test_foot_pos_pose_estimator_minimap_bridge_and_mcp_tools() -> None:
     legacy_ser = _serialize_pose(legacy_pose)
     assert legacy_ser is not None and "world_xyz" not in legacy_ser and "z" not in legacy_ser
 
-    # live_control.get_player_position / convert_map_coordinates 与 MCP 工具注册
-    listed = {t["name"] for t in mcp_server.handle({"method": "tools/list", "params": {}})["tools"]}
-    assert {"get_player_position", "convert_map_coordinates"}.issubset(listed)
-
+    # PositioningService 与 IslandCoordinateMapper 外放接口（默认实时开图并支持多坐标系互转）
     with tempfile.TemporaryDirectory() as tmp:
-        sess = LiveGameAgentSession(Path(tmp))
-        conv = sess.convert_map_coordinates({"cell_x": 10.5, "cell_y": 20.5})
-        assert conv["grid_cell"] == [10, 20]
-        back = sess.convert_map_coordinates({"world_x": conv["x"], "world_y": conv["y"]})
-        assert back["cell_xy"] == pytest.approx([10.5, 20.5], abs=1e-2)
+        svc = PositioningService(root=Path(tmp))
+        conv = IslandCoordinateMapper().cell_to_position3d(10.5, 20.5)
+        assert conv.grid_cell == (10, 20)
+        back = IslandCoordinateMapper().world_to_position3d(conv.x, conv.y)
+        assert back.cell_xy == pytest.approx((10.5, 20.5), abs=1e-2)
 
-        fake_rt = mock.Mock()
-        fake_rt.is_alive.return_value = True
-        fake_rt.ensure_foreground.return_value = True
-        sess._rt = fake_rt  # type: ignore[assignment]
         dummy_pos = PlayerPosition3D(
             x=6.0, y=3.0, z=0.8, z_source="navmesh", elevation_tier=2,
             yaw_deg=45.0, yaw_known=True, calibration_mode="axis_intersection",
             grid_cell=(106, 75), world_grid_xy=(426, 202),
         )
         with mock.patch("maapetit.agent.navigation.positioning.query_player_position", return_value=dummy_pos) as qmock:
-            res = sess.get_player_position({"mode": "axis_intersection"})
-            assert res["succeeded"] is True
-            assert res["xyz"] == [6.0, 3.0, 0.8]
-            assert res["calibration_mode"] == "axis_intersection"
+            got = svc.query_position(mock.Mock(), mode="axis_intersection")
+            assert got is not None
+            assert got.xyz == (6.0, 3.0, 0.8)
+            assert got.calibration_mode == "axis_intersection"
             assert qmock.call_args.kwargs["ensure_map_open"] is True
             assert qmock.call_args.kwargs["close_on_finish"] is True
 

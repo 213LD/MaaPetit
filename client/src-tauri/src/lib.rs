@@ -278,7 +278,7 @@ pub fn run() {
                 let web_server_enabled = settings_obj
                     .and_then(|s| s.get("webServerEnabled"))
                     .and_then(|v| v.as_bool())
-                    .unwrap_or(true);
+                    .unwrap_or(false);
 
                 let allow_lan_access = settings_obj
                     .and_then(|s| s.get("allowLanAccess"))

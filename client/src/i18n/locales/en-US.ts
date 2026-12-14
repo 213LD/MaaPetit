@@ -2052,17 +2052,17 @@ export default {
 
   // AI Assistant Integration
   aiAssistantSection: {
-    title: 'AI Assistant / Live Agent',
+    title: 'AI Assistant',
     description:
-      'Built-in local MCP Agent enabled by default. Lets your Codex, Claude Code, or other MCP clients live-sync config and control Petit Planet character movement and the M-map without uploading any data.',
-    allowWrite: 'Enable Live Config Sync & Game Control (Default On)',
+      'Let your own Codex or Claude Code configure MaaPetit for you via MCP by reading tasks, options, and manuals. MaaPetit never calls any model or uploads data.',
+    allowWrite: 'Allow AI to Edit Config',
     allowWriteHint:
-      'Enabled by default: auto-backs up and live-syncs config while MaaPetit is running, and exposes character movement/sprint/jump/camera, M-map open/close/pan/zoom/player-locate, and A* navigation tools. Turn off to append --read-only.',
+      'Generates a command that can edit task selections and options. Auto-backs up before writing and requires MaaPetit to be closed; AI cannot start tasks or control the game.',
     codexTitle: 'Codex (~/.codex/config.toml)',
     skillTitle: 'Skill: Copy to ~/.claude/skills or ~/.codex/skills',
     promptTitle: 'Then try asking',
     promptSample:
-      'Use maapetit to check the game state, open the M-map to locate and center my character at max zoom, then close the map and sprint forward 5 meters.',
+      'Use maapetit to help me set up MaaPetit for Petit Planet dailies and enable Resident Auto-Dialogue.',
     copy: 'Copy',
     copied: 'Copied',
     copyAria: 'Copy {{title}}',

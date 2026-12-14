@@ -75,18 +75,16 @@ function CopyBlock({
 export function AiAssistantSection() {
   const { t } = useTranslation();
   const basePath = useAppStore((state) => state.basePath);
-  const webServerPort = useAppStore((state) => state.webServerPort);
-  const [allowWrite, setAllowWrite] = useState(true);
+  const [allowWrite, setAllowWrite] = useState(false);
   if (!isTauri()) return null;
 
   const { python, skillPath } = buildAiAssistantPaths(basePath);
-  const flag = allowWrite ? '' : ' --read-only';
-  const httpMcpUrl = `http://127.0.0.1:${webServerPort || 12701}/mcp`;
+  const flag = allowWrite ? ' --allow-write' : '';
   const toml = (value: string) => value.replace(/\\/g, '\\\\');
   const codex = [
     `[mcp_servers.maapetit]`,
     `command = "${toml(python)}"`,
-    `args = ["-m", "maapetit.mcp"${allowWrite ? '' : ', "--read-only"'}]`,
+    `args = ["-m", "maapetit.mcp"${allowWrite ? ', "--allow-write"' : ''}]`,
   ].join('\n');
 
   return (
@@ -110,12 +108,6 @@ export function AiAssistantSection() {
         </div>
 
         <div className="p-4 border-t border-border space-y-4">
-          {allowWrite && (
-            <CopyBlock
-              title="Streamable HTTP MCP (127.0.0.1)"
-              text={httpMcpUrl}
-            />
-          )}
           <CopyBlock
             title="Claude Code"
             text={`claude mcp add maapetit -- "${python}" -m maapetit.mcp${flag}`}
