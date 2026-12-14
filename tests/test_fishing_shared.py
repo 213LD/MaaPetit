@@ -440,6 +440,8 @@ class FishingSharedTests(unittest.TestCase):
             incomplete_reel_log_fmt="第 {cast_idx} 竿收线未完成（{reel_outcome}）。",
         )
         self.assertEqual(res_inc, fs.CastMiss(stopped=False))
+        self.assertTrue(res_inc.after_bite)
+        self.assertEqual(res_inc.cause, "reel_incomplete")
         self.assertTrue(any("收线未完成" in m for m in rt.logs))
 
         seen_recognize_name: list[bool] = []

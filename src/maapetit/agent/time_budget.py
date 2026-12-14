@@ -19,6 +19,7 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 import functools
+import random
 import time as _wall_time
 from typing import ParamSpec, TypeVar, cast
 
@@ -46,6 +47,8 @@ class TimeBudget:
         self._clock: _Clock = clock if clock is not None else _session_clock()
         self._started = self._now()
         self._buckets: dict[str, float] = {}
+        self._counts: dict[str, int] = {}
+        self._samples: dict[str, list[float]] = {}
         self._depth: dict[str, int] = {}
         self._entered_at: dict[str, float] = {}
 
@@ -55,6 +58,35 @@ class TimeBudget:
     def add(self, name: str, seconds: float) -> None:
         if seconds > 0.0:
             self._buckets[name] = self._buckets.get(name, 0.0) + float(seconds)
+        self._counts[name] = self._counts.get(name, 0) + 1
+        samples = self._samples.setdefault(name, [])
+        if len(samples) < 256:
+            samples.append(float(seconds))
+        else:
+            # Reservoir sampling keeps O(1) memory while representing the whole run,
+            # not just the cold-start first 256 calls.
+            j = random.randrange(self._counts[name])
+            if j < 256:
+                samples[j] = float(seconds)
+
+    def count(self, name: str) -> int:
+        return self._counts.get(name, 0)
+
+    def percentile(self, name: str, pct: float) -> float:
+        samples = sorted(self._samples.get(name, ()))
+        if not samples:
+            return 0.0
+        idx = int(round((len(samples) - 1) * max(0.0, min(1.0, pct))))
+        return samples[idx]
+
+    def stats(self, name: str) -> dict[str, float | int]:
+        return {
+            "count": self.count(name),
+            "total_s": self.get(name),
+            "p50_ms": self.percentile(name, 0.50) * 1000.0,
+            "p95_ms": self.percentile(name, 0.95) * 1000.0,
+        }
+
 
     def get(self, name: str) -> float:
         return self._buckets.get(name, 0.0)

@@ -7,7 +7,7 @@ HSV/ROI boxes, timing constants, and public action registrations.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, assert_never
 
@@ -680,6 +680,8 @@ class CastCaught:
 class CastMiss:
     frame: Frame | None = None
     stopped: bool = False
+    after_bite: bool = field(default=False, compare=False)
+    cause: str = field(default="", compare=False)
 
 
 @dataclass(frozen=True)
@@ -809,7 +811,7 @@ def settle_catch_outcome(
             incomplete_reel_log_fmt.format(cast_idx=cast_idx, reel_outcome=reel_outcome),
             detail=True,
         )
-    return CastMiss(stopped=bool(runtime.stopped))
+    return CastMiss(stopped=bool(runtime.stopped), after_bite=True, cause="reel_incomplete")
 
 
 def finish_cast_and_reel(
@@ -843,7 +845,7 @@ def finish_cast_and_reel(
     if isinstance(confirm, CastUnconfirmed):
         runtime.log(policy.unconfirmed_cast_log_fmt.format(cast_idx=cast_idx), detail=True)
         runtime.sleep(0.45)
-        return CastMiss()
+        return CastMiss(cause="cast_unconfirmed")
 
     with timed("bite_wait"):
         bite_res = wait_for_bite(
@@ -868,7 +870,7 @@ def finish_cast_and_reel(
     if isinstance(bite_res, BiteStamina):
         return CastStamina(frame=bite_res.frame)
     if isinstance(bite_res, BiteCancelled):
-        return CastMiss()
+        return CastMiss(cause="bite_cancelled")
     if isinstance(bite_res, BiteDurationReached):
         if not bite_res.cast_cancelled:
             _fv.retract_cast_and_wait(runtime, adapter, vision)
@@ -886,7 +888,7 @@ def finish_cast_and_reel(
             captured = runtime.capture()
             if _fv.is_idle_hud(vision, captured):
                 idle_frame = captured
-        return CastEscaped(frame=idle_frame) if escaped_retract else CastMiss(frame=idle_frame)
+        return CastEscaped(frame=idle_frame) if escaped_retract else CastMiss(frame=idle_frame, cause="bite_timeout")
 
     reel_outcome: str
     red_pauses = 0
@@ -945,18 +947,19 @@ def finish_cast_and_reel(
     if reel_outcome == "network_recovered":
         return CastNetworkRecovered()
 
-    return settle_catch_outcome(
-        runtime,
-        vision,
-        detector,
-        reel_outcome=reel_outcome,
-        cast_idx=cast_idx,
-        red_pauses=red_pauses,
-        record_harvest=record_harvest,
-        detect_radiant=detect_radiant,
-        dialogue_frame=dialogue_catch_frame,
-        toast_frames=toast_catch_frames,
-        screenshot_dir=screenshot_dir,
-        mask_screenshot_uid=mask_screenshot_uid,
-        incomplete_reel_log_fmt=policy.incomplete_reel_log_fmt,
-    )
+    with timed("settle"):
+        return settle_catch_outcome(
+            runtime,
+            vision,
+            detector,
+            reel_outcome=reel_outcome,
+            cast_idx=cast_idx,
+            red_pauses=red_pauses,
+            record_harvest=record_harvest,
+            detect_radiant=detect_radiant,
+            dialogue_frame=dialogue_catch_frame,
+            toast_frames=toast_catch_frames,
+            screenshot_dir=screenshot_dir,
+            mask_screenshot_uid=mask_screenshot_uid,
+            incomplete_reel_log_fmt=policy.incomplete_reel_log_fmt,
+        )
