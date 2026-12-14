@@ -6,7 +6,7 @@ MaaPetit 仓库的公开开发参考（面向协作者与 Coding Agent）。
 
 - `src/maapetit/`：Python 3.12 包（`paths.py`、`mcp.py` 及 `agent/` 视觉、动作、常驻辅助、寻路、ONNX 推理）。
 - `client/src/`：React 19 + TypeScript + Vite + Zustand 前端（桌面与局域网 Web 共用）。
-- `client/src-tauri/`：Rust Tauri 2 宿主（`mxu` -> `MaaPetit.exe`），含 HDR 色调映射（`src/hdr/`）、鼠标守护与 Axum Web 服务。
+- `client/src-tauri/`：Rust Tauri 2 Workspace（`src/` 桌面壳 `mxu` -> `MaaPetit.exe`、`crates/maapetit-core/` 核心命令/HDR 色调映射/鼠标守护/Axum Web 服务、`crates/maapetit-daemon/` 无头守护进程）。
 - `interface.json`、`tasks/`、`options/`、`resource/`：MaaFramework ProjectInterface v2 清单、Pipeline、模板/模型与 `resource/i18n/` 双语字典。
 - `ai/`：随发行包分发给用户的公开 MCP 工具与引导技能。
 - `docs/`：`zh-cn/` 与 `en-us/` 1:1 镜像文档、`images/` 共享截图与 `nav.json`。

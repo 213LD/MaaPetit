@@ -14,9 +14,9 @@ MaaPetit 运行期由四个层次协同工作：前端界面负责配置管理�
 +-------------------------------------------------------------------------+
 |                 Tauri 2 Rust 宿主 mxu (client/src-tauri/)               |
 |  +---------------------------+  +------------------+  +---------------+ |
-|  | commands/ (命令处理模块 ) |  | hdr/ (7 个模块)  |  | web_server.rs | |
+|  | maapetit-core/commands/   |  | hdr/ (7 个模块)  |  | web_server.rs | |
 |  | 实例生命周期 / 在线增量更新|  | WGC FP16 + D3D11 |  | Axum :12701   | |
-|  | Sentry 匿名遥测 / 统计读写 |  | CustomController |  | ws_broadcast  | |
+|  | Sentry 匿名遥测 / 统计读写 |  | CustomController |  | events.rs     | |
 |  +-------------+-------------+  +--------+---------+  +---------------+ |
 |                |                         |                              |
 |                +------------+------------+    +-----------------------+ |
@@ -53,17 +53,17 @@ MaaPetit 运行期由四个层次协同工作：前端界面负责配置管理�
 
 ## Rust 宿主与 HDR 色调映射管线（`client/src-tauri/`）
 
-桌面二进制包名为 `mxu`（构建后在发布包中重命名为 `MaaPetit.exe`）。除 `lib.rs` 与 `main.rs` 外，主要模块包括：
+`client/src-tauri/` 采用 3-crate Cargo workspace：桌面壳 `mxu`（`src/`，发布包重命名为 `MaaPetit.exe`）、共享核心库 `crates/maapetit-core/` 与无头守护进程 `crates/maapetit-daemon/`。除各 crate 入口文件外，主要模块包括：
 
-- `commands/`：封装 MaaFramework 实例管理（`maa_core.rs`、`maa_agent.rs`）、在线增量更新与多线路测速（`update.rs`、`update_mirrors.rs`）、钓鱼统计（`fishing_stats.rs`）、失败现场打包上传（`task_diagnostics.rs`、`diagnostic_upload.rs`）和匿名遥测（`telemetry.rs`）。
+- `crates/maapetit-core/src/commands/`：封装 MaaFramework 实例管理（`maa_core.rs`、`maa_agent.rs`）、在线增量更新与多线路测速（`update.rs`、`update_mirrors.rs`）、钓鱼统计（`fishing_stats.rs`）、失败现场打包上传（`task_diagnostics.rs`、`diagnostic_upload.rs`）和匿名遥测（`telemetry.rs`）；桌面壳专用窗口/托盘/悬浮窗命令位于 `src/commands/`。
 - `commands/aggregator.rs` 在 IPC 与 HTTP 入口间共享进程内缓存；`user_routes.rs` 管理路线文件，Agent 使用前再次校验。`debug_overlay.rs` 管理调试悬浮窗与本地 UDP 接收，`storage_cleanup.rs` 按时间与容量清理缓存和日志。
-- `mouse_guard.rs`：在独立线程维护 Windows `WH_MOUSE_LL` 低级鼠标钩子，通过共享内存与 Python Agent 协同保护点击瞬间不被物理手部移动带偏。
+- `crates/maapetit-core/src/mouse_guard.rs`：在独立线程维护 Windows `WH_MOUSE_LL` 低级鼠标钩子，通过共享内存与 Python Agent 协同保护点击瞬间不被物理手部移动带偏。
 - `webview2/`（`detection.rs`、`dialog.rs`、`install.rs`、`mod.rs`）：启动前探测系统 WebView2 Runtime，缺失时弹窗引导下载。
 - **受限环境兼容细节**：`Cargo.toml` 中 `tauri-plugin-http` 显式关闭默认 `cookies` 特性，避免插件初始化时在 `%LOCALAPPDATA%\org.maapetit.desktop\.cookies` 触发权限异常（`os error 5`）导致客户端启动崩溃。
 
-### HDR WGC FP16 + GPU 色调映射管线（`src/hdr/`）
+### HDR WGC FP16 + GPU 色调映射管线（`crates/maapetit-core/src/hdr/`）
 
-Windows 开启系统 HDR 后，传统 8-bit 截图路径会出现高光裁切、UI 发白或偏色，导致模板匹配和鱼影/火焰颜色识别失效。`client/src-tauri/src/hdr/` 用 7 个文件实现了零额外第三方 crate 的 GPU 色调映射控制器：
+Windows 开启系统 HDR 后，传统 8-bit 截图路径会出现高光裁切、UI 发白或偏色，导致模板匹配和鱼影/火焰颜色识别失效。`client/src-tauri/crates/maapetit-core/src/hdr/` 用 7 个文件实现了零额外第三方 crate 的 GPU 色调映射控制器：
 
 | 文件 | 核心职责与实现机制 |
 | --- | --- |
@@ -75,7 +75,7 @@ Windows 开启系统 HDR 后，传统 8-bit 截图路径会出现高光裁切、
 | `ffi.rs` | 提供 `MaaCustomControllerCallbacks` 的 `extern "C"` 跳板函数，所有跨 FFI 回调入口均包裹 `catch_unwind`，杜绝 panic 跨越 C ABI 造成未定义行为。 |
 | `managed.rs` | 定义按字段声明顺序析构的 `ControllerBound<H, ManagedController>` RAII 守卫，导出 `BoundTasker` 与 `BoundAgentClient`。Rust 保证字段 `handle`（C++ `Tasker` 或 `AgentClient`）严格先于 `_controller` 析构，随后 `HdrControllerHandle::drop` 按 `ClearSinks -> 释放回调 -> MaaControllerDestroy -> 释放上下文` 顺序清理，避免悬空指针（UAF）。 |
 
-## Axum 局域网 Web 服务（`web_server.rs` / `ws_broadcast.rs`）
+## Axum 局域网 Web 服务（`crates/maapetit-core/src/web_server.rs` / `events.rs`）
 
 Rust 宿主在独立的 Tokio 异步任务中启动基于 Axum 0.7 的 HTTP 与 WebSocket 服务，不阻塞桌面主窗口启动：
 
@@ -83,7 +83,7 @@ Rust 宿主在独立的 Tokio 异步任务中启动基于 Axum 0.7 的 HTTP 与 
 - **核心路由**：
   - 配置与业务数据：`GET /interface`、`GET|PUT|POST /config`、`GET /account-state`、`GET /fishing-stats`、`POST /fishing-stats/clear`、`GET /background-image` 以及日志与心跳查询接口。
   - MaaFramework 控制：`GET /maa/state`、`GET /maa/initialized`、`GET /maa/devices`、`GET /maa/windows`、`PUT|DELETE /maa/instances/:id`，以及实例级子路由 `/maa/instances/:id/connect`、`/resource/load`、`/tasks/run`、`/tasks/start`、`/tasks/stop` 和截图预览接口。
-  - 实时广播：`GET /ws` 升级为 WebSocket 连接，由 `ws_broadcast.rs` 推送任务状态变更、焦点步骤消息与运行日志；其余静态路径回退托管前端构建产物。
+  - 实时广播：`GET /ws` 升级为 WebSocket 连接，由 `web_server.rs` 订阅 `events.rs` 推送任务状态变更、焦点步骤消息与运行日志；其余静态路径回退托管前端构建产物。
 
 ## Python Agent 核心基础设施（`maapetit.agent`）
 
@@ -151,7 +151,7 @@ Python Agent 运行在独立子进程 `./python/python.exe -u -m maapetit.agent 
 
 ## 遥测与隐私边界
 
-MaaPetit 的诊断与遥测设计遵循最小化与默认脱敏原则，代码层面的硬边界分布在 `interface.json`、`client/src/services/telemetryService.ts`、`client/src-tauri/src/commands/telemetry.rs` 与 `coastal_samples.py` 中：
+MaaPetit 的诊断与遥测设计遵循最小化与默认脱敏原则，代码层面的硬边界分布在 `interface.json`、`client/src/services/telemetryService.ts`、`client/src-tauri/crates/maapetit-core/src/commands/telemetry.rs` 与 `coastal_samples.py` 中：
 
 1. **开发构建强制熔断**：前端 `isTelemetryBlockedByBuild()` 在 `import.meta.env.DEV` 或非正式发行构建下直接禁用遥测通道，本地开发调试不会向线上端点发送杂音数据。
 2. **剔除系统身份信息**：Rust 端初始化 Sentry 时固定设置 `send_default_pii(false)`，仅使用由本机硬件标识单向哈希生成的匿名 `MACHINE_ID`，不采集操作系统登录名、计算机名、IP 或账号信息。
