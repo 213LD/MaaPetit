@@ -513,6 +513,17 @@
               }
             }
           }
+        },
+        {
+          "name": "coast_arc",
+          "label": "$option.CoastalFishing_PierBypassMode.case.coast_arc",
+          "pipeline_override": {
+            "MaaPetit_CoastalFishing": {
+              "custom_action_param": {
+                "pier_bypass_mode": "coast_arc"
+              }
+            }
+          }
         }
       ]
     },
