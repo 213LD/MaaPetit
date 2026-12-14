@@ -1689,7 +1689,7 @@ class Exploration(Runtime):
                 self.log("缺少咬钩图标模板（resource/image/fishing/bite_icon.png），自动提竿将跳过。")
                 fishing_on = False
         if auto_eat_on:
-            from maapetit.agent.food_vision import FoodBagGuard, FoodVision, dismiss_overeat_confirm, is_food_bag
+            from maapetit.agent.food_vision import FoodBagBackoff, FoodBagGuard, FoodVision, dismiss_overeat_confirm, is_food_bag
             self._food_vision = FoodVision(
                 horizontal_scale_fn=lambda: getattr(self, "capture_horizontal_scale", 1.0)
             )
@@ -1959,6 +1959,8 @@ class Exploration(Runtime):
         eat_started_from_zero = False
         eat_retry_armed = False
         bag_guard = FoodBagGuard() if auto_eat_on else None
+        bag_backoff = FoodBagBackoff() if auto_eat_on else None
+        recovered_polls = 0
         eat_cooldown_until = 0.0
         last_dialogue_seen_at = 0.0
         dialogue_burst_active = False
@@ -2443,7 +2445,8 @@ class Exploration(Runtime):
                 def _check_auto_eat(*, force_schedule_mark: bool = False) -> bool:
                     nonlocal eats, eat_stall_streak, eat_pending_verify, eat_started_from_zero, eat_retry_armed
                     nonlocal last_eat_at, eat_confirmed_at, eat_cooldown_until, bag_guard
-                    if self._food_vision is None or frame_cache.eat_checked:
+                    nonlocal recovered_polls
+                    if self._food_vision is None or bag_backoff is None or frame_cache.eat_checked:
                         return frame_cache.eat_blocks_stamina_tools
                     frame_cache.mark_eat_checked()
                     eat_acted = False
@@ -2465,6 +2468,9 @@ class Exploration(Runtime):
                                 and is_food_bag(frame, self.capture_horizontal_scale)
                             )
                             if bag_guard.should_close(visible, now_e):
+                                if bag_guard.presses == 1:
+                                    bag_backoff.record(self)
+                                    recovered_polls = 0
                                 eat_retry_armed = False
                                 closed = self._press_escape(adapter, foreground=True)
                                 self.log("自动吃食物误开背包，已发送 Esc。" if closed else "食物背包关闭按键发送失败。")
@@ -2475,7 +2481,7 @@ class Exploration(Runtime):
                                 if ready or age >= 5.2:
                                     eat_pending_verify = False
                                     eat_stall_streak += 1
-                                    delay = self.AUTO_EAT_RETRY_COOLDOWN if ready and eat_stall_streak == 1 else self.AUTO_EAT_COOLDOWN
+                                    delay = self.AUTO_EAT_RETRY_COOLDOWN if ready and bag_backoff.openings == 1 else self.AUTO_EAT_COOLDOWN
                                     eat_cooldown_until = now_e + delay
                                     if not ready:
                                         self.log("食物背包关闭后未确认快捷栏恢复，停止本轮补按。")
@@ -2506,6 +2512,12 @@ class Exploration(Runtime):
                         elif not in_dialogue_guard:
                             hud_clear = self._is_auto_eat_hud_clear(frame, tab_visible=_get_tab_visible())
                             food_st = self._food_vision.inspect_resident(frame, hud_clear=hud_clear, now=now_e)
+                            # 背包关闭时快捷栏可能先于体力数字出现，不能用单帧非零解除保护。
+                            if bag_backoff.openings:
+                                recovered = hud_clear and food_st.hud_visible and not food_st.hunger_zero and not food_st.low_stamina_toast
+                                recovered_polls = recovered_polls + 1 if recovered else 0
+                                if recovered_polls >= 2:
+                                    bag_backoff.reset()
                             # Only a new rejection shortly after our own Z can bypass the cooldown.
                             # A lingering toast must not turn a retry into another immediate retry.
                             if now_e - last_eat_at >= self.AUTO_EAT_GUARD:
@@ -2551,7 +2563,7 @@ class Exploration(Runtime):
                             if food_st.should_eat or fast_retry:
                                 # 使用工具（浇水/挥网/抛竿/做菜）或打开任意界面（Tab 隐藏/地图/来电）时
                                 # 直接跳过，既不盲按 Z 也不累加 eat_stall_streak 落入长冷却。
-                                if not hud_clear or eat_pending_verify:
+                                if not hud_clear or eat_pending_verify or bag_backoff.paused:
                                     pass
                                 elif fast_retry or now_e >= eat_cooldown_until:
                                     eat_acted = self._tap_food(self.game_keys.get("food").code)

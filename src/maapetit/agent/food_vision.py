@@ -255,6 +255,26 @@ def is_food_bag(frame: Frame, horizontal_scale: float = 1.0) -> bool:
 
 
 @dataclass
+class FoodBagBackoff:
+    """Count confirmed bag openings across eat sessions, not individual Esc retries."""
+
+    openings: int = 0
+    LIMIT = 3
+
+    @property
+    def paused(self) -> bool:
+        return self.openings >= self.LIMIT
+
+    def record(self, runtime: _FoodRuntime) -> None:
+        self.openings += 1
+        if self.openings == self.LIMIT:
+            runtime.log("连续 3 次进食打开食物背包，已暂停自动进食，请手动进食并检查游戏键位。")
+
+    def reset(self) -> None:
+        self.openings = 0
+
+
+@dataclass
 class FoodBagGuard:
     """One post-Z window. Three consecutive matches per Esc, at most two Esc presses."""
 
@@ -523,7 +543,11 @@ class _SafeEatSession:
     started_from_toast: bool = field(init=False, default=False)
     saw_animation: bool = field(init=False, default=False)
 
+    bag_backoff: FoodBagBackoff = field(init=False)
+
     def __post_init__(self) -> None:
+        # 每个任务复用自己的检测器；不在不同实例或任务间共享失败计数。
+        self.bag_backoff = getattr(self.food_vision, "bag_backoff", None) or FoodBagBackoff()
         self.ref_st = self.food_vision.inspect(self.latest)
         self.started_from_toast = bool(
             self.stamina_toast_active_fn is not None
@@ -697,7 +721,8 @@ class _SafeEatSession:
                 # 触发，不能仅因数值非零跳过该分支。先看恢复，再判断最后一份是否用完。
                 st_pre = self.food_vision.inspect(self.latest)
                 if (
-                    self.ref_st.hunger_zero
+                    (not self.bag_backoff.openings or settled or self.pre_eat_settle_s <= 0.0)
+                    and self.ref_st.hunger_zero
                     and not self.started_from_toast
                     and not st_pre.low_stamina_toast
                     and (st_pre.hud_visible or self.saw_animation)
@@ -802,6 +827,8 @@ class _SafeEatSession:
             if early is not None:
                 return (False, early)
 
+        if self.bag_backoff.paused:
+            return (False, (False, 0, self.latest))
         self.saw_animation = False
         bag = FoodBagGuard()
         press_at = task_time.monotonic()
@@ -835,7 +862,8 @@ class _SafeEatSession:
             in_bag = not z_hud_up and is_food_bag(curr, horizontal_scale_of(self.runtime))
             if bag.should_close(in_bag, task_time.monotonic()):
                 self.saw_animation = False
-                if not self._close_food_bag(bag):
+                self.bag_backoff.record(self.runtime)
+                if not self._close_food_bag(bag) or self.bag_backoff.paused:
                     return (True, (False, 0, self.latest))
                 return (True, None)
             if in_bag:
@@ -909,6 +937,8 @@ class _SafeEatSession:
                 return (False, 0, self.latest)
             saw_modal, result = self._run_single_attempt(attempt_idx)
             if result is not None:
+                if result[0] and result[1] > 0:
+                    self.bag_backoff.reset()
                 return result
             if saw_modal:
                 continue
@@ -1028,6 +1058,7 @@ class FoodVision:
         self._horizontal_scale_fn = horizontal_scale_fn
         self._squeezed_cache: dict[float, _SqueezedFood] = {}
         self._idle_zero_at: float | None = None
+        self.bag_backoff = FoodBagBackoff()
         self._z_tpl = self._load_bgr("food_z_key.png")
         self._empty_gray = self._load_gray("food_empty.png")
         self._zero_mask = self._load_gray("food_zero_mask.png")

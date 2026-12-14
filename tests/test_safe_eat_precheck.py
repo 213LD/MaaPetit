@@ -56,34 +56,27 @@ class _MapFoodVision:
 
 
 class TestFoodTap(unittest.TestCase):
-    def test_queues_release_before_waiting_for_laggy_down(self) -> None:
+    def test_food_short_press_uses_one_controller_click_and_honors_stop(self) -> None:
         from maapetit.agent.daily import runtime as runtime_mod
         from maapetit.agent.game_keys import GameKeys
 
         events = []
-        def job(kind, key):
-            events.append((kind, key))
-            return SimpleNamespace(wait=lambda: events.append(kind + " wait") or SimpleNamespace(succeeded=True))
+        def click(key):
+            events.append(key)
+            return SimpleNamespace(wait=lambda: SimpleNamespace(succeeded=key == VK_Z))
 
         rt = object.__new__(runtime_mod.Runtime)
         rt.allow_background = False
         rt.context = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
         rt.game_keys = GameKeys()
-        rt.controller = SimpleNamespace(post_key_down=lambda key: job("down", key), post_key_up=lambda key: job("up", key))
-        with (
-            patch.object(runtime_mod, "active_session", return_value=None),
-            patch.object(runtime_mod, "_wall_time") as clock,
-        ):
-            clock.monotonic.side_effect = [0, 0, 0, 0.5, 1, 1]
+        rt.controller = SimpleNamespace(post_click_key=click)
+        with patch.object(runtime_mod, "active_session", return_value=None):
             self.assertTrue(rt.press_key("food", post_delay=0))
-            clock.sleep.assert_called_once_with(0.032)
-            self.assertEqual(events, [("down", VK_Z), ("up", VK_Z), "up wait", "down wait"])
-            self.assertTrue(rt.press_key("food", post_delay=0))
-            self.assertEqual(clock.sleep.call_count, 1)
-            clock.sleep.side_effect = RuntimeError("interrupted")
-            with self.assertRaisesRegex(RuntimeError, "interrupted"):
-                rt.press_key("food", post_delay=0)
-            self.assertEqual(events[-2:], [("up", VK_Z), "up wait"])
+            rt.game_keys = GameKeys(values={"food": "X"})
+            self.assertFalse(rt.press_key("food", post_delay=0))
+            rt.context.tasker.stopping = True
+            self.assertFalse(rt.press_key("food", post_delay=0))
+        self.assertEqual(events, [VK_Z, ord("X")])
 
 
 class TestPerformSafeEatPrecheck(unittest.TestCase):
@@ -159,6 +152,44 @@ class TestPerformSafeEatPrecheck(unittest.TestCase):
                     pre_eat_ready_fn=lambda f: f != "bag", idle_hud_ready_fn=lambda f: f != "bag",
                 )
             self.assertEqual((ok, eaten, rt.keys), (expected, int(expected), keys))
+
+    def test_bag_opening_limit_survives_new_eat_sessions(self) -> None:
+        vision = _MapFoodVision({"zero": (True, True, True), "bag": (False, False, False),
+                                 "full": (True, False, True)})
+        vision.bag_backoff = food_mod.FoodBagBackoff()
+        # A transient nonzero reading after Esc must not reset the failure count.
+        for attempt in range(4):
+            rt = _ClockRuntime(["zero"] + ["bag"] * 3 + ["full", "zero"])
+            rt.press_key = lambda key, **kw: rt.keys.append(key) or True
+            with (
+                patch.object(food_mod, "task_time", SimpleNamespace(monotonic=lambda: rt.now)),
+                patch.object(food_mod, "is_food_bag", side_effect=lambda frame, scale: frame == "bag"),
+            ):
+                ok, eaten, _ = perform_safe_eat(
+                    rt, vision, "zero", max_attempts=1, pre_eat_settle_s=0.35,
+                    pre_eat_ready_fn=lambda f: f != "bag", idle_hud_ready_fn=lambda f: f != "bag",
+                )
+            self.assertEqual((ok, eaten), (False, 0))
+            self.assertEqual(rt.keys, ["food", "menu"] if attempt < 3 else [])
+            self.assertEqual(any("暂停自动进食" in s for s in rt.logs), attempt == 2)
+
+    def test_first_hud_after_escape_cannot_mask_zero_hunger(self) -> None:
+        vision = _MapFoodVision({"zero": (True, True, True), "bag": (False, False, False),
+                                 "full": (True, False, True)})
+        vision.bag_backoff = food_mod.FoodBagBackoff()
+        rt = _ClockRuntime(["zero"] + ["bag"] * 3 + ["full", "zero", "full"])
+        rt.press_key = lambda key, **kw: rt.keys.append(key) or True
+        with (
+            patch.object(food_mod, "task_time", SimpleNamespace(monotonic=lambda: rt.now)),
+            patch.object(food_mod, "is_food_bag", side_effect=lambda frame, scale: frame == "bag"),
+        ):
+            result = perform_safe_eat(
+                rt, vision, "zero", pre_eat_settle_s=0.35,
+                pre_eat_ready_fn=lambda f: f != "bag", idle_hud_ready_fn=lambda f: f != "bag",
+            )
+        self.assertEqual(result, (True, 1, "full"))
+        self.assertEqual(rt.keys, ["food", "menu", "food"])
+        self.assertEqual(vision.bag_backoff.openings, 0)
 
     def test_waits_until_idle_before_pressing_z(self) -> None:
         rt = _ClockRuntime(["busy_1", "busy_2", "idle_zero", "eating", "idle_full"])
@@ -546,9 +577,8 @@ class TestExplorationAutoEatGuard(unittest.TestCase):
         exp = object.__new__(exp_mod.Exploration)
         exp.context = SimpleNamespace(tasker=SimpleNamespace(stopping=False), get_node_data=lambda _n: {})
         exp.controller = SimpleNamespace(
-            post_key_down=lambda vk: (keys_z.append(round(clock[0], 2)) if vk == VK_Z else None)
+            post_click_key=lambda vk: (keys_z.append(round(clock[0], 2)) if vk == VK_Z else None)
             or SimpleNamespace(wait=lambda: SimpleNamespace(succeeded=True)),
-            post_key_up=lambda vk: SimpleNamespace(wait=lambda: SimpleNamespace(succeeded=True)),
         )
         exp.display_profile = DisplayProfile.WINDOWED
         exp.game_keys = SimpleNamespace(get=lambda name: Binding("key", {"food": VK_Z, "skip": ord("F")}.get(name, 32)))
@@ -685,6 +715,22 @@ class TestExplorationAutoEatGuard(unittest.TestCase):
             self.assertEqual(esc.call_count, 1)
             self.assertGreaterEqual(len(keys), 2)
             self.assertGreaterEqual(keys[1] - keys[0], 1.0)
+
+    def test_assist_pauses_after_three_bags_until_sustained_recovery(self) -> None:
+        def food(t, keys):
+            hidden = bool(keys) and t < keys[-1] + 1.0
+            return FoodStatus(not hidden, not hidden and not (19.0 <= t < 24.0), not hidden)
+
+        with (
+            patch.object(food_mod, "is_food_bag", return_value=True),
+            patch.object(exp_mod.Exploration, "_press_escape", return_value=True) as esc,
+        ):
+            keys, _ = self._run_assist_case(tab_fn=lambda _: True, stop_at=26.0, food_fn=food)
+        self.assertEqual(len(keys), 4, keys)
+        self.assertEqual(esc.call_count, 4)
+        self.assertGreaterEqual(keys[2] - keys[1], 4.2)
+        self.assertLess(keys[2], 19.0)
+        self.assertGreaterEqual(keys[3], 24.0)
 
     def test_unrelated_hud_block_after_z_does_not_confirm_eating(self) -> None:
         keys_z, _ = self._run_assist_case(

@@ -501,23 +501,12 @@ class Runtime:
         return succeeded
 
     def _tap_food(self, code: int, *, background: bool = False) -> bool:
-        """游戏长按餐食键会打开背包。按下和松开之间不要等待任务、截图或按下回执。"""
         if self.stopped:
             return False
         if background:
             return self._foreground_input().click_window_key(code, seconds=_FOOD_TAP_S)
-        started = _wall_time.monotonic()
-        down = self.controller.post_key_down(code)
-        try:
-            remaining = _FOOD_TAP_S - (_wall_time.monotonic() - started)
-            if remaining > 0:
-                _wall_time.sleep(remaining)
-        finally:
-            # 先排入松键，避免卡顿时等待按下回执人为延长按键。
-            released = self.controller.post_key_up(code).wait().succeeded
-            if not released:
-                released = self.controller.post_key_up(code).wait().succeeded
-        return bool(down.wait().succeeded and released)
+        # 两次异步提交之间的延时不等于实际按键时长。让控制器在同一操作内完成短按。
+        return bool(self.controller.post_click_key(code).wait().succeeded)
 
     def press_key(
         self,
