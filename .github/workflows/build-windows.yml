@@ -86,57 +86,28 @@ jobs:
         uses: actions/cache@v5
         with:
           path: .build/client-cache
-          key: client-prebuilt-v2-${{ runner.os }}-${{ hashFiles('client/**', '.node-version', 'rust-toolchain.toml', 'build/update-mirrors.json', 'resource/data/diagnostic_images.json') }}
-      - name: Verify prebuilt desktop client cache
-        id: verify-client-cache
-        shell: pwsh
-        run: |
-          $valid = 'false'
-          uv run --no-project python scripts/release.py check-client-cache --dir .build/client-cache
-          if ($LASTEXITCODE -eq 0) {
-            $valid = 'true'
-          }
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "valid=$valid"
-          exit 0
+          key: client-prebuilt-v3-${{ runner.os }}-${{ hashFiles('client/**', '.node-version', 'rust-toolchain.toml', 'build/update-mirrors.json', 'resource/data/diagnostic_images.json') }}
       - name: Restore runtime download cache
         uses: actions/cache@v5
         with:
           path: .build/downloads
           key: runtime-downloads-v1-${{ runner.os }}-${{ hashFiles('build/runtime.lock.json') }}
+      - uses: pnpm/action-setup@v4
+        if: steps.client-cache.outputs.cache-hit != 'true'
+        with:
+          package_json_file: client/package.json
       - uses: actions/setup-node@v6
-        if: steps.verify-client-cache.outputs.valid != 'true'
+        if: steps.client-cache.outputs.cache-hit != 'true'
         with:
           node-version-file: .node-version
-      - name: Read pinned pnpm version
-        id: pnpm-ver
-        if: steps.verify-client-cache.outputs.valid != 'true'
-        shell: pwsh
-        run: |
-          $pm = (Get-Content -LiteralPath 'client/package.json' -Raw | ConvertFrom-Json).packageManager
-          if ($pm -notmatch '^pnpm@(\d+\.\d+\.\d+)') {
-            throw "client/package.json must pin an exact pnpm version in packageManager (got: $pm)"
-          }
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$($Matches[1])"
-      - name: Restore pnpm store cache
-        if: steps.verify-client-cache.outputs.valid != 'true'
-        uses: actions/cache@v5
-        with:
-          path: .build/pnpm-store
-          key: pnpm-store-v2-${{ runner.os }}-${{ hashFiles('client/pnpm-lock.yaml') }}
-          restore-keys: |
-            pnpm-store-v2-${{ runner.os }}-
-      - name: Restore pnpm CLI tool cache
-        if: steps.verify-client-cache.outputs.valid != 'true'
-        uses: actions/cache@v5
-        with:
-          path: .build/build-tools
-          key: pnpm-tools-v1-${{ runner.os }}-${{ steps.pnpm-ver.outputs.version }}
+          cache: pnpm
+          cache-dependency-path: client/pnpm-lock.yaml
       - name: Install pinned Rust toolchain
-        if: steps.verify-client-cache.outputs.valid != 'true'
+        if: steps.client-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: rustup show
       - name: Restore Rust compilation cache
-        if: steps.verify-client-cache.outputs.valid != 'true'
+        if: steps.client-cache.outputs.cache-hit != 'true'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: client/src-tauri
@@ -154,16 +125,7 @@ jobs:
           } else {
             Write-Warning 'NSIS 3 makensis.exe is unavailable; Auto mode will skip the optional setup package.'
           }
-          ./scripts/build.ps1 -Action Package -InstallerMode Auto -ClientCache .build/client-cache -SaveClientCache .build/client-cache -PnpmStore .build/pnpm-store
-      - name: Upload npm diagnostics on failure
-        if: failure()
-        uses: actions/upload-artifact@v6
-        with:
-          name: MaaPetit-build-npm-logs
-          path: .build/npm-cache/_logs/*.log
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 7
+          ./scripts/build.ps1 -Action Package -InstallerMode Auto -ClientCache .build/client-cache -SaveClientCache .build/client-cache
       - uses: actions/upload-artifact@v6
         with:
           name: MaaPetit-Windows-x64
@@ -182,6 +144,8 @@ jobs:
     permissions:
       contents: write
       actions: write
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -224,3 +188,13 @@ jobs:
       ref: ${{ needs.prepare.outputs.sha }}
       tag: v${{ needs.prepare.outputs.version }}
     secrets: inherit
+
+  linux:
+    needs: [prepare, publish]
+    if: needs.prepare.outputs.should_build == 'true' && needs.publish.outputs.published == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build-linux.yml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
+      release_tag: v${{ needs.prepare.outputs.version }}

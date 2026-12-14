@@ -1,0 +1,55 @@
+{
+  "task": [
+    {
+      "name": "auto_recovery",
+      "label": "$task.auto_recovery.label",
+      "description": "$task.auto_recovery.description",
+      "group": ["experimental"],
+      "default_check": false,
+      "entry": "MaaPetit_AutoRecovery",
+      "controller": ["petit_windows", "petit_linux_gamescope", "petit_linux_portal"],
+      "option": ["AutoRecovery_CustomMovement"]
+    }
+  ],
+  "option": {
+    "AutoRecovery_CustomMovement": {
+      "type": "switch",
+      "label": "$option.AutoRecovery_CustomMovement.label",
+      "description": "$option.AutoRecovery_CustomMovement.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "option": ["AutoRecovery_Movements"],
+          "pipeline_override": {
+            "MaaPetit_AutoRecovery": {"custom_action_param": {"custom_movement": true}}
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_AutoRecovery": {"custom_action_param": {"custom_movement": false}}
+          }
+        }
+      ]
+    },
+    "AutoRecovery_Movements": {
+      "type": "input",
+      "label": "$option.AutoRecovery_Movements.label",
+      "inputs": [
+        {
+          "name": "steps",
+          "input_type": "movement_steps",
+          "label": "$option.AutoRecovery_Movements.label",
+          "default": "[[\"backward\",\"2\"],[\"right\",\"0.7\"],[\"backward\",\"2.5\"],[\"right\",\"2\"]]",
+          "pattern_msg": "$option.AutoRecovery_Movements.error"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_AutoRecovery": {"custom_action_param": {"movements": "{steps}"}}
+      }
+    }
+  }
+}

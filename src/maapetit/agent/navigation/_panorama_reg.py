@@ -15,12 +15,16 @@ from typing import Any
 import cv2
 import numpy as np
 
-_PANO_ORB = cv2.ORB_create(nfeatures=650)
+from maapetit.agent.img_types import Frame, MaskBool
+
+# OpenCV 的空 Mat 与未传入掩膜等价；4.10 的 detectAndCompute 存根只接受 MatLike。
+_EMPTY_ORB_MASK = np.empty((0, 0), dtype=np.uint8)
+_PANO_ORB = cv2.ORB.create(nfeatures=650)
 _PANO_BF = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=False)
 _DILATE_KERNEL = np.ones((5, 5), dtype=np.uint8)
 
 
-def _to_gray(img: np.ndarray) -> np.ndarray:
+def _to_gray(img: Frame) -> Frame:
     return img if img.ndim == 2 else cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
 
 
@@ -41,7 +45,7 @@ def _ocr_hit_center(hit: Any) -> tuple[float, float] | None:
     return None
 
 
-def estimate_vignette_ratio(img: np.ndarray) -> float:
+def estimate_vignette_ratio(img: Frame) -> float:
     """估算视口中心与左右边缘的亮度比（实机 5× 径向暗角通常 >= 2.2，无暗角合成图约 1.0）。"""
     gray = _to_gray(img)
     h, w = gray.shape[:2]
@@ -57,7 +61,7 @@ def estimate_vignette_ratio(img: np.ndarray) -> float:
     return center_m / max(4.0, edge_m)
 
 
-def _highpass_map_feature(img: np.ndarray, *, as_uint8: bool = True, sigma_ratio: float = 0.09) -> np.ndarray:
+def _highpass_map_feature(img: Frame, *, as_uint8: bool = True, sigma_ratio: float = 0.09) -> Frame:
     """对数同态高通预处理：抵消 `I = V * R` 乘性径向暗角与固定屏幕亮斑，保留地图局部纹理。"""
     gray = _to_gray(img).astype(np.float32)
     h, w = gray.shape[:2]
@@ -74,7 +78,7 @@ def _highpass_map_feature(img: np.ndarray, *, as_uint8: bool = True, sigma_ratio
     return np.clip(128.0 + norm * 38.0, 0.0, 255.0).astype(np.uint8)
 
 
-def _dynamic_label_mask(img: np.ndarray) -> np.ndarray:
+def _dynamic_label_mask(img: Frame) -> MaskBool:
     """屏蔽紧凑动态前景标签（浮空白字昵称+深描边外环、四边离屏 `◀/▶/▲/▼` 字条、亮橙箭头），不误伤大雪原。"""
     h, w = img.shape[:2]
     mask = np.zeros((h, w), dtype=bool)
@@ -141,7 +145,7 @@ def _dynamic_label_mask(img: np.ndarray) -> np.ndarray:
     return mask
 
 
-def _ncc_2d(a: np.ndarray, b: np.ndarray, valid_mask: np.ndarray | None = None) -> float:
+def _ncc_2d(a: Frame, b: Frame, valid_mask: MaskBool | None = None) -> float:
     """计算两个同尺寸区域的归一化互相关（NCC ∈ [-1, 1]）。"""
     if a.shape != b.shape or a.size == 0:
         return 0.0
@@ -158,13 +162,13 @@ def _ncc_2d(a: np.ndarray, b: np.ndarray, valid_mask: np.ndarray | None = None) 
 
 
 def _overlap_highpass_ncc(
-    prev_hp: np.ndarray,
-    curr_hp: np.ndarray,
+    prev_hp: Frame,
+    curr_hp: Frame,
     bg_dx: float,
     bg_dy: float,
     *,
-    prev_dyn: np.ndarray | None = None,
-    curr_dyn: np.ndarray | None = None,
+    prev_dyn: MaskBool | None = None,
+    curr_dyn: MaskBool | None = None,
     margin_ratio: float = 0.08,
 ) -> tuple[float, int]:
     """验证候选背景平移 `(bg_dx, bg_dy)` 在真实重叠区的高通 NCC 与有效像素数。"""
@@ -178,7 +182,7 @@ def _overlap_highpass_ncc(
         return (0.0, 0)
     px0, py0, px1, py1 = cx0 - dx, cy0 - dy, cx1 - dx, cy1 - dy
     p_sub, c_sub = prev_hp[py0:py1, px0:px1], curr_hp[cy0:cy1, cx0:cx1]
-    valid: np.ndarray | None = None
+    valid: MaskBool | None = None
     if prev_dyn is not None or curr_dyn is not None:
         valid = np.ones(p_sub.shape, dtype=bool)
         if prev_dyn is not None:
@@ -214,16 +218,16 @@ def _step_allowed(
 
 
 def _orb_ransac_shift(
-    ref_u8: np.ndarray,
-    curr_u8: np.ndarray,
+    ref_u8: Frame,
+    curr_u8: Frame,
     *,
-    ref_mask: np.ndarray | None = None,
-    curr_mask: np.ndarray | None = None,
+    ref_mask: Frame | None = None,
+    curr_mask: Frame | None = None,
 ) -> tuple[bool, float, float, float]:
     """在灰度或高通 uint8 图上运行 ORB + RANSAC 4-DOF 相似变换估移。"""
     gh, gw = ref_u8.shape[:2]
-    kp1, des1 = _PANO_ORB.detectAndCompute(ref_u8, ref_mask)
-    kp2, des2 = _PANO_ORB.detectAndCompute(curr_u8, curr_mask)
+    kp1, des1 = _PANO_ORB.detectAndCompute(ref_u8, _EMPTY_ORB_MASK if ref_mask is None else ref_mask)
+    kp2, des2 = _PANO_ORB.detectAndCompute(curr_u8, _EMPTY_ORB_MASK if curr_mask is None else curr_mask)
     if des1 is None or des2 is None or len(kp1) < 10 or len(kp2) < 10:
         return (False, 0.0, 0.0, 0.0)
     good = [
@@ -235,8 +239,8 @@ def _orb_ransac_shift(
     ]
     if len(good) < 10:
         return (False, 0.0, 0.0, 0.0)
-    src = np.float32([kp1[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
-    dst = np.float32([kp2[m.trainIdx].pt for m in good]).reshape(-1, 1, 2)
+    src = np.asarray([kp1[m.queryIdx].pt for m in good], dtype=np.float32).reshape(-1, 1, 2)
+    dst = np.asarray([kp2[m.trainIdx].pt for m in good], dtype=np.float32).reshape(-1, 1, 2)
     mat, inliers = cv2.estimateAffinePartial2D(
         src, dst, method=cv2.RANSAC, ransacReprojThreshold=3.5, maxIters=1500, confidence=0.99
     )
@@ -256,8 +260,8 @@ def _orb_ransac_shift(
 
 
 def estimate_tile_shift(
-    prev_img: np.ndarray,
-    curr_img: np.ndarray,
+    prev_img: Frame,
+    curr_img: Frame,
     *,
     expected_sign: tuple[int, int] | None = None,
     min_step_px: float = 16.0,
@@ -273,7 +277,9 @@ def estimate_tile_shift(
     orb_fn = _orb_ransac_shift if orb_shift_fn is None else orb_shift_fn
     pc_fn = cv2.phaseCorrelate if phase_correlate_fn is None else phase_correlate_fn
 
-    def _ret(ok: bool, dx: float, dy: float, conf: float, reason: str):
+    def _ret(ok: bool, dx: float, dy: float, conf: float, reason: str) -> (
+        tuple[bool, float, float, float] | tuple[bool, float, float, float, str]
+    ):
         return (ok, dx, dy, conf, reason) if return_reason else (ok, dx, dy, conf)
 
     prev_g, curr_g = _to_gray(prev_img), _to_gray(curr_img)
@@ -296,7 +302,7 @@ def estimate_tile_shift(
     curr_dyn = _dynamic_label_mask(curr_img) if curr_img.ndim == 3 else None
     ncc_zero = 0.0
     if ph == ch and pw == cw and p_inner.shape[0] >= 16 and p_inner.shape[1] >= 16:
-        z_mask: np.ndarray | None = None
+        z_mask: MaskBool | None = None
         if prev_dyn is not None or curr_dyn is not None:
             z_mask = np.ones(p_inner.shape, dtype=bool)
             if prev_dyn is not None:
@@ -418,8 +424,8 @@ def estimate_tile_shift(
 
 
 def estimate_tile_rigid_transform(
-    prev_img: np.ndarray,
-    curr_img: np.ndarray,
+    prev_img: Frame,
+    curr_img: Frame,
     *,
     expected_sign: tuple[int, int] | None = None,
     min_step_px: float = 16.0,
@@ -450,8 +456,8 @@ def estimate_tile_rigid_transform(
 
 
 def estimate_bg_shift_robust(
-    ref_img: np.ndarray,
-    curr_img: np.ndarray,
+    ref_img: Frame,
+    curr_img: Frame,
     *,
     orb_shift_fn: Callable[..., tuple[bool, float, float, float]] | None = None,
     phase_correlate_fn: Callable[..., Any] | None = None,
@@ -477,7 +483,7 @@ def estimate_bg_shift_robust(
     curr_u8 = np.clip(128.0 + curr_hp * 38.0, 0.0, 255.0).astype(np.uint8)
     mx = int(gw * 0.10) if (vignetted and gw >= 80) else 0
     my = int(gh * 0.08) if (vignetted and gh >= 60) else 0
-    inner_mask: np.ndarray | None = None
+    inner_mask: Frame | None = None
     if mx > 0 or my > 0:
         inner_mask = np.zeros((gh, gw), dtype=np.uint8)
         inner_mask[my : gh - my, mx : gw - mx] = 255
@@ -527,8 +533,8 @@ def estimate_bg_shift_robust(
 
 
 def _detect_protruding_pier_x(
-    sand_mask: np.ndarray,
-    hsv: np.ndarray,
+    sand_mask: MaskBool,
+    hsv: Frame,
     west_x: float,
     east_x: float,
     mid0: int,
@@ -586,7 +592,7 @@ def _detect_protruding_pier_x(
     return 0.5 * float(best_run[0] + best_run[1]) if best_run is not None else None
 
 
-def detect_pano_coast_bounds(pano_bgr: np.ndarray) -> tuple[float, float, float | None]:
+def detect_pano_coast_bounds(pano_bgr: Frame) -> tuple[float, float, float | None]:
     """从拼接后的南海岸全景图中估算沙滩西端、东端及木栈桥中心 X 坐标。"""
     ph, pw = pano_bgr.shape[:2]
     if ph <= 0 or pw <= 0:

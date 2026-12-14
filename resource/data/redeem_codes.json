@@ -1,16 +1,96 @@
 {
-  "updated_at": "2026-12-04",
+  "author": "MortalCat",
+  "updated_at": "2026-12-11",
   "codes": [
-    "XBGD1204",
-    "XBGD1204CC",
-    "XBGD666",
-    "XBGDYYDS",
-    "XBGDmysGZ",
-    "XBGDbzYY",
-    "XBGDtapHP",
-    "XBGDhykbFX",
-    "XBGDwbTT",
-    "XBGD4399ICON",
-    "MWDX1204"
+    {
+      "code": "XBGD1204",
+      "reward": "奇物海哨*10",
+      "all_rewards": "",
+      "expires_at": "2027-01-03 10:00"
+    },
+    {
+      "code": "XBGD1204CC",
+      "reward": "开服小礼",
+      "all_rewards": "",
+      "expires_at": ""
+    },
+    {
+      "code": "MWDX1204",
+      "reward": "小海哨*1 露芽*60",
+      "all_rewards": "",
+      "expires_at": ""
+    },
+    {
+      "code": "XBGD666",
+      "reward": "碎钱*50 木材*3",
+      "all_rewards": "",
+      "expires_at": ""
+    },
+    {
+      "code": "XBGDYYDS",
+      "reward": "碎钱*50 碎石*3",
+      "all_rewards": "",
+      "expires_at": ""
+    },
+    {
+      "code": "XBGDhykbFX",
+      "reward": "好游快爆专属头像",
+      "all_rewards": "",
+      "expires_at": ""
+    },
+    {
+      "code": "XBGDtapHP",
+      "reward": "taptap专属头像",
+      "all_rewards": "",
+      "expires_at": ""
+    },
+    {
+      "code": "XBGD4399ICON",
+      "reward": "4399游戏盒专属头像",
+      "all_rewards": "",
+      "expires_at": ""
+    },
+    {
+      "code": "XBGDbzYY",
+      "reward": "B站专属头像",
+      "all_rewards": "",
+      "expires_at": ""
+    },
+    {
+      "code": "XBGDmysGZ",
+      "reward": "米游社专属头像",
+      "all_rewards": "",
+      "expires_at": ""
+    },
+    {
+      "code": "XBGDwbTT",
+      "reward": "微博专属头像",
+      "all_rewards": "",
+      "expires_at": ""
+    },
+    {
+      "code": "XBGDKLxhs",
+      "reward": "小红书专属头像",
+      "all_rewards": "",
+      "expires_at": ""
+    },
+    {
+      "code": "XBGDdyHAO",
+      "reward": "抖音专属头像",
+      "all_rewards": "",
+      "expires_at": ""
+    },
+    {
+      "code": "HANVT5WDAL86",
+      "reward": "碎钱*300 足迹*200",
+      "all_rewards": "",
+      "expires_at": ""
+    },
+    {
+      "code": "XBGDGOGO",
+      "reward": "奇物海哨*5",
+      "all_rewards": "",
+      "expires_at": "2027-01-05 23:59"
+    }
   ]
 }

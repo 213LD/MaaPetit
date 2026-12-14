@@ -18,7 +18,9 @@ from typing import Any
 
 import cv2
 import numpy as np
+from numpy.typing import NDArray
 
+from maapetit.agent.img_types import Frame, MaskBool
 from maapetit.agent.game_keys import Binding
 
 from ._panorama_spherical import clamp_reprobe_grid
@@ -116,7 +118,7 @@ def solve_axis_speeds(
     return (v_x, v_y)
 
 
-def sample_sprint_glow_mean(frame: np.ndarray | None) -> float:
+def sample_sprint_glow_mean(frame: Frame | None) -> float:
     """采样右下角冲刺图标光晕均值（用于记录夜间/高光下 HUD 可检测度）。"""
     if frame is None or getattr(frame, "ndim", 0) != 3 or getattr(frame, "size", 0) == 0:
         return 0.0
@@ -189,7 +191,7 @@ def sanitize_calibration_dict(cal: dict[str, Any] | None) -> dict[str, Any]:
     return out
 
 
-def _prepare_avoid_array(avoid_points: Sequence[tuple[float, float]], origin: tuple[float, float], max_r: float) -> np.ndarray:
+def _prepare_avoid_array(avoid_points: Sequence[tuple[float, float]], origin: tuple[float, float], max_r: float) -> NDArray[np.float64]:
     if not avoid_points:
         return np.empty((0, 2), dtype=np.float64)
     arr = np.asarray(avoid_points, dtype=np.float64)
@@ -204,7 +206,7 @@ def measure_corridor_along_yaw(
     grid: WeightedTraversableGrid, start_xy: tuple[float, float], yaw_deg: float, *,
     max_dist_px: float = 200.0, clearance_cells: int = 2, max_cell_cost: float = 1.25,
     require_flat: bool = True, step_px: float = 3.0,
-    avoid_points: Sequence[tuple[float, float]] = (), avoid_radius_px: float = 22.0,
+    avoid_points: Sequence[tuple[float, float]] | NDArray[np.float64] = (), avoid_radius_px: float = 22.0,
 ) -> tuple[float, float]:
     """沿指定罗盘航向度量安全宽走廊长度，返回 `(dist_px, min_avoid_dist_px)`。"""
     step, res, clr = max(1.0, float(step_px)), float(grid.resolution_px), max(0, int(clearance_cells))
@@ -214,7 +216,7 @@ def measure_corridor_along_yaw(
     px, py = -uy, ux
     cost_arr, jump_arr, tc_arr, max_c = grid.cost, grid.jump_mask, grid.terrain_code, float(max_cell_cost)
     avoid_arr = (
-        avoid_points if isinstance(avoid_points, np.ndarray)
+        np.asarray(avoid_points, dtype=np.float64) if isinstance(avoid_points, np.ndarray)
         else _prepare_avoid_array(avoid_points, start_xy, float(max_dist_px) + float(avoid_radius_px) + 16.0)
     )
     av_r2, min_av2 = float(avoid_radius_px) ** 2, 1e12
@@ -272,7 +274,7 @@ def find_open_calibration_corridor(
     return None if (best_out is None or best_out[1] < float(min_dist_px)) else (round(best_out[0], 1), round(best_out[1], 2))
 
 
-def _flat_no_jump_mask(grid: WeightedTraversableGrid, max_cell_cost: float = 1.25) -> np.ndarray:
+def _flat_no_jump_mask(grid: WeightedTraversableGrid, max_cell_cost: float = 1.25) -> MaskBool:
     return np.isfinite(grid.cost) & (grid.jump_mask == 0) & (grid.cost <= float(max_cell_cost)) & (grid.terrain_code == TERRAIN_FLAT)
 
 
@@ -388,7 +390,7 @@ def _walk_leg_guarded(
     elapsed, stalled = 0.0, False
     adapter = getattr(driver, "adapter", None)
     hold_bind = Binding("key", int(hold_vk)) if (hold_vk is not None and adapter is not None and hasattr(adapter, "_down") and hasattr(adapter, "_up")) else None
-    if hold_bind is not None:
+    if hold_bind is not None and adapter is not None:
         adapter._down(hold_bind)
     driver.move(1.0, 0.0)
     t_wall0 = time.monotonic()
@@ -409,7 +411,7 @@ def _walk_leg_guarded(
     finally:
         real_elapsed = max(0.0, time.monotonic() - t_wall0)
         driver.move(0.0, 0.0)
-        if hold_bind is not None:
+        if hold_bind is not None and adapter is not None:
             adapter._up(hold_bind)
     # 实机运行时计入截屏与帧差耗时（离线零休眠单测 real_elapsed≈0 时保留名义 elapsed）。
     eff_elapsed = real_elapsed if (real_elapsed >= max(0.05, elapsed * 0.5)) else elapsed
@@ -417,7 +419,7 @@ def _walk_leg_guarded(
 
 
 def _default_probe(
-    map_session: MapViewSession, runtime: Any, pano_cache: IslandPanoramaCache, h_rect: np.ndarray,
+    map_session: MapViewSession, runtime: Any, pano_cache: IslandPanoramaCache, h_rect: Frame,
     self_name: str, planet_name: str | None, predicted_xy: tuple[float, float] | None, grid_rows: int, grid_cols: int,
 ) -> tuple[tuple[float, float], float, bool] | None:
     if callable(getattr(runtime, "swipe", None)):
@@ -458,7 +460,7 @@ def _record_leg(
 
 
 def run_multi_speed_calibration(
-    runtime: Any, pano_cache: IslandPanoramaCache, grid: WeightedTraversableGrid, h_rect: np.ndarray, *,
+    runtime: Any, pano_cache: IslandPanoramaCache, grid: WeightedTraversableGrid, h_rect: Frame, *,
     map_session: MapViewSession, motion_driver: Any | None = None, self_name: str = "",
     planet_name: str | None = None, grid_rows: int = 4, grid_cols: int = 4,
     avoid_points: Sequence[tuple[float, float]] = (), allow_relocate: bool = True,

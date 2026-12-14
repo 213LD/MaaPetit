@@ -1,61 +1,22 @@
-name: "✨ 功能建议 / Feature Request"
-description: "提出新任务、识图/寻路增强、规划工作台或客户端体验改进 / Suggest a new task, vision/navigation upgrade, workbench, or UX improvement"
-title: "feat: "
+name: "功能建议 / Feature Request"
+description: "提出新功能或体验改进建议 / Suggest a feature or improvement"
 labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
       value: |
-        欢迎提出改进想法！请注意 MaaPetit 坚持 **纯视觉识别 + 外部模拟键鼠**、**零内存/封包修改**、**免费开源** 的安全边界；若计划提交较大规模的 PR，也欢迎先查阅 [参与贡献与 PR 指南](https://github.com/architect9331/MaaPetit/blob/main/docs/zh-cn/develop/contributing.md)。
-
-        Feature ideas are welcome! MaaPetit strictly operates via **pure vision + external input**, with **no memory/packet tampering**.
-
-  - type: dropdown
-    id: category
-    attributes:
-      label: "🗂️ 建议分类 / Category"
-      options:
-        - "🆕 新自动化任务 / New Automation Task"
-        - "🎣 自动钓鱼与渔获统计 / Auto-Fishing & Harvest Stats"
-        - "🍳 安全自动做菜与日常领奖 / Auto-Cooking & Daily Claims"
-        - "✨ 常驻探索辅助 / Resident Assist Helpers"
-        - "👁️ 视觉识别与 ONNX 检测模型 / Vision & Detection Models"
-        - "🧭 3D 寻路与 M 地图返海 / 3D Navigation & Map Return"
-        - "🌻 离线规划工作台 / Planning Workbenches"
-        - "🖥️ 客户端界面、主题、HDR 与更新 / Client UI, HDR & Updates"
-        - "🤖 本地 MCP / Web 远程服务 / Local MCP or Web Service"
-        - "📌 其他 / Other"
-    validations:
-      required: true
+        MaaPetit 仅基于纯视觉识别与外部模拟键鼠实现，不涉及内存/封包修改或自动付费/抽卡操作。
 
   - type: textarea
     id: problem
     attributes:
-      label: "🎯 使用场景与痛点 / Use Case & Problem"
-      description: "你在游玩《星布谷地》时遇到什么重复操作或痛点，希望 MaaPetit 帮你解决什么？/ What repetitive workflow or limitation should this solve?"
+      label: "使用场景与痛点 / Problem & Use Case"
+      description: "你希望解决什么问题或重复操作？"
     validations:
       required: true
 
   - type: textarea
     id: proposal
     attributes:
-      label: "💡 期望方案与安全护栏 / Proposed Solution & Safeguards"
-      description: "简述触发方式、配置项或边界保护（如防误消耗紫/金品质材料）；如涉及 3D 大世界走位/按键，请说明是否接受前台独占运行 / Describe workflow, options, safety guards, and foreground input expectations"
-    validations:
-      required: true
-
-  - type: textarea
-    id: references
-    attributes:
-      label: "📸 参考截图或补充资料（可选）/ References or Masked Screenshots (Optional)"
-      description: "若涉及尚未适配的游戏界面，欢迎附上 `16:9` 窗口或 `16:10` 全屏客户区实机截图，并**遮黑右下角 UID** / Attach UID-masked `16:9` or `16:10` client-area screenshots if applicable"
-
-  - type: checkboxes
-    id: checklist
-    attributes:
-      label: "✅ 确认事项 / Checklist"
-      options:
-        - label: "我已检索现有 Issue，未找到相同建议 / I searched existing issues for duplicates"
-          required: true
-        - label: "该建议仅依赖纯视觉识别与外部模拟键鼠，不涉及注入/篡改或自动付费/抽卡操作 / Pure vision + external input only; no injection or auto-spend/gacha"
-          required: true
+      label: "期望方案或补充说明（可选）/ Proposed Solution (Optional)"
+      description: "如有具体交互想法、配置项或脱敏截图可附在此处（请遮挡右下角 UID）"

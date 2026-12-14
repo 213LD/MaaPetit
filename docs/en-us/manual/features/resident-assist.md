@@ -2,7 +2,7 @@
 
 When you are playing *Petit Planet* manually instead of running a task queue, switch on **Resident Assist** on the right-hand **Petit Planet · Quick Assist** card to let lightweight helpers handle repetitive prompts in the background.
 
-![Expanded Resident Assist configuration panel](../../../images/resident-assist.png)
+![Expanded Resident Assist configuration panel](../../../images/resident-assist-en.png)
 
 ## Master Toggle & Manager
 
@@ -18,7 +18,7 @@ When you are playing *Petit Planet* manually instead of running a task queue, sw
 | **Auto-Pickup** | Exploration & Interaction | Disabled | Presses the Interact key on enabled `[F]` prompts for drops, weeds, shells, dew, flowers, or mature crops without talking to Neighbors or triggering furniture |
 | **Auto-Jump** | Exploration & Interaction | Disabled | Presses `Space` when the yellow jump indicator appears on the right near low obstacles or bushes |
 | **Auto-Sprint** | Exploration & Interaction | Disabled | While you hold a movement key with the game in the foreground, presses Shift when the bottom-right running icon shows the normal state |
-| **Auto-Eat Food** | Exploration & Interaction | Disabled | Presses `Z` when bottom-right stamina reaches `0` (or the no-stamina tool toast appears) and quick-slot food is equipped; skips safely when blocked or during a fish bite |
+| **Auto-Eat Food** | Exploration & Interaction | Disabled | Presses `Z` when bottom-right stamina reaches `0` (or the no-stamina tool toast appears) and quick-slot food is equipped. Skips when blocked or during a fish bite. If yellow grass or blurred edges obscure the digit, the helper checks two frames to confirm a standalone zero. If the game rejects the key with the Chinese UI-unavailable message, the helper retries once when controls are available |
 | **Auto-Reel Fishing** | Gathering & Activities | Disabled | Watches for the bite icon after you cast manually, holds Left Mouse Button to reel with high-duty red-line anti-snap control, logs catches (including Radiant fish) to the Fishing Report, and releases once landed |
 | **Auto-Clamming** | Gathering & Activities | Disabled | Left-clicks automatically when holding Clamming Tongs and the yellow capture icon pops up |
 | **Auto-Bug Catching** | Gathering & Activities | Disabled | Left-clicks automatically when holding a Bug Net and the yellow butterfly capture icon pops up |
@@ -39,7 +39,7 @@ Configure how **Auto-Dialogue** treats right-side choice pills under **Settings 
 - **Avoid Neighbor & Function Menus by Default** (`Enabled (Recommended)` by default): Pauses auto-selection whenever visible choices contain Neighbor or shop menu keywords (such as *Starsea Voyage*, *Galactic Bazaar*, *Chat*, *Gift*, *Outfits*, *Move House*, *Shop*, *Buy*, or *Goodbye*) so you stay in control of functional menus.
 - **Dialogue Choice Exclusion Keywords (Blacklist)**: Enter optional space- or comma-separated keywords that should also pause auto-selection.
 
-## Auto-Pickup Filter (3 Sub-Toggles & Lists)
+## Auto-Pickup Filter (4 Sub-Toggles & Lists)
 
 Open **Settings -> Task Settings -> Auto-Pickup Filter** to control exactly which `[F]` prompts trigger **Auto-Pickup**:
 
@@ -48,8 +48,9 @@ Open **Settings -> Task Settings -> Auto-Pickup Filter** to control exactly whic
 | **Standard Pickup (`[F] Pick up`)** | `Enabled (Recommended)` | Matches exact `[F] Pick up` prompts for ground drops, weeds, shells, dew, gift boxes, and wild flowers without fuzzy-matching snowballs or furniture |
 | **Harvest Mature Crops (`[F] Harvest`)** | `Disabled` | Off by default so walking past decorative plots or `2x2` Dream King setups never plucks mature crops; turn on when harvesting fields |
 | **Pick Up Snowballs (`[F] Pick Up Snowball`)** | `Disabled` | Off by default so snowy areas do not clog your backpack or interrupt sprinting |
+| **Open Chests (`[F] Open`)** | `Disabled` | Exact-match toggle for `[F] Open` prompts (such as Starsea Voyage island chests) without matching compound prompts like *Open Fridge*; off by default so indoor interactive furniture does not trigger unexpectedly |
 | **Auto-Pickup Exclusion Keywords (Blacklist)** | Empty | Highest priority: skips interaction if the prompt contains any listed keyword (comma- or space-separated), overriding enabled sub-toggles and the whitelist |
-| **Auto-Pickup Extra Trigger Keywords (Whitelist)** | Empty | Additional prompt words allowed to trigger Interact beyond the three sub-toggles above |
+| **Auto-Pickup Extra Trigger Keywords (Whitelist)** | Empty | Additional prompt words allowed to trigger Interact beyond the four sub-toggles above |
 
 ## Safe Auto-Eat Pre-Check
 

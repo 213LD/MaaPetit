@@ -7,15 +7,36 @@ without re-running `@agent_action`.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
+from functools import lru_cache
+import math
 from pathlib import Path
+import re
 import time as wall_time
+from typing import Any, Literal, Protocol
 
 import cv2
 import numpy as np
 
+from maapetit.agent.account_state import account_state_lock, load_account_state, save_account_state
+from maapetit.agent.daily.clock import (
+    DAILY_RESET_HOUR,
+    MAX_RETAINED_DAYS,
+    server_day_key,
+    server_day_start,
+    server_now,
+)
 from maapetit.agent.daily.runtime import RESOURCE
+from maapetit.agent.game_view import (
+    REFERENCE_VIEWPORT,
+    GameViewport,
+    anchor_roi as _anchor_roi,
+    hud_roi as _hud_roi,
+    anchor_roi as _anchor_roi,
+)
+from maapetit.agent.img_types import Frame
 
 # Calibrated 1280x720 ROIs for 足迹手册 (Loomi Footprints).
 FOOTPRINTS_HEADER_ROI = (30, 15, 260, 75)
@@ -64,7 +85,7 @@ ENCYCLOPEDIA_TOP_PILL_ROI = (340, 6, 600, 76)
 ENCYCLOPEDIA_MILESTONE_BAR_ROI = (280, 608, 940, 98)
 ENCYCLOPEDIA_CAPSULE_ROI = (50, 605, 315, 95)
 ENCYCLOPEDIA_CAPSULE_PT = (180, 656)
-ENCYCLOPEDIA_GROUP_GIFT_ROI = (1110, 82, 85, 535)
+ENCYCLOPEDIA_GROUP_GIFT_ROI = (1100, 82, 130, 540)
 # Full category content viewport (above bottom 收集度 capsule/bar at y>=608, covering both
 # right-side per-group chests at x~=1140 and all 6 columns of grid-card badges such as 服饰->套装).
 ENCYCLOPEDIA_CONTENT_GIFT_ROI = (60, 82, 1165, 526)
@@ -83,6 +104,12 @@ ENCYCLOPEDIA_CATEGORY_KEYWORDS = ("生物", "植物", "杂物", "家具", "服�
 ENCYCLOPEDIA_SETTLE_CONFIRM_ROI = (860, 610, 360, 100)
 ENCYCLOPEDIA_SETTLE_TEXT_ROI = (260, 180, 760, 260)
 ENCYCLOPEDIA_SETTLE_KEYWORDS = ("新的万象记录", "万象记录", "稀有记录")
+# Per-record breakdown screen ("总计收藏值" / "下一个" / top-right "Esc 跳过").
+ENCYCLOPEDIA_SETTLE_SKIP_ROI = (1080, 0, 200, 90)
+ENCYCLOPEDIA_SETTLE_SKIP_KEYWORDS = ("跳过", "Skip")
+ENCYCLOPEDIA_SETTLE_SKIP_PT = (1195, 34)
+ENCYCLOPEDIA_SETTLE_CARD_ROI = (500, 350, 380, 260)
+ENCYCLOPEDIA_SETTLE_CARD_KEYWORDS = ("总计收藏值", "下一个")
 
 # Shared reward overlay detection.
 REWARD_POPUP_PROMPT_KEYWORDS = ("点击屏幕继续", "点击空白处继续", "点击任意位置继续", "点击继续")
@@ -99,16 +126,84 @@ _ORANGE_BADGE_UPPER = np.array([20, 255, 255], dtype=np.uint8)
 _ORANGE_JUMP_LOWER = np.array([3, 150, 180], dtype=np.uint8)
 _ORANGE_JUMP_UPPER = np.array([16, 255, 255], dtype=np.uint8)
 
-_BadgeCore = tuple[int, int, np.ndarray]
-_BadgeVariant = tuple[int, int, np.ndarray, np.ndarray, np.ndarray, int]
+_BadgeCore = tuple[int, int, Frame]
+_BadgeVariant = tuple[int, int, Frame, Frame, Frame, int]
 _BADGE_MATCHER_CACHE: dict[
-    tuple[int, tuple[int, ...], int, int],
+    tuple[int, tuple[int, ...], int, int, float],
     tuple[tuple[_BadgeCore, ...], tuple[_BadgeVariant, ...]],
+] = {}
+_GROUP_GIFT_VARIANTS_CACHE: dict[
+    tuple[int, tuple[int, ...], int, int],
+    tuple[_BadgeVariant, ...],
 ] = {}
 
 
+def _get_group_gift_variants(tpl: Frame) -> tuple[_BadgeVariant, ...]:
+    """Build cached circular-masked ~2x variants for large right-column group gift chests & jump buttons.
+
+    On 万象收藏 category pages, completed per-group reward chests (orange gift circle on a golden
+    bar with a top-right '!' badge) and the floating orange gift jump button share the same circular
+    orange-and-white gift artwork as `gift_badge.png` (20x20) at roughly 1.85x-2.15x scale (~37-43px).
+    """
+    th, tw = tpl.shape[:2]
+    key = (id(tpl), tpl.shape, int(tpl[0, 0, 0]), int(tpl[th // 2, tw // 2, 0]))
+    cached = _GROUP_GIFT_VARIANTS_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    cx, cy = (tw - 1) / 2.0, (th - 1) / 2.0
+    radius = min(tw, th) * 0.44
+    yy, xx = np.mgrid[0:th, 0:tw]
+    base_mask = (((xx - cx) ** 2 + (yy - cy) ** 2) <= radius**2).astype(np.uint8) * 255
+    variants: list[_BadgeVariant] = []
+    seen_variants: set[tuple[int, int]] = set()
+    for base_scale in (1.75, 1.90, 2.05, 2.20):
+        for v_aspect in (1.0, 0.9):
+            nw = max(24, int(round(tw * base_scale)))
+            nh = max(24, int(round(th * base_scale * v_aspect)))
+            if (nw, nh) in seen_variants:
+                continue
+            seen_variants.add((nw, nh))
+            t_s = cv2.resize(tpl, (nw, nh), interpolation=cv2.INTER_LINEAR)
+            m_s = cv2.resize(base_mask, (nw, nh), interpolation=cv2.INTER_NEAREST)
+            m_bool = m_s > 0
+            m_count = max(1, int(np.count_nonzero(m_bool)))
+            m3 = cv2.merge([m_s, m_s, m_s])
+            variants.append((nw, nh, np.ascontiguousarray(t_s), np.ascontiguousarray(m3), m_bool, m_count))
+
+    built = tuple(variants)
+    if len(_GROUP_GIFT_VARIANTS_CACHE) >= 8:
+        _GROUP_GIFT_VARIANTS_CACHE.clear()
+    _GROUP_GIFT_VARIANTS_CACHE[key] = built
+    return built
+
+
+def _hud_horizontal_scale(runtime: object) -> float:
+    """Horizontal squeeze of the normalized frame the runtime is acting on (1.0 when unknown)."""
+    viewport = getattr(runtime, "frame_viewport", None)
+    if not isinstance(viewport, GameViewport):
+        return 1.0
+    return viewport.horizontal_scale
+
+
+def _encyclopedia_group_gift_roi(frame: Frame) -> tuple[int, int, int, int]:
+    """Return the right-column scan ROI for per-group reward chests & floating jump buttons.
+
+    ROIs are matched on the normalized 1280x720 frame, so the wide capture case that used
+    to need a live-frame right-edge anchor is already covered by `hud_roi()` callers.
+    """
+    fh, fw = frame.shape[:2]
+    rx, ry, rw, rh = ENCYCLOPEDIA_GROUP_GIFT_ROI
+    if fw > 1280:
+        nx = rx
+        nw = max(1, min(fw - nx, max(rw, fw - nx - 50)))
+        nh = min(rh, max(0, fh - ry))
+        return (nx, ry, nw, nh)
+    return ENCYCLOPEDIA_GROUP_GIFT_ROI
+
+
 def _get_badge_matcher(
-    tpl: np.ndarray,
+    tpl: Frame, horizontal_scale: float = 1.0,
 ) -> tuple[tuple[_BadgeCore, ...], tuple[_BadgeVariant, ...]]:
     """Build cached corner-free core templates and circular-masked 16:9 / 16:10 badge variants.
 
@@ -119,7 +214,8 @@ def _get_badge_matcher(
     from both corner mismatch and vertical compression.
     """
     th, tw = tpl.shape[:2]
-    key = (id(tpl), tpl.shape, int(tpl[0, 0, 0]), int(tpl[th // 2, tw // 2, 0]))
+    hx = min(1.0, max(0.4, float(horizontal_scale)))
+    key = (id(tpl), tpl.shape, int(tpl[0, 0, 0]), int(tpl[th // 2, tw // 2, 0]), round(hx, 3))
     cached = _BADGE_MATCHER_CACHE.get(key)
     if cached is not None:
         return cached
@@ -130,7 +226,15 @@ def _get_badge_matcher(
     ch, cw = core.shape[:2]
     cores: list[_BadgeCore] = []
     seen_cores: set[tuple[int, int]] = set()
-    for sx, sy in ((1.0, 1.0), (1.0, 0.86), (0.86, 0.78)):
+    # The badge is matched on the normalized 1280x720 frame, where a wide capture leaves
+    # glyphs horizontally squeezed (`horizontal_scale` 0.74 on 21:9) and a
+    # 16:10 capture leaves them vertically squeezed. Cover the ladder instead of plumbing
+    # the live scale through every in-menu call site.
+    # Only build templates for the current squeeze (plus 16:10's vertical squeeze),
+    # cached per scale. The old fixed 5x4 ladder matched 40 variants on every scan.
+    h_scales = list(dict.fromkeys((1.0, hx, (1.0 + hx) / 2 if hx < 0.95 else 1.0)))
+    core_scales = [(sx, sy) for sy in (1.0, 0.9) for sx in h_scales]
+    for sx, sy in core_scales:
         ncw = max(8, int(round(cw * sx)))
         nch = max(8, int(round(ch * sy)))
         if (ncw, nch) not in seen_cores:
@@ -146,18 +250,19 @@ def _get_badge_matcher(
     seen_variants: set[tuple[int, int]] = set()
     for base_scale in (0.85, 0.92, 1.00, 1.10):
         for v_aspect in (1.0, 0.9):
-            nw = max(12, int(round(tw * base_scale)))
-            nh = max(12, int(round(th * base_scale * v_aspect)))
-            if (nw, nh) in seen_variants:
-                continue
-            seen_variants.add((nw, nh))
-            interp = cv2.INTER_AREA if (nw <= tw and nh <= th) else cv2.INTER_LINEAR
-            t_s = tpl if (nw, nh) == (tw, th) else cv2.resize(tpl, (nw, nh), interpolation=interp)
-            m_s = base_mask if (nw, nh) == (tw, th) else cv2.resize(base_mask, (nw, nh), interpolation=cv2.INTER_NEAREST)
-            m_bool = m_s > 0
-            m_count = max(1, int(np.count_nonzero(m_bool)))
-            m3 = cv2.merge([m_s, m_s, m_s])
-            variants.append((nw, nh, np.ascontiguousarray(t_s), np.ascontiguousarray(m3), m_bool, m_count))
+            for h_aspect in h_scales:
+                nw = max(12, int(round(tw * base_scale * h_aspect)))
+                nh = max(12, int(round(th * base_scale * v_aspect)))
+                if (nw, nh) in seen_variants:
+                    continue
+                seen_variants.add((nw, nh))
+                interp = cv2.INTER_AREA if (nw <= tw and nh <= th) else cv2.INTER_LINEAR
+                t_s = tpl if (nw, nh) == (tw, th) else cv2.resize(tpl, (nw, nh), interpolation=interp)
+                m_s = base_mask if (nw, nh) == (tw, th) else cv2.resize(base_mask, (nw, nh), interpolation=cv2.INTER_NEAREST)
+                m_bool = m_s > 0
+                m_count = max(1, int(np.count_nonzero(m_bool)))
+                m3 = cv2.merge([m_s, m_s, m_s])
+                variants.append((nw, nh, np.ascontiguousarray(t_s), np.ascontiguousarray(m3), m_bool, m_count))
 
     built = (tuple(cores), tuple(variants))
     if len(_BADGE_MATCHER_CACHE) >= 8:
@@ -187,12 +292,13 @@ def filter_badges_in_roi(
 
 
 def find_gift_badges_roi(
-    frame: np.ndarray | None,
-    tpl: np.ndarray | None,
+    frame: Frame | None,
+    tpl: Frame | None,
     roi: tuple[int, int, int, int],
     *,
     threshold: float = 0.76,
     prioritize_sub_x: int | None = None,
+    horizontal_scale: float = 1.0,
 ) -> list[tuple[int, int]]:
     """Detect deduplicated orange gift badges inside `roi` across 16:9 and 16:10 aspect scales."""
     if frame is None or tpl is None or frame.ndim != 3:
@@ -231,7 +337,7 @@ def find_gift_badges_roi(
         if num <= 1:
             return []
 
-        cores, variants = _get_badge_matcher(tpl)
+        cores, variants = _get_badge_matcher(tpl, horizontal_scale)
         crop_h, crop_w = crop.shape[:2]
         coarse_thresh = max(0.50, threshold - 0.24)
         seed_hits: list[tuple[float, int, int]] = []
@@ -271,7 +377,7 @@ def find_gift_badges_roi(
                 if sub.shape[0] < vh or sub.shape[1] < vw:
                     continue
                 res = cv2.matchTemplate(sub, t_s, cv2.TM_CCOEFF_NORMED, mask=m3)
-                res = np.nan_to_num(res, nan=0.0, posinf=0.0, neginf=0.0)
+                res = np.where(np.isfinite(res) & (res <= 1.001), res, 0.0)
                 _, mv, _, ml = cv2.minMaxLoc(res)
                 if mv < threshold or mv <= best_sc:
                     continue
@@ -305,7 +411,93 @@ def find_gift_badges_roi(
     return deduped
 
 
-def has_orange_jump_btn(frame: np.ndarray | None, roi: tuple[int, int, int, int]) -> bool:
+def find_encyclopedia_group_gifts(
+    frame: Frame | None,
+    tpl: Frame | None,
+    *,
+    roi: tuple[int, int, int, int] | None = None,
+    threshold: float = 0.72,
+) -> list[tuple[int, int]]:
+    """Detect large circular orange group gift chests and floating gift jump buttons on category pages.
+
+    Returns deduplicated icon centers `(cx, cy)` sorted top-to-bottom so visible group chests above a
+    bottom-right floating jump button are claimed before jumping.
+    """
+    if frame is None or tpl is None or frame.ndim != 3:
+        return []
+    th, tw = tpl.shape[:2]
+    if tw < 14 or th < 14:
+        return []
+    rx, ry, rw, rh = _encyclopedia_group_gift_roi(frame) if roi is None else roi
+    if rw <= 0 or rh <= 0 or frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
+        return []
+    crop = frame[ry : ry + rh, rx : rx + rw]
+    min_side = max(24, int(round(min(tw, th) * 1.75 * 0.9)))
+    if crop.shape[0] < min_side or crop.shape[1] < min_side:
+        return []
+
+    # Stage 1: fast half-res orange + white-gift-interior density pre-filter.
+    half = crop[::2, ::2]
+    hsv = cv2.cvtColor(half, cv2.COLOR_BGR2HSV)
+    omask = (cv2.inRange(hsv, _ORANGE_BADGE_PRE_LOWER, _ORANGE_BADGE_PRE_UPPER) > 0).astype(np.uint8)
+    if int(omask.sum()) < 28:
+        return []
+    odens = cv2.boxFilter(omask, cv2.CV_16U, (19, 19), normalize=False, borderType=cv2.BORDER_CONSTANT)
+    wmask = ((hsv[:, :, 1] <= 120) & (hsv[:, :, 2] >= 165)).astype(np.uint8)
+    wdens = cv2.boxFilter(wmask, cv2.CV_16U, (15, 15), normalize=False, borderType=cv2.BORDER_CONSTANT)
+    cand_mask = ((odens >= 24) & (wdens >= 16)).astype(np.uint8)
+    num, _, stats, _ = cv2.connectedComponentsWithStats(cand_mask, connectivity=8)
+    if num <= 1:
+        return []
+
+    # Stage 2: circular-masked template match at ~1.75x-2.20x across 16:9 / 16:10 aspect ratios.
+    variants = _get_group_gift_variants(tpl)
+    crop_h, crop_w = crop.shape[:2]
+    raw_hits: list[tuple[float, int, int]] = []
+    for idx in range(1, num):
+        hx, hy, hw, hh, _ = stats[idx]
+        x0 = max(0, int(hx) * 2 - 18)
+        y0 = max(0, int(hy) * 2 - 18)
+        x1 = min(crop_w, int(hx + hw) * 2 + 20)
+        y1 = min(crop_h, int(hy + hh) * 2 + 20)
+        sub = crop[y0:y1, x0:x1]
+        best_sc = -1.0
+        best_pt: tuple[int, int] | None = None
+        for vw, vh, t_s, m3, m_bool, m_count in variants:
+            if sub.shape[0] < vh or sub.shape[1] < vw:
+                continue
+            res = cv2.matchTemplate(sub, t_s, cv2.TM_CCOEFF_NORMED, mask=m3)
+            res = np.where(np.isfinite(res) & (res <= 1.001), res, 0.0)
+            _, mv, _, ml = cv2.minMaxLoc(res)
+            if mv < threshold or mv <= best_sc:
+                continue
+            bx, by = int(ml[0]), int(ml[1])
+            patch = sub[by : by + vh, bx : bx + vw]
+            phsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+            p_orange = int(
+                np.count_nonzero(cv2.inRange(phsv, _ORANGE_BADGE_LOWER, _ORANGE_BADGE_UPPER)[m_bool])
+            )
+            if p_orange < m_count * 0.20:
+                continue
+            p_white = int(np.count_nonzero(((phsv[:, :, 1] <= 120) & (phsv[:, :, 2] >= 165))[m_bool]))
+            if p_white < m_count * 0.18:
+                continue
+            best_sc = float(mv)
+            best_pt = (rx + x0 + bx + vw // 2, ry + y0 + by + vh // 2)
+        if best_pt is not None:
+            raw_hits.append((best_sc, best_pt[0], best_pt[1]))
+    if not raw_hits:
+        return []
+    raw_hits.sort(reverse=True)
+    deduped: list[tuple[int, int]] = []
+    for _, px, py in raw_hits:
+        if all(abs(px - hx) > 24 or abs(py - hy) > 24 for hx, hy in deduped):
+            deduped.append((px, py))
+    deduped.sort(key=lambda pt: (pt[1], pt[0]))
+    return deduped
+
+
+def has_orange_jump_btn(frame: Frame | None, roi: tuple[int, int, int, int]) -> bool:
     """Detect the floating orange gift jump arrow on the right edge of 足迹手册."""
     if frame is None or frame.ndim != 3:
         return False
@@ -317,7 +509,7 @@ def has_orange_jump_btn(frame: np.ndarray | None, roi: tuple[int, int, int, int]
     return int(cv2.countNonZero(mask)) >= 220
 
 
-def frame_changed(prev: np.ndarray | None, curr: np.ndarray, roi: tuple[int, int, int, int]) -> bool:
+def frame_changed(prev: Frame | None, curr: Frame, roi: tuple[int, int, int, int]) -> bool:
     if prev is None or prev.shape != curr.shape:
         return True
     rx, ry, rw, rh = roi
@@ -330,7 +522,7 @@ def encyclopedia_main_target(bx: int, by: int) -> tuple[str, int, int]:
     best: tuple[float, str, int, int] | None = None
     for name, cx, cy in ENCYCLOPEDIA_MAIN_TARGETS:
         if cx <= bx + 18 and cy >= by - 18:
-            dist = ((bx - cx) ** 2 + (by - cy) ** 2) ** 0.5
+            dist = math.hypot(bx - cx, by - cy)
             if dist <= 150.0 and (best is None or dist < best[0]):
                 best = (dist, name, cx, cy)
     if best is not None:
@@ -338,7 +530,7 @@ def encyclopedia_main_target(bx: int, by: int) -> tuple[str, int, int]:
     return ("分类", max(40, bx - 46), min(680, by + 30))
 
 
-def is_encyclopedia_bar_expanded(frame: np.ndarray | None) -> bool:
+def is_encyclopedia_bar_expanded(frame: Frame | None) -> bool:
     """Expanded bottom milestone progress bar fills (380..1160, 640..688) with dark brown."""
     if frame is None or frame.ndim != 3 or frame.shape[0] < 688 or frame.shape[1] < 1160:
         return False
@@ -346,7 +538,7 @@ def is_encyclopedia_bar_expanded(frame: np.ndarray | None) -> bool:
     return float(np.mean(hsv[:, :, 2] < 95)) >= 0.55
 
 
-def is_encyclopedia_top_tab_selected(frame: np.ndarray | None, tab_x: int) -> bool:
+def is_encyclopedia_top_tab_selected(frame: Frame | None, tab_x: int) -> bool:
     """Selected top sub-tab circle shows bright yellow in its lower half (y=45..63)."""
     if frame is None or frame.ndim != 3 or frame.shape[0] < 63:
         return False
@@ -360,76 +552,369 @@ def is_encyclopedia_top_tab_selected(frame: np.ndarray | None, tab_x: int) -> bo
     return float(np.mean(mask)) >= 0.18
 
 
+@dataclass(frozen=True)
+class _ScrollSpec:
+    wheel_pt: tuple[int, int]
+    wheel_delta: int
+    wheel_steps: int
+    swipe_start: tuple[int, int]
+    swipe_end: tuple[int, int]
+    swipe_duration_ms: int
+    post_delay: float
+
+
+_FOOTPRINTS_SCROLL = _ScrollSpec(
+    wheel_pt=FOOTPRINTS_SCROLL_PT,
+    wheel_delta=FOOTPRINTS_SCROLL_WHEEL_DELTA,
+    wheel_steps=FOOTPRINTS_SCROLL_WHEEL_STEPS,
+    swipe_start=FOOTPRINTS_SCROLL_START,
+    swipe_end=FOOTPRINTS_SCROLL_END,
+    swipe_duration_ms=FOOTPRINTS_SCROLL_DURATION_MS,
+    post_delay=FOOTPRINTS_SCROLL_POST_DELAY,
+)
+_ENCYCLOPEDIA_SCROLL = _ScrollSpec(
+    wheel_pt=ENCYCLOPEDIA_SCROLL_PT,
+    wheel_delta=ENCYCLOPEDIA_SCROLL_WHEEL_DELTA,
+    wheel_steps=ENCYCLOPEDIA_SCROLL_WHEEL_STEPS,
+    swipe_start=ENCYCLOPEDIA_SCROLL_START,
+    swipe_end=ENCYCLOPEDIA_SCROLL_END,
+    swipe_duration_ms=FOOTPRINTS_SCROLL_DURATION_MS,
+    post_delay=ENCYCLOPEDIA_SCROLL_POST_DELAY,
+)
+
+
+class OCRHitLike(Protocol):
+    @property
+    def text(self) -> str: ...
+    @property
+    def box(self) -> tuple[int, int, int, int]: ...
+
+
+class ClaimOCRRuntime(Protocol):
+    def find_text(
+        self,
+        patterns: str | Sequence[str],
+        /,
+        *,
+        roi: tuple[int, int, int, int] = ...,
+        frame: Frame | None = ...,
+        exact: bool = ...,
+    ) -> OCRHitLike | None: ...
+
+
+class _ReleaseAdapter(Protocol):
+    def release(self) -> object: ...
+
+
+class _HudClaimRuntime(ClaimOCRRuntime, Protocol):
+    @property
+    def stopped(self) -> bool: ...
+    def capture(self) -> Frame: ...
+    def sleep(self, seconds: float) -> None: ...
+    def click(self, x: int, y: int, /, *, post_delay: float = ...) -> object: ...
+    def press_key(self, key: int | str, /, *, post_delay: float = ...) -> object: ...
+    def wait_for_text(
+        self,
+        patterns: str | Sequence[str],
+        /,
+        *,
+        roi: tuple[int, int, int, int] = ...,
+        timeout: float = ...,
+    ) -> OCRHitLike | None: ...
+    def log(self, text: str, /, *, detail: bool = ...) -> object: ...
+    def _use_background_input(self) -> bool: ...
+
+
+@dataclass(frozen=True)
+class _ClaimDriver:
+    """Immutable I/O facade unifying direct `Runtime` calls and injected resident-assist callbacks."""
+
+    runtime: ClaimOCRRuntime
+    _capture: Callable[[], Frame | None]
+    _click: Callable[[int, int, float], bool]
+    _scroll: Callable[[int, int, int, int, float], bool] | None
+    _swipe: Callable[[int, int, int, int, int, float], bool]
+    _sleep: Callable[[float], bool]
+    _now: Callable[[], float]
+    _stopped: Callable[[], bool]
+    _press_key: Callable[[int, float], bool] | None = None
+    _use_bg: Callable[[], bool] | None = None
+
+    @classmethod
+    def from_runtime(
+        cls,
+        runtime: ClaimOCRRuntime,
+        *,
+        capture_fn: Callable[[], Frame | None] | None = None,
+        click_fn: Callable[[int, int, float], bool] | None = None,
+        scroll_fn: Callable[[int, int, int, int, float], bool] | None = None,
+        swipe_fn: Callable[[int, int, int, int, int, float], bool] | None = None,
+        press_key_fn: Callable[[int, float], bool] | None = None,
+        sleep_fn: Callable[[float], bool] | None = None,
+        now_fn: Callable[[], float] | None = None,
+        is_stopped: Callable[[], bool] | None = None,
+    ) -> _ClaimDriver:
+        rt: Any = runtime
+        cap = capture_fn or (lambda: rt.capture())
+        clk = click_fn or (lambda x, y, d: bool(rt.click(x, y, post_delay=d)))
+        scr = scroll_fn
+        if scr is None and swipe_fn is None and hasattr(rt, "scroll"):
+            scr = lambda x, y, dy, st, d: bool(rt.scroll(x, y, dy=dy, steps=st, post_delay=d))
+        swp = swipe_fn or (
+            lambda x1, y1, x2, y2, dur, d: bool(
+                rt.swipe(
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    duration_ms=dur,
+                    end_hold_ms=FOOTPRINTS_SCROLL_END_HOLD_MS,
+                    post_delay=d,
+                )
+            )
+        )
+        pkey = press_key_fn
+        use_bg: Callable[[], bool] | None = None
+        if pkey is None and hasattr(rt, "press_key"):
+            pkey = lambda key, d: bool(rt.press_key(key, post_delay=d))
+            bg_fn = getattr(rt, "_use_background_input", None)
+            if callable(bg_fn):
+                use_bg = lambda: bool(bg_fn())
+        if sleep_fn is not None:
+            slp = sleep_fn
+        elif hasattr(rt, "sleep"):
+            slp = lambda s: (rt.sleep(s), True)[1]
+        else:
+            slp = lambda _s: True
+        return cls(
+            runtime=runtime,
+            _capture=cap,
+            _click=clk,
+            _scroll=scr,
+            _swipe=swp,
+            _sleep=slp,
+            _now=now_fn or wall_time.monotonic,
+            _stopped=is_stopped or (lambda: bool(rt.stopped)),
+            _press_key=pkey,
+            _use_bg=use_bg,
+        )
+
+    @property
+    def can_press_key(self) -> bool:
+        return self._press_key is not None
+
+    @property
+    def use_background_input(self) -> bool:
+        return bool(self._use_bg()) if self._use_bg is not None else False
+
+    def capture(self) -> Frame | None:
+        return self._capture()
+
+    def click(self, x: int, y: int, delay: float) -> bool:
+        return bool(self._click(x, y, delay))
+
+    def viewport(self) -> GameViewport:
+        """Geometry of the last capture, or the 16:9 reference when unknown."""
+        viewport = getattr(self.runtime, "frame_viewport", None)
+        return viewport if isinstance(viewport, GameViewport) else REFERENCE_VIEWPORT
+
+    def horizontal_scale(self) -> float:
+        """Horizontal squeeze of the normalized frame this driver is acting on."""
+        return self.viewport().horizontal_scale
+
+    def anchor_roi(self, roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+        return _anchor_roi(roi, self.horizontal_scale())
+
+    def hud_roi(self, roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+        return _hud_roi(roi, self.horizontal_scale())
+
+    def hud_x(self, x: int) -> int:
+        return self.viewport().hud_x(x)
+
+    def scaled_dx(self, dx: int) -> int:
+        """A reference-pixel horizontal offset measured on a squeezed frame."""
+        return round(dx * self.horizontal_scale())
+
+    def click_panel(self, x: int, y: int, delay: float) -> bool:
+        """Click a hard-coded point inside the centred 16:9 panel band."""
+        return self.click(self.viewport().panel_x(x), y, delay)
+
+    def click_hud(self, x: int, y: int, delay: float) -> bool:
+        """Click a hard-coded point anchored to the nearest screen edge."""
+        return self.click(self.viewport().hud_x(x), y, delay)
+
+    def click_box(self, box: tuple[int, int, int, int], delay: float) -> bool:
+        x, y, w, h = box
+        return self.click(x + w // 2, y + h // 2, delay)
+
+    def press_key(self, key: int, delay: float) -> bool:
+        if self._press_key is None:
+            return False
+        return bool(self._press_key(int(key), delay))
+
+    def scroll_viewport(self, spec: _ScrollSpec) -> None:
+        scrolled = False
+        if self._scroll is not None:
+            scrolled = bool(
+                self._scroll(
+                    spec.wheel_pt[0],
+                    spec.wheel_pt[1],
+                    spec.wheel_delta,
+                    spec.wheel_steps,
+                    spec.post_delay,
+                )
+            )
+        if not scrolled:
+            self._swipe(
+                spec.swipe_start[0],
+                spec.swipe_start[1],
+                spec.swipe_end[0],
+                spec.swipe_end[1],
+                spec.swipe_duration_ms,
+                spec.post_delay,
+            )
+
+    def sleep(self, seconds: float) -> bool:
+        return self._sleep(seconds) is not False
+
+    def now(self) -> float:
+        return float(self._now())
+
+    def stopped(self) -> bool:
+        return bool(self._stopped())
+
+    def find_text(
+        self,
+        patterns: str | Sequence[str],
+        *,
+        roi: tuple[int, int, int, int],
+        frame: Frame | None,
+        exact: bool = False,
+    ) -> OCRHitLike | None:
+        return self.runtime.find_text(patterns, roi=roi, frame=frame, exact=exact)
+
+    def log(self, message: str, *, detail: bool = False) -> None:
+        log_fn = getattr(self.runtime, "log", None)
+        if callable(log_fn):
+            log_fn(message, detail=detail)
+
+
+@lru_cache(maxsize=32)
+def _load_bgr_cached(resolved_path: str) -> Frame | None:
+    path = Path(resolved_path)
+    if not path.is_file():
+        return None
+    raw = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_COLOR)
+    if raw is None or raw.ndim != 3:
+        return None
+    arr = np.ascontiguousarray(raw)
+    arr.setflags(write=False)
+    return arr
+
+
+def load_resource_bgr(rel_path: str, *, base_dir: Path | None = None) -> Frame | None:
+    """Load and cache a read-only BGR template from `resource/image/<rel_path>` (or `base_dir`)."""
+    root = (RESOURCE / "image") if base_dir is None else base_dir
+    return _load_bgr_cached(str((root / rel_path).resolve()))
+
+
+def _pick_untried_badge(
+    badges: Sequence[tuple[int, int]],
+    tried: Sequence[tuple[int, int]],
+    *,
+    min_dist: int = 14,
+) -> tuple[int, int] | None:
+    for pt in badges:
+        if all(abs(pt[0] - tb[0]) > min_dist or abs(pt[1] - tb[1]) > min_dist for tb in tried):
+            return pt
+    return None
+
+
 class CollectionAssistVision:
     """Cached zero-OCR pre-screen for 足迹手册 and 万象收藏 resident auto-claim."""
 
-    def __init__(self, image_root: Path = RESOURCE / "image" / "ui"):
+    def __init__(
+        self,
+        image_root: Path = RESOURCE / "image" / "ui",
+        *,
+        horizontal_scale_fn: Callable[[], float] | None = None,
+    ):
         self._image_root = image_root
+        self._horizontal_scale_fn = horizontal_scale_fn
         self._badge_tpl = self._load_bgr("gift_badge.png")
 
-    def _load_bgr(self, filename: str) -> np.ndarray | None:
-        path = self._image_root / filename
-        if not path.is_file():
-            return None
-        raw = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_COLOR)
-        return np.ascontiguousarray(raw) if raw is not None and raw.ndim == 3 else None
+    def horizontal_scale(self) -> float:
+        if self._horizontal_scale_fn is None:
+            return 1.0
+        try:
+            return min(1.0, max(0.4, float(self._horizontal_scale_fn())))
+        except (TypeError, ValueError):
+            return 1.0
+
+    def _load_bgr(self, filename: str) -> Frame | None:
+        return load_resource_bgr(filename, base_dir=self._image_root)
 
     @property
     def ready(self) -> bool:
         return self._badge_tpl is not None
 
     @property
-    def badge_template(self) -> np.ndarray | None:
+    def badge_template(self) -> Frame | None:
         return self._badge_tpl
 
-    def scan_gift_badges(self, frame: np.ndarray | None, *, threshold: float = 0.76) -> list[tuple[int, int]]:
+    def scan_gift_badges(self, frame: Frame | None, *, threshold: float = 0.76) -> list[tuple[int, int]]:
         """Run a single deduplicated orange gift-badge scan across the shared UI union ROI."""
-        return find_gift_badges_roi(frame, self._badge_tpl, BADGE_SCAN_ROI, threshold=threshold)
+        return find_gift_badges_roi(
+            frame, self._badge_tpl, BADGE_SCAN_ROI,
+            threshold=threshold, horizontal_scale=self.horizontal_scale(),
+        )
 
     def has_footprints_cue(
         self,
-        frame: np.ndarray | None,
+        frame: Frame | None,
         *,
         badges: list[tuple[int, int]] | None = None,
+        horizontal_scale: float | None = None,
     ) -> bool:
         """Fast zero-OCR pre-check for claimable 足迹手册 cues (jump arrows or sidebar/daily badges)."""
         if frame is None or frame.ndim != 3 or frame.shape[0] < 720 or frame.shape[1] < 1280:
             return False
-        if has_orange_jump_btn(frame, FOOTPRINTS_JUMP_UP_ROI) or has_orange_jump_btn(
-            frame, FOOTPRINTS_JUMP_DOWN_ROI
+        scale = self.horizontal_scale() if horizontal_scale is None else min(1.0, max(0.4, float(horizontal_scale)))
+        if has_orange_jump_btn(frame, _anchor_roi(FOOTPRINTS_JUMP_UP_ROI, scale)) or has_orange_jump_btn(
+            frame, _anchor_roi(FOOTPRINTS_JUMP_DOWN_ROI, scale)
         ):
             return True
         all_badges = self.scan_gift_badges(frame) if badges is None else badges
         if not all_badges:
             return False
         return bool(
-            filter_badges_in_roi(all_badges, FOOTPRINTS_SIDEBAR_ROI)
-            or filter_badges_in_roi(all_badges, FOOTPRINTS_DAILY_TAB_BADGE_ROI)
-            or filter_badges_in_roi(all_badges, FOOTPRINTS_DAILY_REWARD_ROI)
+            filter_badges_in_roi(all_badges, _anchor_roi(FOOTPRINTS_SIDEBAR_ROI, scale))
+            or filter_badges_in_roi(all_badges, _anchor_roi(FOOTPRINTS_DAILY_TAB_BADGE_ROI, scale))
+            or filter_badges_in_roi(all_badges, _anchor_roi(FOOTPRINTS_DAILY_REWARD_ROI, scale))
         )
 
     def has_encyclopedia_cue(
         self,
-        frame: np.ndarray | None,
+        frame: Frame | None,
         *,
         badges: list[tuple[int, int]] | None = None,
     ) -> bool:
-        """Fast zero-OCR pre-check for claimable 万象收藏 cues (main desk or category badges)."""
+        """Fast zero-OCR pre-check for claimable 万象收藏 cues (main desk, category, or group chests)."""
         if frame is None or frame.ndim != 3 or frame.shape[0] < 720 or frame.shape[1] < 1280:
             return False
         all_badges = self.scan_gift_badges(frame) if badges is None else badges
-        if not all_badges:
-            return False
-        return bool(
+        if all_badges and (
             filter_badges_in_roi(all_badges, ENCYCLOPEDIA_MAIN_BADGE_ROI)
             or filter_badges_in_roi(all_badges, ENCYCLOPEDIA_TOP_PILL_ROI)
             or filter_badges_in_roi(all_badges, ENCYCLOPEDIA_MILESTONE_BAR_ROI)
             or filter_badges_in_roi(all_badges, ENCYCLOPEDIA_CAPSULE_ROI)
             or filter_badges_in_roi(all_badges, ENCYCLOPEDIA_CONTENT_GIFT_ROI)
-        )
+        ):
+            return True
+        return bool(find_encyclopedia_group_gifts(frame, self._badge_tpl))
 
     @staticmethod
-    def header_signature(frame: np.ndarray | None, roi: tuple[int, int, int, int]) -> np.ndarray | None:
+    def header_signature(frame: Frame | None, roi: tuple[int, int, int, int]) -> Frame | None:
         if frame is None or frame.ndim != 3:
             return None
         rx, ry, rw, rh = roi
@@ -439,13 +924,13 @@ class CollectionAssistVision:
         return cv2.resize(gray, (32, 12), interpolation=cv2.INTER_AREA).astype(np.int16)
 
     @staticmethod
-    def sig_changed(prev: np.ndarray | None, curr: np.ndarray | None) -> bool:
+    def sig_changed(prev: Frame | None, curr: Frame | None) -> bool:
         if prev is None or curr is None:
             return True
         return float(np.abs(prev - curr).mean()) >= 4.0
 
 
-def has_reward_popup(runtime, frame: np.ndarray | None, *, include_title: bool = True) -> bool:
+def has_reward_popup(runtime: ClaimOCRRuntime, frame: Frame | None, *, include_title: bool = True) -> bool:
     """Detect modal reward overlays strictly in centered prompt/title zones."""
     if frame is None:
         return False
@@ -456,182 +941,198 @@ def has_reward_popup(runtime, frame: np.ndarray | None, *, include_title: bool =
     return False
 
 
-def dismiss_reward_popup(
-    runtime,
+def _dismiss_reward_popup(
+    driver: _ClaimDriver,
     screen_anchor: tuple[str, ...],
     anchor_roi: tuple[int, int, int, int],
-    *,
-    capture_fn: Callable[[], np.ndarray | None] | None = None,
-    click_fn: Callable[[int, int, float], bool] | None = None,
-    is_stopped: Callable[[], bool] | None = None,
 ) -> bool:
-    """Dismiss reward overlays until the underlying screen anchor reappears."""
-    cap = capture_fn or runtime.capture
-    clk = click_fn or (lambda x, y, d: runtime.click(x, y, post_delay=d))
-    stopped = is_stopped or (lambda: runtime.stopped)
-
     dismissed = False
     for _ in range(4):
-        if stopped():
+        if driver.stopped():
             return dismissed
-        frame = cap()
+        frame = driver.capture()
         if frame is None:
             return dismissed
-        if has_reward_popup(runtime, frame, include_title=False):
-            clk(640, 675, 0.55)
+        if has_reward_popup(driver.runtime, frame, include_title=False):
+            driver.click(640, 675, 0.55)
             dismissed = True
             continue
-        if runtime.find_text(screen_anchor, roi=anchor_roi, frame=frame) is not None:
+        if driver.find_text(screen_anchor, roi=anchor_roi, frame=frame) is not None:
             return dismissed
-        clk(640, 675, 0.55)
+        driver.click(640, 675, 0.55)
         dismissed = True
     return dismissed
 
 
-def dismiss_encyclopedia_reward(
-    runtime,
+def dismiss_reward_popup(
+    runtime: Any,
+    screen_anchor: tuple[str, ...],
+    anchor_roi: tuple[int, int, int, int],
     *,
-    capture_fn: Callable[[], np.ndarray | None] | None = None,
+    capture_fn: Callable[[], Frame | None] | None = None,
     click_fn: Callable[[int, int, float], bool] | None = None,
     is_stopped: Callable[[], bool] | None = None,
 ) -> bool:
-    """Dismiss the 获得物品 / 点击屏幕继续 overlay inside 万象收藏."""
-    cap = capture_fn or runtime.capture
-    clk = click_fn or (lambda x, y, d: runtime.click(x, y, post_delay=d))
-    stopped = is_stopped or (lambda: runtime.stopped)
+    """Dismiss reward overlays until the underlying screen anchor reappears."""
+    driver = _ClaimDriver.from_runtime(
+        runtime,
+        capture_fn=capture_fn,
+        click_fn=click_fn,
+        is_stopped=is_stopped,
+    )
+    return _dismiss_reward_popup(driver, screen_anchor, anchor_roi)
 
+
+def _dismiss_encyclopedia_reward(driver: _ClaimDriver) -> bool:
     dismissed = False
     for _ in range(4):
-        if stopped():
+        if driver.stopped():
             return dismissed
-        frame = cap()
+        frame = driver.capture()
         if frame is None:
             return dismissed
-        if has_reward_popup(runtime, frame):
-            clk(640, 675, 0.65)
+        if has_reward_popup(driver.runtime, frame):
+            driver.click(640, 675, 0.65)
             dismissed = True
             continue
         break
     return dismissed
 
 
-def wait_daily_orbit_badge(
-    runtime,
-    badge_tpl: np.ndarray | None,
+def dismiss_encyclopedia_reward(
+    runtime: Any,
+    *,
+    capture_fn: Callable[[], Frame | None] | None = None,
+    click_fn: Callable[[int, int, float], bool] | None = None,
+    is_stopped: Callable[[], bool] | None = None,
+) -> bool:
+    """Dismiss the 获得物品 / 点击屏幕继续 overlay inside 万象收藏."""
+    driver = _ClaimDriver.from_runtime(
+        runtime,
+        capture_fn=capture_fn,
+        click_fn=click_fn,
+        is_stopped=is_stopped,
+    )
+    return _dismiss_encyclopedia_reward(driver)
+
+
+def _wait_daily_orbit_badge(
+    driver: _ClaimDriver,
+    badge_tpl: Frame | None,
     *,
     max_wait: float = 4.5,
-    capture_fn: Callable[[], np.ndarray | None] | None = None,
-    sleep_fn: Callable[[float], bool] | None = None,
-    now_fn: Callable[[], float] | None = None,
-    is_stopped: Callable[[], bool] | None = None,
-) -> tuple[np.ndarray | None, list[tuple[int, int]]]:
-    """Wait for unread-distance and orbit fill animations on 「每日」 to settle and yield the reward badge."""
-    cap = capture_fn or runtime.capture
-    slp = sleep_fn or (lambda s: (runtime.sleep(s), True)[1])
-    now = now_fn or wall_time.monotonic
-    stopped = is_stopped or (lambda: runtime.stopped)
-
-    deadline = now() + max_wait
-    prev_frame: np.ndarray | None = None
+) -> tuple[Frame | None, list[tuple[int, int]]]:
+    deadline = driver.now() + max_wait
+    prev_frame: Frame | None = None
     quiet_polls = 0
-    frame = cap()
-    while not stopped() and frame is not None:
-        badges = find_gift_badges_roi(frame, badge_tpl, FOOTPRINTS_DAILY_REWARD_ROI, threshold=0.78)
+    reward_roi = driver.anchor_roi(FOOTPRINTS_DAILY_REWARD_ROI)
+    tab_roi = driver.anchor_roi(FOOTPRINTS_DAILY_TAB_BADGE_ROI)
+    anim_roi = driver.anchor_roi(FOOTPRINTS_DAILY_ANIM_ROI)
+    frame = driver.capture()
+    while not driver.stopped() and frame is not None:
+        badges = find_gift_badges_roi(
+            frame, badge_tpl, reward_roi, threshold=0.78,
+            horizontal_scale=driver.horizontal_scale(),
+        )
         if badges:
             return (frame, badges)
-        tab_has_badge = bool(
-            find_gift_badges_roi(frame, badge_tpl, FOOTPRINTS_DAILY_TAB_BADGE_ROI, threshold=0.78)
-        )
-        animating = prev_frame is None or frame_changed(prev_frame, frame, FOOTPRINTS_DAILY_ANIM_ROI)
+        tab_has_badge = bool(find_gift_badges_roi(
+            frame, badge_tpl, tab_roi, threshold=0.78,
+            horizontal_scale=driver.horizontal_scale(),
+        ))
+        animating = prev_frame is None or frame_changed(prev_frame, frame, anim_roi)
         if tab_has_badge or animating:
             quiet_polls = 0
         else:
             quiet_polls += 1
             if quiet_polls >= 2:
                 return (frame, [])
-        if now() >= deadline:
+        if driver.now() >= deadline:
             if tab_has_badge:
-                runtime.log("「每日」页签显示待领角标，但未在等待时间内检测到右侧奖励气泡角标。", detail=True)
+                driver.log("「每日」页签显示待领角标，但未在等待时间内检测到右侧奖励气泡角标。", detail=True)
             return (frame, [])
         prev_frame = frame
-        if slp(0.35) is False:
+        if not driver.sleep(0.35):
             return (frame, [])
-        frame = cap()
+        frame = driver.capture()
     return (frame, [])
 
 
-def claim_footprints_daily_orbit(
-    runtime,
-    badge_tpl: np.ndarray | None,
+def wait_daily_orbit_badge(
+    runtime: Any,
+    badge_tpl: Frame | None,
     *,
-    only_if_badged: bool = False,
-    capture_fn: Callable[[], np.ndarray | None] | None = None,
-    click_fn: Callable[[int, int, float], bool] | None = None,
+    max_wait: float = 4.5,
+    capture_fn: Callable[[], Frame | None] | None = None,
     sleep_fn: Callable[[float], bool] | None = None,
     now_fn: Callable[[], float] | None = None,
     is_stopped: Callable[[], bool] | None = None,
-) -> int:
-    """Switch to 「每日」 tab (when unlocked) and claim all ready orbit reward bubbles."""
-    cap = capture_fn or runtime.capture
-    clk = click_fn or (lambda x, y, d: runtime.click(x, y, post_delay=d))
-    stopped = is_stopped or (lambda: runtime.stopped)
+) -> tuple[Frame | None, list[tuple[int, int]]]:
+    """Wait for unread-distance and orbit fill animations on 「每日」 to settle and yield the reward badge."""
+    driver = _ClaimDriver.from_runtime(
+        runtime,
+        capture_fn=capture_fn,
+        sleep_fn=sleep_fn,
+        now_fn=now_fn,
+        is_stopped=is_stopped,
+    )
+    return _wait_daily_orbit_badge(driver, badge_tpl, max_wait=max_wait)
 
-    frame = cap()
+
+def _claim_footprints_daily_orbit(
+    driver: _ClaimDriver,
+    badge_tpl: Frame | None,
+    *,
+    only_if_badged: bool = False,
+) -> int:
+    frame = driver.capture()
     if frame is None:
         return 0
-    daily_tab = runtime.find_text("每日", roi=FOOTPRINTS_TOP_TABS_ROI, frame=frame, exact=True)
+    daily_tab = driver.find_text("每日", roi=FOOTPRINTS_TOP_TABS_ROI, frame=frame, exact=True)
     if daily_tab is None:
         return 0
 
     on_daily = (
-        runtime.find_text(("每日足迹行为", "今日已走过星球"), roi=FOOTPRINTS_DAILY_HINT_ROI, frame=frame)
+        driver.find_text(("每日足迹行为", "今日已走过星球"), roi=FOOTPRINTS_DAILY_HINT_ROI, frame=frame)
         is not None
     )
     if only_if_badged and not on_daily:
         has_tab_badge = bool(
-            find_gift_badges_roi(frame, badge_tpl, FOOTPRINTS_DAILY_TAB_BADGE_ROI, threshold=0.78)
+            find_gift_badges_roi(
+                frame, badge_tpl, driver.anchor_roi(FOOTPRINTS_DAILY_TAB_BADGE_ROI),
+                threshold=0.78, horizontal_scale=driver.horizontal_scale(),
+            )
         )
         if not has_tab_badge:
             return 0
 
     if not on_daily:
-        x, y, w, h = daily_tab.box
-        clk(x + w // 2, y + h // 2, 0.75)
+        driver.click_box(daily_tab.box, 0.75)
 
     claimed_daily = 0
     stall_count = 0
+    reward_roi = driver.anchor_roi(FOOTPRINTS_DAILY_REWARD_ROI)
     for round_idx in range(15):
-        if stopped():
+        if driver.stopped():
             break
         wait_sec = 4.8 if round_idx == 0 else 2.4
-        frame, badges = wait_daily_orbit_badge(
-            runtime,
-            badge_tpl,
-            max_wait=wait_sec,
-            capture_fn=cap,
-            sleep_fn=sleep_fn,
-            now_fn=now_fn,
-            is_stopped=stopped,
-        )
+        frame, badges = _wait_daily_orbit_badge(driver, badge_tpl, max_wait=wait_sec)
         if frame is None or not badges:
             break
         bx, by = badges[0]
-        click_x = max(860, bx - 44)
-        click_y = min(680, by + 36)
-        clk(click_x, click_y, 0.8)
-        dismissed = dismiss_reward_popup(
-            runtime,
-            FOOTPRINTS_HEADER_KEYWORDS,
-            FOOTPRINTS_HEADER_ROI,
-            capture_fn=cap,
-            click_fn=clk,
-            is_stopped=stopped,
-        )
-        after_frame = cap()
+        # Reward bubble sits centered to the lower-left of its top-right gift badge
+        # (calibrated on 1280x720: badge=(1145, 484), bubble center~(1101, 520)).
+        # `bx` is already a squeezed-frame coordinate, so its offset must be squeezed too.
+        driver.click(max(driver.hud_x(860), bx - driver.scaled_dx(44)), min(680, by + 36), 0.8)
+        dismissed = _dismiss_reward_popup(driver, FOOTPRINTS_HEADER_KEYWORDS, FOOTPRINTS_HEADER_ROI)
+        after_frame = driver.capture()
         if after_frame is None:
             break
-        after_badges = find_gift_badges_roi(after_frame, badge_tpl, FOOTPRINTS_DAILY_REWARD_ROI, threshold=0.78)
-        if dismissed or not after_badges or frame_changed(frame, after_frame, FOOTPRINTS_DAILY_REWARD_ROI):
+        after_badges = find_gift_badges_roi(
+            after_frame, badge_tpl, reward_roi, threshold=0.78,
+            horizontal_scale=driver.horizontal_scale(),
+        )
+        if dismissed or not after_badges or frame_changed(frame, after_frame, reward_roi):
             claimed_daily += 1
             stall_count = 0
         else:
@@ -641,13 +1142,160 @@ def claim_footprints_daily_orbit(
     return claimed_daily
 
 
-def claim_footprints_current_page(
-    runtime,
-    badge_tpl: np.ndarray | None,
+def claim_footprints_daily_orbit(
+    runtime: Any,
+    badge_tpl: Frame | None,
+    *,
+    only_if_badged: bool = False,
+    capture_fn: Callable[[], Frame | None] | None = None,
+    click_fn: Callable[[int, int, float], bool] | None = None,
+    sleep_fn: Callable[[float], bool] | None = None,
+    now_fn: Callable[[], float] | None = None,
+    is_stopped: Callable[[], bool] | None = None,
+) -> int:
+    """Switch to 「每日」 tab (when unlocked) and claim all ready orbit reward bubbles."""
+    driver = _ClaimDriver.from_runtime(
+        runtime,
+        capture_fn=capture_fn,
+        click_fn=click_fn,
+        sleep_fn=sleep_fn,
+        now_fn=now_fn,
+        is_stopped=is_stopped,
+    )
+    return _claim_footprints_daily_orbit(driver, badge_tpl, only_if_badged=only_if_badged)
+
+
+def _claim_footprints_current_page(
+    driver: _ClaimDriver,
+    badge_tpl: Frame | None,
     *,
     resident_mode: bool = False,
     max_rounds: int = 40,
-    capture_fn: Callable[[], np.ndarray | None] | None = None,
+) -> tuple[int, int]:
+    claimed_perm = 0
+    claimed_daily = 0
+
+    frame = driver.capture()
+    if frame is None:
+        return (0, 0)
+    on_daily_initially = (
+        driver.find_text(("每日足迹行为", "今日已走过星球"), roi=FOOTPRINTS_DAILY_HINT_ROI, frame=frame)
+        is not None
+    )
+    if on_daily_initially:
+        if resident_mode:
+            claimed_daily += _claim_footprints_daily_orbit(driver, badge_tpl, only_if_badged=False)
+            return (claimed_perm, claimed_daily)
+        perm_tab = driver.find_text("常驻", roi=FOOTPRINTS_TOP_TABS_ROI, frame=frame, exact=True)
+        if perm_tab is not None:
+            driver.click_box(perm_tab.box, 0.7)
+
+    consecutive_jumps = 0
+    scroll_steps = 0
+    just_scrolled = False
+    last_jump_frame: Frame | None = None
+    last_scroll_frame: Frame | None = None
+    tried_badges: list[tuple[int, int]] = []
+    jump_up_roi = driver.anchor_roi(FOOTPRINTS_JUMP_UP_ROI)
+    jump_down_roi = driver.anchor_roi(FOOTPRINTS_JUMP_DOWN_ROI)
+    cards_roi = driver.anchor_roi(FOOTPRINTS_CARDS_ROI)
+    sidebar_roi = driver.anchor_roi(FOOTPRINTS_SIDEBAR_ROI)
+
+    for _ in range(max_rounds):
+        if driver.stopped():
+            break
+        frame = driver.capture()
+        if frame is None:
+            break
+        if resident_mode and driver.find_text(
+            FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, frame=frame
+        ) is None:
+            if has_reward_popup(driver.runtime, frame):
+                _dismiss_reward_popup(driver, FOOTPRINTS_HEADER_KEYWORDS, FOOTPRINTS_HEADER_ROI)
+                continue
+            break
+
+        # 1. Claim all visible golden 领取 cards first.
+        hit = driver.find_text("领取", roi=FOOTPRINTS_CARDS_ROI, frame=frame, exact=True)
+        if hit is not None:
+            driver.click_box(hit.box, 0.75)
+            _dismiss_reward_popup(driver, FOOTPRINTS_HEADER_KEYWORDS, FOOTPRINTS_HEADER_ROI)
+            claimed_perm += 1
+            consecutive_jumps = 0
+            scroll_steps = 0
+            just_scrolled = False
+            last_jump_frame = None
+            last_scroll_frame = None
+            tried_badges.clear()
+            continue
+
+        # 2. Primary navigation: click right-side floating orange gift jump button (up or down).
+        has_up = has_orange_jump_btn(frame, jump_up_roi)
+        has_down = has_orange_jump_btn(frame, jump_down_roi)
+        jump_stalled = last_jump_frame is not None and not frame_changed(
+            last_jump_frame, frame, cards_roi
+        )
+        if (has_up or has_down) and consecutive_jumps < 5 and not jump_stalled:
+            if just_scrolled and has_up:
+                pt = FOOTPRINTS_JUMP_UP_PT
+            elif has_down:
+                pt = FOOTPRINTS_JUMP_DOWN_PT
+            else:
+                pt = FOOTPRINTS_JUMP_UP_PT
+            last_jump_frame = frame
+            driver.click_hud(pt[0], pt[1], 0.75)
+            consecutive_jumps += 1
+            just_scrolled = False
+            scroll_steps = 0
+            last_scroll_frame = None
+            continue
+
+        badges = find_gift_badges_roi(
+            frame, badge_tpl, sidebar_roi, threshold=0.78,
+            prioritize_sub_x=driver.hud_x(102),
+            horizontal_scale=driver.horizontal_scale(),
+        )
+        if not badges and not (has_up or has_down):
+            break
+
+        # 3. Prefer instant zero-inertia mouse wheel scroll over the cards viewport;
+        #    fall back to fast ease-out drag + end-hold only if wheel scroll is unavailable.
+        can_scroll = scroll_steps < 5 and frame_changed(last_scroll_frame, frame, cards_roi)
+        if can_scroll:
+            last_scroll_frame = frame
+            driver.scroll_viewport(_FOOTPRINTS_SCROLL)
+            scroll_steps += 1
+            just_scrolled = True
+            last_jump_frame = None
+            continue
+
+        # 4. Fallback: switch to the next sidebar category/sub-category carrying an orange gift badge.
+        next_badge = _pick_untried_badge(badges, tried_badges)
+        if next_badge is None:
+            break
+
+        bx, by = next_badge
+        tried_badges.append(next_badge)
+        consecutive_jumps = 0
+        scroll_steps = 0
+        just_scrolled = False
+        last_jump_frame = None
+        last_scroll_frame = None
+        driver.click(max(driver.hud_x(30), bx - driver.scaled_dx(32)), min(690, by + 20), 0.75)
+
+    if not driver.stopped():
+        claimed_daily += _claim_footprints_daily_orbit(driver, badge_tpl, only_if_badged=resident_mode)
+
+    return (claimed_perm, claimed_daily)
+
+
+def claim_footprints_current_page(
+    runtime: Any,
+    badge_tpl: Frame | None,
+    *,
+    resident_mode: bool = False,
+    max_rounds: int = 40,
+    capture_fn: Callable[[], Frame | None] | None = None,
     click_fn: Callable[[int, int, float], bool] | None = None,
     scroll_fn: Callable[[int, int, int, int, float], bool] | None = None,
     swipe_fn: Callable[[int, int, int, int, int, float], bool] | None = None,
@@ -663,209 +1311,46 @@ def claim_footprints_current_page(
     - Stops immediately if the user leaves 足迹手册.
     - Never closes the page when done.
     """
-    cap = capture_fn or runtime.capture
-    clk = click_fn or (lambda x, y, d: runtime.click(x, y, post_delay=d))
-    scr = scroll_fn
-    if scr is None and swipe_fn is None and hasattr(runtime, "scroll"):
-        scr = lambda x, y, dy, st, d: runtime.scroll(x, y, dy=dy, steps=st, post_delay=d)
-    swp = swipe_fn or (
-        lambda x1, y1, x2, y2, dur, d: runtime.swipe(
-            x1, y1, x2, y2, duration_ms=dur, end_hold_ms=FOOTPRINTS_SCROLL_END_HOLD_MS, post_delay=d
-        )
+    driver = _ClaimDriver.from_runtime(
+        runtime,
+        capture_fn=capture_fn,
+        click_fn=click_fn,
+        scroll_fn=scroll_fn,
+        swipe_fn=swipe_fn,
+        sleep_fn=sleep_fn,
+        now_fn=now_fn,
+        is_stopped=is_stopped,
     )
-    stopped = is_stopped or (lambda: runtime.stopped)
+    return _claim_footprints_current_page(
+        driver,
+        badge_tpl,
+        resident_mode=resident_mode,
+        max_rounds=max_rounds,
+    )
 
-    claimed_perm = 0
-    claimed_daily = 0
 
-    frame = cap()
+def _encyclopedia_header_text(runtime: ClaimOCRRuntime, frame: Frame | None) -> str | None:
     if frame is None:
-        return (0, 0)
-    on_daily_initially = (
-        runtime.find_text(("每日足迹行为", "今日已走过星球"), roi=FOOTPRINTS_DAILY_HINT_ROI, frame=frame)
-        is not None
-    )
-    if on_daily_initially:
-        if resident_mode:
-            claimed_daily += claim_footprints_daily_orbit(
-                runtime,
-                badge_tpl,
-                only_if_badged=False,
-                capture_fn=cap,
-                click_fn=clk,
-                sleep_fn=sleep_fn,
-                now_fn=now_fn,
-                is_stopped=stopped,
-            )
-            return (claimed_perm, claimed_daily)
-        perm_tab = runtime.find_text("常驻", roi=FOOTPRINTS_TOP_TABS_ROI, frame=frame, exact=True)
-        if perm_tab is not None:
-            x, y, w, h = perm_tab.box
-            clk(x + w // 2, y + h // 2, 0.7)
-
-    consecutive_jumps = 0
-    scroll_steps = 0
-    just_scrolled = False
-    last_jump_frame: np.ndarray | None = None
-    last_scroll_frame: np.ndarray | None = None
-    tried_badges: list[tuple[int, int]] = []
-
-    for _ in range(max_rounds):
-        if stopped():
-            break
-        frame = cap()
-        if frame is None:
-            break
-        if resident_mode and runtime.find_text(
-            FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, frame=frame
-        ) is None:
-            if has_reward_popup(runtime, frame):
-                dismiss_reward_popup(
-                    runtime,
-                    FOOTPRINTS_HEADER_KEYWORDS,
-                    FOOTPRINTS_HEADER_ROI,
-                    capture_fn=cap,
-                    click_fn=clk,
-                    is_stopped=stopped,
-                )
-                continue
-            break
-
-        # 1. Claim all visible golden 领取 cards first.
-        hit = runtime.find_text("领取", roi=FOOTPRINTS_CARDS_ROI, frame=frame, exact=True)
-        if hit is not None:
-            x, y, w, h = hit.box
-            clk(x + w // 2, y + h // 2, 0.75)
-            dismiss_reward_popup(
-                runtime,
-                FOOTPRINTS_HEADER_KEYWORDS,
-                FOOTPRINTS_HEADER_ROI,
-                capture_fn=cap,
-                click_fn=clk,
-                is_stopped=stopped,
-            )
-            claimed_perm += 1
-            consecutive_jumps = 0
-            scroll_steps = 0
-            just_scrolled = False
-            last_jump_frame = None
-            last_scroll_frame = None
-            tried_badges.clear()
-            continue
-
-        # 2. Primary navigation: click right-side floating orange gift jump button (up or down).
-        has_up = has_orange_jump_btn(frame, FOOTPRINTS_JUMP_UP_ROI)
-        has_down = has_orange_jump_btn(frame, FOOTPRINTS_JUMP_DOWN_ROI)
-        jump_stalled = last_jump_frame is not None and not frame_changed(
-            last_jump_frame, frame, FOOTPRINTS_CARDS_ROI
-        )
-        if (has_up or has_down) and consecutive_jumps < 5 and not jump_stalled:
-            if just_scrolled and has_up:
-                pt = FOOTPRINTS_JUMP_UP_PT
-            elif has_down:
-                pt = FOOTPRINTS_JUMP_DOWN_PT
-            else:
-                pt = FOOTPRINTS_JUMP_UP_PT
-            last_jump_frame = frame
-            clk(pt[0], pt[1], 0.75)
-            consecutive_jumps += 1
-            just_scrolled = False
-            scroll_steps = 0
-            last_scroll_frame = None
-            continue
-
-        badges = find_gift_badges_roi(
-            frame, badge_tpl, FOOTPRINTS_SIDEBAR_ROI, threshold=0.78, prioritize_sub_x=102
-        )
-        if not badges and not (has_up or has_down):
-            break
-
-        # 3. Prefer instant zero-inertia mouse wheel scroll over the cards viewport;
-        #    fall back to fast ease-out drag + end-hold only if wheel scroll is unavailable.
-        can_scroll = scroll_steps < 5 and frame_changed(last_scroll_frame, frame, FOOTPRINTS_CARDS_ROI)
-        if can_scroll:
-            last_scroll_frame = frame
-            scrolled = False
-            if scr is not None:
-                scrolled = bool(
-                    scr(
-                        FOOTPRINTS_SCROLL_PT[0],
-                        FOOTPRINTS_SCROLL_PT[1],
-                        FOOTPRINTS_SCROLL_WHEEL_DELTA,
-                        FOOTPRINTS_SCROLL_WHEEL_STEPS,
-                        FOOTPRINTS_SCROLL_POST_DELAY,
-                    )
-                )
-            if not scrolled:
-                swp(
-                    FOOTPRINTS_SCROLL_START[0],
-                    FOOTPRINTS_SCROLL_START[1],
-                    FOOTPRINTS_SCROLL_END[0],
-                    FOOTPRINTS_SCROLL_END[1],
-                    FOOTPRINTS_SCROLL_DURATION_MS,
-                    FOOTPRINTS_SCROLL_POST_DELAY,
-                )
-            scroll_steps += 1
-            just_scrolled = True
-            last_jump_frame = None
-            continue
-
-        # 4. Fallback: switch to the next sidebar category/sub-category carrying an orange gift badge.
-        next_badge: tuple[int, int] | None = None
-        for cand in badges:
-            if all(abs(cand[0] - tb[0]) > 14 or abs(cand[1] - tb[1]) > 14 for tb in tried_badges):
-                next_badge = cand
-                break
-        if next_badge is None:
-            break
-
-        bx, by = next_badge
-        tried_badges.append((bx, by))
-        consecutive_jumps = 0
-        scroll_steps = 0
-        just_scrolled = False
-        last_jump_frame = None
-        last_scroll_frame = None
-        target_x = max(30, bx - 32)
-        target_y = min(690, by + 20)
-        clk(target_x, target_y, 0.75)
-
-    if not stopped():
-        claimed_daily += claim_footprints_daily_orbit(
-            runtime,
-            badge_tpl,
-            only_if_badged=resident_mode,
-            capture_fn=cap,
-            click_fn=clk,
-            sleep_fn=sleep_fn,
-            now_fn=now_fn,
-            is_stopped=stopped,
-        )
-
-    return (claimed_perm, claimed_daily)
+        return None
+    hit = runtime.find_text("万象收藏", roi=ENCYCLOPEDIA_HEADER_ROI, frame=frame)
+    if hit is None:
+        return None
+    return hit.text
 
 
-def is_encyclopedia_main_header(runtime, frame: np.ndarray | None) -> bool:
+def is_encyclopedia_main_header(runtime: ClaimOCRRuntime, frame: Frame | None) -> bool:
     """Return True only on the 万象收藏 main desk header (never on the 万象收藏值 sub-page)."""
-    if frame is None:
-        return False
-    hit = runtime.find_text("万象收藏", roi=ENCYCLOPEDIA_HEADER_ROI, frame=frame)
-    if hit is None:
-        return False
-    return "收藏值" not in (getattr(hit, "text", "") or "")
+    text = _encyclopedia_header_text(runtime, frame)
+    return text is not None and "收藏值" not in text
 
 
-def is_encyclopedia_value_header(runtime, frame: np.ndarray | None) -> bool:
+def is_encyclopedia_value_header(runtime: ClaimOCRRuntime, frame: Frame | None) -> bool:
     """Return True on the 万象收藏值 milestone sub-page header."""
-    if frame is None:
-        return False
-    hit = runtime.find_text("万象收藏", roi=ENCYCLOPEDIA_HEADER_ROI, frame=frame)
-    if hit is None:
-        return False
-    return "收藏值" in (getattr(hit, "text", "") or "")
+    text = _encyclopedia_header_text(runtime, frame)
+    return text is not None and "收藏值" in text
 
 
-def _frame_animating(prev: np.ndarray | None, curr: np.ndarray) -> bool:
+def _frame_animating(prev: Frame | None, curr: Frame) -> bool:
     """Detect full-screen transitions or localized progress-bar animations on settlement screens."""
     if prev is None or prev.shape != curr.shape:
         return True
@@ -883,245 +1368,473 @@ def _frame_animating(prev: np.ndarray | None, curr: np.ndarray) -> bool:
     return int(np.count_nonzero(max_ch > 20)) >= 150
 
 
-def _find_encyclopedia_settle_confirm(runtime, frame: np.ndarray | None):
+def _find_encyclopedia_settle_confirm(runtime: ClaimOCRRuntime, frame: Frame | None) -> OCRHitLike | None:
     if frame is None or frame.ndim != 3:
         return None
-    confirm_roi = _right_anchored_roi(frame, ENCYCLOPEDIA_SETTLE_CONFIRM_ROI)
+    confirm_roi = ENCYCLOPEDIA_SETTLE_CONFIRM_ROI
     return runtime.find_text("确认", roi=confirm_roi, frame=frame, exact=True)
 
 
-def _settle_encyclopedia_value_intro(
-    runtime,
-    *,
-    max_wait: float = 15.0,
-    capture_fn: Callable[[], np.ndarray | None] | None = None,
-    click_fn: Callable[[int, int, float], bool] | None = None,
-    sleep_fn: Callable[[float], bool] | None = None,
-    now_fn: Callable[[], float] | None = None,
-    is_stopped: Callable[[], bool] | None = None,
-) -> np.ndarray | None:
-    """Wait through the new-record tally splash & breakdown 「确认」 screen until 万象收藏值 is ready."""
-    cap = capture_fn or runtime.capture
-    clk = click_fn or (lambda x, y, d: runtime.click(x, y, post_delay=d))
-    slp = sleep_fn or (lambda s: (runtime.sleep(s), True)[1])
-    now = now_fn or wall_time.monotonic
-    stopped = is_stopped or (lambda: runtime.stopped)
+def _find_encyclopedia_settle_skip(runtime: ClaimOCRRuntime, frame: Frame | None) -> OCRHitLike | None:
+    if frame is None or frame.ndim != 3:
+        return None
+    skip_roi = ENCYCLOPEDIA_SETTLE_SKIP_ROI
+    return runtime.find_text(ENCYCLOPEDIA_SETTLE_SKIP_KEYWORDS, roi=skip_roi, frame=frame)
 
-    deadline = now() + max_wait
-    prev_frame: np.ndarray | None = None
+
+def _find_encyclopedia_settle_card(runtime: ClaimOCRRuntime, frame: Frame | None) -> OCRHitLike | None:
+    if frame is None or frame.ndim != 3:
+        return None
+    card_roi = ENCYCLOPEDIA_SETTLE_CARD_ROI
+    return runtime.find_text(ENCYCLOPEDIA_SETTLE_CARD_KEYWORDS, roi=card_roi, frame=frame)
+
+
+def _skip_encyclopedia_settle_record(
+    driver: _ClaimDriver,
+    frame: Frame,
+    *,
+    skip_hit: OCRHitLike | None,
+    card_hit: OCRHitLike | None,
+    attempt: int,
+) -> str:
+    """Skip the per-record breakdown screen via Esc or top-right 「跳过」 button."""
+    prefer_esc = driver.can_press_key and not driver.use_background_input
+    if prefer_esc:
+        if attempt % 2 == 0 and driver.press_key(27, 0.85):
+            return "按 Esc "
+        if skip_hit is not None:
+            driver.click_box(skip_hit.box, 0.85)
+            return "点击「跳过」"
+        if attempt >= 3 and card_hit is not None and "下一个" in card_hit.text:
+            driver.click_box(card_hit.box, 0.85)
+            return "点击「下一个」"
+        sx, sy = ENCYCLOPEDIA_SETTLE_SKIP_PT
+        driver.click_hud(sx, sy, 0.85)
+        return "点击右上角跳过区域"
+
+    # Background mode or callers without key-input support: prefer clicking 「跳过」 directly.
+    if skip_hit is not None and (not driver.can_press_key or attempt % 2 == 0):
+        driver.click_box(skip_hit.box, 0.85)
+        return "点击「跳过」"
+    if driver.can_press_key and driver.press_key(27, 0.85):
+        return "按 Esc "
+    if card_hit is not None and "下一个" in card_hit.text and attempt >= 2:
+        driver.click_box(card_hit.box, 0.85)
+        return "点击「下一个」"
+    sx, sy = ENCYCLOPEDIA_SETTLE_SKIP_PT
+    driver.click_hud(sx, sy, 0.85)
+    return "点击右上角跳过区域"
+
+
+def _settle_encyclopedia_value_intro(driver: _ClaimDriver, *, max_wait: float = 15.0) -> Frame | None:
+    """Advance through new-record tally splash, per-record 「跳过」 cards, and 「确认」 until 万象收藏值 is ready."""
+    deadline = driver.now() + max_wait
+    prev_frame: Frame | None = None
     quiet_polls = 0
-    splash_static_polls = 0
+    splash_polls = 0
+    splash_clicks = 0
+    skip_attempts = 0
     confirm_clicks = 0
 
-    frame = cap()
-    while not stopped() and frame is not None:
-        if is_encyclopedia_main_header(runtime, frame) or is_encyclopedia_value_header(runtime, frame):
+    frame = driver.capture()
+    while not driver.stopped() and frame is not None:
+        if _encyclopedia_header_text(driver.runtime, frame) is not None:
             return frame
-        if has_reward_popup(runtime, frame):
-            dismiss_encyclopedia_reward(runtime, capture_fn=cap, click_fn=clk, is_stopped=stopped)
+        if has_reward_popup(driver.runtime, frame):
+            _dismiss_encyclopedia_reward(driver)
             prev_frame = None
             quiet_polls = 0
-            splash_static_polls = 0
-            frame = cap()
+            splash_polls = 0
+            frame = driver.capture()
             continue
 
-        confirm_hit = _find_encyclopedia_settle_confirm(runtime, frame)
+        confirm_hit = _find_encyclopedia_settle_confirm(driver.runtime, frame)
         if confirm_hit is not None and confirm_clicks < 4:
-            x, y, w, h = confirm_hit.box
-            clk(x + w // 2, y + h // 2, 0.9)
+            driver.click_box(confirm_hit.box, 0.9)
             confirm_clicks += 1
-            if hasattr(runtime, "log"):
-                runtime.log("检测到万象收藏值新增记录结算界面，已自动点击「确认」。", detail=True)
+            driver.log("检测到万象收藏值新增记录结算界面，已自动点击「确认」。", detail=True)
             prev_frame = None
             quiet_polls = 0
-            splash_static_polls = 0
-            frame = cap()
+            splash_polls = 0
+            frame = driver.capture()
             continue
 
-        animating = prev_frame is not None and _frame_animating(prev_frame, frame)
-        splash_hit = runtime.find_text(
+        skip_hit = _find_encyclopedia_settle_skip(driver.runtime, frame)
+        card_hit = None if skip_hit is not None else _find_encyclopedia_settle_card(driver.runtime, frame)
+        if (skip_hit is not None or card_hit is not None) and skip_attempts < 6:
+            mode = _skip_encyclopedia_settle_record(
+                driver,
+                frame,
+                skip_hit=skip_hit,
+                card_hit=card_hit,
+                attempt=skip_attempts,
+            )
+            skip_attempts += 1
+            driver.log(f"检测到万象收藏值单条记录结算界面，已自动{mode}跳过。", detail=True)
+            prev_frame = None
+            quiet_polls = 0
+            splash_polls = 0
+            frame = driver.capture()
+            continue
+
+        splash_roi = ENCYCLOPEDIA_SETTLE_TEXT_ROI
+        splash_hit = driver.find_text(
             ENCYCLOPEDIA_SETTLE_KEYWORDS,
-            roi=ENCYCLOPEDIA_SETTLE_TEXT_ROI,
+            roi=splash_roi,
             frame=frame,
         )
         if splash_hit is not None:
             quiet_polls = 0
-            if animating:
-                splash_static_polls = 0
-            else:
-                splash_static_polls += 1
-                if splash_static_polls >= 5:
-                    fh, fw = frame.shape[:2]
-                    clk(fw // 2, min(fh - 40, 660), 0.7)
-                    splash_static_polls = 0
-                    prev_frame = None
-                    frame = cap()
-                    continue
-        elif animating or prev_frame is None:
-            quiet_polls = 0
+            # The splash screen displays continuously glowing stars/particles at the bottom,
+            # so advance after brief dwell instead of waiting for full-screen pixel stillness.
+            splash_polls += 1
+            if splash_polls >= 3 and splash_clicks < 6:
+                fh, fw = frame.shape[:2]
+                driver.click(fw // 2, min(fh - 40, 660), 0.75)
+                splash_clicks += 1
+                splash_polls = 0
+                driver.log("检测到万象收藏值新增记录提示界面，已自动点击继续。", detail=True)
+                prev_frame = None
+                frame = driver.capture()
+                continue
         else:
-            quiet_polls += 1
-            if quiet_polls >= 4:
-                return frame
+            splash_polls = 0
+            animating = prev_frame is not None and _frame_animating(prev_frame, frame)
+            if animating or prev_frame is None:
+                quiet_polls = 0
+            else:
+                quiet_polls += 1
+                if quiet_polls >= 4:
+                    return frame
 
-        if now() >= deadline:
+        if driver.now() >= deadline:
             return frame
         prev_frame = frame
-        if slp(0.35) is False:
+        if not driver.sleep(0.35):
             return frame
-        frame = cap()
+        frame = driver.capture()
     return frame
 
 
-def claim_encyclopedia_collection_value_page(
-    runtime,
-    badge_tpl: np.ndarray | None,
+def _return_to_encyclopedia_main(
+    driver: _ClaimDriver,
+    *,
+    return_delay: float = 0.8,
+    handle_settle_confirm: bool = False,
+) -> None:
+    esc_tried = False
+    skip_attempts = 0
+    for _ in range(4):
+        if driver.stopped():
+            break
+        frame = driver.capture()
+        if frame is None or is_encyclopedia_main_header(driver.runtime, frame):
+            break
+        if handle_settle_confirm:
+            if has_reward_popup(driver.runtime, frame):
+                _dismiss_encyclopedia_reward(driver)
+                continue
+            if not is_encyclopedia_value_header(driver.runtime, frame):
+                confirm_hit = _find_encyclopedia_settle_confirm(driver.runtime, frame)
+                if confirm_hit is not None:
+                    driver.click_box(confirm_hit.box, 0.9)
+                    continue
+                skip_hit = _find_encyclopedia_settle_skip(driver.runtime, frame)
+                card_hit = None if skip_hit is not None else _find_encyclopedia_settle_card(driver.runtime, frame)
+                if (skip_hit is not None or card_hit is not None) and skip_attempts < 3:
+                    _skip_encyclopedia_settle_record(
+                        driver,
+                        frame,
+                        skip_hit=skip_hit,
+                        card_hit=card_hit,
+                        attempt=skip_attempts,
+                    )
+                    skip_attempts += 1
+                    continue
+            if not esc_tried and driver.can_press_key and not driver.use_background_input:
+                esc_tried = True
+                if driver.press_key(27, return_delay):
+                    continue
+        rx, ry = ENCYCLOPEDIA_RETURN_PT
+        driver.click_hud(rx, ry, return_delay)
+
+
+def _claim_encyclopedia_collection_value_page(
+    driver: _ClaimDriver,
+    badge_tpl: Frame | None,
     *,
     return_to_main: bool = True,
-    capture_fn: Callable[[], np.ndarray | None] | None = None,
+    max_settle_wait: float = 15.0,
+) -> int:
+    claimed = 0
+    resettle_count = 0
+    post_claim_settle_left = 0
+    entry_anim_waits_left = 8
+    quiet_empty_polls = 0
+    prev_frame: Frame | None = None
+    left_page = False
+    frame = _settle_encyclopedia_value_intro(driver, max_wait=max_settle_wait)
+    for step in range(28):
+        if driver.stopped():
+            break
+        if step > 0:
+            frame = driver.capture()
+        if frame is None:
+            break
+        header_text = _encyclopedia_header_text(driver.runtime, frame)
+        if header_text is not None and "收藏值" not in header_text:
+            break
+        if has_reward_popup(driver.runtime, frame):
+            _dismiss_encyclopedia_reward(driver)
+            prev_frame = None
+            continue
+        in_value_hdr = header_text is not None and "收藏值" in header_text
+        if not in_value_hdr:
+            confirm_hit = _find_encyclopedia_settle_confirm(driver.runtime, frame)
+            if confirm_hit is not None:
+                driver.click_box(confirm_hit.box, 0.9)
+                frame = _settle_encyclopedia_value_intro(driver, max_wait=max_settle_wait)
+                prev_frame = None
+                quiet_empty_polls = 0
+                continue
+            is_settle_screen = (
+                _find_encyclopedia_settle_skip(driver.runtime, frame) is not None
+                or _find_encyclopedia_settle_card(driver.runtime, frame) is not None
+                or driver.find_text(
+                    ENCYCLOPEDIA_SETTLE_KEYWORDS,
+                    roi=ENCYCLOPEDIA_SETTLE_TEXT_ROI,
+                    frame=frame,
+                )
+                is not None
+            )
+            if is_settle_screen:
+                if resettle_count < 2:
+                    resettle_count += 1
+                    frame = _settle_encyclopedia_value_intro(driver, max_wait=max_settle_wait)
+                    prev_frame = None
+                    quiet_empty_polls = 0
+                    continue
+                break
+            if post_claim_settle_left > 0:
+                post_claim_settle_left -= 1
+                prev_frame = frame
+                if not driver.sleep(0.35):
+                    break
+                continue
+            left_page = True
+            break
+        fh, fw = frame.shape[:2]
+        claim_roi = (100, 90, max(100, fw - 200), max(100, fh - 120))
+        badge_roi = (80, 90, max(100, fw - 160), max(100, fh - 120))
+        hit = driver.find_text(
+            ("一键领取", "全部领取", "领取全部", "领取奖励", "领取"),
+            roi=claim_roi,
+            frame=frame,
+            exact=True,
+        )
+        if hit is not None:
+            driver.click_box(hit.box, 0.75)
+            _dismiss_encyclopedia_reward(driver)
+            claimed += 1
+            post_claim_settle_left = 2
+            quiet_empty_polls = 0
+            prev_frame = frame
+            continue
+        badges = find_gift_badges_roi(
+            frame, badge_tpl, badge_roi, threshold=0.76,
+            horizontal_scale=driver.horizontal_scale(),
+        )
+        if badges:
+            bx, by = badges[0]
+            driver.click(max(60, bx - 24), min(fh - 35, by + 20), 0.75)
+            _dismiss_encyclopedia_reward(driver)
+            claimed += 1
+            post_claim_settle_left = 2
+            quiet_empty_polls = 0
+            prev_frame = frame
+            continue
+        if post_claim_settle_left > 0 and (
+            post_claim_settle_left == 2 or _frame_animating(prev_frame, frame)
+        ):
+            post_claim_settle_left -= 1
+            prev_frame = frame
+            if not driver.sleep(0.35):
+                break
+            continue
+        if claimed == 0:
+            # Right after skipping the new-record breakdown intro, the 万象收藏值 header
+            # can appear before the milestone cards and 领取 button finish fading/sliding in.
+            animating = prev_frame is None or _frame_animating(prev_frame, frame)
+            if animating:
+                quiet_empty_polls = 0
+                if entry_anim_waits_left > 0:
+                    entry_anim_waits_left -= 1
+                    prev_frame = frame
+                    if not driver.sleep(0.35):
+                        break
+                    continue
+            else:
+                quiet_empty_polls += 1
+                if quiet_empty_polls < 2:
+                    prev_frame = frame
+                    if not driver.sleep(0.35):
+                        break
+                    continue
+        break
+
+    if return_to_main and not left_page:
+        _return_to_encyclopedia_main(driver, return_delay=0.75, handle_settle_confirm=True)
+    return claimed
+
+
+def claim_encyclopedia_collection_value_page(
+    runtime: Any,
+    badge_tpl: Frame | None,
+    *,
+    return_to_main: bool = True,
+    capture_fn: Callable[[], Frame | None] | None = None,
     click_fn: Callable[[int, int, float], bool] | None = None,
+    press_key_fn: Callable[[int, float], bool] | None = None,
     sleep_fn: Callable[[float], bool] | None = None,
     now_fn: Callable[[], float] | None = None,
     is_stopped: Callable[[], bool] | None = None,
     max_settle_wait: float = 15.0,
 ) -> int:
-    cap = capture_fn or runtime.capture
-    clk = click_fn or (lambda x, y, d: runtime.click(x, y, post_delay=d))
-    stopped = is_stopped or (lambda: runtime.stopped)
-
-    claimed = 0
-    frame = _settle_encyclopedia_value_intro(
+    driver = _ClaimDriver.from_runtime(
         runtime,
-        max_wait=max_settle_wait,
-        capture_fn=cap,
-        click_fn=clk,
+        capture_fn=capture_fn,
+        click_fn=click_fn,
+        press_key_fn=press_key_fn,
         sleep_fn=sleep_fn,
         now_fn=now_fn,
-        is_stopped=stopped,
+        is_stopped=is_stopped,
     )
-    for step in range(8):
-        if stopped():
-            break
-        if step > 0:
-            frame = cap()
-        if frame is None:
-            break
-        if is_encyclopedia_main_header(runtime, frame):
-            break
-        if has_reward_popup(runtime, frame):
-            dismiss_encyclopedia_reward(runtime, capture_fn=cap, click_fn=clk, is_stopped=stopped)
-            continue
-        if not is_encyclopedia_value_header(runtime, frame):
-            confirm_hit = _find_encyclopedia_settle_confirm(runtime, frame)
-            if confirm_hit is not None:
-                x, y, w, h = confirm_hit.box
-                clk(x + w // 2, y + h // 2, 0.9)
-                frame = _settle_encyclopedia_value_intro(
-                    runtime,
-                    max_wait=max_settle_wait,
-                    capture_fn=cap,
-                    click_fn=clk,
-                    sleep_fn=sleep_fn,
-                    now_fn=now_fn,
-                    is_stopped=stopped,
-                )
-                continue
-        hit = runtime.find_text(
-            ("一键领取", "全部领取", "领取全部", "领取奖励", "领取"),
-            roi=(100, 90, 1080, 600),
-            frame=frame,
-            exact=True,
-        )
-        if hit is not None:
-            x, y, w, h = hit.box
-            clk(x + w // 2, y + h // 2, 0.75)
-            dismiss_encyclopedia_reward(runtime, capture_fn=cap, click_fn=clk, is_stopped=stopped)
-            claimed += 1
-            continue
-        badges = find_gift_badges_roi(frame, badge_tpl, (80, 90, 1120, 600), threshold=0.76)
-        if badges:
-            bx, by = badges[0]
-            clk(max(60, bx - 24), min(685, by + 20), 0.75)
-            dismiss_encyclopedia_reward(runtime, capture_fn=cap, click_fn=clk, is_stopped=stopped)
-            claimed += 1
-            continue
-        break
-
-    if return_to_main:
-        for _ in range(3):
-            if stopped():
-                break
-            frame = cap()
-            if frame is None:
-                break
-            if is_encyclopedia_main_header(runtime, frame):
-                break
-            if has_reward_popup(runtime, frame):
-                dismiss_encyclopedia_reward(runtime, capture_fn=cap, click_fn=clk, is_stopped=stopped)
-                continue
-            if not is_encyclopedia_value_header(runtime, frame):
-                confirm_hit = _find_encyclopedia_settle_confirm(runtime, frame)
-                if confirm_hit is not None:
-                    x, y, w, h = confirm_hit.box
-                    clk(x + w // 2, y + h // 2, 0.9)
-                    continue
-            clk(ENCYCLOPEDIA_RETURN_PT[0], ENCYCLOPEDIA_RETURN_PT[1], 0.75)
-    return claimed
+    return _claim_encyclopedia_collection_value_page(
+        driver,
+        badge_tpl,
+        return_to_main=return_to_main,
+        max_settle_wait=max_settle_wait,
+    )
 
 
-def claim_encyclopedia_category_page(
-    runtime,
-    badge_tpl: np.ndarray | None,
+def _claim_encyclopedia_content_badge(driver: _ClaimDriver, badge_pt: tuple[int, int]) -> None:
+    bx, by = badge_pt
+    driver.click(max(70, bx - 16), min(605, by + 16), 0.8)
+    if _dismiss_encyclopedia_reward(driver):
+        return
+    post_frame = driver.capture()
+    if post_frame is None:
+        return
+    claim_btn = driver.find_text(
+        ("一键领取", "领取奖励", "领取"),
+        roi=(100, 90, 1080, 600),
+        frame=post_frame,
+        exact=True,
+    )
+    if claim_btn is not None:
+        driver.click_box(claim_btn.box, 0.8)
+        _dismiss_encyclopedia_reward(driver)
+
+
+def _claim_encyclopedia_group_gift(
+    driver: _ClaimDriver,
+    badge_tpl: Frame | None,
+    gift_pt: tuple[int, int],
+    *,
+    before_frame: Frame,
+    group_roi: tuple[int, int, int, int],
+) -> str:
+    """Click the center of a large right-column group gift chest or floating gift jump button.
+
+    Returns:
+        ``"claimed"`` when a reward popup / claim button was resolved or the chest cleared in-place;
+        ``"scrolled"`` when the click activated a floating jump button that scrolled the list;
+        ``"noop"`` when nothing visibly changed.
+    """
+    gx, gy = gift_pt
+    driver.click(gx, gy, 0.8)
+    if _dismiss_encyclopedia_reward(driver):
+        return "claimed"
+    post_frame = driver.capture()
+    if post_frame is None:
+        return "noop"
+    claim_btn = driver.find_text(
+        ("一键领取", "领取奖励", "领取"),
+        roi=(100, 90, 1080, 600),
+        frame=post_frame,
+        exact=True,
+    )
+    if claim_btn is not None:
+        driver.click_box(claim_btn.box, 0.8)
+        _dismiss_encyclopedia_reward(driver)
+        return "claimed"
+    if frame_changed(before_frame, post_frame, ENCYCLOPEDIA_SCROLL_DIFF_ROI):
+        return "scrolled"
+    after_gifts = find_encyclopedia_group_gifts(post_frame, badge_tpl, roi=group_roi)
+    if all(abs(pt[0] - gx) > 22 or abs(pt[1] - gy) > 22 for pt in after_gifts):
+        return "claimed"
+    return "noop"
+
+
+def _find_next_encyclopedia_top_tab(
+    frame: Frame,
+    badge_tpl: Frame | None,
+    tried_tabs: Sequence[int],
+    *,
+    horizontal_scale: float = 1.0,
+) -> tuple[bool, tuple[int, int] | None]:
+    top_badges = find_gift_badges_roi(
+        frame, badge_tpl, ENCYCLOPEDIA_TOP_PILL_ROI, threshold=0.76,
+        horizontal_scale=horizontal_scale,
+    )
+    selected_has_badge = False
+    next_tab: tuple[int, int] | None = None
+    for bx, by in top_badges:
+        tab_x = max(360, bx - 18)
+        tab_y = max(44, min(62, by + 20))
+        if is_encyclopedia_top_tab_selected(frame, tab_x):
+            selected_has_badge = True
+            continue
+        if next_tab is None and all(abs(tab_x - tx) > 22 for tx in tried_tabs):
+            next_tab = (tab_x, tab_y)
+    return (selected_has_badge, next_tab)
+
+
+def _claim_encyclopedia_category_page(
+    driver: _ClaimDriver,
+    badge_tpl: Frame | None,
     *,
     return_to_main: bool = True,
-    capture_fn: Callable[[], np.ndarray | None] | None = None,
-    click_fn: Callable[[int, int, float], bool] | None = None,
-    scroll_fn: Callable[[int, int, int, int, float], bool] | None = None,
-    swipe_fn: Callable[[int, int, int, int, int, float], bool] | None = None,
-    sleep_fn: Callable[[float], bool] | None = None,
-    is_stopped: Callable[[], bool] | None = None,
 ) -> int:
-    cap = capture_fn or runtime.capture
-    clk = click_fn or (lambda x, y, d: runtime.click(x, y, post_delay=d))
-    scr = scroll_fn
-    if scr is None and swipe_fn is None and hasattr(runtime, "scroll"):
-        scr = lambda x, y, dy, st, d: runtime.scroll(x, y, dy=dy, steps=st, post_delay=d)
-    swp = swipe_fn or (
-        lambda x1, y1, x2, y2, dur, d: runtime.swipe(
-            x1, y1, x2, y2, duration_ms=dur, end_hold_ms=FOOTPRINTS_SCROLL_END_HOLD_MS, post_delay=d
-        )
-    )
-    slp = sleep_fn or (
-        (lambda s: (runtime.sleep(s), True)[1]) if hasattr(runtime, "sleep") else (lambda _s: True)
-    )
-    stopped = is_stopped or (lambda: runtime.stopped)
-
     claimed = 0
     tried_tabs: list[int] = []
     tried_content_badges: list[tuple[int, int]] = []
+    tried_group_gifts: list[tuple[int, int]] = []
+    group_jump_count = 0
     bar_badge_attempts: dict[tuple[int, int], int] = {}
     expanded_bar_this_tab = False
     bar_settle_polls_left = 0
-    prev_bar_frame: np.ndarray | None = None
+    prev_bar_frame: Frame | None = None
     scroll_steps = 0
-    last_scroll_frame: np.ndarray | None = None
+    last_scroll_frame: Frame | None = None
 
     for _ in range(50):
-        if stopped():
+        if driver.stopped():
             break
-        frame = cap()
-        if frame is None:
+        frame = driver.capture()
+        if frame is None or is_encyclopedia_main_header(driver.runtime, frame):
             break
-        if is_encyclopedia_main_header(runtime, frame):
-            break
-        if has_reward_popup(runtime, frame):
-            dismiss_encyclopedia_reward(runtime, capture_fn=cap, click_fn=clk, is_stopped=stopped)
+        if has_reward_popup(driver.runtime, frame):
+            _dismiss_encyclopedia_reward(driver)
             continue
 
         # 1. Expanded bottom milestone bar -> click golden ticket circle center (bottom-left of badge).
         bar_expanded = is_encyclopedia_bar_expanded(frame)
         if bar_expanded:
-            bar_badges = find_gift_badges_roi(frame, badge_tpl, ENCYCLOPEDIA_MILESTONE_BAR_ROI, threshold=0.76)
+            bar_badges = find_gift_badges_roi(
+                frame, badge_tpl, ENCYCLOPEDIA_MILESTONE_BAR_ROI, threshold=0.76,
+                horizontal_scale=driver.horizontal_scale(),
+            )
             untried_bar = next(
                 (pt for pt in bar_badges if bar_badge_attempts.get((pt[0] // 16, pt[1] // 16), 0) < 2),
                 None,
@@ -1133,8 +1846,8 @@ def claim_encyclopedia_category_page(
                 bucket = (bx // 16, by // 16)
                 attempt = bar_badge_attempts.get(bucket, 0) + 1
                 bar_badge_attempts[bucket] = attempt
-                clk(max(80, bx - 24), min(690, by + 20), 0.8)
-                dismissed = dismiss_encyclopedia_reward(runtime, capture_fn=cap, click_fn=clk, is_stopped=stopped)
+                driver.click(max(80, bx - 24), min(690, by + 20), 0.8)
+                dismissed = _dismiss_encyclopedia_reward(driver)
                 if dismissed:
                     bar_badge_attempts.pop(bucket, None)
                     claimed += 1
@@ -1146,7 +1859,7 @@ def claim_encyclopedia_category_page(
             ):
                 prev_bar_frame = frame
                 bar_settle_polls_left -= 1
-                if slp(0.25) is False:
+                if not driver.sleep(0.25):
                     break
                 continue
             bar_settle_polls_left = 0
@@ -1155,67 +1868,66 @@ def claim_encyclopedia_category_page(
             if bar_settle_polls_left > 0:
                 prev_bar_frame = frame
                 bar_settle_polls_left -= 1
-                if slp(0.25) is False:
+                if not driver.sleep(0.25):
                     break
                 continue
             # Only expand the collapsed bottom-left 收集度 capsule immediately when the capsule
             # itself displays an orange gift badge (avoids needlessly expanding an empty tab).
-            capsule_badges = find_gift_badges_roi(frame, badge_tpl, ENCYCLOPEDIA_CAPSULE_ROI, threshold=0.76)
+            capsule_badges = find_gift_badges_roi(
+                frame, badge_tpl, ENCYCLOPEDIA_CAPSULE_ROI, threshold=0.76,
+                horizontal_scale=driver.horizontal_scale(),
+            )
             if capsule_badges:
                 expanded_bar_this_tab = True
                 bar_settle_polls_left = 2
                 prev_bar_frame = frame
-                clk(ENCYCLOPEDIA_CAPSULE_PT[0], ENCYCLOPEDIA_CAPSULE_PT[1], 0.65)
+                driver.click_panel(ENCYCLOPEDIA_CAPSULE_PT[0], ENCYCLOPEDIA_CAPSULE_PT[1], 0.65)
                 continue
 
         # 2. Content-area gift icons carrying an orange gift badge (covers both far-right per-group
         #    chests at x~=1140 and multi-column grid cards such as 服饰->套装 across all 6 columns).
-        content_badges = find_gift_badges_roi(frame, badge_tpl, ENCYCLOPEDIA_CONTENT_GIFT_ROI, threshold=0.76)
-        untried_content = next(
-            (
-                pt
-                for pt in content_badges
-                if all(abs(pt[0] - tb[0]) > 14 or abs(pt[1] - tb[1]) > 14 for tb in tried_content_badges)
-            ),
-            None,
+        content_badges = find_gift_badges_roi(
+            frame, badge_tpl, ENCYCLOPEDIA_CONTENT_GIFT_ROI, threshold=0.76,
+            horizontal_scale=driver.horizontal_scale(),
         )
+        untried_content = _pick_untried_badge(content_badges, tried_content_badges)
         if untried_content is not None:
-            bx, by = untried_content
             tried_content_badges.append(untried_content)
-            clk(max(70, bx - 16), min(605, by + 16), 0.8)
-            dismissed = dismiss_encyclopedia_reward(runtime, capture_fn=cap, click_fn=clk, is_stopped=stopped)
-            if not dismissed:
-                post_frame = cap()
-                claim_btn = (
-                    runtime.find_text(
-                        ("一键领取", "领取奖励", "领取"),
-                        roi=(100, 90, 1080, 600),
-                        frame=post_frame,
-                        exact=True,
-                    )
-                    if post_frame is not None
-                    else None
-                )
-                if claim_btn is not None:
-                    cx, cy, cw, ch = claim_btn.box
-                    clk(cx + cw // 2, cy + ch // 2, 0.8)
-                    dismiss_encyclopedia_reward(runtime, capture_fn=cap, click_fn=clk, is_stopped=stopped)
+            _claim_encyclopedia_content_badge(driver, untried_content)
             claimed += 1
             continue
 
-        # 3. Top center sub-tab pill for sub-tabs carrying an orange gift badge.
-        top_badges = find_gift_badges_roi(frame, badge_tpl, ENCYCLOPEDIA_TOP_PILL_ROI, threshold=0.76)
-        selected_has_badge = False
-        next_tab: tuple[int, int] | None = None
-        for bx, by in top_badges:
-            tab_x = max(360, bx - 18)
-            tab_y = max(44, min(62, by + 20))
-            if is_encyclopedia_top_tab_selected(frame, tab_x):
-                selected_has_badge = True
+        # 2b. Large right-column per-group reward chests (orange gift + '!') and floating orange
+        #     gift jump buttons — click their circular center directly instead of applying a corner offset.
+        group_roi = _encyclopedia_group_gift_roi(frame)
+        group_gifts = find_encyclopedia_group_gifts(frame, badge_tpl, roi=group_roi)
+        untried_group = _pick_untried_badge(group_gifts, tried_group_gifts, min_dist=22)
+        if untried_group is not None:
+            outcome = _claim_encyclopedia_group_gift(
+                driver,
+                badge_tpl,
+                untried_group,
+                before_frame=frame,
+                group_roi=group_roi,
+            )
+            if outcome == "claimed":
+                tried_group_gifts.append(untried_group)
+                claimed += 1
+                group_jump_count = 0
                 continue
-            if all(abs(tab_x - tx) > 22 for tx in tried_tabs):
-                next_tab = (tab_x, tab_y)
-                break
+            if outcome == "scrolled" and group_jump_count < 8:
+                group_jump_count += 1
+                tried_group_gifts.clear()
+                tried_content_badges.clear()
+                last_scroll_frame = None
+                continue
+            tried_group_gifts.append(untried_group)
+            continue
+
+        # 3. Top center sub-tab pill for sub-tabs carrying an orange gift badge.
+        selected_has_badge, next_tab = _find_next_encyclopedia_top_tab(
+            frame, badge_tpl, tried_tabs, horizontal_scale=driver.horizontal_scale(),
+        )
 
         # 4. If the currently active sub-tab itself still carries a badge (e.g., capsule badge
         #    missed or set/group reward lies below the fold or behind the bottom-left capsule),
@@ -1224,100 +1936,93 @@ def claim_encyclopedia_category_page(
             if (
                 not bar_expanded
                 and not expanded_bar_this_tab
-                and runtime.find_text("收集度", roi=ENCYCLOPEDIA_CAPSULE_ROI, frame=frame) is not None
+                and driver.find_text("收集度", roi=ENCYCLOPEDIA_CAPSULE_ROI, frame=frame) is not None
             ):
                 expanded_bar_this_tab = True
                 bar_settle_polls_left = 2
                 prev_bar_frame = frame
-                clk(ENCYCLOPEDIA_CAPSULE_PT[0], ENCYCLOPEDIA_CAPSULE_PT[1], 0.65)
+                driver.click_panel(ENCYCLOPEDIA_CAPSULE_PT[0], ENCYCLOPEDIA_CAPSULE_PT[1], 0.65)
                 continue
             if scroll_steps < ENCYCLOPEDIA_MAX_SCROLL_STEPS and frame_changed(
                 last_scroll_frame, frame, ENCYCLOPEDIA_SCROLL_DIFF_ROI
             ):
                 last_scroll_frame = frame
-                scrolled = False
-                if scr is not None:
-                    scrolled = bool(
-                        scr(
-                            ENCYCLOPEDIA_SCROLL_PT[0],
-                            ENCYCLOPEDIA_SCROLL_PT[1],
-                            ENCYCLOPEDIA_SCROLL_WHEEL_DELTA,
-                            ENCYCLOPEDIA_SCROLL_WHEEL_STEPS,
-                            ENCYCLOPEDIA_SCROLL_POST_DELAY,
-                        )
-                    )
-                if not scrolled:
-                    swp(
-                        ENCYCLOPEDIA_SCROLL_START[0],
-                        ENCYCLOPEDIA_SCROLL_START[1],
-                        ENCYCLOPEDIA_SCROLL_END[0],
-                        ENCYCLOPEDIA_SCROLL_END[1],
-                        FOOTPRINTS_SCROLL_DURATION_MS,
-                        ENCYCLOPEDIA_SCROLL_POST_DELAY,
-                    )
+                driver.scroll_viewport(_ENCYCLOPEDIA_SCROLL)
                 scroll_steps += 1
                 tried_content_badges.clear()
+                tried_group_gifts.clear()
                 continue
 
         if next_tab is not None:
             tried_tabs.append(next_tab[0])
             tried_content_badges.clear()
+            tried_group_gifts.clear()
+            group_jump_count = 0
             bar_badge_attempts.clear()
             expanded_bar_this_tab = False
             bar_settle_polls_left = 0
             prev_bar_frame = None
             scroll_steps = 0
             last_scroll_frame = None
-            clk(next_tab[0], next_tab[1], 0.85)
+            driver.click(next_tab[0], next_tab[1], 0.85)
             continue
 
         break
 
     if return_to_main:
-        for _ in range(3):
-            if stopped():
-                break
-            frame = cap()
-            if frame is None:
-                break
-            if is_encyclopedia_main_header(runtime, frame):
-                break
-            clk(ENCYCLOPEDIA_RETURN_PT[0], ENCYCLOPEDIA_RETURN_PT[1], 0.8)
+        _return_to_encyclopedia_main(driver, return_delay=0.8)
     return claimed
 
 
-def claim_encyclopedia_main_page(
-    runtime,
-    badge_tpl: np.ndarray | None,
+def claim_encyclopedia_category_page(
+    runtime: Any,
+    badge_tpl: Frame | None,
     *,
-    resident_mode: bool = False,
-    capture_fn: Callable[[], np.ndarray | None] | None = None,
+    return_to_main: bool = True,
+    capture_fn: Callable[[], Frame | None] | None = None,
     click_fn: Callable[[int, int, float], bool] | None = None,
     scroll_fn: Callable[[int, int, int, int, float], bool] | None = None,
     swipe_fn: Callable[[int, int, int, int, int, float], bool] | None = None,
+    press_key_fn: Callable[[int, float], bool] | None = None,
     sleep_fn: Callable[[float], bool] | None = None,
-    now_fn: Callable[[], float] | None = None,
     is_stopped: Callable[[], bool] | None = None,
 ) -> int:
-    """Claim all badged categories & collection-value rewards from 万象收藏 main desk."""
-    cap = capture_fn or runtime.capture
-    clk = click_fn or (lambda x, y, d: runtime.click(x, y, post_delay=d))
-    stopped = is_stopped or (lambda: runtime.stopped)
+    driver = _ClaimDriver.from_runtime(
+        runtime,
+        capture_fn=capture_fn,
+        click_fn=click_fn,
+        scroll_fn=scroll_fn,
+        swipe_fn=swipe_fn,
+        press_key_fn=press_key_fn,
+        sleep_fn=sleep_fn,
+        is_stopped=is_stopped,
+    )
+    return _claim_encyclopedia_category_page(driver, badge_tpl, return_to_main=return_to_main)
 
+
+def _claim_encyclopedia_main_page(
+    driver: _ClaimDriver,
+    badge_tpl: Frame | None,
+    *,
+    resident_mode: bool = False,
+) -> int:
     claimed = 0
     tried_main_targets: set[str] = set()
     for _ in range(8):
-        if stopped():
+        if driver.stopped():
             break
-        frame = cap()
+        frame = driver.capture()
         if frame is None:
             break
-        if not is_encyclopedia_main_header(runtime, frame):
+        if not is_encyclopedia_main_header(driver.runtime, frame):
             if resident_mode:
                 break
-            clk(ENCYCLOPEDIA_RETURN_PT[0], ENCYCLOPEDIA_RETURN_PT[1], 0.8)
+            driver.click(ENCYCLOPEDIA_RETURN_PT[0], ENCYCLOPEDIA_RETURN_PT[1], 0.8)
             continue
-        badges = find_gift_badges_roi(frame, badge_tpl, ENCYCLOPEDIA_MAIN_BADGE_ROI, threshold=0.76)
+        badges = find_gift_badges_roi(
+            frame, badge_tpl, ENCYCLOPEDIA_MAIN_BADGE_ROI, threshold=0.76,
+            horizontal_scale=driver.horizontal_scale(),
+        )
         next_target: tuple[str, int, int] | None = None
         for bx, by in badges:
             name, tx, ty = encyclopedia_main_target(bx, by)
@@ -1330,45 +2035,318 @@ def claim_encyclopedia_main_page(
             break
 
         name, tx, ty = next_target
-        clk(tx, ty, 0.95)
+        driver.click(tx, ty, 0.95)
         if name == "当前收藏值":
-            claimed += claim_encyclopedia_collection_value_page(
-                runtime,
-                badge_tpl,
-                return_to_main=True,
-                capture_fn=cap,
-                click_fn=clk,
-                sleep_fn=sleep_fn,
-                now_fn=now_fn,
-                is_stopped=stopped,
-            )
+            claimed += _claim_encyclopedia_collection_value_page(driver, badge_tpl, return_to_main=True)
         else:
-            claimed += claim_encyclopedia_category_page(
-                runtime,
-                badge_tpl,
-                return_to_main=True,
-                capture_fn=cap,
-                click_fn=clk,
-                scroll_fn=scroll_fn,
-                swipe_fn=swipe_fn,
-                sleep_fn=sleep_fn,
-                is_stopped=stopped,
-            )
+            claimed += _claim_encyclopedia_category_page(driver, badge_tpl, return_to_main=True)
     return claimed
+
+
+def claim_encyclopedia_main_page(
+    runtime: Any,
+    badge_tpl: Frame | None,
+    *,
+    resident_mode: bool = False,
+    capture_fn: Callable[[], Frame | None] | None = None,
+    click_fn: Callable[[int, int, float], bool] | None = None,
+    scroll_fn: Callable[[int, int, int, int, float], bool] | None = None,
+    swipe_fn: Callable[[int, int, int, int, int, float], bool] | None = None,
+    press_key_fn: Callable[[int, float], bool] | None = None,
+    sleep_fn: Callable[[float], bool] | None = None,
+    now_fn: Callable[[], float] | None = None,
+    is_stopped: Callable[[], bool] | None = None,
+) -> int:
+    """Claim all badged categories & collection-value rewards from 万象收藏 main desk."""
+    driver = _ClaimDriver.from_runtime(
+        runtime,
+        capture_fn=capture_fn,
+        click_fn=click_fn,
+        scroll_fn=scroll_fn,
+        swipe_fn=swipe_fn,
+        press_key_fn=press_key_fn,
+        sleep_fn=sleep_fn,
+        now_fn=now_fn,
+        is_stopped=is_stopped,
+    )
+    return _claim_encyclopedia_main_page(driver, badge_tpl, resident_mode=resident_mode)
+
+
+FOOTPRINTS_CLAIM_MODE_REALTIME: Literal["realtime"] = "realtime"
+FOOTPRINTS_CLAIM_MODE_SCHEDULED: Literal["scheduled"] = "scheduled"
+FootprintsClaimMode = Literal["realtime", "scheduled"]
+DEFAULT_FOOTPRINTS_CLAIM_TIME = "05:50"
+DEFAULT_FOOTPRINTS_SCHEDULED_MAX_RETRIES = 3
+DEFAULT_FOOTPRINTS_SCHEDULED_RETRY_COOLDOWN_S = 60.0
+FOOTPRINTS_SCHEDULED_STATE_KEY = "fishing_footprints_scheduled_claim"
+_FOOTPRINTS_TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
+
+
+def normalize_footprints_claim_mode(raw: object) -> FootprintsClaimMode:
+    """Normalize fishing footprints claim mode to `'realtime'` (default) or `'scheduled'`."""
+    if isinstance(raw, str) and raw.strip().lower() == FOOTPRINTS_CLAIM_MODE_SCHEDULED:
+        return FOOTPRINTS_CLAIM_MODE_SCHEDULED
+    return FOOTPRINTS_CLAIM_MODE_REALTIME
+
+
+def parse_footprints_claim_time(raw: object) -> tuple[int, int, bool]:
+    """Parse an `HH:MM` scheduled claim time; returns `(hour, minute, is_valid)`.
+
+    Missing/empty input falls back to `DEFAULT_FOOTPRINTS_CLAIM_TIME` with `is_valid=True`
+    so legacy configs do not emit spurious warnings. Invalid values fall back to `05:50`
+    with `is_valid=False`.
+    """
+    if raw is None:
+        return (5, 50, True)
+    if not isinstance(raw, str):
+        return (5, 50, False)
+    cleaned = raw.strip().replace("：", ":")
+    if not cleaned:
+        return (5, 50, True)
+    match = _FOOTPRINTS_TIME_RE.match(cleaned)
+    if match is None:
+        return (5, 50, False)
+    hour = int(match.group(1))
+    minute = int(match.group(2))
+    if not (0 <= hour < 24 and 0 <= minute < 60):
+        return (5, 50, False)
+    return (hour, minute, True)
+
+
+def format_footprints_claim_time(hour: int, minute: int) -> str:
+    return f"{int(hour):02d}:{int(minute):02d}"
+
+
+def scheduled_claim_trigger_at(hour: int, minute: int, now: datetime | None = None) -> datetime:
+    """Map `(hour, minute)` onto the active `[06:00, next 06:00)` UTC+8 game day."""
+    day_start = server_day_start(now)
+    target_day = day_start + timedelta(days=1) if hour < DAILY_RESET_HOUR else day_start
+    return target_day.replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+
+def normalize_footprints_account_key(account_key: str | None) -> str:
+    """Normalize an account key (`CN:<digits>`, arbitrary non-empty UID, or `'default'`)."""
+    raw = str(account_key or "").strip()
+    if not raw or raw == "default":
+        return "default"
+    if raw.startswith("CN:"):
+        digits = raw[3:].strip()
+        if digits and len(digits) <= 32 and digits.isascii() and digits.isdigit():
+            return f"CN:{digits}"
+        return "default"
+    if 6 <= len(raw) <= 32 and raw.isascii() and raw.isdigit():
+        return f"CN:{raw}"
+    return raw
+
+
+def _resolve_footprints_account_key(state: Mapping[str, object], account_key: str | None) -> str:
+    if account_key is not None:
+        return normalize_footprints_account_key(account_key)
+    raw_current: object = state.get("current_uid")
+    if isinstance(raw_current, str) and raw_current.strip():
+        return normalize_footprints_account_key(raw_current)
+    return "default"
+
+
+def _extract_scheduled_claim_done(bucket: object, day_key: str) -> bool:
+    if not isinstance(bucket, dict):
+        return False
+    records: object = bucket.get(FOOTPRINTS_SCHEDULED_STATE_KEY)
+    if not isinstance(records, dict):
+        return False
+    entry: object = records.get(day_key)
+    if isinstance(entry, dict):
+        return str(entry.get("status", "done")) == "done"
+    return bool(entry)
+
+
+def _check_persisted_scheduled_claim(
+    *,
+    day_key: str,
+    account_key: str | None = None,
+    root: Path | None = None,
+) -> tuple[bool, str]:
+    acct_state = load_account_state(root)
+    target_account = _resolve_footprints_account_key(acct_state, account_key)
+    raw_accounts: object = acct_state.get("accounts")
+    if not isinstance(raw_accounts, dict):
+        return (False, target_account)
+    if _extract_scheduled_claim_done(raw_accounts.get(target_account), day_key):
+        return (True, target_account)
+    if target_account.startswith("CN:") and _extract_scheduled_claim_done(
+        raw_accounts.get(target_account[3:]), day_key
+    ):
+        return (True, target_account)
+    return (False, target_account)
+
+
+def is_scheduled_footprints_claimed_today(
+    *,
+    day_key: str | None = None,
+    account_key: str | None = None,
+    root: Path | None = None,
+    server_now_fn: Callable[[], datetime] = server_now,
+) -> bool:
+    """Return True if the account has already completed today's scheduled Footprints claim."""
+    target_day = day_key or server_day_key(server_now_fn())
+    done, _ = _check_persisted_scheduled_claim(
+        day_key=target_day,
+        account_key=account_key,
+        root=root,
+    )
+    return done
+
+
+def record_scheduled_footprints_claimed(
+    *,
+    day_key: str | None = None,
+    account_key: str | None = None,
+    scheduled_time: str = DEFAULT_FOOTPRINTS_CLAIM_TIME,
+    claimed_perm: int = 0,
+    claimed_daily: int = 0,
+    root: Path | None = None,
+    server_now_fn: Callable[[], datetime] = server_now,
+) -> str:
+    """Atomically persist today's scheduled Footprints claim completion under the account bucket."""
+    cur_dt = server_now(server_now_fn())
+    target_day = day_key or server_day_key(cur_dt)
+    with account_state_lock(root):
+        acct_state = load_account_state(root)
+        target_account = _resolve_footprints_account_key(acct_state, account_key)
+        raw_accounts: object = acct_state.get("accounts")
+        accounts: dict[str, object] = (
+            {str(k): v for k, v in raw_accounts.items()} if isinstance(raw_accounts, dict) else {}
+        )
+        acct_state["accounts"] = accounts
+        raw_bucket: object = accounts.get(target_account)
+        bucket: dict[str, object] = (
+            {str(k): v for k, v in raw_bucket.items()} if isinstance(raw_bucket, dict) else {}
+        )
+        accounts[target_account] = bucket
+        raw_records: object = bucket.get(FOOTPRINTS_SCHEDULED_STATE_KEY)
+        records: dict[str, object] = (
+            {str(k): v for k, v in raw_records.items()} if isinstance(raw_records, dict) else {}
+        )
+        bucket[FOOTPRINTS_SCHEDULED_STATE_KEY] = records
+        records[target_day] = {
+            "status": "done",
+            "scheduled_time": scheduled_time,
+            "claimed_perm": int(claimed_perm),
+            "claimed_daily": int(claimed_daily),
+            "claimed_at": cur_dt.isoformat(timespec="seconds"),
+        }
+        day_keys = sorted(records.keys())
+        for stale in day_keys[:-MAX_RETAINED_DAYS]:
+            records.pop(stale, None)
+        save_account_state(acct_state, root)
+    return target_account
 
 
 @dataclass
 class HudFootprintsClaimState:
-    """Mutable per-session state & anti-loop cooldown for HUD-triggered Footprints auto-claim."""
+    """Mutable per-session state, scheduling config & anti-loop cooldown for HUD Footprints auto-claim."""
 
     cooldown_until: float = 0.0
     attempts: int = 0
     total_claimed_perm: int = 0
     total_claimed_daily: int = 0
+    mode: FootprintsClaimMode = FOOTPRINTS_CLAIM_MODE_REALTIME
+    scheduled_time: str = DEFAULT_FOOTPRINTS_CLAIM_TIME
+    scheduled_max_retries: int = DEFAULT_FOOTPRINTS_SCHEDULED_MAX_RETRIES
+    scheduled_retry_cooldown_s: float = DEFAULT_FOOTPRINTS_SCHEDULED_RETRY_COOLDOWN_S
+    scheduled_day_key: str | None = None
+    scheduled_failure_count: int = 0
+    scheduled_retry_until: float = 0.0
+    scheduled_done_key: tuple[str, str] | None = None
+    scheduled_invalid_time_warned: bool = False
+
+    @classmethod
+    def from_params(cls, params: Mapping[str, object]) -> HudFootprintsClaimState:
+        mode = normalize_footprints_claim_mode(params.get("auto_claim_footprints_mode"))
+        raw_time: object = params.get("auto_claim_footprints_time")
+        if raw_time is None:
+            scheduled_time = DEFAULT_FOOTPRINTS_CLAIM_TIME
+        elif isinstance(raw_time, str):
+            scheduled_time = raw_time.strip() or DEFAULT_FOOTPRINTS_CLAIM_TIME
+        else:
+            scheduled_time = str(raw_time)
+        return cls(mode=mode, scheduled_time=scheduled_time)
+
+    @property
+    def is_scheduled_mode(self) -> bool:
+        return self.mode == FOOTPRINTS_CLAIM_MODE_SCHEDULED
+
+    @property
+    def normalized_scheduled_time(self) -> str:
+        hour, minute, _ = parse_footprints_claim_time(self.scheduled_time)
+        return format_footprints_claim_time(hour, minute)
 
     @property
     def total_claimed(self) -> int:
         return self.total_claimed_perm + self.total_claimed_daily
+
+
+def _sync_scheduled_day_state(state: HudFootprintsClaimState, day_key: str) -> None:
+    if state.scheduled_day_key != day_key:
+        state.scheduled_day_key = day_key
+        state.scheduled_failure_count = 0
+        state.scheduled_retry_until = 0.0
+        state.scheduled_done_key = None
+
+
+class _LogRuntime(Protocol):
+    def log(self, text: str, /, *, detail: bool = ...) -> object: ...
+
+
+def warn_if_invalid_scheduled_footprints_time(
+    runtime: _LogRuntime,
+    state: HudFootprintsClaimState,
+) -> tuple[int, int]:
+    """Parse `state.scheduled_time` and log a one-time fallback warning if invalid."""
+    hour, minute, valid = parse_footprints_claim_time(state.scheduled_time)
+    if state.is_scheduled_mode and not valid and not state.scheduled_invalid_time_warned:
+        state.scheduled_invalid_time_warned = True
+        runtime.log(
+            f"定时领取络米足迹时间配置无效（{state.scheduled_time!r}），"
+            f"已回退使用默认时间 {DEFAULT_FOOTPRINTS_CLAIM_TIME}。"
+        )
+    return (hour, minute)
+
+
+def is_scheduled_footprints_claim_due(
+    state: HudFootprintsClaimState,
+    *,
+    now_fn: Callable[[], float] = wall_time.monotonic,
+    server_now_fn: Callable[[], datetime] = server_now,
+    account_key: str | None = None,
+    state_root: Path | None = None,
+) -> bool:
+    """Fast patrol-loop check: return True only when a scheduled Footprints claim should execute now."""
+    if not state.is_scheduled_mode:
+        return False
+    cur_dt = server_now(server_now_fn())
+    day_key = server_day_key(cur_dt)
+    _sync_scheduled_day_state(state, day_key)
+    hour, minute, _ = parse_footprints_claim_time(state.scheduled_time)
+    if cur_dt < scheduled_claim_trigger_at(hour, minute, cur_dt):
+        return False
+    max_retries = max(1, int(state.scheduled_max_retries))
+    if state.scheduled_failure_count >= max_retries:
+        return False
+    if float(now_fn()) < state.scheduled_retry_until:
+        return False
+    if state.scheduled_done_key is not None and state.scheduled_done_key[1] == day_key:
+        if account_key is None or normalize_footprints_account_key(account_key) == state.scheduled_done_key[0]:
+            return False
+    already_done, resolved_acct = _check_persisted_scheduled_claim(
+        day_key=day_key,
+        account_key=account_key,
+        root=state_root,
+    )
+    if already_done:
+        state.scheduled_done_key = (resolved_acct, day_key)
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -1386,21 +2364,33 @@ class HudFootprintsClaimResult:
         return self.claimed_perm + self.claimed_daily
 
 
-def _right_anchored_roi(frame: np.ndarray, roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
-    """Anchor a 1280x720 right-edge ROI to the live frame's right edge (supports 16:9 / 16:10 / 21:9)."""
+def _find_hud_footprints_entry(
+    runtime: ClaimOCRRuntime,
+    frame: Frame | None,
+) -> tuple[int, int] | None:
+    """Locate the top-right 「络米足迹」 HUD entry via OCR even when no orange badge is shown."""
+    if frame is None or frame.ndim != 3:
+        return None
     fh, fw = frame.shape[:2]
-    rx, ry, rw, rh = roi
-    right_margin = max(0, 1280 - (rx + rw))
-    nx = max(0, fw - right_margin - rw)
-    nw = min(rw, fw - nx)
-    nh = min(rh, max(0, fh - ry))
-    return (nx, ry, nw, nh)
+    if fh < 90 or fw < 420:
+        return None
+    hud_roi = _anchor_roi(FOOTPRINTS_HUD_ENTRY_ROI, _hud_horizontal_scale(runtime))
+    hit = runtime.find_text(FOOTPRINTS_HUD_ENTRY_KEYWORDS, roi=hud_roi, frame=frame)
+    if hit is None:
+        return None
+    if any(bad in hit.text for bad in FOOTPRINTS_HUD_FORBID_KEYWORDS):
+        return None
+    bx, by, bw, bh = hit.box
+    cx = max(20, min(fw - 20, int(bx) + int(bw) // 2))
+    cy = max(20, min(fh - 20, int(by) + int(bh) // 2))
+    return (cx, cy)
+
 
 
 def find_hud_footprints_badge(
-    runtime,
-    frame: np.ndarray | None,
-    badge_tpl: np.ndarray | None,
+    runtime: ClaimOCRRuntime,
+    frame: Frame | None,
+    badge_tpl: Frame | None,
     *,
     threshold: float = FOOTPRINTS_HUD_BADGE_THRESHOLD,
 ) -> tuple[int, int] | None:
@@ -1420,83 +2410,275 @@ def find_hud_footprints_badge(
     fh, fw = frame.shape[:2]
     if fh < 90 or fw < 420:
         return None
-    badge_roi = _right_anchored_roi(frame, FOOTPRINTS_HUD_BADGE_ROI)
-    badges = find_gift_badges_roi(frame, badge_tpl, badge_roi, threshold=threshold)
+    viewport = getattr(runtime, "frame_viewport", None)
+    h = min(1.0, max(0.4, float(getattr(viewport, "horizontal_scale", 1.0) or 1.0)))
+    badge_roi = _hud_roi(FOOTPRINTS_HUD_BADGE_ROI, h)
+    badges = find_gift_badges_roi(
+        frame, badge_tpl, badge_roi, threshold=threshold, horizontal_scale=h,
+    )
     if not badges:
         return None
 
     for bx, by in badges:
-        lx = max(0, bx - 60)
+        lx = max(0, bx - round(60 * h))
         ly = max(0, by + 24)
-        lw = min(76, fw - lx)
+        lw = min(round(76 * h), fw - lx)
         lh = min(44, fh - ly)
         if lw < 24 or lh < 16:
             continue
         hit = runtime.find_text(FOOTPRINTS_HUD_ENTRY_KEYWORDS, roi=(lx, ly, lw, lh), frame=frame)
         if hit is None:
             continue
-        matched_text = str(getattr(hit, "text", "") or "")
+        matched_text = hit.text
         if any(bad in matched_text for bad in FOOTPRINTS_HUD_FORBID_KEYWORDS):
             continue
-        click_x = max(20, min(fw - 20, bx - 24))
+        click_x = max(20, min(fw - 20, bx - round(24 * h)))
         click_y = max(20, min(fh - 20, by + 22))
         return (click_x, click_y)
     return None
 
 
-def _is_footprints_main_hud(runtime, frame: np.ndarray | None) -> bool:
-    if frame is None or frame.ndim != 3:
-        return False
-    if runtime.find_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, frame=frame) is not None:
-        return False
-    hud_roi = _right_anchored_roi(frame, FOOTPRINTS_HUD_ENTRY_ROI)
-    return runtime.find_text(FOOTPRINTS_HUD_MAIN_KEYWORDS, roi=hud_roi, frame=frame) is not None
-
-
-def _close_footprints_to_main_hud(runtime) -> bool:
-    """Close 足迹手册 (and any trailing reward popup) and confirm return to main HUD."""
-    for attempt in range(5):
+def _close_footprints_to_main_hud(runtime: _HudClaimRuntime) -> bool:
+    """Close Footprints without sending Esc to an unconfirmed screen."""
+    esc_sent = False
+    close_clicked = False
+    header_streak = 0
+    for _ in range(9):
         if runtime.stopped:
             return False
         frame = runtime.capture()
-        if frame is None:
+        if runtime.stopped:
             return False
         if has_reward_popup(runtime, frame):
+            header_streak = 0
             runtime.click(640, 675, post_delay=0.55)
             continue
-        if _is_footprints_main_hud(runtime, frame):
-            return True
-        if attempt < 3:
+        header = runtime.find_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, frame=frame)
+        if header is None:
+            header_streak = 0
+            hud_roi = _anchor_roi(FOOTPRINTS_HUD_ENTRY_ROI, _hud_horizontal_scale(runtime))
+            if runtime.find_text(FOOTPRINTS_HUD_MAIN_KEYWORDS, roi=hud_roi, frame=frame) is not None:
+                return True
+        elif not esc_sent:
+            esc_sent = True
             runtime.press_key(27, post_delay=0.65)
-        else:
-            fh, fw = frame.shape[:2]
-            cx = max(20, fw - (1280 - FOOTPRINTS_HUD_CLOSE_X_FALLBACK[0]))
-            runtime.click(cx, FOOTPRINTS_HUD_CLOSE_X_FALLBACK[1], post_delay=0.7)
-    return _is_footprints_main_hud(runtime, runtime.capture())
+            continue
+        elif not close_clicked:
+            header_streak += 1
+            if header_streak >= 2:
+                # A missed HUD OCR is not proof that Footprints is still open. Only
+                # retry after two positive title reads, and use X instead of another Esc.
+                close_clicked = True
+                close_hud = getattr(runtime, "click_hud", None)
+                if callable(close_hud):
+                    close_hud(*FOOTPRINTS_HUD_CLOSE_X_FALLBACK, post_delay=0.7)
+                else:
+                    x = _hud_roi((FOOTPRINTS_HUD_CLOSE_X_FALLBACK[0], 0, 1, 1), _hud_horizontal_scale(runtime))[0]
+                    runtime.click(x, FOOTPRINTS_HUD_CLOSE_X_FALLBACK[1], post_delay=0.7)
+                continue
+        runtime.sleep(0.2)
+    return False
 
 
 def maybe_claim_hud_footprints(
-    runtime,
-    frame: np.ndarray | None,
+    runtime: _HudClaimRuntime,
+    frame: Frame | None,
     vision: CollectionAssistVision | None,
     state: HudFootprintsClaimState,
     *,
-    adapter=None,
+    adapter: _ReleaseAdapter | None = None,
     now_fn: Callable[[], float] = wall_time.monotonic,
+    server_now_fn: Callable[[], datetime] = server_now,
+    account_key: str | None = None,
+    state_root: Path | None = None,
     after_claim_cooldown_s: float = 25.0,
     zero_claim_cooldown_s: float = 300.0,
     open_fail_cooldown_s: float = 180.0,
 ) -> HudFootprintsClaimResult:
-    """Check the top-right HUD for a claimable 「络米足迹」 badge and claim rewards at a safe idle boundary.
+    """Check and claim 「络米足迹」 rewards at a safe idle boundary.
 
-    Designed for auto-fishing idle checkpoints (after finishing a catch and dismissing popups):
-    - Zero OCR cost when no gift badge is present in the top-right HUD.
-    - Respects anti-loop cooldowns after claiming, 0-claim checks, or failed opens.
-    - Reuses `claim_footprints_current_page` (permanent milestones + daily orbit rewards) and
-      closes cleanly back to the main HUD before returning.
+    Supports two strategies via `state.mode`:
+    - `'realtime'` (default): Zero-OCR pre-screen on the top-right HUD gift badge; opens and
+      claims whenever a badge appears, with anti-loop cooldowns.
+    - `'scheduled'`: Batch-claims once per 06:00-reset UTC+8 game day after `state.scheduled_time`
+      (default `05:50`), persisted per account in `account_state.json`. Opens Footprints directly
+      when due even if the orange badge was transiently missed, and distinguishes clean completion
+      (including confirmed 0 claimable rewards) from open/close failures with bounded retries.
     """
     if runtime.stopped or vision is None or not vision.ready or frame is None:
         return HudFootprintsClaimResult(triggered=False, reason="not_ready")
+
+    if state.is_scheduled_mode:
+        hour, minute = warn_if_invalid_scheduled_footprints_time(runtime, state)
+        time_label = format_footprints_claim_time(hour, minute)
+        cur_dt = server_now(server_now_fn())
+        day_key = server_day_key(cur_dt)
+        _sync_scheduled_day_state(state, day_key)
+
+        trigger_at = scheduled_claim_trigger_at(hour, minute, cur_dt)
+        if cur_dt < trigger_at:
+            return HudFootprintsClaimResult(triggered=False, reason="not_due")
+
+        if account_key is not None:
+            norm_acct = normalize_footprints_account_key(account_key)
+            if state.scheduled_done_key == (norm_acct, day_key):
+                return HudFootprintsClaimResult(triggered=False, reason="already_claimed_today")
+
+        already_done, resolved_acct = _check_persisted_scheduled_claim(
+            day_key=day_key,
+            account_key=account_key,
+            root=state_root,
+        )
+        if already_done:
+            state.scheduled_done_key = (resolved_acct, day_key)
+            return HudFootprintsClaimResult(triggered=False, reason="already_claimed_today")
+
+        max_retries = max(1, int(state.scheduled_max_retries))
+        if state.scheduled_failure_count >= max_retries:
+            return HudFootprintsClaimResult(triggered=False, reason="retry_exhausted")
+
+        now = float(now_fn())
+        if now < state.scheduled_retry_until:
+            return HudFootprintsClaimResult(triggered=False, reason="retry_cooldown")
+
+        entry_pt = find_hud_footprints_badge(runtime, frame, vision.badge_template)
+        if adapter is not None:
+            try:
+                adapter.release()
+            except Exception:
+                pass
+
+        state.attempts += 1
+        opened = False
+        use_bg = bool(runtime._use_background_input())
+        if not use_bg:
+            runtime.press_key(ord("L"), post_delay=0.9)
+            opened = (
+                runtime.wait_for_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, timeout=2.0)
+                is not None
+            )
+        if not opened and not runtime.stopped:
+            click_pt = entry_pt if entry_pt is not None else _find_hud_footprints_entry(runtime, frame)
+            if click_pt is not None:
+                runtime.click(click_pt[0], click_pt[1], post_delay=1.0)
+                opened = (
+                    runtime.wait_for_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, timeout=2.5)
+                    is not None
+                )
+
+        if not opened:
+            returned = _close_footprints_to_main_hud(runtime) if not runtime.stopped else False
+            if runtime.stopped:
+                return HudFootprintsClaimResult(triggered=True, returned_to_hud=False, reason="stopped")
+            state.scheduled_failure_count += 1
+            state.scheduled_retry_until = float(now_fn()) + float(state.scheduled_retry_cooldown_s)
+            if state.scheduled_failure_count >= max_retries:
+                runtime.log(
+                    f"已到达每日定时领取时间（{time_label}），但连续 {state.scheduled_failure_count} 次未能打开「络米足迹」，"
+                    "本日暂不再重试，将在次日 06:00 刷新后恢复。"
+                )
+            else:
+                runtime.log(
+                    f"已到达每日定时领取时间（{time_label}）但未能打开「络米足迹」"
+                    f"（第 {state.scheduled_failure_count}/{max_retries} 次），将在冷却后重试。",
+                    detail=True,
+                )
+            return HudFootprintsClaimResult(
+                triggered=True,
+                returned_to_hud=returned,
+                reason="open_failed",
+            )
+
+        claimed_perm, claimed_daily = claim_footprints_current_page(
+            runtime,
+            vision.badge_template,
+            resident_mode=False,
+        )
+        total = claimed_perm + claimed_daily
+        state.total_claimed_perm += claimed_perm
+        state.total_claimed_daily += claimed_daily
+        if runtime.stopped:
+            return HudFootprintsClaimResult(
+                triggered=True,
+                claimed_perm=claimed_perm,
+                claimed_daily=claimed_daily,
+                returned_to_hud=False,
+                reason="stopped",
+            )
+
+        returned = _close_footprints_to_main_hud(runtime)
+        if runtime.stopped:
+            return HudFootprintsClaimResult(
+                triggered=True,
+                claimed_perm=claimed_perm,
+                claimed_daily=claimed_daily,
+                returned_to_hud=False,
+                reason="stopped",
+            )
+
+        if not returned:
+            state.scheduled_failure_count += 1
+            state.scheduled_retry_until = float(now_fn()) + float(state.scheduled_retry_cooldown_s)
+            if state.scheduled_failure_count >= max_retries:
+                runtime.log(
+                    f"每日定时领取「络米足迹」（{time_label}）后未能确认返回主界面（已重试 {state.scheduled_failure_count} 次），"
+                    "未标记本日完成，暂不再重试。"
+                )
+            else:
+                runtime.log(
+                    f"每日定时领取「络米足迹」（{time_label}）后未能确认返回主界面"
+                    f"（第 {state.scheduled_failure_count}/{max_retries} 次），暂不标记本日完成，将在冷却后重试。",
+                    detail=True,
+                )
+            return HudFootprintsClaimResult(
+                triggered=True,
+                claimed_perm=claimed_perm,
+                claimed_daily=claimed_daily,
+                returned_to_hud=False,
+                reason="close_failed",
+            )
+
+        persisted_acct = record_scheduled_footprints_claimed(
+            day_key=day_key,
+            account_key=account_key,
+            scheduled_time=time_label,
+            claimed_perm=claimed_perm,
+            claimed_daily=claimed_daily,
+            root=state_root,
+            server_now_fn=server_now_fn,
+        )
+        state.scheduled_done_key = (persisted_acct, day_key)
+        state.scheduled_failure_count = 0
+        state.scheduled_retry_until = 0.0
+
+        if total > 0:
+            if claimed_daily > 0:
+                runtime.log(
+                    f"已到达每日定时领取时间（{time_label}），集中领取「络米足迹」{total} 项奖励"
+                    f"（常驻 {claimed_perm}，每日 {claimed_daily}），本日已完成，继续钓鱼。"
+                )
+            else:
+                runtime.log(
+                    f"已到达每日定时领取时间（{time_label}），集中领取「络米足迹」{total} 项奖励，本日已完成，继续钓鱼。"
+                )
+            return HudFootprintsClaimResult(
+                triggered=True,
+                claimed_perm=claimed_perm,
+                claimed_daily=claimed_daily,
+                returned_to_hud=True,
+                reason="claimed",
+            )
+
+        runtime.log(
+            f"已到达每日定时领取时间（{time_label}），检查「络米足迹」后当前无可领奖励，本日不再重复打开，继续钓鱼。"
+        )
+        return HudFootprintsClaimResult(
+            triggered=True,
+            claimed_perm=0,
+            claimed_daily=0,
+            returned_to_hud=True,
+            reason="nothing_claimed",
+        )
 
     now = float(now_fn())
     if now < state.cooldown_until:
@@ -1514,7 +2696,7 @@ def maybe_claim_hud_footprints(
 
     state.attempts += 1
     opened = False
-    use_bg = bool(getattr(runtime, "_use_background_input", lambda: False)())
+    use_bg = bool(runtime._use_background_input())
     if not use_bg:
         runtime.press_key(ord("L"), post_delay=0.9)
         opened = (

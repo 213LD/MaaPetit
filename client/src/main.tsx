@@ -5,6 +5,7 @@ import '@fontsource-variable/noto-sans-sc';
 import App from './App';
 import { FishingOverlayApp } from './components/FishingOverlayApp';
 import MinimapOverlay from './windows/MinimapOverlay';
+import { DebugOverlayApp } from './components/DebugOverlayApp';
 import { installAutoTruncateTitle } from './utils/autoTruncateTitle';
 import './i18n';
 import './index.css';
@@ -13,6 +14,7 @@ import './maapetit.css';
 const windowParam = new URLSearchParams(window.location.search).get('window');
 const isFishingOverlay = windowParam === 'fishing-overlay';
 const isMinimapWindow = windowParam === 'minimap';
+const isDebugOverlay = windowParam === 'debug-overlay';
 
 class MinimapErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -55,7 +57,7 @@ if (isFishingOverlay) {
   document.body.classList.add('maapetit-overlay-window');
 } else if (isMinimapWindow) {
   document.documentElement.classList.add('minimap-transparent');
-} else {
+} else if (!isDebugOverlay) {
   installAutoTruncateTitle();
 }
 
@@ -67,6 +69,8 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
       <MinimapErrorBoundary>
         <MinimapOverlay />
       </MinimapErrorBoundary>
+    ) : isDebugOverlay ? (
+      <DebugOverlayApp />
     ) : (
       <AppTooltipProvider delayDuration={300}>
         <App />

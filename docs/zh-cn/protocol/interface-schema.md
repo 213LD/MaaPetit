@@ -17,15 +17,16 @@ MaaPetit 采用 MaaFramework ProjectInterface v2 规范（`interface_version: 2`
 | 路径 | 包含顶层键 | 职责说明 |
 | --- | --- | --- |
 | `options/GameKeys.json` | `global_option`, `setting`, `option` | 游戏内手机、地图、背包、交互、对话推进键位，以及自动对话分支策略 |
-| `options/Runtime.json` | `global_option`, `setting`, `option` | 游戏窗口失焦行为（`FocusLostBehavior`）与画面比例配置（`GameDisplayProfile`） |
+| `options/Runtime.json` | `global_option`, `setting`, `option` | 游戏窗口失焦行为（`FocusLostBehavior`）、任务运行期间防止自动睡眠（`TaskKeepAwake`）、画面比例配置（`GameDisplayProfile`）与鼠标/镜头移动风格（`MouseMotionSpeed`） |
 | `tasks/StartGame.json` | `pretask`, `option` | 队列前置预任务 `start_game`（启动官方启动器并进入主界面） |
 | `tasks/Routine.json` | `option`, `task` | 飞件箱、活动中心、足迹手册、万象收藏、星空街市交游、自动寻路、兑换码共 7 项日常任务 |
-| `tasks/Fishing.json` | `option`, `task` | 定点钓鱼、海岸巡逻钓鱼、星空街市绕桥钓鱼，以及开发任务 `coastal_patrol_test` 与 `inspect_daily_ui` |
-| `tasks/Cooking.json` | `option`, `task` | 自动做菜任务 `auto_cook` 及品质范围、最大烹饪轮数选项 |
+| `tasks/Fishing.json` | `option`, `task` | 鱼塘自动钓鱼、海岸巡逻钓鱼、星空街市绕桥钓鱼，以及开发任务 `coastal_patrol_test` 与 `inspect_daily_ui` |
+| `tasks/Cooking.json` | `option`, `task` | 自动做菜 `auto_cook`、商店批量购买食材 `shop_bulk_buy` 及其品质范围、轮数与购买参数选项 |
 | `tasks/CloseGame.json` | `option`, `task` | 队列收尾关闭游戏任务 `close_game` |
 | `tasks/Daily.json` | `option`, `task` | 开发中占位任务（`daily_routine`、`crop_market_check`、`galactic_bazaar_daily`）及其子模块选项 |
 | `tasks/Exploration.json` | `global_option`, `setting`, `option` | 11 项常驻辅助开关与自动拾取过滤规则（通过设置项与 `MaaPetit_Exploration` 会话生效，不含队列 `task`） |
-| `tasks/Presets.json` | `preset` | 新建配置页时可选的 4 套内置任务预设 |
+| `tasks/Presets.json` | `preset` | 新建配置页时可选的 6 套内置任务预设 |
+| `tasks/AutoRecovery.json` | `option`, `task` | 独立自动复位任务，通过友呼拜访好友星球，确认回家加载完成后按配置移动或等待 |
 
 ## interface.json 顶层字段
 
@@ -81,13 +82,14 @@ MaaPetit 在 `interface.json` 中声明 1 个 Windows 控制器与 2 个 Linux �
 
 ### 任务分组与开发隐藏组（`group` / `HIDDEN_GROUPS`）
 
-`interface.json` 共定义 5 个任务分组：
+`interface.json` 共定义 6 个任务分组：
 
 | 分组 `name` | 中文名称 | 图标 | 可见性规则 |
 | --- | --- | --- | --- |
 | `routine` | 日常领取 | `Gift` | 默认面向所有用户可见 |
 | `game_control` | 游戏启停 | `Power` | 默认面向所有用户可见 |
-| `periodic` | 自动钓鱼与做菜 | `Compass` | 默认面向所有用户可见 |
+| `periodic` | 自动钓鱼、做菜与砍树 | `Compass` | 默认面向所有用户可见 |
+| `experimental` | 实验性任务 | `FlaskConical` | 默认面向所有用户可见 |
 | `daily` | 日常（开发中） | `Calendar` | 任务带 `"developer_only": true`，仅客户端开启开发者模式时在界面显示，且会被 MCP 屏蔽 |
 | `developer` | 开发与调试 | `Wrench` | 任务带 `"developer_only": true`，且被 MCP 列入 `HIDDEN_GROUPS` 强制屏蔽 |
 
@@ -115,7 +117,7 @@ MaaPetit 在 `interface.json` 中声明 1 个 Windows 控制器与 2 个 Linux �
 
 ### 正式任务与开发任务（`task`）
 
-仓库当前共声明 17 个 `task`（其中 12 个面向普通用户，5 个标记 `"developer_only": true`）：
+仓库当前共声明 18 个 `task`（其中 13 个面向普通用户，5 个标记 `"developer_only": true`）：
 
 | 任务 `name` | 中文标签 | 定义文件 | 分组 | 默认勾选 | 开发者专属 | 入口节点 `entry` | 关联选项 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -126,25 +128,28 @@ MaaPetit 在 `interface.json` 中声明 1 个 Windows 控制器与 2 个 Linux �
 | `claim_bazaar_daily` | 星空街市 · 每日交游领奖 | `tasks/Routine.json` | `routine` | `false` | 否 | `MaaPetit_ClaimBazaarDaily` | 无 |
 | `auto_navigate` | 自动寻路（前往星空街市 / 找友邻） | `tasks/Routine.json` | `routine` | `false` | 否 | `MaaPetit_AutoNavigate` | `Nav_Mode`, `Nav_CustomNpc` |
 | `redeem_codes` | 兑换码兑换 | `tasks/Routine.json` | `routine` | `false` | 否 | `MaaPetit_RedeemCodes` | `Redeem_UseBuiltin`, `Redeem_Codes` |
-| `fishing_spot` | 定点自动钓鱼 | `tasks/Fishing.json` | `periodic` | `true` | 否 | `MaaPetit_Fishing` | `Fishing_MaxCasts`, `Fishing_CustomStop`, `Fishing_CastHold`, `Fishing_AutoAim`, `Fishing_TargetQuality`, `Fishing_AutoEat`, `Fishing_RecordHarvest` |
-| `fishing_coastal` | 海岸巡逻自动钓鱼 | `tasks/Fishing.json` | `periodic` | `false` | 否 | `MaaPetit_CoastalFishing` | `CoastalFishing_MaxCatches`, `CoastalFishing_CustomStop`, `CoastalFishing_TargetQuality`, `CoastalFishing_AutoEat`, `CoastalFishing_RecordHarvest` |
+| `fishing_coastal` | 海岸巡逻自动钓鱼 | `tasks/Fishing.json` | `periodic` | `false` | 否 | `MaaPetit_CoastalFishing` | `CoastalFishing_MaxCatches`, `CoastalFishing_CustomStop`, `CoastalFishing_AutoRecover`, `CoastalFishing_TargetQuality`, `CoastalFishing_AutoEat`, `CoastalFishing_RecordHarvest` |
 | `fishing_bazaar_bridge` | 星空街市绕桥自动钓鱼 | `tasks/Fishing.json` | `periodic` | `false` | 否 | `MaaPetit_BazaarBridgeFishing` | `BazaarFishing_MaxCatches`, `BazaarFishing_AvoidCompetition`, `BazaarFishing_AutoEat`, `BazaarFishing_RecordHarvest` |
 | `auto_cook` | 自动做菜 | `tasks/Cooking.json` | `periodic` | `false` | 否 | `MaaPetit_AutoCook` | `AutoCook_MaxQuality`, `AutoCook_MaxRounds` |
+| `shop_bulk_buy` | 商店批量购买食材 | `tasks/Cooking.json` | `periodic` | `false` | 否 | `MaaPetit_ShopBulkBuy` | `ShopBuy_Items`, `ShopBuy_Loops`, `ShopBuy_CustomLoops` |
 | `close_game` | 关闭游戏 | `tasks/CloseGame.json` | `game_control` | `false` | 否 | `MaaPetit_CloseGame` | `CloseGame_Mode` |
 | `coastal_patrol_test` | 海岸巡逻跑图测试（不钓鱼） | `tasks/Fishing.json` | `developer` | `false` | 是 | `MaaPetit_CoastalPatrolTest` | 无 |
 | `inspect_daily_ui` | 一键采图与 OCR 校准导出 | `tasks/Fishing.json` | `developer` | `false` | 是 | `MaaPetit_InspectUI` | `Inspect_Tag` |
+| `auto_recovery` | 自动复位 | `tasks/AutoRecovery.json` | `experimental` | `false` | 否 | `MaaPetit_AutoRecovery` | `AutoRecovery_CustomMovement` 开关，子选项 `AutoRecovery_Movements` 保存按顺序排列的移动步骤 |
 | `daily_routine` | 日常一条龙（开发中占位） | `tasks/Daily.json` | `daily` | `false` | 是 | `MaaPetit_DailyRoutine` | `Daily_Modules`, `Daily_T1_Modules`, `Daily_T2_Modules`, `Daily_BuyStarAnchors`, `Daily_CropMarketMinRatio`, `Daily_StarExpressMaxOrders`, `Daily_ReturnHome`, `Daily_SkipCompletedToday`, `Daily_LittleCornerBrowseCount`, `Daily_DeleteReadMail`, `GameKey_Phone`, `GameKey_Map`, `GameKey_Backpack`, `GameKey_Interact` |
 | `crop_market_check` | 格连菜市查价与出货（开发中占位） | `tasks/Daily.json` | `daily` | `false` | 是 | `MaaPetit_CropMarket` | `Daily_CropMarketMinRatio`, `GameKey_Map`, `GameKey_Interact` |
 | `galactic_bazaar_daily` | 星空街市每日交游（开发中占位） | `tasks/Daily.json` | `daily` | `false` | 是 | `MaaPetit_GalacticBazaar` | `GameKey_Map`, `GameKey_Phone` |
 
 ## 内置预设全表
 
-`tasks/Presets.json` 定义了新建配置页时的 4 套预设模板（前置 `start_game` 会由客户端按默认规则自动挂载）：
+`tasks/Presets.json` 定义了新建配置页时的 6 套预设模板（前置 `start_game` 会由客户端按默认规则自动挂载）：
 
 | 预设 `name` | 中文标签 | 图标 | 默认启用的任务（`enabled: true`） | 默认附带但未勾选的任务（`enabled: false`） |
 | --- | --- | --- | --- | --- |
 | `DailyClaims` | 日常领奖 | `Gift` | `claim_mail`, `claim_events`, `claim_footprints`, `claim_encyclopedia` | `close_game` |
-| `Fishing` | 定点自动钓鱼 | `Fish` | `fishing_spot` | `close_game` |
+| `InlandLakeFishing` | 鱼塘自动钓鱼 | `Compass` | `fishing_inland_lake` | `close_game` |
+| `AutoCook` | 自动做菜 | `ChefHat` | `auto_cook` | `close_game` |
+| `TreeChopping` | 自动砍树 | `TreePine` | `tree_chopping` | `close_game` |
 | `CoastalFishing` | 海岸巡逻自动钓鱼 | `Compass` | `fishing_coastal` | `close_game` |
 | `BazaarBridgeFishing` | 星空街市绕桥自动钓鱼 | `Compass` | `fishing_bazaar_bridge` | `close_game` |
 
@@ -168,17 +173,19 @@ MaaPetit 在 `interface.json` 中声明 1 个 Windows 控制器与 2 个 Linux �
 | 设置组 `setting.name` | 中文名称 | 默认展开 | 包含的 `global_option` 键 |
 | --- | --- | --- | --- |
 | `game_keys` | 游戏键位与对话辅助 | `true` | `GameKey_Skip`, `AssistDialogueChoice`, `AssistDialogueChoiceSkipNpc`, `AssistDialogueChoiceBlacklist` |
-| `runtime_behavior` | 运行行为 | `true` | `FocusLostBehavior`, `GameDisplayProfile` |
-| `pickup_assist` | 自动拾取过滤 | `false` | `AssistPickupAllowPick`, `AssistPickupAllowHarvest`, `AssistPickupAllowSnowball`, `AssistPickupWhitelist`, `AssistPickupBlacklist` |
+| `runtime_behavior` | 运行行为 | `true` | `FocusLostBehavior`, `TaskKeepAwake`, `GameDisplayProfile`, `MouseMotionSpeed`, `DirectMLAcceleration`, `NetworkReconnect` |
+| `pickup_assist` | 自动拾取过滤 | `false` | `AssistPickupAllowPick`, `AssistPickupAllowHarvest`, `AssistPickupAllowSnowball`, `AssistPickupAllowOpen`, `AssistPickupWhitelist`, `AssistPickupBlacklist` |
 
-### 全量选项参考表（共 64 项）
+### 选项参考表
 
-#### 1. 全局运行、游戏键位与对话辅助（10 项）
+#### 1. 全局运行、游戏键位与对话辅助（12 项）
 
 | 选项键名 | 中文标签 | 类型 | 默认值 | 可选 `cases` 或 `inputs` 字段（含校验规则） |
 | --- | --- | --- | --- | --- |
 | `FocusLostBehavior` | 游戏离开前台时 | `select` | `"Pause"` | `Pause`（暂停等待）、`Return`（自动切回）、`Background`（后台继续） |
+| `TaskKeepAwake` | 任务运行期间防止自动睡眠（Windows） | `select` | `"System"` | `Off`（遵循系统电源设置）、`System`（允许息屏）、`Display`（屏幕常亮） |
 | `GameDisplayProfile` | 游戏画面配置 | `select` | `"Windowed16x9"` | `Windowed16x9`（16:9 窗口模式）、`Fullscreen16x10`（16:10 全屏模式） |
+| `MouseMotionSpeed` | 鼠标/镜头移动风格 | `select` | `"Instant"` | `Instant`（瞬时，默认，原始速度不做平滑）、`Brisk`（轻快）、`Natural`（自然）、`Relaxed`（舒缓） |
 | `GameKey_Skip` | 自动对话推进键 | `select` | `"f"` | `f`, `space`, `mouse_left`（对应 `MouseLeft`） |
 | `GameKey_Phone` | 手机键 | `select` | `"esc"` | `esc`, `tab`, `p`, `f1` |
 | `GameKey_Map` | 地图键 | `select` | `"m"` | `m`, `tab`, `g` |
@@ -201,21 +208,14 @@ MaaPetit 在 `interface.json` 中声明 1 个 Windows 控制器与 2 个 Linux �
 | `Nav_Mode` | 寻路目标 | `select` | `"bazaar"` | `bazaar`（星空街市入口）、`aisashani`（找艾莎莎尼）、`custom`（指定友邻） |
 | `Nav_CustomNpc` | 指定友邻名称 | `input` | `"艾莎莎尼"` | 字段 `npc_name` |
 
-#### 3. 自动钓鱼、自动做菜与开发采图（20 项）
+#### 3. 自动钓鱼、自动做菜与开发采图（17 项）
 
 | 选项键名 | 中文标签 | 类型 | 默认值 | 可选 `cases` 或 `inputs` 字段 |
 | --- | --- | --- | --- | --- |
-| `Fishing_MaxCasts` | 计划抛竿次数 | `select` | `"20"` | `10`, `20`, `50`, `100` |
-| `Fishing_CustomStop` | 自定义停止条件 | `switch` | `"No"` | `Yes`（激活 `Fishing_CustomStopLimits`）, `No` |
-| `Fishing_CustomStopLimits` | 停止条件数值（至少填一项） | `input` | `""` / `""` | 字段 `target_catches`, `max_duration_minutes`（均要求 `^[1-9][0-9]*$`，`min_filled: 1`） |
-| `Fishing_CastHold` | 抛竿蓄力时长 | `select` | `"normal"` | `short`（`0.2s`）、`normal`（`0.35s`）、`long`（`0.65s`） |
-| `Fishing_AutoAim` | 抛竿自动瞄准鱼影 | `switch` | `"Yes"` | `Yes`, `No` |
-| `Fishing_TargetQuality` | 鱼影目标策略 | `select` | `"all"` | `all`, `gold_priority` |
-| `Fishing_AutoEat` | 饥饿值为 0 时自动吃食物 | `switch` | `"Yes"` | `Yes`, `No` |
-| `Fishing_RecordHarvest` | 统计钓获鱼类名称 | `switch` | `"Yes"` | `Yes`, `No` |
 | `CoastalFishing_MaxCatches` | 计划钓获条数 | `select` | `"unlimited"` | `unlimited`（映射 `0`）、`20`, `50`, `100` |
 | `CoastalFishing_CustomStop` | 自定义停止条件 | `switch` | `"No"` | `Yes`（激活 `CoastalFishing_CustomStopLimits`）, `No` |
 | `CoastalFishing_CustomStopLimits` | 停止条件数值（至少填一项） | `input` | `""` / `""` | 字段 `target_catches`, `max_duration_minutes`（均要求 `^[1-9][0-9]*$`，`min_filled: 1`） |
+| `CoastalFishing_AutoRecover` | 寻岸失败或无鱼获超时自动复位 | `switch` | `"No"` | `Yes`, `No` |
 | `CoastalFishing_TargetQuality` | 鱼影目标策略 | `select` | `"all"` | `all`, `gold_priority`, `gold_only` |
 | `CoastalFishing_AutoEat` | 饥饿值为 0 时自动吃食物 | `switch` | `"Yes"` | `Yes`, `No` |
 | `CoastalFishing_RecordHarvest` | 统计钓获鱼类名称 | `switch` | `"Yes"` | `Yes`, `No` |
@@ -225,9 +225,12 @@ MaaPetit 在 `interface.json` 中声明 1 个 Windows 控制器与 2 个 Linux �
 | `BazaarFishing_RecordHarvest` | 统计钓获鱼类名称 | `switch` | `"Yes"` | `Yes`, `No` |
 | `AutoCook_MaxQuality` | 食材品质范围 | `select` | `"blue"` | `blue`（蓝色及以下）、`purple`（紫色及以下）、`gold`（金色及以下） |
 | `AutoCook_MaxRounds` | 最大烹饪轮数 | `select` | `"unlimited"` | `unlimited`（映射 `0`）、`5`, `10`, `20`, `50` |
+| `ShopBuy_Items` | 购买食材种类 | `checkbox` | `["meat", "egg", "milk"]` | `meat`（肉）、`egg`（蛋）、`milk`（奶） |
+| `ShopBuy_Loops` | 每种食材循环购买次数 | `select` | `"10"` | `5`, `10`, `20`, `30`, `50`, `custom`（激活 `ShopBuy_CustomLoops`） |
+| `ShopBuy_CustomLoops` | 自定义循环次数（1~999） | `input` | `"15"` | 字段 `custom_loops`（`pipeline_type: "int"`，正则 `^[1-9][0-9]{0,2}$`） |
 | `Inspect_Tag` | 采样标签 | `input` | `"fishing"` | 字段 `tag` |
 
-#### 4. 常驻辅助与自动拾取过滤（16 项）
+#### 4. 常驻辅助与自动拾取过滤（19 项）
 
 | 选项键名 | 中文标签 | 类型 | 默认值 | 可选 `cases` 或 `inputs` 字段 |
 | --- | --- | --- | --- | --- |
@@ -238,6 +241,7 @@ MaaPetit 在 `interface.json` 中声明 1 个 Windows 控制器与 2 个 Linux �
 | `AssistAutoJump` | 自动跳跃 | `switch` | `"No"` | `Yes`, `No` |
 | `AssistAutoCatch` | 自动赶海 | `switch` | `"No"` | `Yes`, `No` |
 | `AssistAutoBug` | 自动捕虫 | `switch` | `"No"` | `Yes`, `No` |
+| `AssistHarvestStats` | 常驻收获统计 | `switch` | `"Yes"` | `Yes`, `No` |
 | `AssistRhythm` | 自动节奏挑战 | `switch` | `"No"` | `Yes`, `No` |
 | `AssistCooking` | 辅助做菜 | `switch` | `"No"` | `Yes`, `No` |
 | `AssistCrafting` | 辅助制作 | `switch` | `"No"` | `Yes`, `No` |
@@ -246,6 +250,7 @@ MaaPetit 在 `interface.json` 中声明 1 个 Windows 控制器与 2 个 Linux �
 | `AssistPickupAllowPick` | 常规拾取（[F] 拾取） | `switch` | `"Yes"` | `Yes`, `No` |
 | `AssistPickupAllowHarvest` | 成熟作物采摘（[F] 采摘） | `switch` | `"No"` | `Yes`, `No` |
 | `AssistPickupAllowSnowball` | 雪球拾取（[F] 拾取雪球） | `switch` | `"No"` | `Yes`, `No` |
+| `AssistPickupAllowOpen` | 宝箱打开（[F] 打开） | `switch` | `"No"` | `Yes`, `No` |
 | `AssistPickupWhitelist` | 自动拾取补充触发词（白名单） | `input` | `""` | 字段 `keywords` |
 | `AssistPickupBlacklist` | 自动拾取排除关键词（黑名单） | `input` | `""` | 字段 `keywords` |
 

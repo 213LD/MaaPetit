@@ -15,11 +15,13 @@ import atexit
 from contextlib import contextmanager, nullcontext
 import ctypes
 from ctypes import wintypes
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import subprocess
 import threading
 import time as wall_time
+from typing import Literal
 import uuid
 
 
@@ -32,10 +34,8 @@ _CMD_ARM = 1
 _CMD_RENEW = 2
 _CMD_SHUTDOWN = 3
 
-_STATE_DISARMED = 0
 _STATE_ARMED = 1
 _STATE_DEFERRED_BUTTON_DOWN = 2
-_STATE_HOOK_FAILED = 3
 
 _DEFAULT_LEASE_MS = 450
 _DEFAULT_MOVE_YIELD_S = 0.35
@@ -88,7 +88,7 @@ class _LastInputInfo(ctypes.Structure):
     ]
 
 
-def _make_win32_apis():
+def _make_win32_apis() -> tuple[ctypes.WinDLL, ctypes.WinDLL]:
     u32 = ctypes.WinDLL("user32", use_last_error=True)
     u32.GetAsyncKeyState.argtypes = [ctypes.c_int]
     u32.GetAsyncKeyState.restype = ctypes.c_short
@@ -148,11 +148,11 @@ def _make_win32_apis():
     return u32, k32
 
 
-_WIN32_APIS: tuple | None = None
+_WIN32_APIS: tuple[ctypes.WinDLL, ctypes.WinDLL] | None = None
 _WIN32_LOCK = threading.Lock()
 
 
-def _apis():
+def _apis() -> tuple[ctypes.WinDLL, ctypes.WinDLL] | None:
     global _WIN32_APIS
     if os.name != "nt":
         return None
@@ -404,57 +404,102 @@ def _exe_supports_mouse_guard(exe_path: Path) -> bool:
     return found
 
 
+_GuardArmStatus = Literal["armed", "deferred_button_down", "unavailable", "failed"]
+
+
+@dataclass(frozen=True)
+class _UninitializedGuard:
+    """Native mouse-guard client before its first connection attempt."""
+
+
+@dataclass(frozen=True)
+class _GuardUnavailable:
+    """Native mouse-guard client after initialization failure, disconnect, or close."""
+
+
+@dataclass
+class _ActiveGuardChannel:
+    """Co-living Win32 IPC handles for an active native WH_MOUSE_LL guard channel.
+
+    Bundling all handles into one state variant eliminates partial-handle states
+    across initialization, command dispatch, and teardown.
+    """
+
+    h_map: object
+    view: int
+    shm: _SharedState
+    wake_event: object
+    ack_event: object
+    owns_channel: bool
+    proc: subprocess.Popen[bytes] | None = None
+    last_seq: int = 0
+    armed: bool = False
+
+    def is_alive(self) -> bool:
+        return self.proc is None or self.proc.poll() is None
+
+    def next_seq(self) -> int:
+        nxt = (max(self.last_seq, int(self.shm.cmd_seq)) + 1) & 0xFFFFFFFF
+        if nxt == 0:
+            nxt = 1
+        self.last_seq = nxt
+        return nxt
+
+
+_GuardState = _UninitializedGuard | _ActiveGuardChannel | _GuardUnavailable
+
+
 class _NativeMouseGuard:
     """Shared-memory client for the native WH_MOUSE_LL mouse guard."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._initialized = False
-        self._connected = False
-        self._owns_channel = False
-        self._armed = False
-        self._h_map = None
-        self._view = None
-        self._shm: _SharedState | None = None
-        self._wake_event = None
-        self._ack_event = None
-        self._proc: subprocess.Popen | None = None
-        self._last_seq = 0
+        self._state: _GuardState = _UninitializedGuard()
         atexit.register(self.close)
 
-    def _ensure_connected(self) -> bool:
+    def _ensure_channel(self) -> _ActiveGuardChannel | None:
         with self._lock:
-            if self._connected:
-                if self._proc is not None and self._proc.poll() is not None:
-                    self.close()
-                else:
-                    return True
-            if self._initialized:
-                return False
-            self._initialized = True
+            state = self._state
+            if isinstance(state, _ActiveGuardChannel):
+                if state.is_alive():
+                    return state
+                self.close()
+                return None
+            if isinstance(state, _GuardUnavailable):
+                return None
+
             pair = _apis()
             if pair is None:
-                return False
+                self._state = _GuardUnavailable()
+                return None
             _, k32 = pair
 
-            channel = os.environ.get("MAAPETIT_MOUSE_GUARD_CHANNEL", "").strip()
-            if channel:
-                return self._open_existing(k32, channel)
-            return self._spawn_standalone(k32)
+            channel_name = os.environ.get("MAAPETIT_MOUSE_GUARD_CHANNEL", "").strip()
+            active = (
+                self._open_existing(k32, channel_name)
+                if channel_name
+                else self._spawn_standalone(k32)
+            )
+            if active is None:
+                self._state = _GuardUnavailable()
+                return None
+            self._state = active
+            return active
 
-    def _open_existing(self, k32, channel: str) -> bool:
+    def _open_existing(self, k32: ctypes.WinDLL, channel: str) -> _ActiveGuardChannel | None:
         h_map = k32.OpenFileMappingW(_FILE_MAP_ALL_ACCESS, False, f"{channel}_shm")
         if not h_map:
-            return False
-        view = k32.MapViewOfFile(h_map, _FILE_MAP_ALL_ACCESS, 0, 0, ctypes.sizeof(_SharedState))
-        if not view:
+            return None
+        raw_view = k32.MapViewOfFile(h_map, _FILE_MAP_ALL_ACCESS, 0, 0, ctypes.sizeof(_SharedState))
+        if not raw_view:
             k32.CloseHandle(h_map)
-            return False
+            return None
+        view = int(raw_view)
         shm = _SharedState.from_address(view)
         if int(shm.magic) != _SHM_MAGIC or int(shm.version) != _SHM_VERSION:
             k32.UnmapViewOfFile(view)
             k32.CloseHandle(h_map)
-            return False
+            return None
         wake_ev = k32.OpenEventW(_SYNCHRONIZE | _EVENT_MODIFY_STATE, False, f"{channel}_wake")
         ack_ev = k32.OpenEventW(_SYNCHRONIZE | _EVENT_MODIFY_STATE, False, f"{channel}_ack")
         if not wake_ev or not ack_ev:
@@ -464,24 +509,24 @@ class _NativeMouseGuard:
                 k32.CloseHandle(ack_ev)
             k32.UnmapViewOfFile(view)
             k32.CloseHandle(h_map)
-            return False
+            return None
 
-        self._h_map = h_map
-        self._view = view
-        self._shm = shm
-        self._wake_event = wake_ev
-        self._ack_event = ack_ev
-        self._owns_channel = False
-        self._last_seq = int(shm.cmd_seq)
-        self._connected = True
-        return True
+        return _ActiveGuardChannel(
+            h_map=h_map,
+            view=view,
+            shm=shm,
+            wake_event=wake_ev,
+            ack_event=ack_ev,
+            owns_channel=False,
+            last_seq=int(shm.cmd_seq),
+        )
 
-    def _spawn_standalone(self, k32) -> bool:
+    def _spawn_standalone(self, k32: ctypes.WinDLL) -> _ActiveGuardChannel | None:
         from maapetit.paths import app_root
 
         exe_path = app_root() / "MaaPetit.exe"
         if not exe_path.is_file() or not _exe_supports_mouse_guard(exe_path):
-            return False
+            return None
 
         prefix = f"Local\\MaaPetitMG_{os.getpid()}_{uuid.uuid4().hex[:12]}"
         h_map = k32.CreateFileMappingW(
@@ -493,11 +538,12 @@ class _NativeMouseGuard:
             f"{prefix}_shm",
         )
         if not h_map:
-            return False
-        view = k32.MapViewOfFile(h_map, _FILE_MAP_ALL_ACCESS, 0, 0, ctypes.sizeof(_SharedState))
-        if not view:
+            return None
+        raw_view = k32.MapViewOfFile(h_map, _FILE_MAP_ALL_ACCESS, 0, 0, ctypes.sizeof(_SharedState))
+        if not raw_view:
             k32.CloseHandle(h_map)
-            return False
+            return None
+        view = int(raw_view)
         ctypes.memset(view, 0, ctypes.sizeof(_SharedState))
         shm = _SharedState.from_address(view)
         shm.magic = _SHM_MAGIC
@@ -515,7 +561,7 @@ class _NativeMouseGuard:
                 k32.CloseHandle(ack_ev)
             k32.UnmapViewOfFile(view)
             k32.CloseHandle(h_map)
-            return False
+            return None
 
         try:
             proc = subprocess.Popen(
@@ -531,7 +577,7 @@ class _NativeMouseGuard:
             k32.CloseHandle(ack_ev)
             k32.UnmapViewOfFile(view)
             k32.CloseHandle(h_map)
-            return False
+            return None
 
         deadline = wall_time.monotonic() + 1.5
         ready = False
@@ -553,131 +599,146 @@ class _NativeMouseGuard:
             k32.CloseHandle(ack_ev)
             k32.UnmapViewOfFile(view)
             k32.CloseHandle(h_map)
-            return False
+            return None
 
-        self._h_map = h_map
-        self._view = view
-        self._shm = shm
-        self._wake_event = wake_ev
-        self._ack_event = ack_ev
-        self._proc = proc
-        self._owns_channel = True
-        self._last_seq = 1
-        self._connected = True
-        return True
+        return _ActiveGuardChannel(
+            h_map=h_map,
+            view=view,
+            shm=shm,
+            wake_event=wake_ev,
+            ack_event=ack_ev,
+            owns_channel=True,
+            proc=proc,
+            last_seq=1,
+        )
 
-    def _next_seq(self) -> int:
-        nxt = (max(self._last_seq, int(self._shm.cmd_seq)) + 1) & 0xFFFFFFFF
-        if nxt == 0:
-            nxt = 1
-        self._last_seq = nxt
-        return nxt
+    def _send_on(
+        self,
+        channel: _ActiveGuardChannel,
+        k32: ctypes.WinDLL,
+        command: int,
+        *,
+        lease_ms: int = _DEFAULT_LEASE_MS,
+        timeout_ms: int = 80,
+    ) -> int | None:
+        shm = channel.shm
+        seq = channel.next_seq()
+        k32.ResetEvent(channel.ack_event)
+        shm.command = int(command)
+        shm.lease_ms = int(lease_ms)
+        shm.owner_pid = int(os.getpid())
+        shm.cmd_seq = seq
+        k32.SetEvent(channel.wake_event)
 
-    def _send(self, command: int, *, lease_ms: int = _DEFAULT_LEASE_MS, timeout_ms: int = 80) -> bool:
-        if not self._ensure_connected():
-            return False
-        pair = _apis()
-        if pair is None or self._shm is None:
-            return False
-        _, k32 = pair
+        deadline = wall_time.monotonic() + (timeout_ms / 1000.0)
+        while int(shm.ack_seq) != seq:
+            rem_ms = int((deadline - wall_time.monotonic()) * 1000.0)
+            if rem_ms <= 0:
+                return None
+            wait_res = k32.WaitForSingleObject(channel.ack_event, max(1, min(rem_ms, 20)))
+            if int(shm.ack_seq) == seq:
+                break
+            if wait_res == _WAIT_OBJECT_0:
+                continue
+        return int(shm.state)
 
+    def arm(self, lease_ms: int = _DEFAULT_LEASE_MS) -> _GuardArmStatus:
         with self._lock:
-            if not self._connected:
-                return False
-            seq = self._next_seq()
-            k32.ResetEvent(self._ack_event)
-            self._shm.command = int(command)
-            self._shm.lease_ms = int(lease_ms)
-            self._shm.owner_pid = int(os.getpid())
-            self._shm.cmd_seq = seq
-            k32.SetEvent(self._wake_event)
-
-            deadline = wall_time.monotonic() + (timeout_ms / 1000.0)
-            while int(self._shm.ack_seq) != seq:
-                rem_ms = int((deadline - wall_time.monotonic()) * 1000.0)
-                if rem_ms <= 0:
-                    return False
-                wait_res = k32.WaitForSingleObject(self._ack_event, max(1, min(rem_ms, 20)))
-                if int(self._shm.ack_seq) == seq:
-                    break
-                if wait_res == _WAIT_OBJECT_0:
-                    continue
-            return True
-
-    def arm(self, lease_ms: int = _DEFAULT_LEASE_MS) -> str:
-        with self._lock:
-            if not self._send(_CMD_ARM, lease_ms=lease_ms, timeout_ms=80):
-                self._armed = False
+            channel = self._ensure_channel()
+            pair = _apis()
+            if channel is None or pair is None:
                 return "unavailable"
-            state = int(self._shm.state)
+            _, k32 = pair
+            state = self._send_on(channel, k32, _CMD_ARM, lease_ms=lease_ms, timeout_ms=80)
+            if state is None:
+                channel.armed = False
+                return "unavailable"
             if state == _STATE_ARMED:
-                self._armed = True
+                channel.armed = True
                 return "armed"
-            self._armed = False
+            channel.armed = False
             if state == _STATE_DEFERRED_BUTTON_DOWN:
                 return "deferred_button_down"
             return "failed"
 
     def renew(self, lease_ms: int = _DEFAULT_LEASE_MS) -> bool:
         with self._lock:
-            if not self._armed or not self._connected:
+            channel = self._state
+            if not isinstance(channel, _ActiveGuardChannel) or not channel.armed:
                 return False
-            if not self._send(_CMD_RENEW, lease_ms=lease_ms, timeout_ms=30):
+            if not channel.is_alive():
+                self.close()
                 return False
-            self._armed = int(self._shm.state) == _STATE_ARMED
-            return self._armed
+            pair = _apis()
+            if pair is None:
+                return False
+            _, k32 = pair
+            state = self._send_on(channel, k32, _CMD_RENEW, lease_ms=lease_ms, timeout_ms=30)
+            if state is None:
+                return False
+            channel.armed = state == _STATE_ARMED
+            return channel.armed
 
     def read_accum_delta(self) -> tuple[int, int]:
         """Read physical mouse movement accumulated while the WH_MOUSE_LL guard was armed."""
         with self._lock:
-            if not self._connected or self._shm is None:
+            channel = self._state
+            if not isinstance(channel, _ActiveGuardChannel):
                 return (0, 0)
-            return (int(self._shm.accum_dx), int(self._shm.accum_dy))
+            return (int(channel.shm.accum_dx), int(channel.shm.accum_dy))
 
     def disarm(self) -> None:
         with self._lock:
-            was_armed = self._armed
-            self._armed = False
-            if not self._connected:
+            channel = self._state
+            if not isinstance(channel, _ActiveGuardChannel):
                 return
-            if not self._send(_CMD_DISARM, lease_ms=0, timeout_ms=100) and was_armed:
-                self._send(_CMD_DISARM, lease_ms=0, timeout_ms=60)
+            was_armed = channel.armed
+            channel.armed = False
+            if not channel.is_alive():
+                self.close()
+                return
+            pair = _apis()
+            if pair is None:
+                return
+            _, k32 = pair
+            if self._send_on(channel, k32, _CMD_DISARM, lease_ms=0, timeout_ms=100) is None and was_armed:
+                self._send_on(channel, k32, _CMD_DISARM, lease_ms=0, timeout_ms=60)
 
     def close(self) -> None:
         with self._lock:
-            if self._armed:
-                self.disarm()
+            channel = self._state
+            if not isinstance(channel, _ActiveGuardChannel):
+                self._state = _GuardUnavailable()
+                return
             pair = _apis()
             k32 = pair[1] if pair is not None else None
-            if self._owns_channel and self._connected and self._shm is not None:
+            if channel.armed:
+                channel.armed = False
+                if k32 is not None and channel.is_alive():
+                    try:
+                        if self._send_on(channel, k32, _CMD_DISARM, lease_ms=0, timeout_ms=100) is None:
+                            self._send_on(channel, k32, _CMD_DISARM, lease_ms=0, timeout_ms=60)
+                    except Exception:
+                        pass
+            if channel.owns_channel and k32 is not None and channel.is_alive():
                 try:
-                    self._send(_CMD_SHUTDOWN, lease_ms=0, timeout_ms=80)
+                    self._send_on(channel, k32, _CMD_SHUTDOWN, lease_ms=0, timeout_ms=80)
                 except Exception:
                     pass
-            self._connected = False
-            if self._proc is not None:
+            self._state = _GuardUnavailable()
+            if channel.proc is not None:
                 try:
-                    self._proc.wait(timeout=0.3)
+                    channel.proc.wait(timeout=0.3)
                 except Exception:
                     try:
-                        self._proc.terminate()
+                        channel.proc.terminate()
                     except OSError:
                         pass
-                self._proc = None
             if k32 is not None:
-                if self._wake_event:
-                    k32.CloseHandle(self._wake_event)
-                if self._ack_event:
-                    k32.CloseHandle(self._ack_event)
-                if self._view:
-                    k32.UnmapViewOfFile(self._view)
-                if self._h_map:
-                    k32.CloseHandle(self._h_map)
-            self._wake_event = None
-            self._ack_event = None
-            self._view = None
-            self._shm = None
-            self._h_map = None
+                k32.CloseHandle(channel.wake_event)
+                k32.CloseHandle(channel.ack_event)
+                k32.UnmapViewOfFile(channel.view)
+                k32.CloseHandle(channel.h_map)
 
 
 _GUARD_SINGLETON: _NativeMouseGuard | None = None
@@ -703,19 +764,13 @@ class BorrowLease:
     def __bool__(self) -> bool:
         return self.ok
 
-    @property
-    def intercepted(self) -> bool:
-        return self._armed
-
     def renew(self, lease_ms: int = _DEFAULT_LEASE_MS) -> bool:
         if not self.ok or not self._armed or self._guard is None:
             return False
         return self._guard.renew(lease_ms)
 
 
-def _apply_clip_fallback(u32, clip_rect: tuple[int, int, int, int] | None):
-    if clip_rect is None:
-        return False, None
+def _apply_clip_fallback(u32, clip_rect: tuple[int, int, int, int]):
     prev = wintypes.RECT()
     has_prev = bool(u32.GetClipCursor(ctypes.byref(prev)))
     rect = wintypes.RECT(int(clip_rect[0]), int(clip_rect[1]), int(clip_rect[2]), int(clip_rect[3]))

@@ -1,24 +1,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import clsx from 'clsx';
+import { SelectDropdown } from './ui/SelectDropdown';
 import { toast } from 'sonner';
 import {
   ArrowLeft,
+  Bug,
   Calendar,
   ChevronLeft,
   ChevronRight,
   Download,
+  Fish,
+  MoreHorizontal,
   RefreshCw,
   Search,
+  Shell,
+  Trash2,
   User,
 } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
 import { petitServerDayKey } from '@/stores/accountStateStore';
+import { useIsMobile } from '@/hooks/useIsMobile';
 import { useOptionalShell } from '@/components/shell/ShellContext';
+import { MobileNavTrigger } from '@/components/shell/MobileNavTrigger';
+import { MobileSheet } from '@/components/shell/MobileSheet';
 import { useExplorationStore } from '@/services/explorationService';
 import { apiGet, apiPost } from '@/utils/backendApi';
 import { isTauri } from '@/utils/paths';
+import { matchesPinyinText } from '@/utils/pinyinSearch';
 import {
   calcCatchesPerHour,
   FishingReportPanel,
@@ -39,13 +50,37 @@ import {
   buildFishingStatsApiPath,
   buildFishingStatsExportFilename,
   formatFishingAccountOption,
+  resolveClearAccountTarget,
   resolvePreferredAccountKey,
   sortFishingAccounts,
+  type FishingClearTarget,
 } from '@/utils/fishingAccounts';
+import {
+  calcWeightedUnitPrice,
+  estimateFishingProfit,
+  formatDough,
+  formatUnitDough,
+  loadFishingProfitSettings,
+  lookupFishPriceInfo,
+  saveFishingProfitSettings,
+  type FishingProfitSettings,
+} from '@/utils/fishingProfit';
 import { ConfirmDialog } from './ConfirmDialog';
+import { FishingProfitCard } from './FishingProfitCard';
+import { HarvestOverviewPanel } from './HarvestOverviewPanel';
+import { HarvestReportPanel } from './HarvestReportPanel';
 import { Segmented } from './ui/FeaturePage';
+import {
+  buildHarvestStatsApiPath,
+  buildHarvestStatsExportFilename,
+  HARVEST_KIND_META,
+  mergeStatsAccounts,
+  type HarvestKind,
+  type HarvestStatsResponse,
+  type StatsReportKind,
+} from '@/utils/harvestStats';
 
-const MODE_ORDER: readonly FishingMode[] = ['coastal', 'bazaar_bridge', 'spot', 'assist'];
+const MODE_ORDER: readonly FishingMode[] = ['coastal', 'bazaar_bridge', 'inland_lake', 'spot', 'assist'];
 type SpeciesRarityFilter = 'all' | 'rare' | 'gold' | 'purple' | 'radiant';
 
 function companionDays(firstIso?: string | null, activeDaysCount = 0): number {
@@ -66,28 +101,52 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
   const liveActive = anyTaskRunning || assistRunning;
 
   const [activeTab, setActiveTab] = useState<'daily' | 'overview'>('daily');
+  const [reportKind, setReportKind] = useState<StatsReportKind>('fish');
   const [monthKey, setMonthKey] = useState<string>(() => todayKey.slice(0, 7));
   const [selectedDay, setSelectedDay] = useState<string>(todayKey);
-  const [pendingClearTarget, setPendingClearTarget] = useState<{
-    key: string;
-    label: string | null;
-    scoped: boolean;
-  } | null>(null);
+  const [pendingClearTarget, setPendingClearTarget] = useState<
+    (FishingClearTarget & { reportKind: StatsReportKind }) | null
+  >(null);
   const [data, setData] = useState<FishingStatsResponse | null>(null);
+  const [harvestData, setHarvestData] = useState<HarvestStatsResponse | null>(null);
   const [selectedAccountKey, setSelectedAccountKey] = useState<string | null>(null);
   const selectedAccountKeyRef = useRef<string | null>(null);
   const requestSeqRef = useRef(0);
   const [loading, setLoading] = useState(true);
   const [clearing, setClearing] = useState(false);
   const [error, setError] = useState('');
+  const [harvestError, setHarvestError] = useState('');
   const [speciesQuery, setSpeciesQuery] = useState('');
   const [speciesSort, setSpeciesSort] = useState<'count' | 'rarity' | 'recent'>('count');
   const [speciesRarityFilter, setSpeciesRarityFilter] = useState<SpeciesRarityFilter>('all');
+  const { t } = useTranslation();
+  const isMobile = useIsMobile();
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+
+  useEffect(() => {
+    if (!isMobile && mobileMoreOpen) {
+      setMobileMoreOpen(false);
+    }
+  }, [isMobile, mobileMoreOpen]);
+
+  const [profitSettings, setProfitSettings] = useState<FishingProfitSettings>(() =>
+    loadFishingProfitSettings(),
+  );
+  const handleChangeProfitSettings = useCallback((next: FishingProfitSettings) => {
+    setProfitSettings(next);
+    saveFishingProfitSettings(next);
+  }, []);
 
   const fetchStatsByKey = useCallback(async (accountKey: string | null) => {
     return isTauri()
       ? await invoke<FishingStatsResponse>('get_fishing_stats', { accountKey })
       : await apiGet<FishingStatsResponse>(buildFishingStatsApiPath('/fishing-stats', accountKey));
+  }, []);
+
+  const fetchHarvestStatsByKey = useCallback(async (accountKey: string | null) => {
+    return isTauri()
+      ? await invoke<HarvestStatsResponse>('get_harvest_stats', { accountKey })
+      : await apiGet<HarvestStatsResponse>(buildHarvestStatsApiPath('/harvest-stats', accountKey));
   }, []);
 
   const foregroundLoadSeqRef = useRef(0);
@@ -100,21 +159,50 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
       try {
         const requestedKey =
           targetAccountKey !== undefined ? targetAccountKey : selectedAccountKeyRef.current;
-        let res = await fetchStatsByKey(requestedKey);
+        const [fishSettled, harvestSettled] = await Promise.allSettled([
+          fetchStatsByKey(requestedKey),
+          fetchHarvestStatsByKey(requestedKey),
+        ]);
         if (seq !== requestSeqRef.current) return;
+
+        let fishRes = fishSettled.status === 'fulfilled' ? fishSettled.value : null;
+        let harvestRes = harvestSettled.status === 'fulfilled' ? harvestSettled.value : null;
+
+        const mergedAccounts = mergeStatsAccounts(fishRes?.accounts, harvestRes?.accounts);
         const preferredKey = resolvePreferredAccountKey(
-          res.accounts ?? [],
+          mergedAccounts,
           requestedKey,
-          res.selected_key,
+          fishRes?.selected_key ?? harvestRes?.selected_key,
         );
-        if (preferredKey !== res.selected_key) {
-          res = await fetchStatsByKey(preferredKey);
+
+        const refetchFish = fishRes !== null && preferredKey !== fishRes.selected_key;
+        const refetchHarvest = harvestRes !== null && preferredKey !== harvestRes.selected_key;
+        if (refetchFish || refetchHarvest) {
+          const [fishRetry, harvestRetry] = await Promise.allSettled([
+            refetchFish ? fetchStatsByKey(preferredKey) : Promise.resolve(fishRes),
+            refetchHarvest ? fetchHarvestStatsByKey(preferredKey) : Promise.resolve(harvestRes),
+          ]);
           if (seq !== requestSeqRef.current) return;
+          if (fishRetry.status === 'fulfilled' && fishRetry.value) fishRes = fishRetry.value;
+          if (harvestRetry.status === 'fulfilled' && harvestRetry.value) harvestRes = harvestRetry.value;
         }
-        selectedAccountKeyRef.current = res.selected_key;
-        setSelectedAccountKey(res.selected_key);
-        setData(res);
-        setError('');
+
+        const resolvedKey = fishRes?.selected_key ?? harvestRes?.selected_key ?? preferredKey;
+        selectedAccountKeyRef.current = resolvedKey;
+        setSelectedAccountKey(resolvedKey);
+
+        if (fishRes) {
+          setData(fishRes);
+          setError('');
+        } else if (fishSettled.status === 'rejected') {
+          setError(String(fishSettled.reason));
+        }
+        if (harvestRes) {
+          setHarvestData(harvestRes);
+          setHarvestError('');
+        } else if (harvestSettled.status === 'rejected') {
+          setHarvestError(String(harvestSettled.reason));
+        }
       } catch (err) {
         if (seq !== requestSeqRef.current) return;
         setError(String(err));
@@ -124,11 +212,12 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
         }
       }
     },
-    [fetchStatsByKey],
+    [fetchHarvestStatsByKey, fetchStatsByKey],
   );
 
   const handleAccountChange = useCallback(
     (nextKey: string) => {
+      setPendingClearTarget(null);
       selectedAccountKeyRef.current = nextKey;
       setSelectedAccountKey(nextKey);
       void loadStats(false, nextKey);
@@ -137,30 +226,51 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
   );
 
   const handleClear = useCallback(
-    async (lockedAccountKey: string, lockedAccountLabel?: string) => {
+    async (target: FishingClearTarget, targetReportKind: StatsReportKind = 'fish') => {
       const seq = ++requestSeqRef.current;
       setClearing(true);
       try {
-        const hasMultipleAccounts = (data?.accounts.length ?? 0) > 1;
-        const res = isTauri()
-          ? await invoke<FishingStatsResponse>('clear_fishing_stats', {
-              accountKey: lockedAccountKey,
-            })
-          : await apiPost<FishingStatsResponse>(
-              buildFishingStatsApiPath('/fishing-stats/clear', lockedAccountKey),
-              {},
-            );
-        if (seq === requestSeqRef.current) {
-          selectedAccountKeyRef.current = res.selected_key;
-          setSelectedAccountKey(res.selected_key);
-          setData(res);
-          setError('');
+        if (targetReportKind === 'fish') {
+          const res = isTauri()
+            ? await invoke<FishingStatsResponse>('clear_fishing_stats', {
+                accountKey: target.key,
+              })
+            : await apiPost<FishingStatsResponse>(
+                buildFishingStatsApiPath('/fishing-stats/clear', target.key),
+                {},
+              );
+          if (seq === requestSeqRef.current) {
+            selectedAccountKeyRef.current = res.selected_key;
+            setSelectedAccountKey(res.selected_key);
+            setData(res);
+            setError('');
+          }
+          toast.success(
+            target.label && target.isScoped
+              ? `已清空「${target.label}」的本地钓鱼统计`
+              : '已清空本地钓鱼统计',
+          );
+        } else {
+          const res = isTauri()
+            ? await invoke<HarvestStatsResponse>('clear_harvest_stats', {
+                accountKey: target.key,
+                kind: targetReportKind,
+              })
+            : await apiPost<HarvestStatsResponse>(
+                buildHarvestStatsApiPath('/harvest-stats/clear', target.key, targetReportKind),
+                {},
+              );
+          if (seq === requestSeqRef.current) {
+            setHarvestData(res);
+            setHarvestError('');
+          }
+          const kindLabel = HARVEST_KIND_META[targetReportKind].clearLabel;
+          toast.success(
+            target.label && target.isScoped
+              ? `已清空「${target.label}」的本地${kindLabel}`
+              : `已清空本地${kindLabel}`,
+          );
         }
-        toast.success(
-          lockedAccountLabel && (hasMultipleAccounts || lockedAccountKey !== 'default')
-            ? `已清空「${lockedAccountLabel}」的本地钓鱼统计`
-            : '已清空本地钓鱼统计',
-        );
       } catch (err) {
         toast.error(`清空失败：${String(err)}`);
       } finally {
@@ -170,26 +280,25 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
         setClearing(false);
       }
     },
-    [data?.accounts.length],
+    [],
   );
 
   useEffect(() => {
     void loadStats();
     if (!isTauri()) return;
     let disposed = false;
-    let dispose: (() => void) | undefined;
-    void listen('fishing-stats-changed', () => {
-      if (!disposed) void loadStats(true);
-    }).then((fn) => {
-      if (disposed) {
-        fn();
-      } else {
-        dispose = fn;
-      }
-    });
+    const unlisteners: Array<() => void> = [];
+    for (const evt of ['fishing-stats-changed', 'harvest-stats-changed']) {
+      void listen(evt, () => {
+        if (!disposed) void loadStats(true);
+      }).then((fn) => {
+        if (disposed) fn();
+        else unlisteners.push(fn);
+      });
+    }
     return () => {
       disposed = true;
-      dispose?.();
+      unlisteners.forEach((fn) => fn());
     };
   }, [loadStats]);
 
@@ -256,7 +365,7 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
       if (speciesRarityFilter === 'gold' && item.rarity !== 'gold') return false;
       if (speciesRarityFilter === 'purple' && item.rarity !== 'purple') return false;
       if (speciesRarityFilter === 'radiant' && item.radiantCount <= 0) return false;
-      if (query && !item.name.toLowerCase().includes(query)) return false;
+      if (query && !matchesPinyinText(item.name, query)) return false;
       return true;
     });
     return filtered.sort((a, b) => {
@@ -278,6 +387,27 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
     [totals?.fish],
   );
 
+  const overviewProfitEstimate = useMemo(() => {
+    const fishMap: Record<string, number> = {};
+    const rarityMap: Record<string, string> = {};
+    const radiantMap: Record<string, number> = {};
+    for (const [name, info] of Object.entries(totals?.fish ?? {})) {
+      if ((info.count ?? 0) > 0) fishMap[name] = info.count;
+      if (info.rarity) rarityMap[name] = info.rarity;
+      if ((info.radiant_count ?? 0) > 0) radiantMap[name] = info.radiant_count!;
+    }
+    return estimateFishingProfit(
+      {
+        fish: fishMap,
+        fishRarity: rarityMap,
+        radiantFish: radiantMap,
+        unidentifiedCatches: totals?.total_unidentified_catches ?? 0,
+        durationSecs: totalDuration,
+      },
+      profitSettings,
+    );
+  }, [profitSettings, totalDuration, totals?.fish, totals?.total_unidentified_catches]);
+
   const modeRarityTotals = useMemo(() => {
     const acc: Record<string, { gold: number; purple: number }> = {};
     for (const dayDoc of Object.values(data?.stats?.days ?? {})) {
@@ -295,7 +425,7 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
 
   const modeRows = useMemo(() => {
     const map = totals?.by_mode ?? {};
-    return MODE_ORDER.map((mode) => {
+    return MODE_ORDER.filter((mode) => mode !== 'spot' || map.spot?.sessions || modeRarityTotals.spot).map((mode) => {
       const rec = map[mode] ?? {
         sessions: 0,
         completed: 0,
@@ -326,20 +456,54 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
   }, [modeRarityTotals, totals?.by_mode]);
 
   const sortedAccounts = useMemo(
-    () => sortFishingAccounts(data?.accounts ?? []),
-    [data?.accounts],
+    () => sortFishingAccounts(mergeStatsAccounts(data?.accounts, harvestData?.accounts)),
+    [data?.accounts, harvestData?.accounts],
   );
-  const activeAccountKey = selectedAccountKey ?? data?.selected_key ?? 'default';
+  const activeAccountKey =
+    selectedAccountKey ?? data?.selected_key ?? harvestData?.selected_key ?? 'default';
   const activeAccount = useMemo(
     () => sortedAccounts.find((acc) => acc.key === activeAccountKey) ?? null,
     [activeAccountKey, sortedAccounts],
   );
 
-  const availableDayKeys = useMemo(() => Object.keys(data?.stats?.days ?? {}).sort(), [data?.stats?.days]);
+  const activeHarvestKind: HarvestKind | null = reportKind === 'fish' ? null : reportKind;
+  const shoreLedger = harvestData?.stats?.kinds?.shore;
+  const insectLedger = harvestData?.stats?.kinds?.insect;
+  const activeHarvestLedger = activeHarvestKind
+    ? harvestData?.stats?.kinds?.[activeHarvestKind]
+    : undefined;
+
+  const availableDayKeys = useMemo(() => {
+    if (reportKind === 'fish') {
+      return Object.keys(data?.stats?.days ?? {}).sort();
+    }
+    return Object.keys(activeHarvestLedger?.days ?? {}).sort();
+  }, [activeHarvestLedger?.days, data?.stats?.days, reportKind]);
+
   const latestRecordedDay = availableDayKeys[availableDayKeys.length - 1];
   const hasAnyStats = availableDayKeys.length > 0 || totalCatches > 0 || totalSessions > 0;
-  const isScopedAccount =
-    (data?.accounts.length ?? 0) > 1 || Boolean(data?.selected_key && data?.selected_key !== 'default');
+
+  const clearTarget = useMemo(() => {
+    if (reportKind === 'fish') {
+      return resolveClearAccountTarget(data, activeAccountKey);
+    }
+    return resolveClearAccountTarget(harvestData, activeAccountKey);
+  }, [activeAccountKey, data, harvestData, reportKind]);
+
+  const reportBadges = useMemo(() => {
+    if (activeTab === 'daily') {
+      return {
+        fish: data?.stats?.days?.[selectedDay]?.summary?.catches ?? 0,
+        shore: shoreLedger?.days?.[selectedDay]?.summary?.catches ?? 0,
+        insect: insectLedger?.days?.[selectedDay]?.summary?.catches ?? 0,
+      };
+    }
+    return {
+      fish: data?.stats?.totals?.total_catches ?? 0,
+      shore: shoreLedger?.totals?.total_catches ?? 0,
+      insect: insectLedger?.totals?.total_catches ?? 0,
+    };
+  }, [activeTab, data?.stats, insectLedger, selectedDay, shoreLedger]);
 
   const shiftMonth = (base: string, delta: number) => {
     const [y, m] = base.split('-').map(Number);
@@ -351,24 +515,37 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
     return `${y} 年 ${m} 月`;
   };
   const handleExportJson = () => {
-    if (!data?.stats || data.selected_key !== activeAccountKey) return;
-    const blob = new Blob([JSON.stringify(data.stats, null, 2)], {
+    if (!clearTarget) return;
+    const payload =
+      reportKind === 'fish'
+        ? data?.stats
+        : activeHarvestLedger
+          ? {
+              schema_version: harvestData?.stats?.schema_version ?? 1,
+              scope: `harvest_stats:${reportKind}`,
+              account_key: harvestData?.stats?.account_key ?? clearTarget.key,
+              updated_at: harvestData?.stats?.updated_at ?? null,
+              kind: reportKind,
+              ...activeHarvestLedger,
+            }
+          : null;
+    if (!payload) return;
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json;charset=utf-8',
     });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = buildFishingStatsExportFilename(data.selected_key, todayKey);
+    a.download =
+      reportKind === 'fish'
+        ? buildFishingStatsExportFilename(clearTarget.key, todayKey)
+        : buildHarvestStatsExportFilename(reportKind, clearTarget.key, todayKey);
     a.click();
     URL.revokeObjectURL(url);
   };
   const openClearDialog = () => {
-    if (!data || data.selected_key !== activeAccountKey) return;
-    setPendingClearTarget({
-      key: data.selected_key,
-      label: activeAccount?.label ?? null,
-      scoped: isScopedAccount,
-    });
+    if (!clearTarget) return;
+    setPendingClearTarget({ ...clearTarget, reportKind });
   };
   const goToFlows = () => {
     if (shell) shell.navigateRootPage('main');
@@ -380,9 +557,10 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="flex flex-1 min-h-0 flex-col overflow-hidden bg-bg-canvas text-text-primary">
-      {/* Chapter 8 Unified 56px Page Header: Left [.mp-rail + UID + live pill] / Right [Date stepper + Today + Export + Refresh + Clear] */}
+      {/* Chapter 8 Unified 56px Page Header (Mobile: compact 52px header + subbar for account/date controls) */}
       <header className="mp-page-header">
         <div className="mp-page-header-left">
+          <MobileNavTrigger />
           {!isDesktopShell && (
             <button
               type="button"
@@ -393,7 +571,7 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
               <ArrowLeft className="h-5 w-5 text-text-secondary" />
             </button>
           )}
-          <div role="tablist" aria-label="统计视图" className="mp-rail">
+          <div role="tablist" aria-label="统计视图" className="mp-rail min-w-0">
             <div className="mp-rail-scroll">
               <button
                 type="button"
@@ -402,7 +580,7 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
                 onClick={() => setActiveTab('daily')}
                 className={clsx('mp-rail-tab', activeTab === 'daily' && 'active')}
               >
-                渔获日报
+                日报
               </button>
               <button
                 type="button"
@@ -411,27 +589,26 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
                 onClick={() => setActiveTab('overview')}
                 className={clsx('mp-rail-tab', activeTab === 'overview' && 'active')}
               >
-                累计总览
+                总览
               </button>
             </div>
           </div>
 
-          {sortedAccounts.length > 1 ? (
-            <label className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-border-strong bg-bg-elevated px-2.5 text-xs text-text-secondary">
-              <User className="h-3.5 w-3.5 shrink-0 text-accent" />
-              <select
-                aria-label="切换统计账号"
-                value={activeAccountKey}
-                onChange={(e) => handleAccountChange(e.target.value)}
-                className="bg-transparent text-xs font-semibold text-text-primary outline-none"
-              >
-                {sortedAccounts.map((acc) => (
-                  <option key={acc.key} value={acc.key} className="bg-bg-elevated text-text-primary">
-                    {formatFishingAccountOption(acc)}
-                  </option>
-                ))}
-              </select>
-            </label>
+          {!isMobile && (sortedAccounts.length > 1 ? (
+            <SelectDropdown
+              ariaLabel="切换统计账号"
+              value={activeAccountKey}
+              onChange={handleAccountChange}
+              align="start"
+              minMenuWidth={200}
+              className="min-w-[168px] max-w-[260px]"
+              triggerClassName="!h-8 !rounded-[8px] !border-border-strong !bg-bg-elevated !px-2.5 !text-xs !font-semibold !text-text-primary"
+              triggerLeading={<User className="h-3.5 w-3.5 shrink-0 text-accent" />}
+              options={sortedAccounts.map((acc) => ({
+                value: acc.key,
+                label: formatFishingAccountOption(acc),
+              }))}
+            />
           ) : (
             activeAccount?.uid && (
               <span className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-border bg-bg-elevated px-2.5 text-xs font-medium text-text-secondary tabular-nums">
@@ -439,20 +616,221 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
                 <span>{activeAccount.label}</span>
               </span>
             )
-          )}
+          ))}
 
-          {liveActive && (
+          {!isMobile && liveActive && (
             <span className="mp-pill mp-pill-accent shrink-0">
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
+              <span className="h-1.5 w-1.5 rounded-full bg-accent" />
               实时同步中
             </span>
           )}
         </div>
 
         <div className="mp-page-header-right">
-          {activeTab === 'daily' && (
+          {isMobile ? (
+            <div className="inline-flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => void loadStats()}
+                disabled={loading}
+                aria-label={t('redesign.mobile.refreshStats', '刷新统计')}
+                title={t('redesign.mobile.refreshStats', '刷新统计')}
+                className="w-9 h-9 rounded-[8px] border border-border-strong bg-bg-elevated text-text-secondary hover:bg-bg-hover hover:text-text-primary inline-flex items-center justify-center shrink-0 shadow-[var(--mp-shadow-ctrl)] transition-colors disabled:opacity-50"
+              >
+                <RefreshCw className={clsx('w-4 h-4', loading && 'animate-spin')} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileMoreOpen(true)}
+                aria-label={t('redesign.mobile.moreActions', '更多操作')}
+                title={t('redesign.mobile.moreActions', '更多操作')}
+                className="w-9 h-9 rounded-[8px] border border-border-strong bg-bg-elevated text-text-secondary hover:bg-bg-hover hover:text-text-primary inline-flex items-center justify-center shrink-0 shadow-[var(--mp-shadow-ctrl)] transition-colors"
+              >
+                <MoreHorizontal className="w-4 h-4" />
+              </button>
+            </div>
+          ) : (
             <>
-              <div className="inline-flex h-8 items-center gap-1 rounded-[8px] border border-border bg-bg-elevated px-1 shadow-[var(--mp-shadow-ctrl)]">
+              {activeTab === 'daily' && (
+                <>
+                  <div className="inline-flex h-8 items-center gap-1 rounded-[8px] border border-border bg-bg-elevated px-1 shadow-[var(--mp-shadow-ctrl)]">
+                    <button
+                      type="button"
+                      onClick={() => setMonthKey((prev) => shiftMonth(prev, -1))}
+                      aria-label="上个月"
+                      className="w-6 h-6 rounded-[4px] inline-flex items-center justify-center text-text-secondary hover:bg-bg-hover"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <span className="inline-flex items-center gap-1.5 px-1.5 text-[13px] font-semibold tabular-nums text-text-primary whitespace-nowrap">
+                      <Calendar className="h-3.5 w-3.5 text-text-muted" />
+                      <span>{formatMonth(monthKey)}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setMonthKey((prev) => shiftMonth(prev, 1))}
+                      aria-label="下个月"
+                      className="w-6 h-6 rounded-[4px] inline-flex items-center justify-center text-text-secondary hover:bg-bg-hover"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMonthKey(todayKey.slice(0, 7));
+                      setSelectedDay(todayKey);
+                    }}
+                    className="mp-btn mp-btn-sm"
+                  >
+                    今天
+                  </button>
+                  {latestRecordedDay && latestRecordedDay !== selectedDay && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMonthKey(latestRecordedDay.slice(0, 7));
+                        setSelectedDay(latestRecordedDay);
+                      }}
+                      className="mp-btn mp-btn-sm hidden xl:inline-flex"
+                    >
+                      最近记录
+                    </button>
+                  )}
+                  <span className="w-px h-4 bg-border-strong mx-0.5" aria-hidden="true" />
+                  <button
+                    type="button"
+                    onClick={handleExportJson}
+                    disabled={loading || !availableDayKeys.length || !clearTarget}
+                    title={`导出本地${reportKind === 'fish' ? '钓鱼' : HARVEST_KIND_META[reportKind].shortLabel}统计 JSON`}
+                    className="mp-btn mp-btn-sm"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>导出</span>
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => void loadStats()}
+                disabled={loading}
+                className="mp-btn mp-btn-sm"
+              >
+                <RefreshCw className={clsx('h-3.5 w-3.5', loading && 'animate-spin')} />
+                <span>刷新</span>
+              </button>
+              <button
+                type="button"
+                onClick={openClearDialog}
+                disabled={clearing || loading || !availableDayKeys.length || !clearTarget}
+                className="mp-btn mp-btn-sm mp-btn-ghost text-error"
+              >
+                清空统计
+              </button>
+            </>
+          )}
+        </div>
+      </header>
+
+      {/* 报告类型切换条：渔获报告 / 赶海报告 / 捕虫报告 */}
+      <div className="shrink-0 border-b border-border bg-bg-elevated/60 px-3 py-2 md:px-6 flex flex-wrap items-center justify-between gap-2">
+        <div
+          role="tablist"
+          aria-label="报告分类"
+          className="inline-flex items-center gap-1 rounded-[9px] border border-border bg-bg-canvas p-0.5 shadow-[var(--mp-shadow-ctrl)]"
+        >
+          {(
+            [
+              { id: 'fish', label: '渔获报告', icon: Fish, count: reportBadges.fish },
+              { id: 'shore', label: '赶海报告', icon: Shell, count: reportBadges.shore },
+              { id: 'insect', label: '捕虫报告', icon: Bug, count: reportBadges.insect },
+            ] as const
+          ).map(({ id, label, icon: Icon, count }) => {
+            const active = reportKind === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setReportKind(id)}
+                className={clsx(
+                  'inline-flex h-7 items-center gap-1.5 rounded-[7px] px-2.5 text-xs font-medium transition-colors whitespace-nowrap',
+                  active
+                    ? 'bg-bg-elevated text-text-primary font-semibold shadow-sm border border-border'
+                    : 'text-text-secondary hover:text-text-primary border border-transparent',
+                )}
+              >
+                <Icon className={clsx('h-3.5 w-3.5 shrink-0', active ? 'text-accent' : 'text-text-muted')} />
+                <span>{label}</span>
+                {count > 0 && (
+                  <span
+                    className={clsx(
+                      'rounded-full px-1.5 py-0.2 text-[10px] tabular-nums',
+                      active
+                        ? 'bg-[var(--mp-accent-soft)] text-accent font-semibold'
+                        : 'bg-bg-hover text-text-muted',
+                    )}
+                  >
+                    {count.toLocaleString('zh-CN')}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+        {!isMobile && reportKind !== 'fish' && (
+          <span className="text-xs text-text-muted">
+            常驻被动监测左侧获得提示与焕彩对白，手动与辅助捕捉均会自动入账
+          </span>
+        )}
+      </div>
+
+      {/* Mobile Subbar: Account selector + Live badge + Month stepper */}
+      {isMobile && (sortedAccounts.length > 1 || activeAccount?.uid || liveActive || activeTab === 'daily') && (
+        <div className="shrink-0 px-3 py-2 border-b border-border bg-bg-canvas flex flex-wrap items-center justify-between gap-2">
+          {(sortedAccounts.length > 1 || activeAccount?.uid || liveActive) && (
+            <div className="flex items-center gap-2 min-w-0">
+              {sortedAccounts.length > 1 ? (
+                <SelectDropdown
+                  ariaLabel="切换统计账号"
+                  value={activeAccountKey}
+                  onChange={handleAccountChange}
+                  align="start"
+                  minMenuWidth={180}
+                  className="max-w-[180px] min-w-[128px]"
+                  triggerClassName="!h-8 !rounded-[8px] !border-border-strong !bg-bg-elevated !px-2 !text-xs !font-semibold !text-text-primary"
+                  triggerLeading={<User className="h-3.5 w-3.5 shrink-0 text-accent" />}
+                  options={sortedAccounts.map((acc) => ({
+                    value: acc.key,
+                    label: formatFishingAccountOption(acc),
+                  }))}
+                />
+              ) : (
+                activeAccount?.uid && (
+                  <span className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-border bg-bg-elevated px-2 text-xs font-medium text-text-secondary tabular-nums truncate max-w-[150px]">
+                    <User className="h-3.5 w-3.5 text-accent shrink-0" />
+                    <span className="truncate">{activeAccount.label}</span>
+                  </span>
+                )
+              )}
+              {liveActive && (
+                <span className="mp-pill mp-pill-accent shrink-0">
+                  <span className="h-1.5 w-1.5 rounded-full bg-accent" />
+                  实时
+                </span>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'daily' && (
+            <div
+              className={clsx(
+                'flex items-center gap-1.5 shrink-0',
+                !(sortedAccounts.length > 1 || activeAccount?.uid || liveActive) && 'w-full justify-between',
+              )}
+            >
+              <div className="inline-flex h-8 items-center gap-0.5 rounded-[8px] border border-border bg-bg-elevated px-1 shadow-[var(--mp-shadow-ctrl)]">
                 <button
                   type="button"
                   onClick={() => setMonthKey((prev) => shiftMonth(prev, -1))}
@@ -461,8 +839,7 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
                 >
                   <ChevronLeft className="h-3.5 w-3.5" />
                 </button>
-                <span className="inline-flex items-center gap-1.5 px-1.5 text-[13px] font-semibold tabular-nums text-text-primary whitespace-nowrap">
-                  <Calendar className="h-3.5 w-3.5 text-text-muted" />
+                <span className="inline-flex items-center gap-1 px-1 text-xs font-semibold tabular-nums text-text-primary whitespace-nowrap">
                   <span>{formatMonth(monthKey)}</span>
                 </span>
                 <button
@@ -480,7 +857,7 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
                   setMonthKey(todayKey.slice(0, 7));
                   setSelectedDay(todayKey);
                 }}
-                className="mp-btn mp-btn-sm"
+                className="mp-btn mp-btn-sm !px-2"
               >
                 今天
               </button>
@@ -491,72 +868,121 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
                     setMonthKey(latestRecordedDay.slice(0, 7));
                     setSelectedDay(latestRecordedDay);
                   }}
-                  className="mp-btn mp-btn-sm hidden xl:inline-flex"
+                  className="mp-btn mp-btn-sm !px-2"
                 >
                   最近记录
                 </button>
               )}
-              <span className="w-px h-4 bg-border-strong mx-0.5" aria-hidden="true" />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Mobile Overflow Sheet */}
+      {isMobile && mobileMoreOpen && (
+        <MobileSheet
+          open
+          onClose={() => setMobileMoreOpen(false)}
+          title={t('redesign.mobile.statsActions', '统计操作')}
+        >
+          <div className="divide-y divide-border py-1">
+            {activeTab === 'daily' && (
               <button
                 type="button"
-                onClick={handleExportJson}
-                disabled={!availableDayKeys.length || data?.selected_key !== activeAccountKey}
-                title="导出本地钓鱼统计 JSON"
-                className="mp-btn mp-btn-sm"
+                disabled={loading || !availableDayKeys.length || !clearTarget}
+                onClick={() => {
+                  setMobileMoreOpen(false);
+                  handleExportJson();
+                }}
+                className="w-full h-11 px-4 flex items-center gap-3 text-[13px] font-medium text-text-primary hover:bg-bg-hover disabled:opacity-45 text-left"
               >
-                <Download className="h-3.5 w-3.5" />
-                <span>导出</span>
+                <Download className="w-4 h-4 text-text-secondary shrink-0" />
+                <span>
+                  导出本地{reportKind === 'fish' ? '钓鱼' : HARVEST_KIND_META[reportKind].shortLabel}统计 JSON
+                </span>
               </button>
-            </>
-          )}
-          <button
-            type="button"
-            onClick={() => void loadStats()}
-            disabled={loading}
-            className="mp-btn mp-btn-sm"
-          >
-            <RefreshCw className={clsx('h-3.5 w-3.5', loading && 'animate-spin')} />
-            <span>刷新</span>
-          </button>
-          <button
-            type="button"
-            onClick={openClearDialog}
-            disabled={clearing || !availableDayKeys.length || data?.selected_key !== activeAccountKey}
-            className="mp-btn mp-btn-sm mp-btn-ghost text-error"
-          >
-            清空统计
-          </button>
-        </div>
-      </header>
+            )}
+            <button
+              type="button"
+              disabled={clearing || loading || !availableDayKeys.length || !clearTarget}
+              onClick={() => {
+                setMobileMoreOpen(false);
+                openClearDialog();
+              }}
+              className="w-full h-11 px-4 flex items-center gap-3 text-[13px] font-medium text-error hover:bg-error/10 disabled:opacity-45 text-left"
+            >
+              <Trash2 className="w-4 h-4 shrink-0" />
+              <span>清空统计</span>
+            </button>
+          </div>
+        </MobileSheet>
+      )}
 
       {/* 主滚动区域 */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 flex flex-col">
+      <div className="flex-1 min-h-0 overflow-y-auto px-3 py-3 md:px-6 md:py-5 flex flex-col">
         {activeTab === 'daily' ? (
-          <FishingReportPanel
-            key={activeAccountKey}
-            data={data}
-            expectedAccountKey={activeAccountKey}
+          reportKind === 'fish' ? (
+            <FishingReportPanel
+              key={activeAccountKey}
+              data={data}
+              expectedAccountKey={activeAccountKey}
+              loading={loading}
+              error={error}
+              onRefresh={() => void loadStats()}
+              onClear={(target) => handleClear(target, 'fish')}
+              clearing={clearing}
+              monthKey={monthKey}
+              onMonthKeyChange={setMonthKey}
+              selectedDay={selectedDay}
+              onSelectedDayChange={setSelectedDay}
+              hideToolbar
+              onNavigateFlows={goToFlows}
+              onNavigateAssist={goToAssist}
+              canOpenAssist={tauriRuntime}
+              profitSettings={profitSettings}
+              onChangeProfitSettings={handleChangeProfitSettings}
+            />
+          ) : (
+            <HarvestReportPanel
+              key={`${reportKind}:${activeAccountKey}`}
+              kind={reportKind}
+              ledger={activeHarvestLedger}
+              loading={loading}
+              error={harvestError}
+              monthKey={monthKey}
+              selectedDay={selectedDay}
+              onSelectedDayChange={setSelectedDay}
+              onNavigateAssist={goToAssist}
+              canOpenAssist={tauriRuntime}
+              profitSettings={profitSettings}
+              onChangeProfitSettings={handleChangeProfitSettings}
+            />
+          )
+        ) : reportKind !== 'fish' ? (
+          <HarvestOverviewPanel
+            kind={reportKind}
+            ledger={activeHarvestLedger}
             loading={loading}
-            error={error}
-            onRefresh={() => void loadStats()}
-            onClear={handleClear}
-            clearing={clearing}
-            monthKey={monthKey}
-            onMonthKeyChange={setMonthKey}
-            selectedDay={selectedDay}
-            onSelectedDayChange={setSelectedDay}
-            hideToolbar
-            onNavigateFlows={goToFlows}
-            onNavigateAssist={goToAssist}
+            hasData={Boolean(harvestData)}
+            availableDaysCount={availableDayKeys.length}
+            speciesQuery={speciesQuery}
+            onSpeciesQueryChange={setSpeciesQuery}
+            speciesRarityFilter={speciesRarityFilter}
+            onSpeciesRarityFilterChange={setSpeciesRarityFilter}
+            speciesSort={speciesSort}
+            onSpeciesSortChange={setSpeciesSort}
+            profitSettings={profitSettings}
+            onChangeProfitSettings={handleChangeProfitSettings}
             canOpenAssist={tauriRuntime}
+            onNavigateAssist={goToAssist}
           />
         ) : (
-          <div className="w-full flex-1 flex flex-col gap-4 min-h-0">
+          <div className="w-full flex flex-col gap-4 shrink-0 lg:flex-1 lg:min-h-0">
             {/* 4 张核心 KPI 白卡（去多余图标，#107 焕彩为 0 常驻） */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 shrink-0">
-              <div className="mp-card p-4 flex flex-col gap-2">
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 shrink-0">
+              <div className="mp-card p-3 sm:p-4 flex flex-col gap-2">
                 <span className="text-xs font-medium text-text-muted">累计渔获</span>
-                <div className="text-2xl font-bold leading-7 tabular-nums text-text-primary flex items-baseline gap-1">
+                <div className="text-xl sm:text-2xl font-bold leading-7 tabular-nums text-text-primary flex items-baseline gap-1">
                   <span>{totalCatches.toLocaleString('zh-CN')}</span>
                   <span className="text-[13px] font-medium text-text-secondary">条</span>
                 </div>
@@ -589,9 +1015,9 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
                 </div>
               </div>
 
-              <div className="mp-card p-4 flex flex-col gap-2">
+              <div className="mp-card p-3 sm:p-4 flex flex-col gap-2">
                 <span className="text-xs font-medium text-text-muted">累计垂钓时长与效率</span>
-                <div className="text-2xl font-bold leading-7 tabular-nums text-text-primary">
+                <div className="text-lg sm:text-2xl font-bold leading-6 sm:leading-7 tabular-nums text-text-primary">
                   {formatDuration(totalDuration)}
                 </div>
                 <div className="text-xs text-text-muted tabular-nums">
@@ -601,9 +1027,9 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
                 </div>
               </div>
 
-              <div className="mp-card p-4 flex flex-col gap-2">
+              <div className="mp-card p-3 sm:p-4 flex flex-col gap-2">
                 <span className="text-xs font-medium text-text-muted">相伴与垂钓场次</span>
-                <div className="text-2xl font-bold leading-7 tabular-nums text-text-primary flex items-baseline gap-1">
+                <div className="text-xl sm:text-2xl font-bold leading-7 tabular-nums text-text-primary flex items-baseline gap-1">
                   <span>{totalSessions.toLocaleString('zh-CN')}</span>
                   <span className="text-[13px] font-medium text-text-secondary">次垂钓</span>
                 </div>
@@ -614,9 +1040,9 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
                 </div>
               </div>
 
-              <div className="mp-card p-4 flex flex-col gap-2">
+              <div className="mp-card p-3 sm:p-4 flex flex-col gap-2">
                 <span className="text-xs font-medium text-text-muted">已识别鱼种收藏</span>
-                <div className="text-2xl font-bold leading-7 tabular-nums text-text-primary flex items-baseline gap-1">
+                <div className="text-xl sm:text-2xl font-bold leading-7 tabular-nums text-text-primary flex items-baseline gap-1">
                   <span>{Object.keys(totals?.fish ?? {}).length}</span>
                   <span className="text-[13px] font-medium text-text-secondary">种</span>
                 </div>
@@ -638,7 +1064,7 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
               <section className="flex-1 min-h-56 rounded-[8px] border border-dashed border-border-strong bg-bg-elevated flex flex-col items-center justify-center text-center gap-3 p-8">
                 <h2 className="text-base font-bold text-text-primary">暂无钓鱼统计记录</h2>
                 <p className="text-[13px] leading-5 text-text-muted max-w-[440px]">
-                  开始运行定点钓鱼、海岸巡逻、街市绕桥或常驻自动提竿后，这里会自动累计每日战报、紫金与焕彩产出、以及全周期鱼种排行。
+                  开始运行鱼塘钓鱼、海岸巡逻、街市绕桥或常驻自动提竿后，这里会自动累计每日战报、紫金与焕彩产出、以及全周期鱼种排行。
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                   <button type="button" onClick={goToFlows} className="mp-btn mp-btn-sm mp-btn-primary">
@@ -653,19 +1079,28 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
               </section>
             ) : (
               <>
+                {/* 累计收益估算白卡 */}
+                <FishingProfitCard
+                  title="累计渔获收益估算"
+                  estimate={overviewProfitEstimate}
+                  settings={profitSettings}
+                  onChangeSettings={handleChangeProfitSettings}
+                  emptyHint="暂无可估价的已识别鱼种，开启鱼名识别后将自动估算累计直卖与时鱼汤收益。"
+                />
+
                 {/* 全周期鱼种排行榜白卡（4 列 .mp-table，符合 stats-01-overview.html） */}
-                <section className="mp-card flex flex-col">
+                <section className="mp-card flex flex-col shrink-0">
                   <div className="mp-card-head flex-wrap">
                     <h2 className="mp-card-title">全周期鱼种排行榜</h2>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <div className="relative">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0 w-full sm:w-auto">
+                      <div className="relative w-full sm:w-44">
                         <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-muted" />
                         <input
                           type="text"
                           value={speciesQuery}
                           onChange={(e) => setSpeciesQuery(e.target.value)}
-                          placeholder="搜索鱼种名称"
-                          className="w-44 h-8 rounded-[8px] border border-border-strong bg-bg-elevated pl-8 pr-2.5 text-xs text-text-primary outline-none focus:border-accent"
+                          placeholder="搜索鱼种名称或拼音"
+                          className="w-full h-8 rounded-[8px] border border-border-strong bg-bg-elevated pl-8 pr-2.5 text-xs text-text-primary outline-none focus:border-accent"
                         />
                       </div>
                       <Segmented
@@ -726,8 +1161,15 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
                           {speciesRows.map((row) => {
                             const sharePct =
                               namedTotal > 0 ? Math.round((row.count / namedTotal) * 1000) / 10 : 0;
+                            const priceInfo = lookupFishPriceInfo(row.name, row.rarity);
+                            const unitWeighted = priceInfo
+                              ? calcWeightedUnitPrice(priceInfo.sellPrices, profitSettings.starWeights)
+                              : null;
+                            const rowPriceTitle = priceInfo && unitWeighted !== null
+                              ? `${row.name} · 加权单价约 ${formatUnitDough(unitWeighted)} 碎钱（1★${priceInfo.sellPrices[0]} / 2★${priceInfo.sellPrices[1]} / 3★${priceInfo.sellPrices[2]}）· 累计约 ${formatDough(unitWeighted * row.count)} 碎钱`
+                              : undefined;
                             return (
-                              <tr key={row.name}>
+                              <tr key={row.name} title={rowPriceTitle}>
                                 <td className="!pl-4">
                                   <span className="inline-flex items-center gap-2 font-medium text-text-primary">
                                     <span>{row.name}</span>
@@ -773,7 +1215,7 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
                 </section>
 
                 {/* 分模式效率对比 */}
-                <section className="mp-card">
+                <section className="mp-card shrink-0">
                   <div className="mp-card-head flex-wrap">
                     <h2 className="mp-card-title">各钓鱼模式统计对比</h2>
                     {totals?.first_recorded_at && (
@@ -845,11 +1287,19 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
 
       <ConfirmDialog
         open={pendingClearTarget !== null}
-        title="清空本地钓鱼统计"
+        title={
+          pendingClearTarget?.reportKind && pendingClearTarget.reportKind !== 'fish'
+            ? `清空本地${HARVEST_KIND_META[pendingClearTarget.reportKind].clearLabel}`
+            : '清空本地钓鱼统计'
+        }
         message={
-          pendingClearTarget?.scoped && pendingClearTarget.label
-            ? `确定要清空「${pendingClearTarget.label}」的本地钓鱼统计记录吗？不会影响其他账号的记录，此操作无法撤销，建议先点击「导出」备份。`
-            : '确定要清空所有本地钓鱼统计记录吗？此操作无法撤销，建议先点击「导出」备份。'
+          pendingClearTarget?.reportKind && pendingClearTarget.reportKind !== 'fish'
+            ? pendingClearTarget.isScoped && pendingClearTarget.label
+              ? `确定要清空「${pendingClearTarget.label}」的本地${HARVEST_KIND_META[pendingClearTarget.reportKind].clearLabel}记录吗？不会影响其他分类或其他账号的记录，此操作无法撤销，建议先点击「导出」备份。`
+              : `确定要清空所有本地${HARVEST_KIND_META[pendingClearTarget.reportKind].clearLabel}记录吗？不会影响其他分类的记录，此操作无法撤销，建议先点击「导出」备份。`
+            : pendingClearTarget?.isScoped && pendingClearTarget.label
+              ? `确定要清空「${pendingClearTarget.label}」的本地钓鱼统计记录吗？不会影响其他账号的记录，此操作无法撤销，建议先点击「导出」备份。`
+              : '确定要清空所有本地钓鱼统计记录吗？此操作无法撤销，建议先点击「导出」备份。'
         }
         confirmText="确认清空"
         cancelText="取消"
@@ -858,7 +1308,7 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
           const target = pendingClearTarget;
           setPendingClearTarget(null);
           if (target) {
-            void handleClear(target.key, target.label ?? undefined);
+            void handleClear(target, target.reportKind);
           }
         }}
         onCancel={() => setPendingClearTarget(null)}

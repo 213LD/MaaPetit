@@ -1,19 +1,24 @@
-import { useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
-import { Settings } from 'lucide-react';
+import { Images, Settings, X, type LucideIcon } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { GAME_ICONS } from '@/assets/gameIcons';
 import { useAppStore } from '@/stores/appStore';
+import { nextDailyResetCountdown } from '@/stores/accountStateStore';
 import type { PageView } from '@/stores/types';
+import { useIsMobile } from '@/hooks/useIsMobile';
 import { isTauri } from '@/utils/paths';
+import { useModalFocusTrap } from '@/components/ui/Modal';
 import { useShell } from './ShellContext';
 
 interface SidebarNavItem {
   page: PageView;
   labelKey: string;
   fallback: string;
-  iconSrc: string;
+  iconSrc?: string;
+  icon?: LucideIcon;
   desktopOnly?: boolean;
 }
 
@@ -38,13 +43,24 @@ const COMMUNITY_TOOL_ITEMS: SidebarNavItem[] = [
     iconSrc: GAME_ICONS.plan,
     desktopOnly: true,
   },
-  { page: 'statistics', labelKey: 'statistics.title', fallback: '统计', iconSrc: GAME_ICONS.cards },
+  {
+    page: 'album',
+    labelKey: 'photoAlbum.navTitle',
+    fallback: '本地相册',
+    icon: Images,
+    desktopOnly: true,
+  },
+  { page: 'statistics', labelKey: 'redesign.nav.statistics', fallback: '统计', iconSrc: GAME_ICONS.cards },
 ];
 
 export function DesktopSidebar() {
   const { t } = useTranslation();
-  const { navigateRootPage } = useShell();
+  const isMobile = useIsMobile();
+  const { navigateRootPage, mobileDrawerOpen, setMobileDrawerOpen } = useShell();
+  const drawerRef = useRef<HTMLElement>(null);
   const tauriRuntime = isTauri();
+  const [now, setNow] = useState(() => Date.now());
+  const closeDrawer = useCallback(() => setMobileDrawerOpen(false), [setMobileDrawerOpen]);
 
   const { currentPage, instances } = useAppStore(
     useShallow((state) => ({
@@ -52,6 +68,27 @@ export function DesktopSidebar() {
       instances: state.instances,
     })),
   );
+
+  useEffect(() => {
+    if (!isMobile && mobileDrawerOpen) {
+      setMobileDrawerOpen(false);
+    }
+  }, [isMobile, mobileDrawerOpen, setMobileDrawerOpen]);
+
+  useEffect(() => {
+    if (!isMobile || !mobileDrawerOpen) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [isMobile, mobileDrawerOpen]);
+
+  useModalFocusTrap({
+    active: isMobile && mobileDrawerOpen,
+    containerRef: drawerRef,
+    onEscape: closeDrawer,
+  });
 
   const runningCount = useMemo(
     () => instances.filter((inst) => inst.isRunning).length,
@@ -63,7 +100,9 @@ export function DesktopSidebar() {
     [tauriRuntime],
   );
 
-  const renderNavItem = (item: SidebarNavItem) => {
+  const resetCountdown = nextDailyResetCountdown(now);
+
+  const renderNavItem = (item: SidebarNavItem, mobileRow = false) => {
     const active = currentPage === item.page;
     return (
       <button
@@ -72,22 +111,174 @@ export function DesktopSidebar() {
         onClick={() => navigateRootPage(item.page)}
         aria-current={active ? 'page' : undefined}
         className={clsx(
-          'w-full h-8 px-2 rounded-[8px] flex items-center gap-2 text-[13px] transition-colors select-none text-left focus-visible:outline-2 focus-visible:outline-accent',
+          'w-full px-2 rounded-[8px] flex items-center gap-2 text-[13px] transition-colors select-none text-left focus-visible:outline-2 focus-visible:outline-accent',
+          mobileRow ? 'h-10' : 'h-8',
           active
             ? 'bg-[var(--mp-selected-bg)] text-accent font-semibold'
             : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary font-medium',
         )}
       >
-        <img
-          src={item.iconSrc}
-          alt=""
-          aria-hidden="true"
-          className="w-[18px] h-[18px] shrink-0 object-contain select-none"
-        />
+        {item.iconSrc ? (
+          <img
+            src={item.iconSrc}
+            alt=""
+            aria-hidden="true"
+            className="w-[18px] h-[18px] shrink-0 object-contain select-none"
+          />
+        ) : item.icon ? (
+          <item.icon
+            className={clsx(
+              'w-[17px] h-[17px] shrink-0',
+              active ? 'text-accent' : 'text-text-muted',
+            )}
+            strokeWidth={1.8}
+            aria-hidden="true"
+          />
+        ) : null}
         <span className="flex-1 min-w-0 truncate">{t(item.labelKey, item.fallback)}</span>
       </button>
     );
   };
+
+  const navContent = (mobileRow: boolean) => (
+    <nav className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-4">
+      {/* Pinned primary entry: 自动流 */}
+      <div>
+        <button
+          id={mobileRow ? 'mobile-sidebar-autoflow-entry' : 'sidebar-autoflow-entry'}
+          type="button"
+          onClick={() => navigateRootPage('main')}
+          aria-current={currentPage === 'main' ? 'page' : undefined}
+          className={clsx(
+            'w-full px-2 rounded-[8px] flex items-center gap-2 text-[14px] transition-colors text-left focus-visible:outline-2 focus-visible:outline-accent',
+            mobileRow ? 'h-10' : 'h-9',
+            currentPage === 'main'
+              ? 'bg-[var(--mp-selected-bg)] text-accent font-semibold'
+              : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary font-medium',
+          )}
+        >
+          <img
+            src={GAME_ICONS.footprint}
+            alt=""
+            aria-hidden="true"
+            className="w-[18px] h-[18px] shrink-0 object-contain select-none"
+          />
+          <span className="flex-1 min-w-0 truncate">
+            {t('redesign.nav.instances', '自动流')}
+          </span>
+          {runningCount > 0 && (
+            <span
+              className="inline-flex items-center gap-1 px-1.5 h-5 rounded-full bg-[var(--mp-accent-soft)] border border-[var(--mp-selected-border)] text-accent text-[12px] font-semibold tabular-nums shrink-0"
+              title={t('redesign.nav.running')}
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-accent task-running-indicator" />
+              <span>{runningCount > 1 ? runningCount : t('redesign.nav.running', '运行中')}</span>
+            </span>
+          )}
+        </button>
+      </div>
+
+      {/* Group 1: 规划 */}
+      <div className="space-y-1">
+        <div className="px-2 h-5 flex items-center text-[12px] font-semibold text-text-muted tracking-[0.01em]">
+          {t('redesign.nav.planning', '规划')}
+        </div>
+        <div className="space-y-1">{PLANNING_ITEMS.map((item) => renderNavItem(item, mobileRow))}</div>
+      </div>
+
+      {/* Group 2: 图鉴 */}
+      <div className="space-y-1">
+        <div className="px-2 h-5 flex items-center text-[12px] font-semibold text-text-muted tracking-[0.01em]">
+          {t('handbook.menu', '图鉴')}
+        </div>
+        <div className="space-y-1">{HANDBOOK_ITEMS.map((item) => renderNavItem(item, mobileRow))}</div>
+      </div>
+
+      {/* Group 3: 社区与工具 */}
+      <div className="space-y-1">
+        <div className="px-2 h-5 flex items-center text-[12px] font-semibold text-text-muted tracking-[0.01em]">
+          {t('redesign.nav.communityAndTools', '社区与工具')}
+        </div>
+        <div className="space-y-1">{visibleTools.map((item) => renderNavItem(item, mobileRow))}</div>
+      </div>
+    </nav>
+  );
+
+  if (isMobile) {
+    if (!mobileDrawerOpen) return null;
+
+    return createPortal(
+      <div className="fixed inset-0 z-[140] flex select-none" data-testid="mobile-nav-drawer">
+        {/* Dimmed backdrop */}
+        <div
+          aria-hidden="true"
+          onClick={() => setMobileDrawerOpen(false)}
+          className="absolute inset-0 bg-black/45 transition-opacity"
+        />
+
+        {/* Slide-out drawer constrained to min(212px, 70vw) so <375px still leaves ample tappable backdrop */}
+        <aside
+          ref={drawerRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('redesign.nav.sidebarLabel', 'Navigation')}
+          className="relative z-10 w-[min(212px,70vw)] max-w-[100vw] h-full bg-bg-chrome border-r border-border-chrome shadow-[var(--mp-shadow-dialog)] flex flex-col min-h-0"
+        >
+          {/* Drawer header */}
+          <div className="h-[52px] shrink-0 px-3 border-b border-border-chrome flex items-center justify-between gap-2">
+            <div className="pl-2 flex items-center gap-2 min-w-0">
+              <img
+                src="/favicon.png"
+                alt=""
+                aria-hidden="true"
+                className="w-[18px] h-[18px] rounded-[4px] shrink-0 object-cover select-none"
+              />
+              <span className="text-[14px] font-semibold text-text-primary truncate">MaaPetit</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMobileDrawerOpen(false)}
+              aria-label={t('common.close')}
+              title={t('common.close')}
+              className="w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-text-secondary hover:bg-bg-hover hover:text-text-primary transition-colors shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {navContent(true)}
+
+          {/* Drawer footer: Settings + Daily Reset moved out of mobile StatusBar */}
+          <div className="shrink-0 border-t border-border-chrome px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={() => navigateRootPage('settings')}
+              aria-current={currentPage === 'settings' ? 'page' : undefined}
+              className={clsx(
+                'w-full h-10 px-2 rounded-[8px] flex items-center gap-2 text-[13px] transition-colors text-left focus-visible:outline-2 focus-visible:outline-accent',
+                currentPage === 'settings'
+                  ? 'bg-[var(--mp-selected-bg)] text-accent font-semibold'
+                  : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary font-medium',
+              )}
+            >
+              <Settings
+                className={clsx(
+                  'w-4 h-4 shrink-0',
+                  currentPage === 'settings' ? 'text-accent' : 'text-text-muted',
+                )}
+                strokeWidth={1.75}
+              />
+              <span className="flex-1 min-w-0 truncate">{t('settings.title', '设置')}</span>
+            </button>
+            <div className="px-2 flex items-center justify-between gap-2 text-[12px] text-text-muted tabular-nums">
+              <span className="truncate">{t('redesign.status.dailyReset', { time: resetCountdown })}</span>
+            </div>
+          </div>
+        </aside>
+      </div>,
+      document.body,
+    );
+  }
 
   return (
     <aside
@@ -95,66 +286,7 @@ export function DesktopSidebar() {
       className="w-[var(--mp-sidebar-width)] shrink-0 bg-bg-chrome border-r border-border-chrome flex flex-col min-h-0 select-none"
     >
       {/* Top pinned flow entry + 3 semantic groups (Chapter 8 Option B 180px static sidebar) */}
-      <nav className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-4">
-        {/* Pinned primary entry: 自动流 */}
-        <div>
-          <button
-            id="sidebar-autoflow-entry"
-            type="button"
-            onClick={() => navigateRootPage('main')}
-            aria-current={currentPage === 'main' ? 'page' : undefined}
-            className={clsx(
-              'w-full h-9 px-2 rounded-[8px] flex items-center gap-2 text-[14px] transition-colors text-left focus-visible:outline-2 focus-visible:outline-accent',
-              currentPage === 'main'
-                ? 'bg-[var(--mp-selected-bg)] text-accent font-semibold'
-                : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary font-medium',
-            )}
-          >
-            <img
-              src={GAME_ICONS.footprint}
-              alt=""
-              aria-hidden="true"
-              className="w-[18px] h-[18px] shrink-0 object-contain select-none"
-            />
-            <span className="flex-1 min-w-0 truncate">
-              {t('redesign.nav.instances', '自动流')}
-            </span>
-            {runningCount > 0 && (
-              <span
-                className="inline-flex items-center gap-1 px-1.5 h-5 rounded-full bg-[var(--mp-accent-soft)] border border-[var(--mp-selected-border)] text-accent text-[12px] font-semibold tabular-nums shrink-0"
-                title={t('redesign.nav.running')}
-              >
-                <span className="w-1.5 h-1.5 rounded-full bg-accent task-running-indicator" />
-                <span>{runningCount > 1 ? runningCount : t('redesign.nav.running', '运行中')}</span>
-              </span>
-            )}
-          </button>
-        </div>
-
-        {/* Group 1: 规划 */}
-        <div className="space-y-1">
-          <div className="px-2 h-5 flex items-center text-[12px] font-semibold text-text-muted tracking-[0.01em]">
-            {t('redesign.nav.planning', '规划')}
-          </div>
-          <div className="space-y-1">{PLANNING_ITEMS.map(renderNavItem)}</div>
-        </div>
-
-        {/* Group 2: 图鉴 */}
-        <div className="space-y-1">
-          <div className="px-2 h-5 flex items-center text-[12px] font-semibold text-text-muted tracking-[0.01em]">
-            {t('handbook.menu', '图鉴')}
-          </div>
-          <div className="space-y-1">{HANDBOOK_ITEMS.map(renderNavItem)}</div>
-        </div>
-
-        {/* Group 3: 社区与工具 */}
-        <div className="space-y-1">
-          <div className="px-2 h-5 flex items-center text-[12px] font-semibold text-text-muted tracking-[0.01em]">
-            {t('redesign.nav.communityAndTools', '社区与工具')}
-          </div>
-          <div className="space-y-1">{visibleTools.map(renderNavItem)}</div>
-        </div>
-      </nav>
+      {navContent(false)}
 
       {/* Bottom 40px flush footer: 设置 (aligned with bottom 40px Logs bar; monochrome gear only) */}
       <div className="h-10 shrink-0 border-t border-border-chrome px-3 flex items-center">

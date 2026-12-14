@@ -4,10 +4,10 @@ from contextvars import ContextVar
 from datetime import datetime
 import json
 import os
-from pathlib import Path
 from threading import Lock
 
 
+from maapetit.agent.debug_hud import emit_log as emit_debug_hud_log
 from maapetit.paths import app_root
 
 _ACTION = ContextVar("maapetit_message_action", default=None)
@@ -32,8 +32,10 @@ def write_message(text, display):
     than silently discarding the only human-readable copy.
     """
     now = datetime.now().astimezone()
+    action = _ACTION.get()
+    emit_debug_hud_log(text, action=action, detail=not bool(display))
     record = {"timestamp": now.isoformat(timespec="milliseconds"), "pid": os.getpid(),
-              "action": _ACTION.get(), "message": text, "display": display}
+              "action": action, "message": text, "display": display}
     try:
         with _LOCK:
             _DIRECTORY.mkdir(parents=True, exist_ok=True)

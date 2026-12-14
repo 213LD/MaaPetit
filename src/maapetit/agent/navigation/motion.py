@@ -7,11 +7,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import time as wall_time
-from typing import Any
+from typing import Any, Literal
 
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame
 from maapetit.agent.game_keys import Binding
 
 SPRINT_GLOW_ROI = (1205, 655, 43, 40)
@@ -22,7 +23,7 @@ DEFAULT_JUMP_COOLDOWN_S = 0.55
 _LSHIFT_BINDING = Binding("key", VK_LSHIFT)
 
 
-def is_sprinting(frame: np.ndarray | None) -> bool:
+def is_sprinting(frame: Frame | None) -> bool:
     """检测右下角奔跑图标背后的金色径向冲刺光晕。"""
     if frame is None or getattr(frame, "ndim", 0) != 3 or getattr(frame, "size", 0) == 0:
         return False
@@ -207,7 +208,7 @@ class SprintController:
 def ensure_patrol_sprint(
     runtime: Any,
     adapter: Any,
-    frame: np.ndarray | None,
+    frame: Frame | None,
     *,
     now: float,
     last_toggle_at: float,
@@ -333,8 +334,8 @@ class ForegroundMotionDriver:
         self._held_fb: str | None = None
         self._held_lr: str | None = None
 
-    def _sync_axis(self, attr: str, desired: str | None) -> None:
-        current: str | None = getattr(self, attr)
+    def _sync_axis(self, attr: Literal["_held_fb", "_held_lr"], desired: str | None) -> None:
+        current = self._held_fb if attr == "_held_fb" else self._held_lr
         bindings = getattr(self.adapter, "bindings", {}) or {}
         if current == desired:
             # 真实 ForegroundInput（含 held 集合）的 _down 原生幂等且首行执行 check() 前台守卫，

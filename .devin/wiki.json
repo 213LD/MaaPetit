@@ -1,0 +1,301 @@
+{
+  "repo_notes": [
+    {
+      "content": "重要语言要求：本项目的目标用户与维护者均为中文用户。请使用简体中文（zh-CN）撰写所有 wiki 页面的全部内容，包括页面标题、章节标题、正文、图表标注与说明文字；仅 API 名、类名、文件名、JSON 字段名等技术标识符保留英文原文。This wiki MUST be written entirely in Simplified Chinese. All page content, section headings, descriptions and diagram labels must be in Chinese; only technical identifiers (API names, class names, file names, config keys) may remain in English.",
+      "author": "maintainer"
+    },
+    {
+      "content": "文档来源约定：docs/zh-cn/ 是本项目唯一权威文档目录，docs/en-us/ 只是英文翻译副本，docs/*.md 顶层文件（manual.md、manual.en.md）为旧版入口。生成 wiki 时请始终引用 docs/zh-cn/ 下的文件及其它仓库内源码作为来源，不要引用 docs/en-us/ 作为依据。对应关系：使用手册 → docs/zh-cn/manual/（quick-start、connection、settings、ai-assistant、faq、features/），开发文档 → docs/zh-cn/develop/（architecture、build、contributing、custom-agent、testing-and-ci、documentation-guidelines），协议 → docs/zh-cn/protocol/（pipeline-schema、interface-schema、mcp-protocol）。",
+      "author": "maintainer"
+    },
+    {
+      "content": "项目结构：MaaPetit 是《星布谷地》（Petit Planet）的自动化助手，基于 MaaFramework 的图像识别能力构建。src/maapetit/ 是 Python 包（agent/ 为 MaaFramework Agent 运行时代码，含 action/、daily/、navigation/、recognition/ 等子模块；mcp.py 为 MCP 服务入口；paths.py 负责路径解析）。tasks/ 目录是 MaaFramework 的 Pipeline JSON 任务定义（Fishing、Cooking、Daily、Exploration、Navigation、Routine、StartGame、CloseGame、Presets）。options/ 存放 GameKeys.json 与 Runtime.json 运行时选项。resource/ 是资源目录（模板图、OCR 模型、i18n）。interface.json 是 ProjectInterface V2 项目接口定义。agent/ 顶层目录只是打包布局，实际 Python 源码在 src/maapetit/agent/ 下。",
+      "author": "maintainer"
+    },
+    {
+      "content": "对于文档已经明确写出的内容（安装、设置项含义、协议字段），以 docs/zh-cn/ 的表述为准，不要凭空补充未在仓库中出现的行为；对无法从代码或文档确认的细节，明确标注为“未在仓库中确认”。架构图请使用 Mermaid，标注中文名称，并给出对应的源码路径。",
+      "author": "maintainer"
+    }
+  ],
+  "pages": [
+    {
+      "title": "项目概览",
+      "purpose": "介绍 MaaPetit 的项目定位（《星布谷地》游戏小助手）、核心能力（日常领奖、3D 自动寻路、自动钓鱼、探索辅助、离线手册与规划工作台）、支持平台、与 MaaFramework / MXU 的关系，以及整体架构与目录导航。参考 README.md、docs/zh-cn/README.md、interface.json。",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页面所有内容，引用文档时只链接 docs/zh-cn/ 下的文件。"
+        }
+      ]
+    },
+    {
+      "title": "使用手册",
+      "purpose": "面向最终用户的使用手册总览，说明下载安装、首次启动、连接游戏、任务选择与日常使用的整体流程，并作为各子页面入口。参考 docs/zh-cn/manual/README.md 与 docs/zh-cn/manual/features/。",
+      "parent": "项目概览",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "快速开始",
+      "purpose": "从 Releases 下载 Windows x64 运行包、解压启动、首次配置与跑通第一个任务的完整步骤。参考 docs/zh-cn/manual/quick-start.md。",
+      "parent": "使用手册",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "连接与设备配置",
+      "purpose": "说明游戏窗口/设备的连接方式、截图与输入方案的选择与排障。参考 docs/zh-cn/manual/connection.md 以及 interface.json 中的 controller 配置。",
+      "parent": "使用手册",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "设置项说明",
+      "purpose": "逐项解释界面的设置项及其含义与影响。参考 docs/zh-cn/manual/settings.md、options/Runtime.json、options/GameKeys.json。",
+      "parent": "使用手册",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "AI 助手",
+      "purpose": "说明内置 AI 助手的用途、配置与使用方式。参考 docs/zh-cn/manual/ai-assistant.md、ai/README.md、ai/mcp_server.py、ai/skills/maapetit-setup/SKILL.md。",
+      "parent": "使用手册",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "常见问题",
+      "purpose": "汇总安装、连接、任务执行中的常见问题与解决办法。参考 docs/zh-cn/manual/faq.md 以及 .github/ISSUE_TEMPLATE/。",
+      "parent": "使用手册",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "任务与 Pipeline",
+      "purpose": "说明本项目的 MaaFramework Pipeline 任务组织方式：tasks/ 下各任务 JSON 的职责与相互关系、任务如何调用 Python 自定义动作、以及 Presets/Routine 的组合方式。参考 tasks/ 全部文件与 docs/zh-cn/protocol/pipeline-schema.md。",
+      "parent": "项目概览",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "任务定义目录（tasks/）",
+      "purpose": "逐个说明 tasks/Fishing.json、Cooking.json、Daily.json、Exploration.json、Navigation.json、Routine.json、StartGame.json、CloseGame.json、Presets.json 的入口节点、关键识别与动作、以及它们与 Python 实现的绑定关系。",
+      "parent": "任务与 Pipeline",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "选项与运行时配置",
+      "purpose": "说明 options/GameKeys.json 与 options/Runtime.json 的字段含义、默认值与对任务行为的影响，以及这些选项在运行时如何被读写。",
+      "parent": "任务与 Pipeline",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "ProjectInterface 项目接口",
+      "purpose": "说明 interface.json 的 ProjectInterface V2 结构：languages 与 i18n 资源映射、controller、task、option 定义、telemetry 与镜像站发布字段，以及 MXU 等 GUI 如何消费该文件。参考 interface.json 与 docs/zh-cn/protocol/interface-schema.md。",
+      "parent": "任务与 Pipeline",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "Agent 运行时",
+      "purpose": "说明基于 MaaFramework Agent 的 Python 运行时：入口（src/maapetit/agent/main.py、__main__.py）、注册流程（registration.py）、任务控制（task_control.py）、消息日志、路径解析与整体执行模型。参考 docs/zh-cn/develop/architecture.md、docs/zh-cn/develop/custom-agent.md。",
+      "parent": "项目概览",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "自定义动作",
+      "purpose": "说明 agent/action/ 下的自定义动作实现（StartGame、CloseGame、Fishing、CoastalFishing、BazaarBridgeFishing、Cooking、ClaimTasks、Exploration、GameKey、DailyTasks 等）如何被 Pipeline 调用、参数约定与关键实现要点。",
+      "parent": "Agent 运行时",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "自定义识别",
+      "purpose": "说明 agent/recognition/ 下的自定义识别实现及其与视觉模块（fishing_vision.py、coastal_vision.py、cooking_vision.py、crafting_vision.py、food_vision.py、jump_vision.py、rhythm_vision.py、game_view.py、ort_ctypes.py）的配合方式。",
+      "parent": "Agent 运行时",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "日常任务调度",
+      "purpose": "说明 agent/daily/（modules.py、t1_modules.py、catalog.py、runtime.py、clock.py、ui.py、exploration.py）如何编排日常任务、处理时间窗口与任务目录，以及 action/daily_config.py、action/daily_tasks.py 的职责。",
+      "parent": "Agent 运行时",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "3D 自动寻路与地图导航",
+      "purpose": "说明 agent/navigation/（beacon_nav.py、map_return.py 等）的寻路与回图策略，以及 exploration 相关动作如何驱动角色移动。参考 docs/zh-cn/manual/features/ 与 Navigation 任务。",
+      "parent": "Agent 运行时",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "钓鱼自动化",
+      "purpose": "说明钓鱼功能的完整链路：任务入口、fishing.py 与 coastal_fishing.py 的抛竿/收竿/耐久处理、fishing_shared.py 的共享逻辑、fishing_stop.py 与 fishing_stats.py 的停止判定与统计、fish_rarity.py 与 coastal_ai.py 的策略，以及网络恢复（network_recovery.py）等稳定性处理。",
+      "parent": "Agent 运行时",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "稳定性与诊断",
+      "purpose": "说明鼠标防护（mouse_guard.py）、性能控制（performance.py）、诊断上报（diagnostics.py、coastal_samples.py、coastal_pier_pose.py）、遥测（telemetry.py）、账号状态（account_state.py）与客户端配置（client_config.py）等运行时保障机制。",
+      "parent": "Agent 运行时",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "AI 与 MCP 服务",
+      "purpose": "说明 src/maapetit/mcp.py 与 ai/mcp_server.py 提供的 MCP 服务接口、工具清单、与内置技能（ai/skills/maapetit-setup）的协作方式。参考 docs/zh-cn/protocol/mcp-protocol.md、ai/README.md。",
+      "parent": "项目概览",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "开发指南",
+      "purpose": "面向贡献者的开发指南总览：环境准备、开发流程、自定义 Agent 扩展方式、文档与测试规范、贡献提交流程。参考 docs/zh-cn/develop/README.md。",
+      "parent": "项目概览",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "架构设计",
+      "purpose": "说明项目的分层架构与模块边界：Pipeline 任务层、Agent 运行时层、视觉识别层、资源与配置层之间的调用关系与数据流，并给出源码路径。参考 docs/zh-cn/develop/architecture.md。",
+      "parent": "开发指南",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "构建",
+      "purpose": "说明本地开发环境与打包构建流程、依赖管理（uv、pyproject.toml、uv.lock）、Python 版本要求与构建产物。参考 docs/zh-cn/develop/build.md、.python-version、scripts/。",
+      "parent": "开发指南",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "测试与 CI",
+      "purpose": "说明 tests/ 下的测试组织、运行方式，以及 .github/workflows/（ci.yml、build-windows.yml、build-linux.yml 等）的流水线职责。参考 docs/zh-cn/develop/testing-and-ci.md。",
+      "parent": "开发指南",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "发布与更新",
+      "purpose": "说明版本号与发布流程：changelog.d/ 片段、scripts/release.py 与 publish_release.py、release 卡片渲染、Mirror酱 发布与镜像同步（mirrorchyan_release.yml、sync-update-mirrors.yml）、以及 agent 自动更新相关字段。",
+      "parent": "开发指南",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "文档规范与贡献流程",
+      "purpose": "说明文档撰写规范（中文为源、英文为译文）、目录约定，以及 Issue/PR 模板与自动合并等协作机制。参考 docs/zh-cn/develop/documentation-guidelines.md、docs/zh-cn/develop/contributing.md、.github/PULL_REQUEST_TEMPLATE.md。",
+      "parent": "开发指南",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "协议参考",
+      "purpose": "汇总本项目依赖与对外暴露的协议规范，作为实现与排错的参照。参考 docs/zh-cn/protocol/README.md。",
+      "parent": "项目概览",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "Pipeline 与 ProjectInterface Schema",
+      "purpose": "说明 MaaFramework Pipeline JSON 协议与 ProjectInterface V2 协议在本项目中的使用范围与关键字段。参考 docs/zh-cn/protocol/pipeline-schema.md、docs/zh-cn/protocol/interface-schema.md。",
+      "parent": "协议参考",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    },
+    {
+      "title": "MCP 协议",
+      "purpose": "说明本项目 MCP 服务的协议细节：连接方式、工具定义、请求与响应结构。参考 docs/zh-cn/protocol/mcp-protocol.md。",
+      "parent": "协议参考",
+      "page_notes": [
+        {
+          "content": "请使用简体中文撰写本页全部内容；引用文档或代码时只链接仓库内的中文文档（docs/zh-cn/）与源码路径。"
+        }
+      ]
+    }
+  ]
+}

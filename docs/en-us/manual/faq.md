@@ -37,7 +37,7 @@ Solutions for the most common startup, window capture, simulated input, HDR, fis
 - **Match your display aspect ratio**: Verify **Settings -> Task Settings -> Runtime Behavior -> Game Display Profile** matches your game (`16:9 Windowed (default)` or `16:10 Fullscreen`), and zoom the in-game camera out slightly so the shoreline and water band stay clearly visible.
 - **Match the fishing mode to the water type**:
   - Use **Coastal Patrol Auto-Fishing** only on home-planet or island **ocean beaches and shallows**. If started inside town plazas or beside freshwater, Coastal Patrol intentionally halts in place and logs a notice.
-  - Use **Spot Auto-Fishing** for inland freshwater rivers, ponds, and pools.
+  - Use **[Pond Auto-Fishing](features/pond-fishing.md)** for ponds and inland lakes with a prepared white-line route.
   - Use **Galactic Bazaar Bridge Auto-Fishing** for the Galactic Bazaar canal arch bridge.
 
 ## Auto-Fishing Stops for Out-of-Food or Does Not Eat at 0 Stamina
@@ -62,12 +62,20 @@ Solutions for the most common startup, window capture, simulated input, HDR, fis
   ls -la /run/user/$(id -u)/gamescope*
   pw-cli list-objects Node | grep -i gamescope
   ```
-- **Tasks fail to spawn the Python Agent**: Run `uv sync` in the repository root (or set `MAAPETIT_PYTHON` to a Python 3.12 interpreter with `maafw`, `numpy`, `opencv-python`, and `scipy`), and launch via `MAAFW_LINUX_DIR=... scripts/linux-dev.sh run` so `MAAFW_BINARY_PATH` and `LD_LIBRARY_PATH` are exported. See [Build & Packaging](../develop/build.md#linux-development--runtime-experimental).
+- **Tasks fail to spawn the Python Agent**: Run `uv sync` in the repository root (or set `MAAPETIT_PYTHON` to a Python 3.12 interpreter with `maafw`, `numpy`, `opencv-python`, and `scipy`), and launch dev mode via `cd client && pnpm run dev:app`. See [Build & Packaging](../develop/build.md#linux-development--runtime-experimental).
 - **`Start Game` and `Close Game` do not appear**: Both rely on Windows launcher paths and Win32 process APIs and are hidden on Linux by design; launch and close the game through your community launcher.
 
 ## Reporting Bugs & Exporting Diagnostic Logs
 
 1. Open **Settings -> Debug** and click **Export Logs** to bundle recent logs and UID-masked failure snapshots into a single `.zip` archive (capped at `24.5 MB`).
 2. Share the exported archive along with your game resolution, display profile (`16:9` or `16:10`), Windows HDR mode, and scene description in:
-   - **User QQ Groups**: `1131051992` (Group 1) / `1139251633` (Group 2) / `1129074063` (Group 3)
+   - **User QQ Groups**: `1131051992` (Group 1) / `1139251633` (Group 2) / `1129074063` (Group 3) / `1140330401` (Group 4)
    - **GitHub Issues**: [architect9331/MaaPetit/issues](https://github.com/architect9331/MaaPetit/issues)
+
+## Uninstalling MaaPetit & Cleaning Up Residual Data
+
+- **Windows installer removal**: Running `Uninstall.exe` or uninstalling from Windows Settings keeps `config/`, `cache/`, `logs/`, `debug/`, `debug_exports/`, and OS credentials by default; however, any interactive uninstall (whether you choose **Yes** or **No** to delete data) removes autostart scheduled tasks (`MXU` / `MXU-<project>`, prompting for UAC when needed) and legacy `HKCU\...\Run` entries owned by that directory. Silent `/S` uninstall also keeps user data and OS credentials and never triggers a UAC prompt; it still cleans owned legacy `HKCU\...\Run` entries, but skips scheduled autostart task cleanup when run without administrator privileges (use interactive uninstall, run `/S` from an elevated terminal, or follow the manual steps below when you need that cleanup).
+- **Choosing to delete data**: If you choose **Yes** to delete data during an interactive uninstall, the uninstaller additionally removes the runtime directories above; when uninstalling the registered primary installation, it also clears the project's OS credentials (`mirrorchyan-cdk`, `github-pat`, and the `config-v2` config master key).
+- **Coexisting with a portable copy**: OS credentials under service `com.maapetit.mxu` are shared per Windows account and project name. If you also use a portable copy of MaaPetit, choose **No** when uninstalling the primary installation so the shared config master key is preserved. Uninstalling a secondary or portable directory automatically skips OS credential removal.
+- **Manual cleanup if UAC was cancelled or `MaaPetit.exe` was missing**: In an elevated terminal, run `schtasks /delete /tn "MXU-MaaPetit" /f` (and `schtasks /delete /tn "MXU" /f` if present). To remove stored credentials manually, delete `com.maapetit.mxu/*` entries in Windows Credential Manager or run `MaaPetit.exe --clear-credentials --project <project>` (without `--project`, every project under `com.maapetit.mxu` is removed, so only use that form when no other project needs its credentials).
+- **macOS / Linux cleanup**: Disable autostart in Settings (or remove the LaunchAgent / autostart `.desktop` entry), then delete entries under service `com.maapetit.mxu` in Keychain Access / Secret Service, or run `./MaaPetit --clear-credentials --project <project>` (without `--project`, every project under that service is cleared, so only use that form when no other project needs its credentials).

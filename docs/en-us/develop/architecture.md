@@ -7,13 +7,13 @@ MaaPetit runs as a single desktop process (`MaaPetit.exe`, built from the Tauri 
 ```text
 +-------------------------------------------------------------------------+
 |  Desktop UI (React 19 + TypeScript + Zustand)  &  Remote Browser SPA    |
-|  - Task queue, 8 accent themes, fishing stats, 3 offline workbenches    |
+|  - Task queue, 8 accent themes, fishing stats, offline workbenches      |
 +------------------------+------------------------------+-----------------+
                          | Tauri IPC                    | HTTP / WS (:12701)
                          v                              v
 +-------------------------------------------------------------------------+
 |  Tauri 2 Rust Host (client/src-tauri, binary: mxu)                      |
-|  - commands/* (26 modules)     - Axum Web Server + /ws broadcast        |
+|  - commands/* (Tauri IPC)      - Axum Web Server + /ws broadcast        |
 |  - WH_MOUSE_LL mouse_guard     - HDR WGC FP16 + D3D11 CS Tonemap Proxy  |
 |  - Incremental updater & multi-mirror speed switcher  - Sentry (no PII) |
 +------------------------------------+------------------------------------+
@@ -34,32 +34,37 @@ MaaPetit runs as a single desktop process (`MaaPetit.exe`, built from the Tauri 
 |  - navigation/ (5 modules), fishing/cooking/daily/resident-assist loops |
 +-------------------------------------------------------------------------+
 
-External setup sidecar (runs only when MaaPetit.exe is closed for writes):
-  AI Client  <-- stdio JSON-RPC 2.0 -->  python -m maapetit.mcp (8 tools)
+External setup sidecar (src/maapetit/mcp.py):
+  AI Client  <-- stdio JSON-RPC 2.0 -->  python -m maapetit.mcp
+  Read-only by default. Writes require --allow-write and the app closed.
 ```
 
 ## Frontend & Offline Workbenches (`client/src/`)
 
-The frontend uses React 19, Vite, and Zustand stores, sharing the same bundle between the Tauri WebView2 window and the embedded Axum web server:
+The frontend uses React 19, Vite, and Zustand stores, sharing the same bundle between the Tauri window (WebView2 on Windows, WebKitGTK on Linux) and the embedded Axum web server:
 
-- **Queue & configuration UI**: parses `interface.json` and its 10 imported JSON fragments at runtime, compiling user selections into `pipeline_override` payloads persisted in `config/mxu-MaaPetit.json`.
+- **Queue & configuration UI**: parses `interface.json` and its imported JSON fragments at runtime, compiling user selections into `pipeline_override` payloads persisted in `config/mxu-MaaPetit.json`.
 - **Theme engine**: supports dark and light modes with 8 accent presets (`quece` default, `petit`, `starlight`, `sakura`, `terracotta`, `violet`, `twilight`, `crimson`) under `client/src/themes/presets/accents/`.
 - **Offline planning workbenches**: pure client-side calculators requiring no game connection:
   - `client/src/utils/cropPlantingData.ts`: 17 crops, 68 radiant crop kings, 153 fruit entries, 6 mutation color tags, 5-tier `RADIANT_PITY_TABLE`, and 12 planting progression levels (`PLANTING_LEVELS`).
-  - `client/src/utils/flowerHybrid.ts`: 4 categories, 13 flower families (6 standard, 6 starry sea, 1 seasonal), and 17 top-level breeding groups (up to 300 planted slots).
+  - `client/src/utils/flowerHybrid.ts`: 4 categories, 14 flower families (7 permanent, 6 starry sea, 1 seasonal) (up to 300 planted slots).
   - `client/src/utils/cuisineRecipes.ts`: all 165 recipes (`simple`: 44, `signature`: 43, `banquet`: 32, `free`: 9, `secret`: 25, `miracle`: 8, `mysterious`: 4) across 4 cookware types and 8 buff categories.
+
+  - The creature, neighbor and starsea views (`CreatureWorkbenchModal.tsx`, `NeighborWorkbenchModal.tsx`, `StarseaWorkbenchModal.tsx`) also live in `client/src/components/`.
+- **Mobile layout**: `hooks/useIsMobile.ts` tracks viewport changes below the 768 px breakpoint. See `MobileNavTrigger.tsx` and `MobileSheet.tsx` in `components/shell/` for narrow-screen navigation.
 
 ## Tauri 2 Rust Host (`client/src-tauri/`)
 
-The Rust backend coordinates native OS hooks, MaaFramework FFI lifetimes, remote control, and updates:
+`client/src-tauri/` is a 3-crate Cargo workspace: the desktop shell `mxu` (`src/`, renamed to `MaaPetit.exe`), shared core library `crates/maapetit-core/`, and headless daemon `crates/maapetit-daemon/`. Key modules include:
 
-- **`src/commands/` (26 modules)**: Tauri command handlers covering MaaFramework lifecycle (`maa_core.rs`, `maa_agent.rs`), fishing harvest aggregation (`fishing_stats.rs`), update mirror probing and delta patching (`update.rs`, `update_mirrors.rs`), diagnostic bundles (`task_diagnostics.rs`, `diagnostic_upload.rs`), and telemetry (`telemetry.rs`).
-- **`src/mouse_guard.rs`**: hosts a low-level Windows mouse hook (`WH_MOUSE_LL`) controlled over named shared memory (`"MPMG"`, magic `0x4D50_4D47`) so background synthetic clicks are never deflected by physical mouse movement.
+- **`crates/maapetit-core/src/commands/`**: Core command handlers covering MaaFramework lifecycle (`maa_core.rs`, `maa_agent.rs`), fishing harvest aggregation (`fishing_stats.rs`), update mirror probing and delta patching (`update.rs`, `update_mirrors.rs`), diagnostic bundles (`task_diagnostics.rs`, `diagnostic_upload.rs`), and telemetry (`telemetry.rs`). Shell-only tray/window/overlay commands live in `src/commands/`.
+- **Host services**: `commands/aggregator.rs` shares a process-local cache between IPC and HTTP. `user_routes.rs` manages route files that the Agent validates again. `debug_overlay.rs` manages the debug HUD and local UDP receiver, while `storage_cleanup.rs` enforces age and size limits on caches and logs.
+- **`crates/maapetit-core/src/mouse_guard.rs`**: hosts a low-level Windows mouse hook (`WH_MOUSE_LL`) controlled over named shared memory (`"MPMG"`, magic `0x4D50_4D47`) so background synthetic clicks are never deflected by physical mouse movement.
 - **`src/webview2/`**: detects missing Microsoft Edge WebView2 runtimes on clean Windows installations (`detection.rs`, `dialog.rs`, `install.rs`) and guides bootstrap installation.
 
-### HDR WGC FP16 + GPU Tone Mapping (`client/src-tauri/src/hdr/`)
+### HDR WGC FP16 + GPU Tone Mapping (`crates/maapetit-core/src/hdr/`)
 
-Standard 8-bit window capture blows out highlights and shifts UI template colors when Windows HDR is active. `src/hdr/` solves this inside Rust without external build tools:
+Standard 8-bit window capture blows out highlights and shifts UI template colors when Windows HDR is active. `crates/maapetit-core/src/hdr/` solves this inside Rust without external build tools:
 
 | File | Role |
 | --- | --- |
@@ -73,14 +78,14 @@ Standard 8-bit window capture blows out highlights and shifts UI template colors
 
 `hdrCaptureMode` (`auto` by default, `force`, or `off`) is desktop-only (`isTauri()`); switching between `off` and `auto`/`force` requires reconnecting, whereas `hdrBrightness` (`50%` to `150%`, step `5%`) updates an atomic multiplier live without reconnecting. On the Python side, `coastal_samples.py`, `telemetry.py`, and `fishing_vision.py` recognize `custom+hwnd` controller metadata and exempt Windows Graphics Capture border pixels properly.
 
-### Axum Web Server (`src/web_server.rs`, `src/ws_broadcast.rs`)
+### Axum Web Server (`crates/maapetit-core/src/web_server.rs`, `events.rs`)
 
 - **Port & binding**: defaults to `DEFAULT_PORT = 12701` (probing `12702..` if busy). Binds `127.0.0.1` by default, or `0.0.0.0` when `allowLanAccess` is enabled; changing port or LAN binding requires restarting the application.
 - **Endpoints**: serves the compiled frontend SPA alongside `/ws` (WebSocket state, log, and frame stream), `/interface`, `/account-state`, `/fishing-stats`, `/logs`, `/heartbeat`, `/maa/state`, `/maa/devices`, `/maa/windows`, and `/maa/instances/:id/*` for instance queue control and live screenshots from phones or LAN browsers.
 
 ## Python 3.12 Agent Core (`maapetit.agent`)
 
-`main.py` (invoked via `python -m maapetit.agent <socket_id>`) resolves the app root via `maapetit.paths.app_root()`, sets `MAAFW_BINARY_PATH` to `<root>/maafw` when present, imports all 11 action modules and 1 recognition module, and connects `AgentServer` to the `<socket_id>` passed by MaaFramework.
+`main.py` (invoked via `python -m maapetit.agent <socket_id>`) resolves the app root via `maapetit.paths.app_root()`, sets `MAAFW_BINARY_PATH` to `<root>/maafw` when present, imports modules from `action/` and `recognition/` to register actions and recognizers, and connects `AgentServer` to the `<socket_id>` passed by MaaFramework.
 
 ### Execution Guards & Cooperative Control
 
@@ -105,8 +110,22 @@ Rather than shipping a separate `onnxruntime` Python wheel, `ort_ctypes.py` bind
   - `map_return.py`: opens the `M` map for multi-ring 2D position matching, computes 360-degree sea bearings to walk back to the coast when starting inland or drifting off course, clears temporary tracking pins, and emits an immediate in-place message if started inside town or beside freshwater.
   - `smooth_turn.py`: S-curve 180-degree camera turnaround servo written in pure Python (`ctypes` / math only, zero `cv2` or `numpy` dependency) for rock/dead-end reversals during coastal patrol.
 - **Fishing, Radiant Catches & Safe Auto-Eat**:
-  - `fish_rarity.py` and `fishing_vision.py`: combines `fish_det.onnx` shadow detection with `recognize_catch_info()`, matching dialogue bubbles against `ALL_KNOWN_FISH_NAMES` (including 42 `EXTRA_FISH_NAMES`) to record first-time catches and radiant individuals (`fishing_stats.py` + `FishingReportPanel.tsx`).
+  - `fish_rarity.py` and `fishing_vision.py`: combine `fish_det.onnx` shadow detection with `recognize_catch_info()`, matching dialogue bubbles against `ALL_KNOWN_FISH_NAMES` (the union of `ACTIVE_FISH_NAMES` and `EXTRA_FISH_NAMES`) to record first-time catches and radiant individuals (`fishing_stats.py` + `FishingReportPanel.tsx`).
   - `food_vision.py`: verifies an unobstructed main HUD before pressing `Z` to consume stamina food so popups or transitions do not swallow keystrokes.
+
+### DirectML and Humanized Mouse Motion
+
+- **DirectML**: Inference defaults to CPU. With `MaaPetit_DirectMLAcceleration` enabled, `ort_ctypes.py` tries DirectML devices in turn and falls back to a CPU session if none works or the first inference fails.
+- **Humanized mouse motion**: `MouseMotionSpeed` in `options/Runtime.json` sets `MaaPetit_MouseMotion` for `navigation/controller.py`. The default `instant` sends one movement; `brisk`, `natural` and `relaxed` vary step counts and timing. Frame-by-frame control loops can use `relative_camera(..., humanize=False)` to avoid adding latency to their own corrections.
+
+### Typed State Machines, Network Recovery and Quotas
+
+- `_SafeEatSession` in `food_vision.py` holds the state of one safe-eating attempt. For disconnects, distinguish the typed outcomes in `network_recovery.py` (OK, recovered, stopped, handback or fatal) rather than testing truthiness. Reconnection has retry and wait limits and cannot proceed through manual login or CAPTCHA.
+- `DailyQuotaStore` in `daily_quota.py` tracks `QuotaState` by day and app version. Atomic JSON writes prevent partial files, but the lock only coordinates threads within one process.
+
+### Redeem Codes
+
+`RedeemCodesPanel.tsx` and `redeemCodesStore.ts` manage the UI. Rust's `commands/redeem_codes.rs` and the Agent's `redeem_codes.py` handle the online catalog, cache and UID-scoped redemption records. When changing `action/claim_tasks.py`, keep account keys aligned across both implementations (`CN:<uid>` or `default`).
 
 ## Telemetry & Privacy Boundaries
 
@@ -114,6 +133,6 @@ Telemetry endpoints are declared in `interface.json` (`telemetry.sentry`), subje
 
 1. **Blocked in dev/debug builds**: `telemetryService.ts` (`isTelemetryBlockedByBuild()`) disables reporting whenever `import.meta.env.DEV` is true or the build is non-production.
 2. **No default PII**: Rust initializes Sentry (`commands/telemetry.rs`) with `send_default_pii(false)` and identifies installations solely by a one-way hashed anonymous `MACHINE_ID`.
-3. **Four user opt-out switches**: users can toggle `helpImproveSoftware`, `helpImproveRouteTelemetry`, `helpImproveCoastalSamples`, and `helpImproveBlessingStats` independently in settings.
+3. **Three user opt-out switches**: users can independently toggle `helpImproveSoftware` (error & crash diagnostics, failure logs, and UID-masked failure bundles), `helpImproveUsageTelemetry` (PII-free usage & performance JSON stats, at most 24 events/day per device), and `helpImproveCoastalSamples` (UID-masked visual scene sampling for fishing and white-line route tasks, at most 8 frames/day per device, prioritizing failure and dark-lighting scenes).
 4. **Free-text redaction**: `summarizeInputValue()` in `telemetryService.ts` collapses every free-text input (`StartGameProgram`, `Redeem_Codes`, `Nav_CustomNpc`, pickup/dialogue keywords, webhook URLs) to `'filled'` or `'empty'`, never transmitting raw strings or local paths.
-5. **Mandatory UID masking on images**: `coastal_samples.py` passes frames through `diagnostics.diagnostic_image(frame, full_frame=True)` to black out the bottom-right player UID rectangle before JPEG encoding and upload.
+5. **Mandatory UID masking on images**: `coastal_samples.py` passes fishing and white-line route frames through `diagnostics.diagnostic_image(frame, full_frame=True)` to black out the bottom-right player UID rectangle before JPEG encoding and upload.

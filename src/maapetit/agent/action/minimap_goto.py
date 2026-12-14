@@ -17,6 +17,7 @@ from typing import Any
 import numpy as np
 from maa.custom_action import CustomAction
 
+from maapetit.agent.img_types import Frame
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.jump_vision import has_jump_prompt
@@ -120,12 +121,12 @@ def _format_waypoints_detail(
     return " → ".join(tokens)
 
 
-def _build_in_memory_pano_cache(pano_bgr: np.ndarray, meta: dict[str, Any], tmp_dir: Path) -> tuple[IslandPanoramaCache, np.ndarray]:
+def _build_in_memory_pano_cache(pano_bgr: Frame, meta: dict[str, Any], tmp_dir: Path) -> tuple[IslandPanoramaCache, Frame]:
     sc = float(meta.get("scale", 1.0) or 1.0)
     pc = IslandPanoramaCache(cache_dir=tmp_dir, config=ISLAND_2D_CONFIG, scale=sc)
     roi = meta.get("viewport_roi")
     if isinstance(roi, list) and len(roi) == 4:
-        pc.viewport_roi = tuple(int(v) for v in roi)
+        pc.viewport_roi = (int(roi[0]), int(roi[1]), int(roi[2]), int(roi[3]))
     pc._set_pano_images(pano_bgr)
     md = dict(meta)
     md.setdefault("east_x", float(pano_bgr.shape[1]))
@@ -190,7 +191,7 @@ def _build_pose_config(cal: dict[str, Any], res_px: int, cell_m: float) -> PoseC
 def _locate_player_anchor(
     runtime: Any,
     pano_cache: IslandPanoramaCache,
-    h_rect: np.ndarray,
+    h_rect: Frame,
     *,
     session: MapViewSession,
     self_name: str,
@@ -251,10 +252,13 @@ def run_minimap_goto(
         return MinimapGotoResult(False, reason="no_target")
 
     if not cid:
-        cached_ids = store.list_islands()
+        cached_ids = store.list_island_ids()
         if not cached_ids:
             runtime.log("定点寻路中止：未找到任何岛屿地图缓存，请先执行「岛屿地图初始化」。")
             return MinimapGotoResult(False, reason="no_island_cache")
+        if len(cached_ids) > 1:
+            runtime.log("定点寻路中止：找到多个岛屿地图缓存，请指定 island_id。")
+            return MinimapGotoResult(False, reason="ambiguous_island_cache")
         cid = cached_ids[0]
 
     pano = store.load_pano(cid)

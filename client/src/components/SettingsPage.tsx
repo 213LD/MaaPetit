@@ -2,20 +2,19 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowLeft,
-  Menu,
-  X,
   ChevronRight,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { useOptionalShell } from '@/components/shell/ShellContext';
+import { MobileNavTrigger } from '@/components/shell/MobileNavTrigger';
 
 import { useAppStore } from '@/stores/appStore';
 import { useShallow } from 'zustand/react/shallow';
 import { getInterfaceLangKey } from '@/i18n';
 import type { CustomAccent } from '@/themes';
 import type { InterfaceSettingSection, ProjectInterface } from '@/types/interface';
-import { isTauri } from '@/utils/paths';
+import { isTauri, isWindowsOS } from '@/utils/paths';
 import { HelpTip } from '@/components/ui/HelpTip';
 import { ConfirmDialog } from './ConfirmDialog';
 import { OptionEditor } from './OptionEditor';
@@ -70,7 +69,10 @@ function TaskSettingsSection({
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(section.default_expand ?? true);
   const optionKeys = section.option || [];
-  const availableOptionKeys = optionKeys.filter((key) => !!projectInterface?.option?.[key]);
+  const backendOS = useAppStore((state) => state.backendOS);
+  const availableOptionKeys = optionKeys.filter(
+    (key) => !!projectInterface?.option?.[key] && (key !== 'TaskKeepAwake' || isWindowsOS(backendOS)),
+  );
 
   return (
     <details
@@ -272,11 +274,6 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
   const [activeSection, setActiveSection] = useState('appearance');
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const isMobile = useIsMobile();
-  const [drawerOpen, setDrawerOpen] = useState(false);
-
-  useEffect(() => {
-    if (!isMobile) setDrawerOpen(false);
-  }, [isMobile]);
 
   const effectiveSection = useMemo(() => {
     if (tocItems.some((item) => item.id === activeSection)) return activeSection;
@@ -285,7 +282,6 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
 
   const selectSection = useCallback((sectionId: string) => {
     setActiveSection(sectionId);
-    setDrawerOpen(false);
     scrollContainerRef.current?.scrollTo({ top: 0 });
   }, []);
 
@@ -311,17 +307,7 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
       {/* 顶部导航 */}
       <header className="mp-page-header">
         <div className="mp-page-header-left">
-          {/* 移动端：汉堡菜单按钮 */}
-          {isMobile && (
-            <button
-              onClick={() => setDrawerOpen(true)}
-              className="p-2 rounded-lg hover:bg-bg-hover transition-colors"
-              title={t('settings.openNav')}
-              aria-label={t('settings.openNav')}
-            >
-              <Menu className="w-5 h-5 text-text-secondary" />
-            </button>
-          )}
+          <MobileNavTrigger />
           {!isDesktopShell && (
             <button
               onClick={onClose ?? (() => setCurrentPage('main'))}
@@ -333,9 +319,37 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
           <h1 className="mp-page-title">{t('settings.title')}</h1>
         </div>
         <div className="mp-page-header-right">
-          <span className="text-xs text-text-muted">所有修改自动保存</span>
+          <span className="text-xs text-text-muted whitespace-nowrap">
+            {isMobile
+              ? t('redesign.mobile.autoSaveShort', '自动保存')
+              : t('settings.autoSaveHint', '所有修改自动保存')}
+          </span>
         </div>
       </header>
+
+      {/* 移动端：顶部横向可滚动分组条（把 ☰ 唯一留给全局壳层，彻底消除双汉堡） */}
+      {isMobile && (
+        <nav
+          aria-label={t('settings.title')}
+          className="shrink-0 border-b border-border bg-bg-canvas px-3"
+        >
+          <div className="mp-tabs">
+            {tocItems.map((item) => {
+              const isActive = effectiveSection === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => selectSection(item.id)}
+                  className={clsx('mp-tab', isActive && 'active')}
+                >
+                  <span>{t(item.labelKey)}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
 
       {/* 主体区域：左侧纯文本目录 + 右侧单分组全宽内容 */}
       <div className="flex-1 min-h-0 flex overflow-hidden relative">
@@ -366,62 +380,9 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
           </nav>
         )}
 
-        {/* 移动端：抽屉式导航 */}
-        {isMobile && (
-          <>
-            <div
-              className={clsx(
-                'absolute inset-0 z-40 bg-black/40 transition-opacity duration-200',
-                drawerOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none',
-              )}
-              onClick={() => setDrawerOpen(false)}
-            />
-            <nav
-              className={clsx(
-                'mxu-overlay-surface absolute left-0 top-0 bottom-0 z-50 w-48 bg-bg-elevated border-r border-border p-4 space-y-1',
-                'transform transition-transform duration-200 ease-out',
-                drawerOpen ? 'translate-x-0' : '-translate-x-full',
-              )}
-            >
-              <div className="flex items-center justify-between mb-3">
-                <span className="text-sm font-semibold text-text-primary">
-                  {t('settings.title')}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setDrawerOpen(false)}
-                  className="p-1 rounded-lg hover:bg-bg-hover transition-colors"
-                  title={t('settings.closeNav')}
-                  aria-label={t('settings.closeNav')}
-                >
-                  <X className="w-4 h-4 text-text-secondary" />
-                </button>
-              </div>
-              {tocItems.map((item) => {
-                const isActive = effectiveSection === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => selectSection(item.id)}
-                    className={clsx(
-                      'w-full flex items-center px-3 py-2 rounded-[8px] text-[13px] transition-colors text-left',
-                      isActive
-                        ? 'bg-[var(--mp-selected-bg)] text-accent font-semibold'
-                        : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
-                    )}
-                  >
-                    <span className="truncate">{t(item.labelKey)}</span>
-                  </button>
-                );
-              })}
-            </nav>
-          </>
-        )}
-
         {/* 右侧单分组全宽内容 */}
         <div className="flex-1 min-w-0 overflow-y-auto" ref={scrollContainerRef}>
-          <div className="w-full min-h-full flex flex-col px-6 py-5">
+          <div className="w-full min-h-full flex flex-col px-3 py-4 md:px-6 md:py-5">
             {effectiveSection === 'appearance' && (
               <AppearanceSection
                 onOpenCreateAccentModal={openCreateAccentModal}

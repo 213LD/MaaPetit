@@ -2,13 +2,17 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 
-def read_json(path: Path) -> dict:
-    return json.loads(path.read_text(encoding="utf-8-sig"))
+def read_json(path: Path) -> dict[str, Any]:
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} 顶层必须是 JSON 对象。")
+    return data
 
 
-def parse_custom_param(payload, label: str = "参数") -> dict:
+def parse_custom_param(payload, label: str = "参数") -> dict[str, Any]:
     value = json.loads(payload or "{}") if isinstance(payload, str) else payload
     if value is None:
         return {}
@@ -17,7 +21,7 @@ def parse_custom_param(payload, label: str = "参数") -> dict:
     return value
 
 
-def node_action_params(context, name: str) -> dict:
+def node_action_params(context, name: str) -> dict[str, Any]:
     node = context.get_node_data(name) or {}
     action = node.get("action", {})
     value = (action.get("param", {}).get("custom_action_param", {}) if isinstance(action, dict)
@@ -25,7 +29,7 @@ def node_action_params(context, name: str) -> dict:
     return parse_custom_param(value, f"{name} 的动作参数")
 
 
-def mxu_config(root: Path) -> dict | None:
+def mxu_config(root: Path) -> dict[str, Any] | None:
     path = root / "config" / "mxu-MaaPetit.json"
     return read_json(path) if path.is_file() else None
 

@@ -20,6 +20,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame
 from maapetit.agent.navigation import beacon_nav as _bn
 
 REF_HEIGHT: float = 1080.0
@@ -160,7 +161,7 @@ class MapPlayerLocateSummary:
     pan_steps: int
     elapsed_seconds: float
     reached_boundary: bool
-    frame: np.ndarray | None = None
+    frame: Frame | None = None
     zoomed_to_max: bool = False
 
 
@@ -197,7 +198,7 @@ def to_normalized_1280x720(
     return (round(pos[0] * 1280.0 / fw, 1), round(pos[1] * 720.0 / fh, 1))
 
 
-def _is_valid_bgr(frame: np.ndarray | None) -> bool:
+def _is_valid_bgr(frame: Frame | None) -> bool:
     return (
         isinstance(frame, np.ndarray)
         and frame.ndim == 3
@@ -213,7 +214,7 @@ def _is_near_edge(pos: tuple[float, float], w: int, h: int) -> bool:
     return nx < 0.22 or nx > 0.78 or ny < 0.20 or ny > 0.60
 
 
-def _build_valid_mask(h: int, w: int, apply_hud_mask: bool) -> np.ndarray:
+def _build_valid_mask(h: int, w: int, apply_hud_mask: bool) -> Frame:
     mask = np.full((h, w), 255, dtype=np.uint8)
     if not apply_hud_mask:
         return mask
@@ -227,10 +228,10 @@ def _build_valid_mask(h: int, w: int, apply_hud_mask: bool) -> np.ndarray:
 
 
 def _detect_nameplate_candidates(
-    frame_bgr: np.ndarray,
-    valid_mask: np.ndarray,
+    frame_bgr: Frame,
+    valid_mask: Frame,
     scale: float,
-) -> tuple[list[tuple[int, int, int, int]], np.ndarray, list[_StrokeBlob]]:
+) -> tuple[list[tuple[int, int, int, int]], Frame, list[_StrokeBlob]]:
     h, w = frame_bgr.shape[:2]
     # 兼容 576p/720p 窗口模式及黄昏边角暗角抗锯齿衰减（实测边缘 2 字铭牌 BGR 低至 ~144,160,166）。
     cream_box = cv2.inRange(
@@ -347,14 +348,14 @@ def _detect_nameplate_candidates(
 
 
 def _segment_orange_mask(
-    roi_bgr: np.ndarray,
+    roi_bgr: Frame,
     *,
     s_min: int,
     v_min: int,
     lab_a_min: int,
     rg_ratio_min: float,
     rb_diff_min: int,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[Frame, Frame, Frame]:
     hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
     lab = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2LAB)
 
@@ -372,7 +373,7 @@ def _segment_orange_mask(
     return mask, hsv, lab
 
 
-def _measure_arrow_sharpness(roi_bgr: np.ndarray, comp_rect: tuple[int, int, int, int]) -> float:
+def _measure_arrow_sharpness(roi_bgr: Frame, comp_rect: tuple[int, int, int, int]) -> float:
     bx, by, bw, bh = comp_rect
     pad = 4
     x1 = max(0, bx - pad)
@@ -391,13 +392,13 @@ def _measure_arrow_sharpness(roi_bgr: np.ndarray, comp_rect: tuple[int, int, int
 
 
 def _extract_orange_arrow(
-    roi_bgr: np.ndarray,
-    comp_mask: np.ndarray,
+    roi_bgr: Frame,
+    comp_mask: Frame,
     comp_rect: tuple[int, int, int, int],
     ox: int,
     oy: int,
-    hsv: np.ndarray,
-    lab: np.ndarray,
+    hsv: Frame,
+    lab: Frame,
     scale: float,
     player_hint: tuple[float, float] | None,
     *,
@@ -553,10 +554,10 @@ def _extract_orange_arrow(
 
 
 def _search_orange_in_mask(
-    roi_bgr: np.ndarray,
-    omask: np.ndarray,
-    hsv: np.ndarray,
-    lab: np.ndarray,
+    roi_bgr: Frame,
+    omask: Frame,
+    hsv: Frame,
+    lab: Frame,
     ox: int,
     oy: int,
     scale: float,
@@ -614,7 +615,7 @@ def _search_orange_in_mask(
 
 
 def _find_local_orange_arrow(
-    frame_bgr: np.ndarray,
+    frame_bgr: Frame,
     plate: tuple[int, int, int, int],
     scale: float,
 ) -> MapOrangeArrowInfo | None:
@@ -663,8 +664,8 @@ def _find_local_orange_arrow(
 
 
 def _find_global_orange_arrows(
-    frame_bgr: np.ndarray,
-    valid_mask: np.ndarray,
+    frame_bgr: Frame,
+    valid_mask: Frame,
     scale: float,
 ) -> list[MapOrangeArrowInfo]:
     omask, hsv, lab = _segment_orange_mask(
@@ -722,11 +723,11 @@ def _estimate_player_center(
 
 
 def _find_local_white_arrow(
-    frame_bgr: np.ndarray,
-    hsv: np.ndarray,
+    frame_bgr: Frame,
+    hsv: Frame,
     plate: tuple[int, int, int, int],
     scale: float,
-    valid_mask: np.ndarray,
+    valid_mask: Frame,
 ) -> MapWhiteArrowInfo | None:
     """Detect the off-screen cream-white edge indicator triangle near a nameplate."""
     h_img, w_img = frame_bgr.shape[:2]
@@ -950,10 +951,10 @@ def _name_similarity(a: str, b: str) -> float:
 
 
 def _read_nameplate_crop(
-    frame_bgr: np.ndarray,
+    frame_bgr: Frame,
     plate: tuple[int, int, int, int],
     scale: float,
-    ocr_reader: Callable[[np.ndarray, tuple[int, int, int, int]], str | None] | None,
+    ocr_reader: Callable[[Frame, tuple[int, int, int, int]], str | None] | None,
 ) -> str | None:
     if ocr_reader is None:
         return None
@@ -1003,10 +1004,10 @@ def _select_primary(
 
 
 def locate_map_player(
-    frame_bgr: np.ndarray,
+    frame_bgr: Frame,
     *,
     target_name: str | None = None,
-    ocr_reader: Callable[[np.ndarray, tuple[int, int, int, int]], str | None] | None = None,
+    ocr_reader: Callable[[Frame, tuple[int, int, int, int]], str | None] | None = None,
     enable_global_fallback: bool = True,
 ) -> MapPlayerLocateFrameResult:
     """Locate the player marker on a single M-map BGR screenshot.
@@ -1271,7 +1272,7 @@ def plan_pan_direction(
     return (None, 0, "sweep_all_stalled")
 
 
-def _safe_map_mad(frame_a: np.ndarray, frame_b: np.ndarray) -> float:
+def _safe_map_mad(frame_a: Frame, frame_b: Frame) -> float:
     """Mean absolute pixel difference inside SAFE_MAP_RECT to detect map stall."""
     if not _is_valid_bgr(frame_a) or not _is_valid_bgr(frame_b):
         return 0.0
@@ -1321,11 +1322,11 @@ def _pan_map(runtime: Any, direction: str, hold_ms: int) -> None:
 
 def _make_runtime_ocr_reader(
     runtime: Any,
-) -> Callable[[np.ndarray, tuple[int, int, int, int]], str | None] | None:
+) -> Callable[[Frame, tuple[int, int, int, int]], str | None] | None:
     if not callable(getattr(runtime, "ocr", None)):
         return None
 
-    def _reader(frame: np.ndarray, roi_xywh: tuple[int, int, int, int]) -> str | None:
+    def _reader(frame: Frame, roi_xywh: tuple[int, int, int, int]) -> str | None:
         h_img, w_img = frame.shape[:2]
         rx, ry, rw, rh = roi_xywh
         # Runtime.ocr expects 1280x720 normalized ROI coordinates.
@@ -1353,7 +1354,7 @@ def _make_runtime_ocr_reader(
     return _reader
 
 
-def _zoom_map_to_max(runtime: Any, *, clicks: int = 8) -> np.ndarray | None:
+def _zoom_map_to_max(runtime: Any, *, clicks: int = 8) -> Frame | None:
     """点击 M 图左侧 `+` 按钮放大至最大平面倍率，消除星球曲面拱曲与边缘透视畸变。"""
     click_fn = getattr(runtime, "click", None)
     if not callable(click_fn):
@@ -1409,12 +1410,12 @@ def locate_player_on_map_closed_loop(
     not_found_step = 0
     pan_steps = 0
     reached_boundary = False
-    last_frame: np.ndarray | None = None
+    last_frame: Frame | None = None
     last_result: MapPlayerLocateFrameResult | None = None
     zoomed_to_max = False
     zoom_step_start: int | None = None
     axis_reversals = 0
-    best_zoomed_hit: tuple[float, np.ndarray, MapPlayerLocateFrameResult] | None = None
+    best_zoomed_hit: tuple[float, Frame, MapPlayerLocateFrameResult] | None = None
 
     try:
         for step in range(max_steps + 6):

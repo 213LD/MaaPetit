@@ -18,6 +18,8 @@ import type {
   ExternalNotificationDeliverySettings,
   ExternalNotificationSettings,
   FishingOverlaySettings,
+  WindowPinSettings,
+  DebugOverlaySettings,
 } from '@/types/config';
 import type {
   ConnectionStatus,
@@ -63,7 +65,8 @@ export type PageView =
   | 'neighbor'
   | 'creature'
   | 'starsea'
-  | 'assist';
+  | 'assist'
+  | 'album';
 
 // 定时执行状态信息
 export interface ScheduleExecutionInfo {
@@ -151,18 +154,29 @@ export interface GlobalHotkeyError {
   message: string;
 }
 
-// 最近一次外部通知发送结果（仅保存在内存，用于设置页展示）
-export interface LastNotificationDispatch {
-  /** 发送时间戳（毫秒） */
-  at: number;
-  /** 成功渠道数 */
-  ok: number;
-  /** 参与发送的渠道总数 */
-  total: number;
-  /** 失败渠道及原因 */
-  failures: { id: string; type: string; error?: string | null }[];
-  /** 触发来源：运行结束通知 / 渠道测试发送 */
-  source: 'run' | 'test';
+export type DeliveryStatus = 'accepted' | 'failed' | 'partial' | 'unknown' | 'not_attempted';
+export type DeliveryPhase = 'validation' | 'token' | 'connect' | 'send' | 'response' | 'finished';
+export type SegmentState = 'not_started' | 'in_flight' | 'accepted' | 'rejected' | 'unknown';
+export type DeliverySource = 'run' | 'test' | 'radiant';
+
+export interface ChannelDeliveryResult {
+  id: string;
+  type: string;
+  success: boolean;
+  error: string | null;
+  status: DeliveryStatus;
+  phase: DeliveryPhase | null;
+  acceptedSegments: number;
+  totalSegments: number | null;
+  currentSegment: { index: number | null; state: SegmentState };
+  safeErrorCode: string | null;
+}
+
+export interface DeliveryHistory {
+  generation: number;
+  pendingTests: ReadonlyMap<string, number>;
+  channels: Record<string, { generation: number; source: DeliverySource; result: ChannelDeliveryResult | null }>;
+  latest: { at: number; source: DeliverySource; results: ChannelDeliveryResult[] } | null;
 }
 
 export interface AppState {
@@ -185,14 +199,12 @@ export interface AppState {
   logRetentionConfigured: boolean;
   lastLogCleanupAt: number;
   lastCacheCleanupAt: number;
-  /** 是否开启错误与运行诊断上报（帮助改进软件），默认 true；调试 / 开发版本强制关闭 */
+  /** 是否开启错误与崩溃诊断上报（帮助改进软件），默认 true；调试 / 开发版本强制关闭 */
   helpImproveSoftware: boolean;
-  /** 是否开启路线与坐标调优数据上报（帮助改进软件），默认 true；调试 / 开发版本强制关闭 */
-  helpImproveRouteTelemetry: boolean;
-  /** 是否开启海岸与天气视觉采样上报（帮助改进软件），默认 true；调试 / 开发版本强制关闭 */
+  /** 是否开启匿名功能与性能统计上报（帮助改进软件），默认 true；调试 / 开发版本强制关闭 */
+  helpImproveUsageTelemetry: boolean;
+  /** 是否开启视觉场景采样上报（帮助改进软件），默认 true；调试 / 开发版本强制关闭 */
   helpImproveCoastalSamples: boolean;
-  /** 是否开启祝福闪光匿名统计上报（帮助改进软件），默认 true */
-  helpImproveBlessingStats: boolean;
   customAccents: CustomAccent[];
   setTheme: (theme: Theme) => void;
   setAccentColor: (accent: AccentColor) => void;
@@ -206,9 +218,8 @@ export interface AppState {
   setLastLogCleanupAt: (timestamp: number) => void;
   setLastCacheCleanupAt: (timestamp: number) => void;
   setHelpImproveSoftware: (enabled: boolean) => void;
-  setHelpImproveRouteTelemetry: (enabled: boolean) => void;
+  setHelpImproveUsageTelemetry: (enabled: boolean) => void;
   setHelpImproveCoastalSamples: (enabled: boolean) => void;
-  setHelpImproveBlessingStats: (enabled: boolean) => void;
   addCustomAccent: (accent: CustomAccent) => void;
   updateCustomAccent: (id: string, accent: CustomAccent) => void;
   removeCustomAccent: (id: string) => void;
@@ -335,7 +346,7 @@ export interface AppState {
   resolveI18nText: (text: string | undefined, lang: string) => string;
 
   // 配置导入
-  importConfig: (config: MxuConfig, options?: ImportConfigOptions) => void;
+  importConfig: (config: MxuConfig, options?: ImportConfigOptions) => string[];
 
   // MaaFramework 状态
   maaInitialized: boolean;
@@ -348,7 +359,15 @@ export interface AppState {
   instanceCurrentTaskId: Record<string, number | null>;
   instanceTaskStatus: Record<string, TaskStatus | null>;
 
-  setInstanceConnectionStatus: (instanceId: string, status: ConnectionStatus) => void;
+  /**
+   * 设置连接状态。从「已连接」变为「未连接」时默认清空该实例的日志和任务结果；
+   * 只断开游戏窗口（实例和资源都还在）时传 keepRuntimeState 保留它们。
+   */
+  setInstanceConnectionStatus: (
+    instanceId: string,
+    status: ConnectionStatus,
+    options?: { keepRuntimeState?: boolean },
+  ) => void;
   setInstanceResourceLoaded: (instanceId: string, loaded: boolean) => void;
   setInstanceCurrentTaskId: (instanceId: string, taskId: number | null) => void;
   setInstanceTaskStatus: (instanceId: string, status: TaskStatus | null) => void;
@@ -407,7 +426,7 @@ export interface AppState {
       cachedWlrootsSockets: string[];
       cachedGamescopeInstances: GamescopeInstance[];
     },
-    options?: { skipRunningState?: boolean },
+    options?: { skipRunningState?: boolean; skipRunningFor?: ReadonlySet<string> },
   ) => void;
 
   // 右侧面板折叠状态
@@ -480,6 +499,10 @@ export interface AppState {
   devMode: boolean;
   setDevMode: (devMode: boolean) => void;
 
+  // 独立调试信息悬浮窗
+  debugOverlay: DebugOverlaySettings;
+  setDebugOverlay: (patch: Partial<DebugOverlaySettings>) => void;
+
   // 通信兼容模式
   tcpCompatMode: boolean;
   explorationEnabled: boolean;
@@ -509,6 +532,10 @@ export interface AppState {
   minimizeToTray: boolean;
   setMinimizeToTray: (enabled: boolean) => void;
 
+  // 没有任务时断开游戏窗口（一直捕获画面会让游戏在显示鼠标的界面掉帧），开始任务时再连接
+  releaseWindowWhenIdle: boolean;
+  setReleaseWindowWhenIdle: (enabled: boolean) => void;
+
   // Windows HDR 画面兼容设置（自动 / 强制 FP16 / 关闭 + 50-150% 亮度补偿）
   hdrCaptureMode: 'auto' | 'force' | 'off';
   hdrBrightness: number;
@@ -517,8 +544,16 @@ export interface AppState {
 
   // 钓鱼数据悬浮窗设置（屏幕半透明 HUD）
   fishingOverlay: FishingOverlaySettings;
+  fishingOverlayPreview: boolean;
+  fishingOverlayPreviewResetNonce: number;
   setFishingOverlay: (patch: Partial<FishingOverlaySettings>) => void;
+  setFishingOverlayPreview: (preview: boolean) => void;
+  bumpFishingOverlayPreviewReset: () => void;
   resetFishingOverlayPosition: () => void;
+
+  // 主窗口置顶（Pin）与置顶态透明度
+  windowPin: WindowPinSettings;
+  setWindowPin: (patch: Partial<WindowPinSettings>) => void;
 
   // 是否为开机自启动模式（无人值守，跳过阻塞式弹窗）
   isAutoStartMode: boolean;
@@ -552,8 +587,9 @@ export interface AppState {
   updateExternalNotificationConfig: (id: string, config: ExternalNotificationConfig) => void;
   removeExternalNotificationConfig: (id: string) => void;
   /** 最近一次发送结果（内存态，不落盘） */
-  lastNotificationDispatch: LastNotificationDispatch | null;
-  setLastNotificationDispatch: (value: LastNotificationDispatch | null) => void;
+  notificationDeliveryHistory: DeliveryHistory;
+  beginNotificationDispatch: (ids: string[], source: DeliverySource) => number;
+  finishNotificationDispatch: (generation: number, results: ChannelDeliveryResult[], source: DeliverySource) => void;
 
   /** 前置动作轮询设备就绪后、连接前的额外延迟秒数（默认 5，仅通过编辑 mxu.json 修改） */
   preActionConnectDelaySec: number;

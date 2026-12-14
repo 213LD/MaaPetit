@@ -1,96 +1,94 @@
 import { describe, expect, it } from 'vitest';
-import type { AppSettings, ExternalNotificationSettings } from '@/types/config';
+import { defaultExternalNotificationSettings, type AppSettings, type ExternalNotificationSettings } from '@/types/config';
+import { encryptSecret } from '@/utils/secretCrypto';
+import { sanitizeCredentialBackup } from '@/services/configService';
 import {
   loadExternalNotificationSettings,
   serializeExternalNotificationSettings,
 } from '@/utils/notificationConfig';
 
 describe('external notification config migration and normalization', () => {
-  it('migrates legacy runResultWebhook to legacyWebhook with delivery enabled', () => {
-    const s = loadExternalNotificationSettings({
-      runResultWebhook: 'https://hook.example/{title}',
-    });
-    expect(s.configs).toHaveLength(1);
-    expect(s.configs[0].type).toBe('legacyWebhook');
-    expect(s.delivery.enable).toBe(true);
+  it('drops the old GET setting even when the channel list is malformed', () => {
+    for (const externalNotification of [undefined, { configs: 'invalid' }]) {
+      const settings = { runResultWebhook: 'https://legacy.example', externalNotification };
+      expect(loadExternalNotificationSettings(settings as unknown as AppSettings))
+        .toEqual(defaultExternalNotificationSettings);
+    }
+  });
+
+  it('removes retired channels before decryption, backup and reload', () => {
+    const settings = {
+      runResultWebhook: 'enc:v2:retired',
+      externalNotification: {
+        delivery: { enable: true, detailLevel: 'compact' },
+        configs: [{ type: 'legacyWebhook', id: 'old', url: 'enc:v2:retired' }],
+      },
+    };
+    const runtime = loadExternalNotificationSettings(settings as unknown as AppSettings);
+    expect(runtime.delivery.enable).toBe(false);
+    expect(serializeExternalNotificationSettings(runtime).configs).toEqual([]);
+    const backup = sanitizeCredentialBackup(JSON.stringify({ settings }))!;
+    expect(backup).not.toMatch(/retired|legacyWebhook|runResultWebhook/);
+    expect(loadExternalNotificationSettings(JSON.parse(backup).settings)).toEqual(runtime);
+  });
+
+  it('reads legacy v1 and prepares plaintext for authenticated encryption', () => {
+    const encoded = 'enc:v1:' + encryptSecret('old-key', 'MXU-NOTIFICATION-project');
+    const migrated = loadExternalNotificationSettings({
+      externalNotification: {
+        ...defaultExternalNotificationSettings,
+        configs: [{ type: 'customWebhook', id: 'old', url: encoded, headers: '', body: '{}' }],
+      },
+    }, 'project');
+    expect(serializeExternalNotificationSettings(migrated).configs[0]).toMatchObject({ url: 'old-key' });
   });
 
   it('defaults to disabled with empty configs when no settings exist', () => {
     const s = loadExternalNotificationSettings({});
     expect(s.configs).toHaveLength(0);
     expect(s.delivery.enable).toBe(false);
+    expect(s.delivery.sendOnRadiantCatch).toBe(true);
   });
 
-  it('prefers valid externalNotification over legacy runResultWebhook', () => {
-    const s = loadExternalNotificationSettings({
-      runResultWebhook: 'https://legacy.example/',
+  it('defaults missing radiant catch delivery to enabled and preserves an explicit opt-out', () => {
+    const missing = loadExternalNotificationSettings({
       externalNotification: {
-        delivery: { enable: true, sendWhenComplete: true, sendWhenError: true },
+        delivery: { enable: true },
+        configs: [],
+      } as unknown as ExternalNotificationSettings,
+    });
+    expect(missing.delivery.sendOnRadiantCatch).toBe(true);
+
+    const optedOut = loadExternalNotificationSettings({
+      externalNotification: {
+        delivery: { enable: true, sendOnRadiantCatch: false },
+        configs: [],
+      } as unknown as ExternalNotificationSettings,
+    });
+    expect(optedOut.delivery.sendOnRadiantCatch).toBe(false);
+  });
+
+  it('preserves the order and delivery preferences of remaining channels', () => {
+    const mixed = {
+      externalNotification: {
+        delivery: { enable: true, detailLevel: 'compact', includeFishingStats: false },
         configs: [
-          {
-            id: 'c1',
-            type: 'customWebhook',
-            url: 'https://a.example/',
-            headers: '',
-            body: '{}',
-          },
+          { id: 'q', type: 'qqBot', appId: 'kept' },
+          { id: 'old', type: 'legacyWebhook', url: 'https://legacy.example/' },
+          { id: 'unknown', type: 'serverChan' },
+          { id: 'custom', type: 'customWebhook', url: 'https://a.example/' },
         ],
       },
-    });
-    expect(s.configs).toHaveLength(1);
-    expect(s.configs[0].type).toBe('customWebhook');
+    };
+    const saved = serializeExternalNotificationSettings(
+      loadExternalNotificationSettings(mixed as unknown as AppSettings),
+    );
+    expect(saved.configs.map((c) => c.id)).toEqual(['q', 'custom']);
+    expect(saved.delivery).toMatchObject(mixed.externalNotification.delivery);
+    expect(loadExternalNotificationSettings({ externalNotification: saved })).toEqual(saved);
   });
 
-  it('migrates idempotently and does not resurrect deleted migrated channels', () => {
-    const once = loadExternalNotificationSettings({
-      runResultWebhook: 'https://hook.example/',
-    });
-    const saved = serializeExternalNotificationSettings(once);
-    const twice = loadExternalNotificationSettings({ externalNotification: saved });
-    expect(twice.configs).toHaveLength(1);
-    expect(twice.configs[0].type).toBe('legacyWebhook');
-
-    const emptied = serializeExternalNotificationSettings({
-      delivery: once.delivery,
-      configs: [],
-    });
-    const reloaded = loadExternalNotificationSettings({
-      runResultWebhook: 'https://hook.example/',
-      externalNotification: emptied,
-    });
-    expect(reloaded.configs).toHaveLength(0);
-  });
-
-  it('falls back to legacy migration when externalNotification is malformed', () => {
-    const s = loadExternalNotificationSettings({
-      runResultWebhook: 'https://hook.example/',
-      externalNotification: {
-        configs: 'not-an-array',
-      } as unknown as ExternalNotificationSettings,
-    });
-    expect(s.configs).toHaveLength(1);
-    expect(s.configs[0].type).toBe('legacyWebhook');
-
-    const s2 = loadExternalNotificationSettings({
-      externalNotification: { configs: 42 } as unknown as ExternalNotificationSettings,
-    });
-    expect(s2.configs).toHaveLength(0);
-  });
-
-  it('filters unknown channel types while keeping supported ones', () => {
-    const s = loadExternalNotificationSettings({
-      externalNotification: {
-        configs: [
-          { id: 'x1', type: 'serverChan', sendKey: 'k' },
-          { id: 'x2', type: 'legacyWebhook', url: 'https://a.example/' },
-        ],
-      } as unknown as ExternalNotificationSettings,
-    });
-    expect(s.configs).toHaveLength(1);
-    expect(s.configs[0].id).toBe('x2');
-  });
-
-  it('obfuscates customWebhook url, headers, and body on save and round-trips cleanly', () => {
+  it('keeps the in-memory snapshot stable before the desktop encryption boundary', () => {
     const runtime = loadExternalNotificationSettings({
       externalNotification: {
         delivery: { enable: true, sendWhenComplete: true, sendWhenError: true },
@@ -109,9 +107,7 @@ describe('external notification config migration and normalization', () => {
     const savedCfg = saved.configs[0];
     expect(savedCfg.type).toBe('customWebhook');
     if (savedCfg.type === 'customWebhook') {
-      expect(savedCfg.url.startsWith('enc:v1:')).toBe(true);
-      expect(savedCfg.headers.startsWith('enc:v1:')).toBe(true);
-      expect(savedCfg.body.startsWith('enc:v1:')).toBe(true);
+      expect(savedCfg).toEqual(runtime.configs[0]);
     }
 
     const back = loadExternalNotificationSettings({ externalNotification: saved });
@@ -160,7 +156,7 @@ describe('external notification config migration and normalization', () => {
     );
   });
 
-  it('obfuscates only appSecret for qqBot while keeping appId and userOpenid readable', () => {
+  it('preserves QQ fields before the desktop encryption boundary', () => {
     const runtime = loadExternalNotificationSettings({
       externalNotification: {
         delivery: { enable: true, sendWhenComplete: true, sendWhenError: true },
@@ -176,18 +172,21 @@ describe('external notification config migration and normalization', () => {
       },
     });
     expect(runtime.configs).toHaveLength(1);
-    expect(runtime.configs[0].type).toBe('qqBot');
+    expect(runtime.configs[0]).toMatchObject({ type: 'qqBot', format: 'plain' });
+    if (runtime.configs[0].type === 'qqBot') runtime.configs[0].format = 'markdown';
 
     const saved = serializeExternalNotificationSettings(runtime);
     const savedQq = saved.configs[0];
     expect(savedQq.type).toBe('qqBot');
     if (savedQq.type === 'qqBot') {
-      expect(savedQq.appSecret.startsWith('enc:v1:')).toBe(true);
+      expect(savedQq.format).toBe('markdown');
+      expect(savedQq.appSecret).toBe('plain-secret');
       expect(savedQq.appId).toBe('1024');
       expect(savedQq.userOpenid).toBe('OPENID_X');
     }
 
     const back = loadExternalNotificationSettings({ externalNotification: saved });
+    expect(back.configs[0]).toMatchObject({ format: 'markdown' });
     expect(back.configs[0].type === 'qqBot' && back.configs[0].appSecret).toBe('plain-secret');
   });
 
@@ -208,11 +207,14 @@ describe('external notification config migration and normalization', () => {
     const wrongTypes = loadExternalNotificationSettings({
       externalNotification: {
         configs: [
-          { id: 123, type: 'customWebhook', url: 456, headers: true, body: null },
-          { id: 'q1', type: 'qqBot', appId: 999, appSecret: 's', userOpenid: 'o' },
+          { id: 123, type: 'customWebhook', url: 456, headers: true, body: null, format: 123 },
+          { id: 'q1', type: 'qqBot', format: 42, qqMarkdown: false, appId: 999, appSecret: 's', userOpenid: 'o' },
         ],
       } as unknown as ExternalNotificationSettings,
     } as AppSettings);
+    expect(wrongTypes.configs[0]).not.toHaveProperty('format');
+    expect(wrongTypes.configs[1]).toMatchObject({ format: 'plain' });
+    expect(wrongTypes.configs[1]).not.toHaveProperty('qqMarkdown');
     expect(typeof wrongTypes.configs[0].id).toBe('string');
     expect(wrongTypes.configs[0].id).not.toBe('123');
     if (wrongTypes.configs[0].type === 'customWebhook') {
@@ -225,4 +227,27 @@ describe('external notification config migration and normalization', () => {
       expect(wrongTypes.configs[1].appSecret).toBe('s');
     }
   });
+});
+
+it('keeps manual stop notifications off by default and persists opt-in', () => {
+  const settings = loadExternalNotificationSettings({});
+  expect(settings.delivery.sendWhenStopped).toBe(false);
+  settings.delivery.sendWhenStopped = true;
+  const externalNotification = serializeExternalNotificationSettings(settings);
+  expect(loadExternalNotificationSettings({ externalNotification }).delivery.sendWhenStopped).toBe(true);
+});
+
+it('round-trips an explicit channel opt-out while leaving absent and malformed flags unset', () => {
+  const old = { id: 'old', type: 'customWebhook', url: 'https://example.org', headers: '', body: '' } as const;
+  const qq = { id: 'qq', type: 'qqBot', appId: '', appSecret: '', userOpenid: '', enabled: false } as const;
+  const malformed = { ...old, id: 'malformed', enabled: 'false' };
+  const runtime = loadExternalNotificationSettings({
+    externalNotification: {
+      ...defaultExternalNotificationSettings,
+      configs: [old, qq, malformed],
+    } as unknown as ExternalNotificationSettings,
+  });
+  const saved = serializeExternalNotificationSettings(runtime);
+  expect(saved.configs.map((config) => config.enabled)).toEqual([undefined, false, undefined]);
+  expect(loadExternalNotificationSettings({ externalNotification: saved })).toEqual(runtime);
 });

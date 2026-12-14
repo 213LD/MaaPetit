@@ -13,6 +13,8 @@ from typing import Any, Callable
 
 import numpy as np
 
+from maapetit.agent.img_types import Frame
+
 # 缩图落稳：中心 ROI、轮询间隔、最多帧数、落稳阈值与最小等待（覆盖 0.9~1.2s 开图动画起势）。
 ZOOM_SETTLE_ROI: tuple[int, int] = (640, 360)
 ZOOM_SETTLE_INTERVAL = 0.08
@@ -24,7 +26,7 @@ ZOOM_CLICK_POST_DELAY = 0.14
 KEEP_PREV_CALIBRATION_LOG = "保留上次有效标定，忽略本次默认回退"
 
 
-def _center_roi(frame: np.ndarray, size: tuple[int, int]) -> np.ndarray:
+def _center_roi(frame: Frame, size: tuple[int, int]) -> Frame:
     """截取画面中心 `size=(宽, 高)` 区域；画面更小时按实际尺寸收缩。"""
     h, w = int(frame.shape[0]), int(frame.shape[1])
     rw, rh = min(max(1, int(size[0])), w), min(max(1, int(size[1])), h)
@@ -33,7 +35,7 @@ def _center_roi(frame: np.ndarray, size: tuple[int, int]) -> np.ndarray:
 
 
 def frame_settle_delta(
-    prev: np.ndarray | None, cur: np.ndarray | None, *, size: tuple[int, int] = ZOOM_SETTLE_ROI,
+    prev: Frame | None, cur: Frame | None, *, size: tuple[int, int] = ZOOM_SETTLE_ROI,
 ) -> float:
     """中心 ROI 的平均绝对帧差 `mean(|I_t - I_{t-1}|)`；缺帧/形状不符返回 `inf`（视为未落稳）。"""
     if prev is None or cur is None or prev.shape != cur.shape or cur.size == 0:
@@ -49,7 +51,7 @@ def wait_zoom_settle(
     runtime: Any, *, min_wait: float = ZOOM_SETTLE_MIN_WAIT, interval: float = ZOOM_SETTLE_INTERVAL,
     max_frames: int = ZOOM_SETTLE_MAX_FRAMES, diff_thresh: float = ZOOM_SETTLE_DIFF_THRESH,
     size: tuple[int, int] = ZOOM_SETTLE_ROI,
-) -> np.ndarray | None:
+) -> Frame | None:
     """缩图点击后先等 `min_wait` 让动画起势，再按中心 ROI 帧差轮询落稳；停止返回 `None`。
 
     无 `sleep` 能力的 runtime（离线桩）无法按 `interval` 节流，忙等会连拍动画同一帧造成误判，
@@ -65,8 +67,8 @@ def wait_zoom_settle(
     if pause > 0.0:
         sleep(pause)
     step = float(interval) if interval and interval > 0.0 else 0.0
-    prev: np.ndarray | None = None
-    last: np.ndarray | None = None
+    prev: Frame | None = None
+    last: Frame | None = None
     for _ in range(max(1, int(max_frames))):
         if getattr(runtime, "stopped", False):
             return None

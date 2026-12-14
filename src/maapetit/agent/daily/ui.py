@@ -1,11 +1,11 @@
 """Reusable UI state guards, phone navigation, and reward-claim helpers."""
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Sequence
 
+from maapetit.agent.img_types import Frame
 from .catalog import PHONE_APPS
-from .runtime import FULL_ROI, OCRHit
+from .runtime import FULL_ROI, OCRHit, Runtime
 
 EXIT_DIALOG_KEYWORDS = ("退出游戏", "返回登录", "确定退出", "离开游戏")
 CANCEL_KEYWORDS = ("取消", "继续游戏", "返回")
@@ -46,16 +46,15 @@ SAFE_EMPTY_POINT = (640, 680)
 
 
 class GameUI:
-    def __init__(self, runtime, resource_dir: Path | None = None):
+    def __init__(self, runtime: Runtime):
         self.runtime = runtime
-        self.resource_dir = resource_dir
 
-    def is_main_hud(self, frame=None) -> bool:
+    def is_main_hud(self, frame: Frame | None = None) -> bool:
         image = self.runtime.capture() if frame is None else frame
         detail = self.runtime.context.run_recognition("MaaPetit_MainDetected", image)
         return bool(detail and detail.hit)
 
-    def is_phone_open(self, frame=None) -> bool:
+    def is_phone_open(self, frame: Frame | None = None) -> bool:
         hits = self.runtime.ocr(frame=frame)
         matched_apps = set()
         for app_id, labels in PHONE_APPS.items():

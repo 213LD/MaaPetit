@@ -315,7 +315,8 @@ class LauncherRuntime:
             raise RuntimeError("无法建立官方启动器识别会话。")
 
     def button(self):
-        from maa.pipeline import JOCR
+        from maa.define import OCRResult
+        from maa.pipeline import JOCR, JRecognitionType
         if not self.windows.foreground(self.hwnd):
             return None
         captured = self.controller.post_screencap().wait()
@@ -327,14 +328,14 @@ class LauncherRuntime:
         height, width = self.image.shape[:2]
         # Only the lower-right game button area, excluding top-bar launcher updates.
         roi = (width//2, height*3//4, width-width//2, height-height*3//4)
-        job = self.tasker.post_recognition("OCR", JOCR(
+        job = self.tasker.post_recognition(JRecognitionType.OCR, JOCR(
             roi=roi, expected=[r"^\s*(启动(游戏)?|啟動(遊戲)?|开始游戏|更新(游戏)?|游戏更新|更新遊戲|遊戲更新|运行中|運行中|[Ss][Tt][Aa][Rr][Tt]( [Gg][Aa][Mm][Ee])?|[Uu][Pp][Dd][Aa][Tt][Ee]( [Gg][Aa][Mm][Ee])?|[Rr][Uu][Nn][Nn][Ii][Nn][Gg])\s*$"],
             threshold=.6), self.image)
         detail = job.wait().get()
         if not detail or not detail.nodes:
             return None
         recognition = detail.nodes[-1].recognition
-        if not recognition or not recognition.hit or recognition.best_result is None:
+        if not recognition or not recognition.hit or not isinstance(recognition.best_result, OCRResult):
             return None
         text = re.sub(r"\s+", "", recognition.best_result.text).lower()
         state = ("update" if "更新" in text or "update" in text
@@ -343,7 +344,7 @@ class LauncherRuntime:
         return state, recognition.box
 
     def action(self, state, box):
-        from maa.pipeline import JClick
+        from maa.pipeline import JActionType, JClick
         if not box or not self.windows.foreground(self.hwnd):
             return False
         point = (box[0]+box[2]//2, box[1]+box[3]//2, 1, 1)
@@ -360,7 +361,7 @@ class LauncherRuntime:
         point = (box[0]+box[2]//2, box[1]+box[3]//2, 1, 1)
         if not self.windows.foreground(self.hwnd):
             return False
-        return self.tasker.post_action("Click", JClick(target=point)).wait().succeeded
+        return self.tasker.post_action(JActionType.Click, JClick(target=point)).wait().succeeded
 
 
 def launch_game(program, timeout, record):
@@ -441,8 +442,10 @@ def prepare_game(timeout, record):
 
     config = mxu_config(ROOT) or {}
     option = (config.get("globalOptionValues") or {}).get("GameDisplayProfile") or {}
-    profile = (DisplayProfile.FULLSCREEN if option.get("caseName") == DisplayProfile.FULLSCREEN
-               else DisplayProfile.WINDOWED)
+    try:
+        profile = DisplayProfile(option.get("caseName"))
+    except (ValueError, TypeError):
+        profile = DisplayProfile.WINDOWED
     reconnect_param = network_reconnect_override_from_mxu_config(config)
 
     Library.open(ROOT / "maafw")
@@ -515,8 +518,8 @@ def prepare_game(timeout, record):
                 action.callback_finished.wait()
                 tasker.post_stop().wait()
             record["stage"] = "enter_game"
-        remaining -= getattr(action, "elapsed_seconds", 0.0)
-        if not getattr(action, "restart_requested", False):
+        remaining -= action.elapsed_seconds
+        if not action.restart_requested:
             if result and result.status.succeeded:
                 record.update(success=True, stage="ready", restarts=restarts,
                               game_hwnd=hwnd, game_class=game_class)

@@ -21,6 +21,8 @@ import {
   isTaskCompatible,
 } from '@/stores/helpers';
 import { maaService } from '@/services/maaService';
+import { beginTaskStart, reconcileStartError, registerSubmittedTaskNames } from '@/services/taskRuntimeSync';
+import { syncDisplayProfile } from '@/services/displayProfileService';
 import { buildTaskOptionSummary } from '@/services/telemetryService';
 import { collectPasswordPlaintextsFromRunnableTasks } from '@/utils/passwordOptionValues';
 import clsx from 'clsx';
@@ -43,6 +45,7 @@ import {
   resolveCompatTaskDef,
 } from '@/types/pretasks';
 import type { TaskConfig, ControllerConfig } from '@/types/maa';
+import { useIsMobile } from '@/hooks/useIsMobile';
 import { normalizeAgentConfigs } from '@/types/interface';
 import {
   buildDesktopWindowControllerConfig,
@@ -74,7 +77,6 @@ import {
   type AutoConnectPhase,
 } from '@/services/taskStartService';
 import { reserveDailyWindow } from '@/services/explorationService';
-import { fishingBusy } from '@/services/fishingService';
 import { isTaskSelectedForRun, filterTasksForRun } from '@/utils/taskRunFilter';
 import { isTaskAvailable } from '@/utils/developerTasks';
 import { isTauri } from '@/utils/paths';
@@ -174,7 +176,6 @@ export function Toolbar({
     basePath,
     instanceConnectionStatus,
     instanceResourceLoaded,
-    setInstanceCurrentTaskId,
     setInstanceTaskStatus,
     setInstanceConnectionStatus,
     setInstanceResourceLoaded,
@@ -183,12 +184,10 @@ export function Toolbar({
     // 定时执行状态
     scheduleExecutions,
     setScheduleExecution,
-    clearScheduleExecution,
     // 回调 ID 映射
     registerCtrlIdName,
     registerResIdName,
     registerResBatch,
-    registerTaskIdName,
     registerEntryTaskName,
     // 日志
     addLog,
@@ -218,7 +217,6 @@ export function Toolbar({
       basePath: state.basePath,
       instanceConnectionStatus: state.instanceConnectionStatus,
       instanceResourceLoaded: state.instanceResourceLoaded,
-      setInstanceCurrentTaskId: state.setInstanceCurrentTaskId,
       setInstanceTaskStatus: state.setInstanceTaskStatus,
       setInstanceConnectionStatus: state.setInstanceConnectionStatus,
       setInstanceResourceLoaded: state.setInstanceResourceLoaded,
@@ -226,11 +224,9 @@ export function Toolbar({
       selectedResource: state.selectedResource,
       scheduleExecutions: state.scheduleExecutions,
       setScheduleExecution: state.setScheduleExecution,
-      clearScheduleExecution: state.clearScheduleExecution,
       registerCtrlIdName: state.registerCtrlIdName,
       registerResIdName: state.registerResIdName,
       registerResBatch: state.registerResBatch,
-      registerTaskIdName: state.registerTaskIdName,
       registerEntryTaskName: state.registerEntryTaskName,
       addLog: state.addLog,
       setShowAddTaskPanel: state.setShowAddTaskPanel,
@@ -247,6 +243,17 @@ export function Toolbar({
   const [isStopping, setIsStopping] = useState(false);
   const [showSchedulePanel, setShowSchedulePanel] = useState(false);
   const [showSchedulePopover, setShowSchedulePopover] = useState(false);
+  const isMobile = useIsMobile();
+  const prevIsMobileRef = useRef(isMobile);
+  const closeSchedulePopover = useCallback(() => {
+    setShowSchedulePopover(false);
+  }, []);
+
+  useEffect(() => {
+    if (prevIsMobileRef.current === isMobile) return;
+    prevIsMobileRef.current = isMobile;
+    setShowSchedulePopover(false);
+  }, [isMobile]);
   const scheduleAnchorRef = useRef<HTMLDivElement>(null);
   const [editingSchedulePolicyId, setEditingSchedulePolicyId] = useState<string | 'new' | null>(null);
 
@@ -398,7 +405,6 @@ export function Toolbar({
         return 'failed';
       };
 
-      if (fishingBusy()) return failStart(t('taskRuntime.fishingBusy'));
 
       // UID is confirmed inside the game task before consulting period state.
       const candidates = filterTasksForRun(targetTasks, { startFromTaskId, singleTaskId });
@@ -574,9 +580,15 @@ export function Toolbar({
       }
 
       let releaseExploration: (() => void) | undefined;
+      let releaseWindowHold: (() => Promise<void>) | undefined;
+      let markedConnecting = false;
       try {
-        if (fishingBusy()) throw new Error(t('taskRuntime.fishingBusy'));
         releaseExploration = await reserveDailyWindow();
+        // 在后端登记占用，桌面端空闲断开会跳过正在开始任务的实例（包括 WebUI 发起的）
+        releaseWindowHold = await maaService.holdWindow(targetId).catch((err) => {
+          log.warn(`实例 ${targetInstance.name}: 登记窗口占用失败:`, err);
+          return undefined;
+        });
         let needsReconnect = false;
         let shouldDelayAfterAdbConnected = false;
 
@@ -886,6 +898,8 @@ export function Toolbar({
           await maaService.createInstance(targetId).catch((err) => {
             log.warn('创建实例失败（可能已存在）:', err);
           });
+          setInstanceConnectionStatus(targetId, 'Connecting');
+          markedConnecting = true;
 
           let config: ControllerConfig | null = null;
           let deviceName = '';
@@ -1118,6 +1132,7 @@ export function Toolbar({
                 unlistenCb?.();
                 unlistenState?.();
                 setInstanceConnectionStatus(targetId, 'Connected');
+                void syncDisplayProfile(targetId);
                 resolve(true);
               };
 
@@ -1274,7 +1289,7 @@ export function Toolbar({
         onPhaseChange?.('idle');
 
         // 构建可运行任务列表（排除无法找到定义的任务）
-        // 这确保了 taskConfigs、taskIds 和 runnableTasks 的索引对齐
+        // 提交失败的任务不会返回 ID，只有整批成功时才能按下标匹配。
         interface RunnableTask {
           taskName: string;
           selectedTask: (typeof compatibleTasks)[0];
@@ -1313,6 +1328,11 @@ export function Toolbar({
 
         log.info(`实例 ${targetInstance.name}: 开始执行任务, 数量: ${runnableTasks.length}`);
 
+        // 每个自动流开始时识别一次画面比例并写入设置；下面的 pipeline override
+        // 会读取更新后的设置，Agent 侧只读取不再反复回写配置。
+        await syncDisplayProfile(targetId);
+
+        const taskNames = new Map<string, string>();
         const taskConfigs: TaskConfig[] = runnableTasks.map(
           ({ selectedTask, taskDef, specialTask }) => {
             const taskDisplayName =
@@ -1321,6 +1341,7 @@ export function Toolbar({
                 ? t(taskDef.label)
                 : resolveI18nText(taskDef.label, translations)) ||
               selectedTask.taskName;
+            taskNames.set(selectedTask.id, taskDisplayName);
             registerEntryTaskName(taskDef.entry, taskDisplayName);
 
             return {
@@ -1358,6 +1379,7 @@ export function Toolbar({
             })
           : undefined;
 
+        beginTaskStart(targetId);
         updateInstance(targetId, { isRunning: true });
         setInstanceTaskStatus(targetId, 'Running');
         setShowAddTaskPanel(false);
@@ -1391,20 +1413,7 @@ export function Toolbar({
           ),
         );
 
-        startedTaskIds.forEach((maaTaskId, index) => {
-          const runnable = runnableTasks[index];
-          if (!runnable) {
-            return;
-          }
-          const { selectedTask, taskDef, specialTask } = runnable;
-          const taskDisplayName =
-            selectedTask.customName ||
-            (specialTask && taskDef.label
-              ? t(taskDef.label)
-              : resolveI18nText(taskDef.label, translations)) ||
-            selectedTask.taskName;
-          registerTaskIdName(maaTaskId, taskDisplayName);
-        });
+        await registerSubmittedTaskNames(targetId, startedTaskIds, taskNames);
 
         log.info(`实例 ${targetInstance.name}: 任务已提交, task_ids:`, startedTaskIds);
 
@@ -1432,36 +1441,18 @@ export function Toolbar({
             type: 'error',
             message: `${t('taskList.autoConnect.startFailed')}: ${localizedErrMsg}`,
           });
-        }
 
-        const failedAgentConfigs = normalizeAgentConfigs(projectInterface?.agent);
-        if (failedAgentConfigs && failedAgentConfigs.length > 0) {
-          if (!cancelled) {
-            for (let i = 0; i < failedAgentConfigs.length; i++) {
-              const agentCfg = failedAgentConfigs[i];
-              const args = agentCfg.child_args?.join(' ') ?? '';
-              const cmd = args ? `${agentCfg.child_exec} ${args}` : agentCfg.child_exec;
-              addLog(targetId, {
-                type: 'warning',
-                message: t('taskList.autoConnect.agentStartParams', {
-                  index: i + 1,
-                  cmd,
-                  cwd: basePath,
-                }),
-              });
-            }
-          }
-          try {
-            await maaService.stopAgent(targetId);
-          } catch {
-            // 忽略停止 agent 的错误
-          }
+          const configs = normalizeAgentConfigs(projectInterface?.agent) ?? [];
+          configs.forEach((agentCfg, index) => {
+            const args = agentCfg.child_args?.join(' ') ?? '';
+            const cmd = args ? `${agentCfg.child_exec} ${args}` : agentCfg.child_exec;
+            addLog(targetId, {
+              type: 'warning',
+              message: t('taskList.autoConnect.agentStartParams', { index: index + 1, cmd, cwd: basePath }),
+            });
+          });
         }
-
-        updateInstance(targetId, { isRunning: false });
-        setInstanceTaskStatus(targetId, cancelled ? null : 'Failed');
-        setInstanceCurrentTaskId(targetId, null);
-        clearScheduleExecution(targetId);
+        await reconcileStartError(targetId, cancelled);
         if (cancelled) {
           lastStartCancelledRef.current = true;
           setIsStopping(false);
@@ -1470,6 +1461,16 @@ export function Toolbar({
         return cancelled ? 'cancelled' : 'failed';
       } finally {
         releaseExploration?.();
+        void releaseWindowHold?.().catch((err) => {
+          log.warn(`实例 ${targetInstance.name}: 释放窗口占用失败:`, err);
+        });
+        // 自动连接没有成功（失败、取消或出错）时撤回「正在连接」
+        if (
+          markedConnecting &&
+          useAppStore.getState().instanceConnectionStatus[targetId] === 'Connecting'
+        ) {
+          setInstanceConnectionStatus(targetId, 'Disconnected');
+        }
       }
     },
     [
@@ -1483,9 +1484,7 @@ export function Toolbar({
       setInstanceResourceLoaded,
       updateInstance,
       setInstanceTaskStatus,
-      setInstanceCurrentTaskId,
       setScheduleExecution,
-      clearScheduleExecution,
       setShowAddTaskPanel,
       addLog,
       t,
@@ -1859,6 +1858,14 @@ export function Toolbar({
     [enabledPolicies, scheduleClockTick],
   );
 
+  const startStopLabel = isStopping
+    ? t('taskList.stoppingTasks')
+    : isStartStopRunning
+      ? t('taskList.stopTasks')
+      : isStarting
+        ? getStartButtonText()
+        : t('taskList.startTasks');
+
   const startStopButton = (
     <button
       type="button"
@@ -1867,7 +1874,10 @@ export function Toolbar({
       disabled={isDisabled || isStopping || (isStarting && !isStartStopRunning)}
       className={clsx(
         desktopHeaderMode
-          ? 'mp-btn mp-btn-sm whitespace-nowrap shrink-0'
+          ? clsx(
+              'mp-btn mp-btn-sm whitespace-nowrap shrink-0',
+              isMobile && 'max-w-[116px] overflow-hidden',
+            )
           : 'flex items-center gap-1.5 px-3.5 h-9 rounded-[8px] text-sm font-semibold whitespace-nowrap shrink-0 transition-all',
         isStopping
           ? '!bg-warning !text-white !border-transparent'
@@ -1881,62 +1891,65 @@ export function Toolbar({
                   : 'bg-bg-active text-text-tertiary cursor-not-allowed'
                 : 'mp-btn-primary',
       )}
-      title={getButtonTitle()}
+      title={getButtonTitle() ?? (isMobile ? startStopLabel : undefined)}
     >
       {isStopping ? (
-        <>
-          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-          <span>{t('taskList.stoppingTasks')}</span>
-        </>
+        <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
       ) : isStartStopRunning ? (
-        <>
-          <StopCircle className="w-3.5 h-3.5" />
-          <span>{t('taskList.stopTasks')}</span>
-        </>
+        <StopCircle className="w-3.5 h-3.5 shrink-0" />
       ) : isStarting ? (
-        <>
-          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-          <span>{getStartButtonText()}</span>
-        </>
+        <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
       ) : (
-        <>
-          <Play className="w-3.5 h-3.5" />
-          <span>{t('taskList.startTasks')}</span>
-        </>
+        <Play className="w-3.5 h-3.5 shrink-0" />
       )}
+      <span className={clsx(desktopHeaderMode && isMobile && 'truncate min-w-0')}>
+        {startStopLabel}
+      </span>
     </button>
   );
 
   const barContent = desktopHeaderMode ? (
-    <div className={clsx('inline-flex items-center gap-2 shrink-0', className)}>
+    <div className={clsx('inline-flex items-center gap-1.5 md:gap-2 shrink-0', className)}>
       <MinimapToolbarButtons desktopHeaderMode />
-      <div ref={scheduleAnchorRef} className="relative">
+      {!isMobile ? (
+        <div ref={scheduleAnchorRef} className="relative">
+          <ScheduleButton
+            desktopHeaderMode
+            nextScheduleLabel={nextScheduleLabel}
+            enabledCount={enabledPolicies.length}
+            scheduleExecution={instance ? scheduleExecutions[instance.id] : null}
+            showPanel={showSchedulePopover || showSchedulePanel}
+            onToggle={() => setShowSchedulePopover((v) => !v)}
+          />
+          {showSchedulePopover && instance && (
+            <ScheduleQuickPopover
+              instanceId={instance.id}
+              anchorRef={scheduleAnchorRef}
+              onClose={closeSchedulePopover}
+              onEditPolicy={(policyId) => {
+                closeSchedulePopover();
+                setEditingSchedulePolicyId(policyId);
+                setShowSchedulePanel(true);
+              }}
+              onAddPolicy={() => {
+                closeSchedulePopover();
+                setEditingSchedulePolicyId('new');
+                setShowSchedulePanel(true);
+              }}
+            />
+          )}
+        </div>
+      ) : (
         <ScheduleButton
           desktopHeaderMode
+          compactIconOnly
           nextScheduleLabel={nextScheduleLabel}
           enabledCount={enabledPolicies.length}
           scheduleExecution={instance ? scheduleExecutions[instance.id] : null}
           showPanel={showSchedulePopover || showSchedulePanel}
           onToggle={() => setShowSchedulePopover((v) => !v)}
         />
-        {showSchedulePopover && instance && (
-          <ScheduleQuickPopover
-            instanceId={instance.id}
-            anchorRef={scheduleAnchorRef}
-            onClose={() => setShowSchedulePopover(false)}
-            onEditPolicy={(policyId) => {
-              setShowSchedulePopover(false);
-              setEditingSchedulePolicyId(policyId);
-              setShowSchedulePanel(true);
-            }}
-            onAddPolicy={() => {
-              setShowSchedulePopover(false);
-              setEditingSchedulePolicyId('new');
-              setShowSchedulePanel(true);
-            }}
-          />
-        )}
-      </div>
+      )}
       {startStopButton}
     </div>
   ) : (
@@ -2026,6 +2039,24 @@ export function Toolbar({
 
   const modals = (
     <>
+      {/* Mobile schedule quick sheet opened from compact mobile header ScheduleButton */}
+      {desktopHeaderMode && isMobile && showSchedulePopover && instance && (
+        <ScheduleQuickPopover
+          instanceId={instance.id}
+          onClose={closeSchedulePopover}
+          onEditPolicy={(policyId) => {
+            closeSchedulePopover();
+            setEditingSchedulePolicyId(policyId);
+            setShowSchedulePanel(true);
+          }}
+          onAddPolicy={() => {
+            closeSchedulePopover();
+            setEditingSchedulePolicyId('new');
+            setShowSchedulePanel(true);
+          }}
+        />
+      )}
+
       {/* 定时执行面板 */}
       {showSchedulePanel && instance && (
         <SchedulePanel

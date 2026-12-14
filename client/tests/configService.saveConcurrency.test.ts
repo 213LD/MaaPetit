@@ -1,66 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const fsState = vi.hoisted(() => ({
-  files: new Map<string, string>(),
-  dirs: new Set<string>(),
-  tempPaths: [] as string[],
-  activeWrites: 0,
-  maxActiveWrites: 0,
-  onWriteStart: null as ((path: string, content: string) => Promise<void> | void) | null,
-  notifyCalls: [] as unknown[],
-}));
-
-vi.mock('@tauri-apps/plugin-fs', () => ({
-  exists: vi.fn(async (path: string) => fsState.files.has(path) || fsState.dirs.has(path)),
-  mkdir: vi.fn(async (path: string) => {
-    fsState.dirs.add(path);
-  }),
-  readDir: vi.fn(async () => []),
-  readTextFile: vi.fn(async (path: string) => {
-    const content = fsState.files.get(path);
-    if (content === undefined) {
-      throw new Error(`ENOENT: ${path}`);
-    }
-    return content;
-  }),
-  writeTextFile: vi.fn(async (path: string, content: string) => {
-    if (path.endsWith('.tmp')) {
-      fsState.tempPaths.push(path);
-      fsState.activeWrites++;
-      fsState.maxActiveWrites = Math.max(fsState.maxActiveWrites, fsState.activeWrites);
-    }
-    try {
-      if (fsState.onWriteStart) {
-        await fsState.onWriteStart(path, content);
-      }
-      fsState.files.set(path, content);
-    } finally {
-      if (path.endsWith('.tmp')) {
-        fsState.activeWrites--;
-      }
-    }
-  }),
-  rename: vi.fn(async (from: string, to: string) => {
-    const content = fsState.files.get(from);
-    if (content === undefined) {
-      throw new Error(`ENOENT rename: ${from}`);
-    }
-    fsState.files.delete(from);
-    fsState.files.set(to, content);
-  }),
-  remove: vi.fn(async (path: string) => {
-    fsState.files.delete(path);
-  }),
-}));
-
-vi.mock('@tauri-apps/api/core', () => ({
-  invoke: vi.fn(async (cmd: string, payload?: { config?: unknown }) => {
-    if (cmd === 'notify_config_changed') {
-      fsState.notifyCalls.push(payload?.config);
-    }
-    return undefined;
-  }),
-}));
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 
 vi.mock('@/utils/paths', async () => {
   const actual = await vi.importActual<typeof import('@/utils/paths')>('@/utils/paths');
@@ -107,33 +48,15 @@ function deferred<T = void>() {
 }
 
 describe('configService.saveConfig concurrency safety', () => {
-  beforeEach(() => {
-    fsState.files.clear();
-    fsState.dirs.clear();
-    fsState.tempPaths.length = 0;
-    fsState.activeWrites = 0;
-    fsState.maxActiveWrites = 0;
-    fsState.onWriteStart = null;
-    fsState.notifyCalls.length = 0;
-  });
+  beforeEach(() => { invoke.mockReset(); });
 
-  afterEach(() => {
-    fsState.onWriteStart = null;
-  });
-
-  it('serializes overlapping saves with unique temp paths so an older slow write cannot overwrite a newer save', async () => {
+  it('waits for an older desktop commit before submitting the next one', async () => {
     const firstWriteGate = deferred();
     const firstWriteStarted = deferred();
-    let writeCall = 0;
-
-    fsState.onWriteStart = async (path: string) => {
-      if (!path.endsWith('.tmp')) return;
-      writeCall++;
-      if (writeCall === 1) {
-        firstWriteStarted.resolve();
-        await firstWriteGate.promise;
-      }
-    };
+    invoke.mockImplementationOnce(async () => {
+      firstWriteStarted.resolve();
+      await firstWriteGate.promise;
+    });
 
     const olderSave = saveConfig('/mock/app', makeConfig('light', 'zh-CN'), 'MaaPetit');
     await firstWriteStarted.promise;
@@ -143,33 +66,20 @@ describe('configService.saveConfig concurrency safety', () => {
     // Allow microtasks to run; while serialized, the second write must not start yet.
     await Promise.resolve();
     await Promise.resolve();
-    expect(fsState.maxActiveWrites).toBe(1);
+    expect(invoke).toHaveBeenCalledTimes(1);
 
     firstWriteGate.resolve();
     const [ok1, ok2] = await Promise.all([olderSave, newerSave]);
 
     expect(ok1).toBe(true);
     expect(ok2).toBe(true);
-    expect(fsState.maxActiveWrites).toBe(1);
-    expect(fsState.tempPaths).toHaveLength(2);
-    expect(new Set(fsState.tempPaths).size).toBe(2);
-
-    const finalRaw = fsState.files.get('/mock/app/config/mxu-MaaPetit.json');
-    expect(finalRaw).toBeDefined();
-    const finalConfig = JSON.parse(finalRaw!) as MxuConfig;
-    expect(finalConfig.settings.theme).toBe('dark');
-    expect(finalConfig.settings.language).toBe('en-US');
+    expect(invoke).toHaveBeenNthCalledWith(2, 'save_desktop_config', {
+      config: makeConfig('dark', 'en-US'),
+    });
   });
 
   it('continues processing subsequent queued saves after an earlier write fails', async () => {
-    let writeCall = 0;
-    fsState.onWriteStart = async (path: string) => {
-      if (!path.endsWith('.tmp')) return;
-      writeCall++;
-      if (writeCall === 1) {
-        throw new Error('disk busy');
-      }
-    };
+    invoke.mockRejectedValueOnce(new Error('disk busy'));
 
     const [firstOk, secondOk] = await Promise.all([
       saveConfig('/mock/app', makeConfig('light', 'zh-CN'), 'MaaPetit'),
@@ -179,10 +89,8 @@ describe('configService.saveConfig concurrency safety', () => {
     expect(firstOk).toBe(false);
     expect(secondOk).toBe(true);
 
-    const finalRaw = fsState.files.get('/mock/app/config/mxu-MaaPetit.json');
-    expect(finalRaw).toBeDefined();
-    const finalConfig = JSON.parse(finalRaw!) as MxuConfig;
-    expect(finalConfig.settings.theme).toBe('dark');
-    expect(finalConfig.settings.language).toBe('en-US');
+    expect(invoke).toHaveBeenNthCalledWith(2, 'save_desktop_config', {
+      config: makeConfig('dark', 'en-US'),
+    });
   });
 });

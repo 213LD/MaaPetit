@@ -27,6 +27,7 @@ for _p in (str(ROOT), str(ROOT / "agent")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from maapetit.agent.img_types import Frame  # noqa: E402
 from maapetit.agent.navigation._panorama_sim2 import (  # noqa: E402
     AEProjectionInfo,
     ae_pixel_to_pano,
@@ -66,7 +67,7 @@ def _write_json(path: Path, data: Any) -> None:
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
-def imread_bgr(path: Path) -> np.ndarray:
+def imread_bgr(path: Path) -> Frame:
     """OpenCV 的 `imread` 在 Windows 中文路径会失败，统一走 `imdecode`。"""
     import cv2
 
@@ -77,7 +78,7 @@ def imread_bgr(path: Path) -> np.ndarray:
     return img
 
 
-def imwrite_png(path: Path, img: np.ndarray) -> None:
+def imwrite_png(path: Path, img: Frame) -> None:
     import cv2
 
     ok, enc = cv2.imencode(".png", img)
@@ -90,11 +91,11 @@ def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()[:16]
 
 
-def parse_tile_transforms(meta: dict[str, Any]) -> dict[int, np.ndarray]:
+def parse_tile_transforms(meta: dict[str, Any]) -> dict[int, Frame]:
     raw = meta.get("tile_transforms")
     if not isinstance(raw, dict) or len(raw) < 2:
         raise ValueError("pano_meta.json 缺少 tile_transforms（至少 2 块）")
-    out: dict[int, np.ndarray] = {}
+    out: dict[int, Frame] = {}
     for key, val in raw.items():
         arr = np.asarray(val, dtype=np.float64)
         if arr.shape not in ((2, 3), (3, 3)):
@@ -144,7 +145,7 @@ def island_center_pano(meta: dict[str, Any]) -> tuple[float, float]:
 
 
 def summarize_sim2_jacobian(
-    transforms: dict[int, np.ndarray], meta: dict[str, Any], *, grid_w: int = 24, grid_h: int = 16,
+    transforms: dict[int, Frame], meta: dict[str, Any], *, grid_w: int = 24, grid_h: int = 16,
     y_speed_scale: float = 1.0,
 ) -> dict[str, Any]:
     """`J_grid` 摘要（契约 §2.2）：按最近瓦片中心取 `A_i @ diag(1, y_speed_scale)` 的奇异值。"""

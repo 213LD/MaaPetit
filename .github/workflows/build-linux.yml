@@ -1,6 +1,19 @@
 name: Build Linux x86_64
 
 on:
+  workflow_call:
+    inputs:
+      ref:
+        required: false
+        type: string
+      release_tag:
+        required: false
+        type: string
+        default: ''
+      create_release:
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       release_tag:
@@ -28,7 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
 
       - name: Install Linux Tauri & OpenCV system libraries
@@ -55,46 +68,15 @@ jobs:
           uv python install --managed-python "$py_ver"
           uv python find --managed-python "$py_ver"
 
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: client/package.json
+
       - uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
-
-      - name: Read pinned pnpm version
-        id: pnpm-ver
-        run: |
-          pnpm_ver="$(node -e '
-            const fs = require("fs");
-            const pkg = JSON.parse(fs.readFileSync("client/package.json", "utf8"));
-            const m = /^pnpm@([0-9]+\.[0-9]+\.[0-9]+)/.exec(pkg.packageManager || "");
-            if (!m) process.exit(1);
-            process.stdout.write(m[1]);
-          ')"
-          echo "version=$pnpm_ver" >> "$GITHUB_OUTPUT"
-
-      - name: Restore pnpm store cache
-        uses: actions/cache@v5
-        with:
-          path: .build/pnpm-store
-          key: pnpm-store-v2-${{ runner.os }}-${{ hashFiles('client/pnpm-lock.yaml') }}
-          restore-keys: |
-            pnpm-store-v2-${{ runner.os }}-
-
-      - name: Restore pnpm CLI tool cache
-        uses: actions/cache@v5
-        with:
-          path: .build/build-tools
-          key: pnpm-tools-v1-${{ runner.os }}-${{ steps.pnpm-ver.outputs.version }}
-
-      - name: Install pinned pnpm CLI
-        run: |
-          PNPM="$PWD/.build/build-tools/node_modules/.bin/pnpm"
-          if [ ! -x "$PNPM" ] || [ "$("$PNPM" --version 2>/dev/null || true)" != "${{ steps.pnpm-ver.outputs.version }}" ]; then
-            mkdir -p .build/build-tools .build/npm-cache
-            npm install --prefix .build/build-tools --cache .build/npm-cache \
-              --no-save --no-package-lock --ignore-scripts --no-audit --no-fund \
-              "pnpm@${{ steps.pnpm-ver.outputs.version }}"
-          fi
-          echo "$PWD/.build/build-tools/node_modules/.bin" >> "$GITHUB_PATH"
+          cache: pnpm
+          cache-dependency-path: client/pnpm-lock.yaml
 
       - name: Install pinned Rust toolchain
         run: rustup show
@@ -106,17 +88,11 @@ jobs:
           prefix-key: v1-rust-linux-release
           cache-on-failure: false
 
-      - name: Restore Linux MaaFramework download cache
-        uses: actions/cache@v5
-        with:
-          path: .build/downloads
-          key: linux-maafw-v1-${{ hashFiles('uv.lock', 'scripts/package_linux.py') }}
-
       - name: Build Linux desktop client binary (no-bundle)
         env:
           CARGO_INCREMENTAL: '0'
         run: |
-          pnpm --dir client install --frozen-lockfile --store-dir "$PWD/.build/pnpm-store"
+          pnpm --dir client install --frozen-lockfile
           pnpm --dir client run build:app
           ls -lh client/src-tauri/target/release/mxu
 

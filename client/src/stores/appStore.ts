@@ -1,3 +1,5 @@
+import { migrateSpotFlow } from '@/utils/spotFishingMigration';
+import { beginDelivery, finishDelivery } from '@/utils/notificationDeliveryHistory';
 import i18n, { getInterfaceLangKey, setLanguage as setI18nLanguage } from '@/i18n';
 import { saveConfig } from '@/services/configService';
 import {
@@ -26,16 +28,22 @@ import type {
   MirrorChyanSettings,
   MxuConfig,
   RecentlyClosedInstance,
+  SavedInstance,
   SavedTask,
+  WindowPinSettings,
 } from '@/types/config';
 import {
   clampAddTaskPanelHeight,
   DEFAULT_MAX_LOGS_PER_INSTANCE,
+  DEFAULT_PIN_CLICK_THROUGH_OPACITY,
   defaultAddTaskPanelHeight,
+  defaultDebugOverlaySettings,
   defaultExternalNotificationSettings,
   defaultFishingOverlaySettings,
+  defaultWindowPinSettings,
   defaultMirrorChyanSettings,
   normalizeAutoUpdateInterval,
+  normalizeDebugOverlaySettings,
   defaultWindowSize,
   normalizeAddTaskPanelHeight,
 } from '@/types/config';
@@ -64,7 +72,7 @@ import {
 } from '@/utils/notificationConfig';
 import {
   decryptPasswordOptionValues,
-  encryptPasswordOptionValues,
+  preparePasswordOptionValues,
 } from '@/utils/passwordOptionValues';
 import { loggers } from '@/utils/logger';
 import { create } from 'zustand';
@@ -149,6 +157,26 @@ function normalizeFishingOverlaySettings(raw?: Partial<FishingOverlaySettings> |
     collapsed: Boolean(raw.collapsed),
     clickThroughLocked: Boolean(raw.clickThroughLocked),
     opacity,
+  };
+}
+
+export function normalizeWindowPinSettings(raw?: Partial<WindowPinSettings> | null): WindowPinSettings {
+  if (!raw || typeof raw !== 'object') {
+    return { ...defaultWindowPinSettings };
+  }
+  const rawOpacity = Number(raw.opacity);
+  const opacity = Number.isFinite(rawOpacity)
+    ? Math.max(40, Math.min(100, Math.round(rawOpacity)))
+    : defaultWindowPinSettings.opacity;
+
+  return {
+    enabled: Boolean(raw.enabled),
+    opacity,
+    clickThrough:
+      raw.clickThrough === undefined
+        ? defaultWindowPinSettings.clickThrough
+        : Boolean(raw.clickThrough),
+    opacityCustomized: Boolean(raw.opacityCustomized),
   };
 }
 
@@ -301,10 +329,9 @@ function restoreOptionValuesFromConfig(
 function persistOptionValues(
   optionValues: Record<string, OptionValue>,
   pi: ProjectInterface | null,
-  projectName?: string,
 ): Record<string, OptionValue> {
   if (!pi?.option) return optionValues;
-  return encryptPasswordOptionValues(optionValues, pi.option, projectName);
+  return preparePasswordOptionValues(optionValues, pi.option);
 }
 
 function updateSelectedName(
@@ -462,9 +489,8 @@ export const useAppStore = create<AppState>()(
     lastLogCleanupAt: 0,
     lastCacheCleanupAt: 0,
     helpImproveSoftware: true,
-    helpImproveRouteTelemetry: true,
+    helpImproveUsageTelemetry: true,
     helpImproveCoastalSamples: true,
-    helpImproveBlessingStats: true,
     customAccents: [],
     setTheme: (theme) => {
       set({ theme });
@@ -524,24 +550,16 @@ export const useAppStore = create<AppState>()(
       // 调试 / 开发版本强制关闭，忽略开启请求
       const blocked = isTelemetryBlockedByBuild(get().projectInterface);
       const next = blocked ? false : enabled;
-      const routeNext = blocked ? false : get().helpImproveRouteTelemetry;
       set({ helpImproveSoftware: next });
-      setTelemetryEnabled(next, routeNext);
+      setTelemetryEnabled(next, false);
     },
-    setHelpImproveRouteTelemetry: (enabled) => {
+    setHelpImproveUsageTelemetry: (enabled) => {
       const blocked = isTelemetryBlockedByBuild(get().projectInterface);
-      const next = blocked ? false : enabled;
-      const diagNext = blocked ? false : get().helpImproveSoftware;
-      set({ helpImproveRouteTelemetry: next });
-      setTelemetryEnabled(diagNext, next);
+      set({ helpImproveUsageTelemetry: blocked ? false : enabled });
     },
     setHelpImproveCoastalSamples: (enabled) => {
       const blocked = isTelemetryBlockedByBuild(get().projectInterface);
       set({ helpImproveCoastalSamples: blocked ? false : enabled });
-    },
-    setHelpImproveBlessingStats: (enabled) => {
-      const blocked = isTelemetryBlockedByBuild(get().projectInterface);
-      set({ helpImproveBlessingStats: blocked ? false : enabled });
     },
     addCustomAccent: (accent) => {
       set((state) => ({
@@ -1391,12 +1409,28 @@ export const useAppStore = create<AppState>()(
         ...getPretaskItems(pi).map((item) => pretaskName(item)),
       ]);
 
+      // 定点钓鱼不能直接换成需要铺设白线的鱼塘任务。对打开和最近关闭的自动流做相同迁移。
+      const migratedFlows: string[] = [];
+      const restoredGlobals = restoreOptionValuesFromConfig(
+        { ...legacyFishingOptions(config.instances), ...config.globalOptionValues }, pi, pi?.name,
+      );
+      const globalOptionValues = pi?.global_option?.length && pi.option
+        ? initializeAllOptionValues(pi.global_option, pi.option, { ...restoredGlobals })
+        : restoredGlobals;
+      function migrateFlow<T extends SavedInstance>(flow: T): T {
+        const migrated = migrateSpotFlow(flow, {
+          projectInterface: pi, globalOptionValues, devMode: config.settings.devMode ?? false,
+        });
+        if (migrated !== flow && !migratedFlows.includes(flow.name)) migratedFlows.push(flow.name);
+        return migrated;
+      }
+
       const instances: Instance[] = config.instances.filter((inst) => !(
         pi?.name === 'MaaPetit' && inst.name === '开荒辅助' &&
         inst.tasks.some((task) => task.taskName === 'exploration') &&
         inst.tasks.every((task) => task.taskName === 'exploration' || !task.enabled) &&
         !inst.schedulePolicies?.length && !inst.preActions?.length && !inst.preAction
-      )).map((inst) => {
+      )).map(migrateFlow).map((inst) => {
         // 记录被过滤掉的无效任务
         const invalidTasks = inst.tasks.filter((t) => t.taskName !== 'exploration' && !validTaskNames.has(t.taskName));
         if (invalidTasks.length > 0) {
@@ -1435,14 +1469,10 @@ export const useAppStore = create<AppState>()(
                 pi,
                 get().projectInterface?.name,
               );
-              const defaultValues =
+              const mergedValues =
                 pretaskItem?.option && pi?.option
-                  ? initializeAllOptionValues(pretaskItem.option, pi.option)
-                  : {};
-              const mergedValues = {
-                ...defaultValues,
-                ...cleanedValues,
-              };
+                  ? initializeAllOptionValues(pretaskItem.option, pi.option, { ...cleanedValues })
+                  : cleanedValues;
               return {
                 id: t.id,
                 taskName: t.taskName,
@@ -1462,16 +1492,11 @@ export const useAppStore = create<AppState>()(
               pi,
               get().projectInterface?.name,
             );
-            // 为缺失的 option 添加默认值（根据 default_case）
-            const defaultValues =
+            // 先恢复保存的路线，再沿实际选中的分支补齐新增的子选项。
+            const mergedValues =
               taskDef?.option && pi?.option
-                ? initializeAllOptionValues(taskDef.option, pi.option)
-                : {};
-            // 用户保存的值优先，缺失的使用默认值
-            const mergedValues = {
-              ...defaultValues,
-              ...cleanedValues,
-            };
+                ? initializeAllOptionValues(taskDef.option, pi.option, { ...cleanedValues })
+                : cleanedValues;
             return {
               id: t.id,
               taskName: t.taskName,
@@ -1639,18 +1664,15 @@ export const useAppStore = create<AppState>()(
         helpImproveSoftware: isTelemetryBlockedByBuild(get().projectInterface)
           ? false
           : (config.settings.helpImproveSoftware ?? true),
-        helpImproveRouteTelemetry: isTelemetryBlockedByBuild(get().projectInterface)
+        // 首次从旧版升级时，匿名功能统计默认继承原 helpImproveCoastalSamples 偏好
+        helpImproveUsageTelemetry: isTelemetryBlockedByBuild(get().projectInterface)
           ? false
-          : (config.settings.helpImproveRouteTelemetry ?? true),
+          : (config.settings.helpImproveUsageTelemetry ??
+            config.settings.helpImproveCoastalSamples ??
+            true),
         helpImproveCoastalSamples: isTelemetryBlockedByBuild(get().projectInterface)
           ? false
           : (config.settings.helpImproveCoastalSamples ?? true),
-        helpImproveBlessingStats: isTelemetryBlockedByBuild(get().projectInterface)
-          ? false
-          : (config.settings.helpImproveBlessingStats ??
-            (config.globalOptionValues?.CollectionStats?.type === 'switch'
-              ? config.globalOptionValues.CollectionStats.value
-              : true)),
         customAccents: effectiveCustomAccents,
         selectedController,
         selectedResource,
@@ -1689,6 +1711,7 @@ export const useAppStore = create<AppState>()(
           localLayout?.connectionPanelExpanded ?? config.settings.connectionPanelExpanded ?? true,
         welcomeShownHash: config.settings.welcomeShownHash ?? '',
         devMode: config.settings.devMode ?? false,
+        debugOverlay: normalizeDebugOverlaySettings(config.settings.debugOverlay),
         tcpCompatMode: config.settings.tcpCompatMode ?? false,
         allowLanAccess: config.settings.allowLanAccess ?? false,
         webServerEnabled: config.settings.webServerEnabled ?? true,
@@ -1710,9 +1733,20 @@ export const useAppStore = create<AppState>()(
           allowCapture: true,
           ...(config.settings.minimap ?? {}),
         },
+        releaseWindowWhenIdle: config.settings.releaseWindowWhenIdle ?? true,
         hdrCaptureMode: normalizeHdrCaptureMode(config.settings.hdrCaptureMode),
         hdrBrightness: clampHdrBrightness(config.settings.hdrBrightness),
         fishingOverlay: normalizeFishingOverlaySettings(config.settings.fishingOverlay),
+        // 置顶与透明度是纯运行期状态，热同步（preserveLocal）时必须沿用本端内存值，
+        // 否则别的端改个无关设置就会把桌面端正在置顶的窗口取消置顶、透明度也被重置。
+        // 冷启动（内存为空）才回落到默认值。
+        windowPin: preserveLocal
+          ? currentState.windowPin
+          : normalizeWindowPinSettings({
+              // 只有穿透开关会持久化，置顶与透明度每次都从默认值重新开始。
+              clickThrough:
+                config.settings.windowPinClickThrough ?? defaultWindowPinSettings.clickThrough,
+            }),
         onboardingCompleted: config.settings.onboardingCompleted ?? false,
         setupVersion: config.settings.setupVersion ?? 0,
         preflightAcks: config.settings.preflightAcks ?? [],
@@ -1726,7 +1760,7 @@ export const useAppStore = create<AppState>()(
           stopTasks: 'F11',
           globalEnabled: false,
         },
-        recentlyClosed: (config.recentlyClosed || []).map((rc) => ({
+        recentlyClosed: (config.recentlyClosed || []).map(migrateFlow).map((rc) => ({
           ...rc,
           tasks: rc.tasks.map((t) =>
             isMxuSpecialTask(t.taskName)
@@ -1745,26 +1779,16 @@ export const useAppStore = create<AppState>()(
         // v2.3.0: 恢复预设初始化标记
         presetInitialized: config.presetInitialized ?? false,
         nikkiPresetVersion: config.nikkiPresetVersion ?? 0,
-        // 全局任务设置值：以 global_option 的默认值为基底，合并已保存值（保存值优先）
-        globalOptionValues: (() => {
-          const globalKeys = pi?.global_option;
-          const projectName = pi?.name;
-          if (!globalKeys || globalKeys.length === 0 || !pi?.option) {
-            return restoreOptionValuesFromConfig({ ...legacyFishingOptions(config.instances), ...config.globalOptionValues }, pi, projectName);
-          }
-          const defaults = initializeAllOptionValues(globalKeys, pi.option);
-          return {
-            ...defaults,
-            ...restoreOptionValuesFromConfig({ ...legacyFishingOptions(config.instances), ...config.globalOptionValues }, pi, projectName),
-          };
-        })(),
+        globalOptionValues,
       };
 
       _isImportingConfig = true;
       try {
         set(nextStoreState);
         _configPersistenceGeneration++;
-        _lastPersistedConfigJson = get().projectInterface?.name
+        // 仅桌面冷启动写回迁移结果，热同步不反向触发保存。
+        const persistMigration = migratedFlows.length > 0 && !preserveLocal && isTauri();
+        _lastPersistedConfigJson = !persistMigration && get().projectInterface?.name
           ? JSON.stringify(generateConfig())
           : null;
       } finally {
@@ -1790,6 +1814,7 @@ export const useAppStore = create<AppState>()(
       syncHdrCaptureSettings(loadedHdrMode, loadedHdrBrightness).catch((err) => {
         loggers.app.warn('同步 HDR 采集设置失败:', err);
       });
+      return migratedFlows;
     },
 
     // MaaFramework 状态
@@ -1807,9 +1832,13 @@ export const useAppStore = create<AppState>()(
     instanceCurrentTaskId: {},
     instanceTaskStatus: {},
 
-    setInstanceConnectionStatus: (instanceId, status) => {
+    setInstanceConnectionStatus: (instanceId, status, options) => {
       const previousStatus = get().instanceConnectionStatus[instanceId];
-      if (previousStatus === 'Connected' && status === 'Disconnected') {
+      if (
+        previousStatus === 'Connected' &&
+        status === 'Disconnected' &&
+        !options?.keepRuntimeState
+      ) {
         get().clearControllerRuntimeState(instanceId);
       }
 
@@ -2024,7 +2053,7 @@ export const useAppStore = create<AppState>()(
     // 返回 false）。任务相关事件和初始化恢复时不传此选项，以后端为准。
     restoreBackendStates: (states, options) =>
       set((currentState) => {
-        const skipRunning = options?.skipRunningState ?? false;
+        const skipRunning = (id: string) => options?.skipRunningState || options?.skipRunningFor?.has(id);
         const connectionStatus: Record<string, ConnectionStatus> = {};
         const resourceLoaded: Record<string, boolean> = {};
         const taskStatus: Record<string, TaskStatus | null> = {};
@@ -2038,7 +2067,7 @@ export const useAppStore = create<AppState>()(
         const mappedInstances = currentState.instances.map((instance) => {
           const backendState = states.instances[instance.id];
           if (backendState) {
-            const isRunning = skipRunning ? instance.isRunning : backendState.isRunning;
+            const isRunning = skipRunning(instance.id) ? instance.isRunning : backendState.isRunning;
             if (isRunning !== instance.isRunning) {
               instancesChanged = true;
               return { ...instance, isRunning };
@@ -2073,7 +2102,7 @@ export const useAppStore = create<AppState>()(
             instanceCurrentTaskIndex[instanceId] = trs.currentTaskIndex ?? 0;
 
             // 映射 overall_status → instanceTaskStatus
-            if (skipRunning) {
+            if (skipRunning(instanceId)) {
               const existing = currentState.instanceTaskStatus[instanceId];
               if (existing) {
                 taskStatus[instanceId] = existing;
@@ -2085,6 +2114,13 @@ export const useAppStore = create<AppState>()(
             } else if (trs.overallStatus === 'Failed') {
               taskStatus[instanceId] = 'Failed';
             }
+          }
+        }
+
+        // 前端正在连接、后端还没连上（或实例还没创建）时保留「正在连接」，由连接流程收尾
+        for (const [instanceId, status] of Object.entries(currentState.instanceConnectionStatus)) {
+          if (status === 'Connecting' && connectionStatus[instanceId] !== 'Connected') {
+            connectionStatus[instanceId] = 'Connecting';
           }
         }
 
@@ -2268,6 +2304,13 @@ export const useAppStore = create<AppState>()(
     devMode: false,
     setDevMode: (devMode) => set({ devMode }),
 
+    // 独立调试信息悬浮窗
+    debugOverlay: { ...defaultDebugOverlaySettings },
+    setDebugOverlay: (patch) =>
+      set((state) => ({
+        debugOverlay: normalizeDebugOverlaySettings({ ...state.debugOverlay, ...patch }),
+      })),
+
     // 通信兼容模式
     tcpCompatMode: false,
     explorationEnabled: false,
@@ -2326,6 +2369,10 @@ export const useAppStore = create<AppState>()(
       }
     },
 
+    // 没有任务时断开游戏窗口
+    releaseWindowWhenIdle: true,
+    setReleaseWindowWhenIdle: (enabled) => set({ releaseWindowWhenIdle: enabled }),
+
     // Windows HDR 画面兼容设置（亮度与 auto<->force 热更新，无需重连）
     hdrCaptureMode: 'auto',
     hdrBrightness: 100,
@@ -2346,12 +2393,26 @@ export const useAppStore = create<AppState>()(
 
     // 钓鱼数据悬浮窗设置
     fishingOverlay: { ...defaultFishingOverlaySettings },
+    fishingOverlayPreview: false,
+    fishingOverlayPreviewResetNonce: 0,
     setFishingOverlay: (patch) =>
-      set((state) => ({
-        fishingOverlay: normalizeFishingOverlaySettings({
+      set((state) => {
+        const next = normalizeFishingOverlaySettings({
           ...state.fishingOverlay,
           ...patch,
-        }),
+        });
+        return {
+          fishingOverlay: next,
+          fishingOverlayPreview: next.enabled ? state.fishingOverlayPreview : false,
+        };
+      }),
+    setFishingOverlayPreview: (preview) =>
+      set((state) => ({
+        fishingOverlayPreview: state.fishingOverlay.enabled && Boolean(preview),
+      })),
+    bumpFishingOverlayPreviewReset: () =>
+      set((state) => ({
+        fishingOverlayPreviewResetNonce: state.fishingOverlayPreviewResetNonce + 1,
       })),
     resetFishingOverlayPosition: () =>
       set((state) => ({
@@ -2361,7 +2422,32 @@ export const useAppStore = create<AppState>()(
           customX: undefined,
           customY: undefined,
         }),
+        fishingOverlayPreviewResetNonce: state.fishingOverlayPreviewResetNonce + 1,
       })),
+
+    // 主窗口置顶（Pin）设置
+    windowPin: { ...defaultWindowPinSettings },
+    setWindowPin: (patch) =>
+      set((state) => {
+        const next = normalizeWindowPinSettings({ ...state.windowPin, ...patch });
+        // 只有用户真正拖动滑块才算「手动设置过透明度」；自动套用默认 80% 时
+        // 调用方会显式带上 opacityCustomized，避免把自己也标成手动设置。
+        if (patch.opacity !== undefined && patch.opacityCustomized === undefined) {
+          next.opacityCustomized = true;
+        }
+        // 穿透生效且没手动调过透明度时，自动带上默认半透明。
+        // 放在状态更新里而不是 effect 里：置顶那一次就带着 80% 一起下发，
+        // 不会先按 100% 同步一次再纠正，避免窗口闪一下。
+        if (
+          next.enabled &&
+          next.clickThrough &&
+          !next.opacityCustomized &&
+          next.opacity !== DEFAULT_PIN_CLICK_THROUGH_OPACITY
+        ) {
+          next.opacity = DEFAULT_PIN_CLICK_THROUGH_OPACITY;
+        }
+        return { windowPin: next };
+      }),
 
     // 新用户引导
     onboardingCompleted: false,
@@ -2406,8 +2492,16 @@ export const useAppStore = create<AppState>()(
           configs: state.externalNotification.configs.filter((c) => c.id !== id),
         },
       })),
-    lastNotificationDispatch: null,
-    setLastNotificationDispatch: (value) => set({ lastNotificationDispatch: value }),
+    notificationDeliveryHistory: { generation: 0, pendingTests: new Map(), channels: {}, latest: null },
+    beginNotificationDispatch: (ids, source) => {
+      const history = beginDelivery(get().notificationDeliveryHistory, ids, source);
+      set({ notificationDeliveryHistory: history });
+      return history.generation;
+    },
+    finishNotificationDispatch: (generation, results, source) =>
+      set((state) => ({
+        notificationDeliveryHistory: finishDelivery(state.notificationDeliveryHistory, generation, results, source, Date.now()),
+      })),
 
     // 前置动作连接延迟（默认 5 秒）
     preActionConnectDelaySec: 5,
@@ -2754,12 +2848,11 @@ function canPersistConfig(state: AppState): state is AppState & { projectInterfa
 function generateConfig(): MxuConfig {
   const state = useAppStore.getState();
   const pi = state.projectInterface;
-  const projectName = pi?.name;
   const isWebUI = !isTauri();
   const persistTasks = (tasks: SavedTask[]): SavedTask[] =>
     tasks.map((t) => ({
       ...t,
-      optionValues: persistOptionValues(t.optionValues, pi, projectName),
+      optionValues: persistOptionValues(t.optionValues, pi),
     }));
   return {
     version: '1.0',
@@ -2809,9 +2902,8 @@ function generateConfig(): MxuConfig {
           lastLogCleanupAt: state.lastLogCleanupAt,
           lastCacheCleanupAt: state.lastCacheCleanupAt,
           helpImproveSoftware: state.helpImproveSoftware,
-          helpImproveRouteTelemetry: state.helpImproveRouteTelemetry,
+          helpImproveUsageTelemetry: state.helpImproveUsageTelemetry,
           helpImproveCoastalSamples: state.helpImproveCoastalSamples,
-          helpImproveBlessingStats: state.helpImproveBlessingStats,
           windowSize: bl?.windowSize ?? state.windowSize,
           windowPosition: bl?.windowPosition ?? state.windowPosition,
           showOptionPreview: bl?.showOptionPreview ?? state.showOptionPreview,
@@ -2828,6 +2920,7 @@ function generateConfig(): MxuConfig {
           proxy: state.proxySettings,
           welcomeShownHash: state.welcomeShownHash,
           devMode: state.devMode,
+          debugOverlay: state.debugOverlay,
           tcpCompatMode: state.tcpCompatMode,
           explorationEnabled: state.explorationEnabled,
           exploration: state.explorationSettings,
@@ -2838,16 +2931,17 @@ function generateConfig(): MxuConfig {
           autoRunOnLaunch: state.autoRunOnLaunch,
           autoStartRemovedInstanceName: state.autoStartRemovedInstanceName,
           minimizeToTray: state.minimizeToTray,
+          releaseWindowWhenIdle: state.releaseWindowWhenIdle,
           hdrCaptureMode: state.hdrCaptureMode,
           hdrBrightness: state.hdrBrightness,
           fishingOverlay: state.fishingOverlay,
+          windowPinClickThrough: state.windowPin.clickThrough,
           onboardingCompleted: state.onboardingCompleted,
           setupVersion: state.setupVersion,
           preflightAcks: state.preflightAcks,
-          externalNotification: serializeExternalNotificationSettings(
-            state.externalNotification,
-            state.projectInterface?.name,
-          ),
+          externalNotification: isWebUI
+            ? undefined
+            : serializeExternalNotificationSettings(state.externalNotification),
           preActionConnectDelaySec: state.preActionConnectDelaySec,
           hotkeys: state.hotkeys,
           minimap: state.minimapSettings,
@@ -2855,7 +2949,7 @@ function generateConfig(): MxuConfig {
         customAccents: ba?.customAccents ?? state.customAccents,
       };
     })(),
-    globalOptionValues: persistOptionValues(state.globalOptionValues, pi, projectName),
+    globalOptionValues: persistOptionValues(state.globalOptionValues, pi),
     recentlyClosed: state.recentlyClosed.map((rc) => ({
       ...rc,
       tasks: persistTasks(rc.tasks),
@@ -3003,13 +3097,13 @@ useAppStore.subscribe(
       lastLogCleanupAt: state.lastLogCleanupAt,
       lastCacheCleanupAt: state.lastCacheCleanupAt,
       helpImproveSoftware: state.helpImproveSoftware,
-      helpImproveRouteTelemetry: state.helpImproveRouteTelemetry,
+      helpImproveUsageTelemetry: state.helpImproveUsageTelemetry,
       helpImproveCoastalSamples: state.helpImproveCoastalSamples,
-      helpImproveBlessingStats: state.helpImproveBlessingStats,
       mirrorChyanSettings: state.mirrorChyanSettings,
       proxySettings: state.proxySettings,
       welcomeShownHash: state.welcomeShownHash,
       devMode: state.devMode,
+      debugOverlay: state.debugOverlay,
       tcpCompatMode: state.tcpCompatMode,
       explorationEnabled: state.explorationEnabled,
       explorationSettings: state.explorationSettings,
@@ -3020,9 +3114,13 @@ useAppStore.subscribe(
       autoRunOnLaunch: state.autoRunOnLaunch,
       autoStartRemovedInstanceName: state.autoStartRemovedInstanceName,
       minimizeToTray: state.minimizeToTray,
+      releaseWindowWhenIdle: state.releaseWindowWhenIdle,
       hdrCaptureMode: state.hdrCaptureMode,
       hdrBrightness: state.hdrBrightness,
       fishingOverlay: state.fishingOverlay,
+      // 置顶与透明度是运行期状态，不参与持久化；只订阅穿透开关这一个布尔值，
+      // 拖动透明度滑块不会触发无谓的防抖保存。
+      windowPinClickThrough: state.windowPin.clickThrough,
       onboardingCompleted: state.onboardingCompleted,
       setupVersion: state.setupVersion,
       preflightAcks: state.preflightAcks,

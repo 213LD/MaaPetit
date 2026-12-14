@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from maapetit.agent.account_state import load_account_state, save_account_state
 
@@ -46,20 +47,20 @@ def server_week_key(now: datetime | None = None) -> str:
     return f"{iso.year}-W{iso.week:02d}"
 
 
-def _account_bucket(state: dict) -> dict:
+def _account_bucket(state: dict[str, Any]) -> dict[str, Any]:
     uid = str(state.get("current_uid") or "default")
-    accounts = state.setdefault("accounts", {})
+    accounts = state.get("accounts")
     if not isinstance(accounts, dict):
         accounts = {}
         state["accounts"] = accounts
-    bucket = accounts.setdefault(uid, {})
+    bucket = accounts.get(uid)
     if not isinstance(bucket, dict):
         bucket = {}
         accounts[uid] = bucket
     return bucket
 
 
-def get_daily_progress(day_key: str | None = None) -> dict[str, dict]:
+def get_daily_progress(day_key: str | None = None) -> dict[str, dict[str, object]]:
     target_day = day_key or server_day_key()
     state = load_account_state()
     bucket = _account_bucket(state)
@@ -67,12 +68,16 @@ def get_daily_progress(day_key: str | None = None) -> dict[str, dict]:
     if not isinstance(progress, dict):
         return {}
     entry = progress.get(target_day, {})
-    return dict(entry) if isinstance(entry, dict) else {}
+    return (
+        {str(k): {str(ek): ev for ek, ev in v.items()} for k, v in entry.items() if isinstance(v, dict)}
+        if isinstance(entry, dict)
+        else {}
+    )
 
 
 def is_module_completed_today(module_id: str, day_key: str | None = None) -> bool:
     entry = get_daily_progress(day_key).get(module_id)
-    return isinstance(entry, dict) and entry.get("status") == "done"
+    return entry is not None and entry.get("status") == "done"
 
 
 def record_module_result(
@@ -85,11 +90,11 @@ def record_module_result(
     target_day = day_key or server_day_key()
     state = load_account_state()
     bucket = _account_bucket(state)
-    progress = bucket.setdefault("daily_progress", {})
+    progress = bucket.get("daily_progress")
     if not isinstance(progress, dict):
         progress = {}
         bucket["daily_progress"] = progress
-    day_map = progress.setdefault(target_day, {})
+    day_map = progress.get(target_day)
     if not isinstance(day_map, dict):
         day_map = {}
         progress[target_day] = day_map

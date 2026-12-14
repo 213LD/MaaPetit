@@ -10,11 +10,12 @@ CATEGORY_HEADINGS = (
     ("feat", "### ✨ 新功能"),
     ("opt", "### 🚀 优化"),
     ("fix", "### 🐛 Bug 修复"),
+    ("refactor", "### ♻️ 重构"),
     ("docs", "### 📚 文档"),
 )
 CATEGORY_MAP = dict(CATEGORY_HEADINGS)
 CANONICAL_HEADINGS = tuple(heading for _, heading in CATEGORY_HEADINGS)
-FRAGMENT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.(feat|opt|fix|docs)\.md$")
+FRAGMENT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.(feat|opt|fix|refactor|docs)\.md$")
 README_NAMES = {"readme.md"}
 
 
@@ -23,7 +24,7 @@ def parse_fragment(path: Path) -> tuple[str, list[str]]:
     if match is None:
         raise ValueError(
             f"Invalid changelog fragment filename '{path.name}': "
-            "expected '<short-name>.<feat|opt|fix|docs>.md'"
+            "expected '<short-name>.<feat|opt|fix|refactor|docs>.md'"
         )
     heading = CATEGORY_MAP[match.group(1)]
     try:
@@ -39,7 +40,7 @@ def parse_fragment(path: Path) -> tuple[str, list[str]]:
         if stripped.startswith("#"):
             raise ValueError(
                 f"{path.name}:{line_no}: do not include markdown headings inside changelog.d fragments; "
-                "the category comes from the filename suffix (.feat.md / .opt.md / .fix.md / .docs.md)"
+                "the category comes from the filename suffix (.feat.md / .opt.md / .fix.md / .refactor.md / .docs.md)"
             )
         if raw_line != raw_line.lstrip() and stripped.startswith(("-", "*", "+")):
             raise ValueError(
@@ -72,7 +73,7 @@ def list_fragment_paths(root: Path = ROOT) -> list[Path]:
         if FRAGMENT_NAME_RE.fullmatch(entry.name) is None:
             raise ValueError(
                 f"Invalid file in {FRAGMENTS_DIR}/: '{entry.name}'. "
-                "Use '<short-name>.<feat|opt|fix|docs>.md' (e.g. 'fix-fishing-rod.fix.md')"
+                "Use '<short-name>.<feat|opt|fix|refactor|docs>.md' (e.g. 'fix-fishing-rod.fix.md')"
             )
         fragments.append(entry)
     return fragments

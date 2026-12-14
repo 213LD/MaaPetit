@@ -1,37 +1,51 @@
 """Standalone auto-cooking task for 《星布谷地》(Petit Planet).
 
-Starts from the in-game cooking screen after the user has selected a recipe
-(and optional batch count — the game preserves the slider across rounds, so
-the task never clicks or drags the quantity bar and continues even when fewer
-than 5 portions remain).
+Starts from the in-game cooking screen after the user has selected a recipe.
+When `auto_max_batch` is enabled (default), each round first raises the cooking
+quantity to the maximum available (up to 5x) by clicking the active `+` button
+until it dims, handling cases where the game resets the quantity back to 1
+(e.g. recipes using purple-quality ingredients) while still continuing cleanly
+when fewer than 5 portions remain.
 
-Configurable ingredient quality cap (`blue` / `purple` / `gold`, default `blue`):
+Configurable ingredient quality cap (`white` / `blue` / `purple` / `gold`, default `blue`):
 1. Pre-click slot background verification: scans all visible right-column
    ingredient slots and requires two consecutive settled frames where every
-   slot's outer ring falls within the selected quality range (`normal`/`blue`,
-   up to `purple`, or up to `gold`, fail-closed on unknown/missing slots).
+   slot's outer ring falls within the selected quality range (`normal` only,
+   `normal`/`blue`, up to `purple`, or up to `gold`, fail-closed on
+   unknown/missing slots). When `auto_max_batch` adjusts the quantity, slots
+   are re-verified after maximizing before clicking `开始烹饪`.
 2. Post-click confirmation modal handling: watches for the game's
-   `本次烹饪会使用高品质的食材，是否确认？` dialog. Under `blue`, immediately
-   clicks `取消` and stops (also catching mixed stacks). Under `purple` or
-   `gold`, automatically clicks `开始烹饪` inside the modal to continue cooking.
+   `本次烹饪会使用高品质的食材，是否确认？` dialog. Under `white`/`blue`,
+   immediately clicks `取消` and stops (also catching mixed stacks). Under
+   `purple` or `gold`, automatically clicks `开始烹饪` inside the modal to
+   continue cooking.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from uuid import uuid4
 
 from maa.custom_action import CustomAction
 
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.cooking_vision import (
+    CookStartButton,
     CookingSkipController,
     CookingVision,
     DEFAULT_COOK_MAX_QUALITY,
+    HighQualityWarningHit,
     SAFE_CONTINUE_CLICK,
     normalize_cook_max_quality,
 )
-from maapetit.agent.daily.runtime import Runtime
+from maapetit.agent.daily.runtime import Runtime, capture_original_frame
+from maapetit.agent.diagnostics import save_image
+from maapetit.agent.game_view import click_panel
+from maapetit.agent.img_types import Frame
 from maapetit.agent.registration import agent_action
 from maapetit.agent.task_control import task_time
+from maapetit.paths import app_root
 
 VK_ESCAPE = 27
 
@@ -51,14 +65,20 @@ START_UI_WAIT_TIMEOUT_SEC = 3.0
 SKIP_COOLDOWN_SEC = 0.18
 REWARD_COOLDOWN_SEC = 0.40
 STAGE2_COOLDOWN_SEC = 0.06
+MIRACLE_FEAST_PAUSE_SEC = 1.5
+QUANTITY_MAX_PLUS_CLICKS = 6
+QUANTITY_PLUS_CLICK_DELAY_SEC = 0.12
+DEFAULT_MIRACLE_FEAST_SCREENSHOT_DIR = Path("config/cooking_screenshots/miracle_feast")
 
 _QUALITY_SHORT_LABEL: dict[str, str] = {
+    "white": "仅白色（普通）",
     "blue": "蓝色及以下",
     "purple": "紫色及以下",
     "gold": "金色及以下",
 }
 
 _QUALITY_DETAIL_LABEL: dict[str, str] = {
+    "white": "仅普通（白色）",
     "blue": "普通/蓝色",
     "purple": "普通/蓝/紫色",
     "gold": "普通/蓝/紫/金色",
@@ -73,6 +93,7 @@ class AutoCookResult:
     hq_cancels: int
     esc_presses: int
     hq_confirms: int = 0
+    quantity_clicks: int = 0
 
 
 def _slot_block_message(reason: str, max_quality: str = DEFAULT_COOK_MAX_QUALITY) -> str:
@@ -80,6 +101,7 @@ def _slot_block_message(reason: str, max_quality: str = DEFAULT_COOK_MAX_QUALITY
     scope_short = _QUALITY_SHORT_LABEL[tier]
     scope_detail = _QUALITY_DETAIL_LABEL[tier]
     messages = {
+        "blue_slot": f"检测到蓝色（优质）食材已进入右侧槽位，超出所选品质范围（{scope_short}），已自动停机。",
         "purple_slot": f"检测到紫色（特优）食材已进入右侧槽位，超出所选品质范围（{scope_short}），已自动停机。",
         "gold_slot": f"检测到金色（顶级）食材已进入右侧槽位，超出所选品质范围（{scope_short}），已自动停机。",
         "no_slots": "未检测到右侧食材槽位，已自动停机。",
@@ -103,12 +125,90 @@ def _dismiss_hq_warning(
         runtime.click(still_open.cancel_point[0], still_open.cancel_point[1], post_delay=0.35)
 
 
+def _maximize_batch_quantity(
+    runtime: Runtime,
+    vision: CookingVision,
+    frame: Frame,
+    cook_btn: CookStartButton,
+    *,
+    max_clicks: int = QUANTITY_MAX_PLUS_CLICKS,
+    click_delay_sec: float = QUANTITY_PLUS_CLICK_DELAY_SEC,
+) -> tuple[Frame, CookStartButton | None, int, HighQualityWarningHit | None]:
+    """Click the active quantity `+` button until disabled (5x MAX / max craftable) or cap reached."""
+    cur_frame = frame
+    cur_btn: CookStartButton | None = cook_btn
+    clicks_done = 0
+    for _ in range(max(0, max_clicks)):
+        if runtime.stopped or cur_btn is None or not cur_btn.enabled:
+            break
+        plus_btn = vision.detect_quantity_plus_button(cur_frame, cur_btn)
+        if plus_btn is None:
+            break
+        runtime.click(
+            plus_btn.click_point[0],
+            plus_btn.click_point[1],
+            post_delay=max(0.0, click_delay_sec),
+        )
+        clicks_done += 1
+        if runtime.stopped:
+            break
+        cur_frame = runtime.capture()
+        hq = vision.detect_high_quality_warning(cur_frame, allow_structural_fallback=False)
+        if hq is not None:
+            return (cur_frame, None, clicks_done, hq)
+        cur_btn = vision.detect_cook_button(cur_frame)
+    return (cur_frame, cur_btn, clicks_done, None)
+
+
+@dataclass
+class _MiracleFeastScreenshot:
+    directory: Path | None
+    mask_uid: bool = True
+    handled: bool = False
+
+    def try_capture(self, runtime: Runtime, frame: Frame) -> bool:
+        """Hold on the result screen once, before the next continue click."""
+        if self.directory is None or self.handled or runtime.stopped:
+            return False
+        try:
+            hit = runtime.find_text(r"奇\s*[迹跡蹟]\s*的\s*盛\s*宴", frame=frame, regex=True)
+        except Exception as exc:
+            self.handled = True
+            runtime.log(f"本轮奇迹盛宴 OCR 不可用，继续烹饪（{type(exc).__name__}）。")
+            return False
+        if hit is None or runtime.stopped:
+            return False
+        self.handled = True
+        runtime.sleep(MIRACLE_FEAST_PAUSE_SEC)
+        if runtime.stopped:
+            return True
+        # The OCR frame predates the settlement animation. Even the fallback
+        # must be a fresh capture after the pause.
+        screenshot = capture_original_frame(getattr(runtime, "controller", None), frame)
+        if screenshot is None and not runtime.stopped:
+            screenshot = runtime.capture()
+        if runtime.stopped:
+            return True
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        path = self.directory / f"{stamp}-{uuid4().hex[:8]}.png"
+        try:
+            save_image(path, screenshot, full_frame=self.mask_uid)
+        except Exception as exc:
+            runtime.log(f"奇迹盛宴截图保存失败，继续烹饪（{type(exc).__name__}）。")
+        else:
+            runtime.log(f"已保存奇迹盛宴截图：{path.name}")
+        return True
+
+
 def run_auto_cook_loop(
     runtime: Runtime,
     vision: CookingVision,
     *,
     max_rounds: int = 0,
     max_quality: str = DEFAULT_COOK_MAX_QUALITY,
+    auto_max_batch: bool = True,
+    miracle_feast_screenshot_dir: Path | None = None,
+    miracle_feast_screenshot_mask_uid: bool = True,
     settle_sec: float = POST_RETURN_SETTLE_SEC,
     double_check_sec: float = DOUBLE_CHECK_INTERVAL_SEC,
     poll_sec: float = POST_CLICK_POLL_INTERVAL_SEC,
@@ -118,6 +218,7 @@ def run_auto_cook_loop(
     disabled_confirm_sec: float = POST_CLICK_DISABLED_CONFIRM_SEC,
     hq_confirm_retry_sec: float = HQ_CONFIRM_RETRY_SEC,
     round_clear_timeout_sec: float = ROUND_CLEAR_TIMEOUT_SEC,
+    quantity_click_delay_sec: float = QUANTITY_PLUS_CLICK_DELAY_SEC,
 ) -> AutoCookResult:
     """Execute the auto-cooking state machine on an active `Runtime`."""
     if not vision.auto_cook_ready:
@@ -131,15 +232,19 @@ def run_auto_cook_loop(
     hq_cancels = 0
     hq_confirms = 0
     esc_presses = 0
+    quantity_clicks = 0
     stop_reason = ""
     limit_desc = f"上限 {max_rounds} 轮" if max_rounds > 0 else "不限轮数"
-    if tier == "blue":
+    batch_desc = "每轮自动拉满数量" if auto_max_batch else "保持当前数量"
+    if tier == "white":
+        quality_desc = "品质范围：仅白色（普通）（仅普通放行，遇蓝/紫/金槽位或高品质弹窗自动取消并停机）"
+    elif tier == "blue":
         quality_desc = "品质范围：蓝色及以下（普通/蓝色放行，高品质弹窗自动取消并停机）"
     elif tier == "purple":
         quality_desc = "品质范围：紫色及以下（普通/蓝/紫色放行并自动确认高品质弹窗，遇金色槽位停机）"
     else:
         quality_desc = "品质范围：金色及以下（全部品质放行并自动确认高品质弹窗）"
-    runtime.log(f"自动做菜已启动（{limit_desc}；{quality_desc}）。")
+    runtime.log(f"自动做菜已启动（{limit_desc}；{batch_desc}；{quality_desc}）。")
 
     # Wait briefly for the cooking screen (or clear a leftover cutscene/reward if started mid-cook).
     start_deadline = task_time.monotonic() + max(0.2, start_wait_sec)
@@ -151,6 +256,7 @@ def run_auto_cook_loop(
         reward_cooldown=REWARD_COOLDOWN_SEC,
     )
     next_esc_at = 0.0
+    preflight_screenshot = _MiracleFeastScreenshot(miracle_feast_screenshot_dir, mask_uid=miracle_feast_screenshot_mask_uid)
     while not runtime.stopped:
         frame = runtime.capture()
         hq = vision.detect_high_quality_warning(frame, allow_structural_fallback=False)
@@ -175,11 +281,14 @@ def run_auto_cook_loop(
         )
         if decision.action == "esc":
             if now >= next_esc_at:
+                if decision.kind == "stage2" and preflight_screenshot.try_capture(runtime, frame):
+                    start_deadline = max(start_deadline, task_time.monotonic() + 4.0)
+                    continue
                 if decision.kind == "skip":
                     runtime.press_key(VK_ESCAPE, post_delay=0.08)
                 else:
                     post_delay = 0.02 if decision.kind == "stage2" else 0.08
-                    runtime.click(SAFE_CONTINUE_CLICK[0], SAFE_CONTINUE_CLICK[1], post_delay=post_delay)
+                    click_panel(runtime, *SAFE_CONTINUE_CLICK, post_delay=post_delay)
                 esc_presses += 1
                 now_done = task_time.monotonic()
                 preflight_ctrl.on_acted(decision, now_done)
@@ -271,6 +380,46 @@ def run_auto_cook_loop(
                 runtime.log(f"{_slot_block_message(report1.blocked_reason, tier)}（已完成 {rounds} 轮）")
                 break
 
+        if auto_max_batch:
+            frame1, btn1, round_qty_clicks, hq_qty = _maximize_batch_quantity(
+                runtime,
+                vision,
+                frame1,
+                btn1,
+                click_delay_sec=quantity_click_delay_sec,
+            )
+            quantity_clicks += round_qty_clicks
+            if runtime.stopped:
+                break
+            if hq_qty is not None:
+                hq_cancels += 1
+                runtime.log("调整数量时检测到高品质食材确认弹窗，正在点击「取消」并安全停机。")
+                _dismiss_hq_warning(runtime, vision, hq_qty.cancel_point)
+                stop_reason = "hq_warning_modal"
+                break
+            if btn1 is None:
+                stop_reason = "cooking_ui_closed"
+                runtime.log(f"烹饪界面已关闭或离开（已完成 {rounds} 轮），自动做菜安全停止。")
+                break
+            if not btn1.enabled:
+                stop_reason = "ingredients_exhausted"
+                runtime.log(f"「开始烹饪」按钮当前不可用（材料已耗尽或未满足配方，共完成 {rounds} 轮），自动做菜安全停止。")
+                break
+            if round_qty_clicks > 0:
+                runtime.log(f"本轮已自动点击「+」{round_qty_clicks} 次将烹饪数量调至最大。", detail=True)
+                report1 = vision.inspect_slots(frame1, max_quality=tier)
+                if not report1.allowed and report1.blocked_reason == "no_slots":
+                    if double_check_sec > 0:
+                        runtime.sleep(double_check_sec)
+                        if runtime.stopped:
+                            break
+                    frame1 = runtime.capture()
+                    report1 = vision.inspect_slots(frame1, max_quality=tier)
+                if not report1.allowed:
+                    stop_reason = report1.blocked_reason
+                    runtime.log(f"{_slot_block_message(report1.blocked_reason, tier)}（已完成 {rounds} 轮）")
+                    break
+
         # Confirm with a second settled frame so we never click during a post-deduction slot swap.
         if double_check_sec > 0:
             runtime.sleep(double_check_sec)
@@ -297,7 +446,7 @@ def run_auto_cook_loop(
             runtime.log(f"{_slot_block_message(report2.blocked_reason, tier)}（已完成 {rounds} 轮）")
             break
 
-        # ---- Click `开始烹饪` (never touches the quantity bar) ----
+        # ---- Click `开始烹饪` ----
         click_pt = btn2.click_point
         runtime.click(click_pt[0], click_pt[1], post_delay=0.18)
 
@@ -320,6 +469,7 @@ def run_auto_cook_loop(
         )
         skip_ctrl.arm_from_cook_menu(click_started)
         next_esc_at = 0.0
+        round_screenshot = _MiracleFeastScreenshot(miracle_feast_screenshot_dir, mask_uid=miracle_feast_screenshot_mask_uid)
         round_finished = False
         aborted = False
 
@@ -381,7 +531,7 @@ def run_auto_cook_loop(
                 round_finished = True
                 break
 
-            # Stage 1 skip -> Stage 2 unconditional rapid Esc -> Stage 3 single-close reward.
+            # Stage 1 Esc skip -> Stage 2 rapid clicks -> Stage 3 reward dismissal.
             if btn is None:
                 disabled_streak = 0
                 disabled_since = None
@@ -397,13 +547,16 @@ def run_auto_cook_loop(
                 if decision.action == "esc":
                     seen_cook_overlay = True
                     if now >= next_esc_at:
+                        if decision.kind == "stage2" and round_screenshot.try_capture(runtime, frame):
+                            round_deadline = max(round_deadline, task_time.monotonic() + 10.0)
+                            continue
                         if decision.kind == "skip":
                             runtime.press_key(VK_ESCAPE, post_delay=0.08)
                         else:
                             post_delay = 0.02 if decision.kind == "stage2" else 0.08
-                            runtime.click(
-                                SAFE_CONTINUE_CLICK[0],
-                                SAFE_CONTINUE_CLICK[1],
+                            click_panel(
+                                runtime,
+                                *SAFE_CONTINUE_CLICK,
                                 post_delay=post_delay,
                             )
                         esc_presses += 1
@@ -504,6 +657,7 @@ def run_auto_cook_loop(
         hq_cancels=hq_cancels,
         esc_presses=esc_presses,
         hq_confirms=hq_confirms,
+        quantity_clicks=quantity_clicks,
     )
 
 
@@ -512,16 +666,29 @@ class AutoCookAction(CustomAction):
     """Standalone auto-cooking loop for 《星布谷地》."""
 
     def run(self, context, argv):
-        params = parse_custom_param(getattr(argv, "custom_action_param", None), "自动做菜参数")
+        params = parse_custom_param(argv.custom_action_param, "自动做菜参数")
         max_rounds = max(0, int(params.get("max_rounds", 0) or 0))
         max_quality = normalize_cook_max_quality(params.get("max_quality", DEFAULT_COOK_MAX_QUALITY))
+        auto_max_batch = params.get("auto_max_batch") is not False
         runtime = Runtime(context)
-        vision = CookingVision()
+        screenshot_dir = None
+        if params.get("auto_miracle_feast_screenshot") is True:
+            raw = params.get("miracle_feast_screenshot_dir")
+            configured = raw.strip() if isinstance(raw, str) else ""
+            try:
+                directory = Path(configured).expanduser() if configured else DEFAULT_MIRACLE_FEAST_SCREENSHOT_DIR
+                screenshot_dir = directory if directory.is_absolute() else app_root() / directory
+            except (ValueError, RuntimeError) as exc:
+                runtime.log(f"奇迹盛宴截图目录无效，继续烹饪（{type(exc).__name__}）。")
+        vision = CookingVision(horizontal_scale_fn=lambda: runtime.capture_horizontal_scale)
         result = run_auto_cook_loop(
             runtime,
             vision,
             max_rounds=max_rounds,
             max_quality=max_quality,
+            auto_max_batch=auto_max_batch,
+            miracle_feast_screenshot_dir=screenshot_dir,
+            miracle_feast_screenshot_mask_uid=params.get("miracle_feast_screenshot_mask_uid") is not False,
         )
 
         from maapetit.agent.telemetry import record_task_metrics
@@ -532,7 +699,9 @@ class AutoCookAction(CustomAction):
             hq_cancels=result.hq_cancels,
             hq_confirms=result.hq_confirms,
             esc_presses=result.esc_presses,
+            quantity_clicks=result.quantity_clicks,
             max_rounds=max_rounds,
             max_quality=max_quality,
+            auto_max_batch=auto_max_batch,
         )
         return result.succeeded

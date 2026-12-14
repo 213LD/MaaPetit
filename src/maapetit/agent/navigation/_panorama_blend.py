@@ -11,12 +11,13 @@ import math
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import F32Array, Frame, MaskBool
 from ._panorama_reg import _to_gray
 
 
 def _tile_canvas_roi(
-    tw: int, th: int, ms: np.ndarray, cw: int, ch: int,
-) -> tuple[int, int, int, int, np.ndarray] | None:
+    tw: int, th: int, ms: Frame, cw: int, ch: int,
+) -> tuple[int, int, int, int, Frame] | None:
     """计算瓦片经 `ms` 映射到画布后的 tight ROI `(x0, y0, rw, rh, m_local)`。"""
     corners = np.array([[0.0, 0.0, 1.0], [tw, 0.0, 1.0], [tw, th, 1.0], [0.0, th, 1.0]], dtype=np.float64).T
     pts = ms @ corners
@@ -33,7 +34,7 @@ def _tile_canvas_roi(
     return (x0, y0, rw, rh, m_loc)
 
 
-def _apply_soft_gain_luma(luma: np.ndarray, gain: np.ndarray | float) -> np.ndarray:
+def _apply_soft_gain_luma(luma: Frame, gain: Frame | float) -> Frame:
     """对灰度图施加带高光软肩滚降（接近 244 平滑衰减）的增益校正，防止亮雪地/沙滩截断过曝。"""
     roll = np.clip((244.0 - luma) * (1.0 / 84.0), 0.0, 1.0)
     if isinstance(gain, (int, float)):
@@ -45,16 +46,16 @@ def _apply_soft_gain_luma(luma: np.ndarray, gain: np.ndarray | float) -> np.ndar
 
 
 def _fit_radial_gain_map(
-    grays: Sequence[np.ndarray],
-    rois: Sequence[tuple[int, int, int, int, np.ndarray] | None],
-    dist_norm: np.ndarray,
-    val_src: np.ndarray,
-    best_idx: np.ndarray,
-    min_dist: np.ndarray,
-    prim_gray: np.ndarray,
+    grays: Sequence[Frame],
+    rois: Sequence[tuple[int, int, int, int, Frame] | None],
+    dist_norm: Frame,
+    val_src: Frame,
+    best_idx: Frame,
+    min_dist: Frame,
+    prim_gray: Frame,
     *,
     gain_range: tuple[float, float] = (0.65, 1.55),
-) -> np.ndarray | None:
+) -> Frame | None:
     """在重叠区基于次优瓦片与 Voronoi 主瓦片亮度比拟合温和低频径向增益（局部 ROI 加速）。"""
     if len(grays) < 2:
         return None
@@ -64,15 +65,15 @@ def _fit_radial_gain_map(
         if roi is None:
             continue
         x0, y0, rw, rh, m_loc = roi
-        kg = cv2.warpAffine(gray_src, m_loc, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
-        vw = cv2.warpAffine(val_src, m_loc, (rw, rh), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0) > 0.5
+        kg = cv2.warpAffine(gray_src, m_loc, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+        vw = cv2.warpAffine(val_src, m_loc, (rw, rh), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT) > 0.5
         b_sub = best_idx[y0 : y0 + rh, x0 : x0 + rw]
         md_sub = min_dist[y0 : y0 + rh, x0 : x0 + rw]
         pg_sub = prim_gray[y0 : y0 + rh, x0 : x0 + rw]
         ov = vw & (b_sub != k) & (md_sub < 0.60) & (pg_sub > 55.0) & (kg > 22.0)
         if int(np.count_nonzero(ov)) < 180:
             continue
-        dw = cv2.warpAffine(dist_norm, m_loc, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=99.0)
+        dw = cv2.warpAffine(dist_norm, m_loc, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(99.0,))
         ds, rs = dw[ov], pg_sub[ov] / np.maximum(kg[ov], 10.0)
         for b in range(len(r_bins) - 1):
             mb = (ds >= r_bins[b]) & (ds < r_bins[b + 1])
@@ -93,12 +94,12 @@ def _fit_radial_gain_map(
 
 
 def _fit_tile_scalar_gains(
-    grays: Sequence[np.ndarray],
-    rois: Sequence[tuple[int, int, int, int, np.ndarray] | None],
-    val_src: np.ndarray,
-    best_idx: np.ndarray,
-    prim_gray: np.ndarray,
-    gain_map: np.ndarray | None,
+    grays: Sequence[Frame],
+    rois: Sequence[tuple[int, int, int, int, Frame] | None],
+    val_src: Frame,
+    best_idx: Frame,
+    prim_gray: Frame,
+    gain_map: Frame | None,
 ) -> list[float]:
     """在中灰（28..228）重叠区拟合单跳阻尼瓦片曝光系数并钳位 `[0.88, 1.14]`，避免链式漂移。"""
     n = len(grays)
@@ -115,7 +116,7 @@ def _fit_tile_scalar_gains(
             sel = best_idx[y0 : y0 + rh, x0 : x0 + rw] == k
             if not np.any(sel):
                 continue
-            gw = cv2.warpAffine(cg, m_loc, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+            gw = cv2.warpAffine(cg, m_loc, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
             prim_c[y0 : y0 + rh, x0 : x0 + rw][sel] = gw[sel]
     else:
         prim_c = prim_gray
@@ -124,8 +125,8 @@ def _fit_tile_scalar_gains(
         if roi is None:
             continue
         x0, y0, rw, rh, m_loc = roi
-        kg = cv2.warpAffine(cg, m_loc, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
-        vw = cv2.warpAffine(val_src, m_loc, (rw, rh), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0) > 0.5
+        kg = cv2.warpAffine(cg, m_loc, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+        vw = cv2.warpAffine(val_src, m_loc, (rw, rh), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT) > 0.5
         b_sub = best_idx[y0 : y0 + rh, x0 : x0 + rw]
         pc_sub = prim_c[y0 : y0 + rh, x0 : x0 + rw]
         ov = vw & (b_sub != k) & (b_sub >= 0) & (pc_sub > 28.0) & (pc_sub < 228.0) & (kg > 28.0) & (kg < 228.0)
@@ -139,7 +140,7 @@ def _fit_tile_scalar_gains(
     return gains
 
 
-def _smooth_mask_penalty(mask: np.ndarray, *, peak: float, feather_px: float) -> np.ndarray:
+def _smooth_mask_penalty(mask: MaskBool, *, peak: float, feather_px: float) -> F32Array:
     """将二值掩膜扩展为二次平滑衰减罚分场，避免接缝在掩膜矩形边缘产生 1px 硬切边。"""
     m_bool = np.asarray(mask, dtype=bool)
     if feather_px <= 0.5:
@@ -150,18 +151,18 @@ def _smooth_mask_penalty(mask: np.ndarray, *, peak: float, feather_px: float) ->
 
 
 def blend_rigid_tiles(
-    strips: Sequence[np.ndarray],
+    strips: Sequence[Frame],
     used_indices: Sequence[int],
-    transforms: Sequence[np.ndarray],
-    dyn_masks: Sequence[np.ndarray],
-    player_masks: Sequence[np.ndarray | None],
+    transforms: Sequence[Frame],
+    dyn_masks: Sequence[MaskBool],
+    player_masks: Sequence[MaskBool | None],
     *,
     max_canvas_w: int,
     max_canvas_h: int,
     seam_px: float = 8.0,
     gain_comp: bool = True,
-    tile_valid_mask: np.ndarray | None = None,
-) -> tuple[np.ndarray, list[np.ndarray], float, float]:
+    tile_valid_mask: MaskBool | None = None,
+) -> tuple[Frame, list[Frame], float, float]:
     """局部 ROI 加速版 Voronoi 主瓦片选通 + 窄缝羽化（~8px）+ 温和径向/标量曝光对齐。"""
     th, tw = strips[0].shape[:2]
     corners = np.array([[0.0, 0.0, 1.0], [tw, 0.0, 1.0], [tw, th, 1.0], [0.0, th, 1.0]], dtype=np.float64).T
@@ -207,7 +208,7 @@ def blend_rigid_tiles(
     edge_fade_src = np.where(val_src > 0.5, np.maximum(1e-4, t_fade * t_fade * (3.0 - 2.0 * t_fade)), 0.0).astype(np.float32)
     base_dist += 0.72 * ((1.0 - t_fade) ** 2)
 
-    def _tile_dist_src(s_idx: int) -> np.ndarray:
+    def _tile_dist_src(s_idx: int) -> Frame:
         dm = dyn_masks[s_idx]
         pm = player_masks[s_idx]
         has_d = bool(np.any(dm))
@@ -222,10 +223,10 @@ def blend_rigid_tiles(
             d_src += _smooth_mask_penalty(pm, peak=4.0, feather_px=22.0)
         return d_src
 
-    shifted: list[np.ndarray] = []
-    rois: list[tuple[int, int, int, int, np.ndarray] | None] = []
-    dist_srcs: list[np.ndarray] = []
-    grays: list[np.ndarray] = []
+    shifted: list[Frame] = []
+    rois: list[tuple[int, int, int, int, Frame] | None] = []
+    dist_srcs: list[Frame] = []
+    grays: list[Frame] = []
     min_dist = np.full((ch, cw), 99.0, dtype=np.float32)
     best_idx = np.full((ch, cw), -1, dtype=np.int16)
     prim_gray = np.zeros((ch, cw), dtype=np.float32) if gain_comp else np.empty((0, 0), dtype=np.float32)
@@ -245,15 +246,15 @@ def blend_rigid_tiles(
         if roi is None:
             continue
         x0, y0, rw, rh, m_loc = roi
-        dw = cv2.warpAffine(d_src, m_loc, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=99.0)
-        vw = cv2.warpAffine(val_src, m_loc, (rw, rh), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0) > 0.5
+        dw = cv2.warpAffine(d_src, m_loc, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(99.0,))
+        vw = cv2.warpAffine(val_src, m_loc, (rw, rh), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT) > 0.5
         md_sub = min_dist[y0 : y0 + rh, x0 : x0 + rw]
         better = vw & (dw < md_sub)
         if np.any(better):
             md_sub[better] = dw[better]
             best_idx[y0 : y0 + rh, x0 : x0 + rw][better] = int(k)
             if gain_comp:
-                gw = cv2.warpAffine(g_src, m_loc, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+                gw = cv2.warpAffine(g_src, m_loc, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
                 prim_gray[y0 : y0 + rh, x0 : x0 + rw][better] = gw[better]
 
     gain_map = (
@@ -274,8 +275,8 @@ def blend_rigid_tiles(
         if roi is None:
             continue
         x0, y0, rw, rh, m_loc = roi
-        dw = cv2.warpAffine(d_src, m_loc, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=99.0)
-        vw = cv2.warpAffine(val_src, m_loc, (rw, rh), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0) > 0.5
+        dw = cv2.warpAffine(d_src, m_loc, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(99.0,))
+        vw = cv2.warpAffine(val_src, m_loc, (rw, rh), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT) > 0.5
         dd = np.maximum(0.0, dw - min_dist[y0 : y0 + rh, x0 : x0 + rw]) * inv_sig
         active = vw & (dd <= 3.5)
         if not np.any(active):
@@ -290,7 +291,7 @@ def blend_rigid_tiles(
             eff_gain = np.where(raw_g > 1.0, 1.0 + (raw_g - 1.0) * roll, raw_g)
             src_im = np.clip(src_im * eff_gain[:, :, None], 0.0, 255.0)
         im_w = cv2.warpAffine(src_im, m_loc, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0.0, 0.0, 0.0))
-        ef_w = cv2.warpAffine(edge_fade_src, m_loc, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+        ef_w = cv2.warpAffine(edge_fade_src, m_loc, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
         wt = np.where(active, np.exp(-(dd * dd)) * np.maximum(1e-4, ef_w), 0.0).astype(np.float32)
         acc[y0 : y0 + rh, x0 : x0 + rw] += im_w * wt[:, :, None]
         w_acc[y0 : y0 + rh, x0 : x0 + rw] += wt

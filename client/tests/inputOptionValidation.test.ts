@@ -10,44 +10,44 @@ const fishingInterface: ProjectInterface = {
   resource: [{ name: 'default', path: ['./resource'], controller: ['petit_windows'] }],
   task: [
     {
-      name: 'fishing_spot',
-      entry: 'MaaPetit_Fishing',
-      option: ['Fishing_MaxCasts', 'Fishing_CustomStop'],
+      name: 'fishing_coastal',
+      entry: 'MaaPetit_CoastalFishing',
+      option: ['CoastalFishing_MaxCatches', 'CoastalFishing_CustomStop'],
     },
   ],
   option: {
-    Fishing_MaxCasts: {
+    CoastalFishing_MaxCatches: {
       type: 'select',
       default_case: '20',
       cases: [
         {
           name: '20',
           pipeline_override: {
-            MaaPetit_Fishing: { custom_action_param: { max_casts: 20 } },
+            MaaPetit_CoastalFishing: { custom_action_param: { max_catches: 20 } },
           },
         },
       ],
     },
-    Fishing_CustomStop: {
+    CoastalFishing_CustomStop: {
       type: 'switch',
       default_case: 'No',
       cases: [
         {
           name: 'Yes',
-          option: ['Fishing_CustomStopLimits'],
+          option: ['CoastalFishing_CustomStopLimits'],
           pipeline_override: {
-            MaaPetit_Fishing: { custom_action_param: { custom_stop: true } },
+            MaaPetit_CoastalFishing: { custom_action_param: { custom_stop: true } },
           },
         },
         {
           name: 'No',
           pipeline_override: {
-            MaaPetit_Fishing: { custom_action_param: { custom_stop: false } },
+            MaaPetit_CoastalFishing: { custom_action_param: { custom_stop: false } },
           },
         },
       ],
     },
-    Fishing_CustomStopLimits: {
+    CoastalFishing_CustomStopLimits: {
       type: 'input',
       min_filled: 1,
       min_filled_msg: 'At least one field required',
@@ -68,7 +68,7 @@ const fishingInterface: ProjectInterface = {
         },
       ],
       pipeline_override: {
-        MaaPetit_Fishing: {
+        MaaPetit_CoastalFishing: {
           custom_action_param: {
             custom_target_catches: '{target_catches}',
             custom_max_duration_minutes: '{max_duration_minutes}',
@@ -82,7 +82,7 @@ const fishingInterface: ProjectInterface = {
 function makeTask(optionValues: SelectedTask['optionValues']): SelectedTask {
   return {
     id: 'task-1',
-    taskName: 'fishing_spot',
+    taskName: 'fishing_coastal',
     enabled: true,
     expanded: true,
     optionValues,
@@ -92,7 +92,7 @@ function makeTask(optionValues: SelectedTask['optionValues']): SelectedTask {
 describe('inputOptionValidation & pipelineOverride for custom fishing stop', () => {
   it('skips nested input validation when custom stop switch is off (legacy config)', () => {
     const task = makeTask({
-      Fishing_MaxCasts: { type: 'select', caseName: '20' },
+      CoastalFishing_MaxCatches: { type: 'select', caseName: '20' },
     });
     const violations = validateInstanceInputOptions([task], fishingInterface, 'petit_windows', 'default');
     expect(violations).toEqual([]);
@@ -100,15 +100,15 @@ describe('inputOptionValidation & pipelineOverride for custom fishing stop', () 
     const overrides = JSON.parse(
       generateTaskPipelineOverride(task, fishingInterface, 'petit_windows', 'default'),
     );
-    const merged = overrides[overrides.length - 1].MaaPetit_Fishing.custom_action_param;
-    expect(merged.max_casts).toBe(20);
+    const merged = overrides[overrides.length - 1].MaaPetit_CoastalFishing.custom_action_param;
+    expect(merged.max_catches).toBe(20);
     expect(merged.custom_stop).toBe(false);
   });
 
   it('requires at least one field when custom stop is enabled', () => {
     const task = makeTask({
-      Fishing_CustomStop: { type: 'switch', value: true },
-      Fishing_CustomStopLimits: {
+      CoastalFishing_CustomStop: { type: 'switch', value: true },
+      CoastalFishing_CustomStopLimits: {
         type: 'input',
         values: { target_catches: '', max_duration_minutes: '   ' },
       },
@@ -121,8 +121,8 @@ describe('inputOptionValidation & pipelineOverride for custom fishing stop', () 
   it('rejects 0, negative, decimal, and non-numeric values via verify regex', () => {
     for (const bad of ['0', '-5', '1.5', 'abc', '05']) {
       const task = makeTask({
-        Fishing_CustomStop: { type: 'switch', value: true },
-        Fishing_CustomStopLimits: {
+        CoastalFishing_CustomStop: { type: 'switch', value: true },
+        CoastalFishing_CustomStopLimits: {
           type: 'input',
           values: { target_catches: bad, max_duration_minutes: '30' },
         },
@@ -134,8 +134,8 @@ describe('inputOptionValidation & pipelineOverride for custom fishing stop', () 
 
   it('accepts single-field or dual-field positive integers and emits valid integer pipeline_override', () => {
     const task = makeTask({
-      Fishing_CustomStop: { type: 'switch', value: true },
-      Fishing_CustomStopLimits: {
+      CoastalFishing_CustomStop: { type: 'switch', value: true },
+      CoastalFishing_CustomStopLimits: {
         type: 'input',
         values: { target_catches: '13', max_duration_minutes: '' },
       },
@@ -145,7 +145,7 @@ describe('inputOptionValidation & pipelineOverride for custom fishing stop', () 
     const overrides = JSON.parse(
       generateTaskPipelineOverride(task, fishingInterface, 'petit_windows', 'default'),
     );
-    const merged = overrides[overrides.length - 1].MaaPetit_Fishing.custom_action_param;
+    const merged = overrides[overrides.length - 1].MaaPetit_CoastalFishing.custom_action_param;
     expect(merged.custom_stop).toBe(true);
     expect(merged.custom_target_catches).toBe(13);
     expect(merged.custom_max_duration_minutes).toBe(0);
@@ -153,8 +153,8 @@ describe('inputOptionValidation & pipelineOverride for custom fishing stop', () 
 
   it('normalizes leading-zero or malformed int values safely without breaking JSON.parse', () => {
     const task = makeTask({
-      Fishing_CustomStop: { type: 'switch', value: true },
-      Fishing_CustomStopLimits: {
+      CoastalFishing_CustomStop: { type: 'switch', value: true },
+      CoastalFishing_CustomStopLimits: {
         type: 'input',
         values: { target_catches: '05', max_duration_minutes: '1.5' },
       },
@@ -162,7 +162,7 @@ describe('inputOptionValidation & pipelineOverride for custom fishing stop', () 
     const overrides = JSON.parse(
       generateTaskPipelineOverride(task, fishingInterface, 'petit_windows', 'default'),
     );
-    const merged = overrides[overrides.length - 1].MaaPetit_Fishing.custom_action_param;
+    const merged = overrides[overrides.length - 1].MaaPetit_CoastalFishing.custom_action_param;
     expect(merged.custom_target_catches).toBe(5);
     expect(merged.custom_max_duration_minutes).toBe(0);
   });

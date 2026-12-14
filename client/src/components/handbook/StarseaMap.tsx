@@ -13,9 +13,9 @@ interface Props {
   visited: ReadonlySet<string>;
   highlighted: ReadonlySet<string>;
   getName: (islet: Islet) => string;
-  getRegion: (id: string) => string;
+  getRegion?: (id: string) => string;
   onSelect: (id: string) => void;
-  onGate: (id: string) => void;
+  onGate?: (id: string) => void;
 }
 
 const STARS = Array.from({ length: 92 }, (_, index) => ({
@@ -46,9 +46,7 @@ export function StarseaMap({
   visited,
   highlighted,
   getName,
-  getRegion,
   onSelect,
-  onGate,
 }: Props) {
   const gradient = useId();
   const optionB = regionId ? STARSEA_OPTION_B_REGIONS[regionId] : undefined;
@@ -60,26 +58,8 @@ export function StarseaMap({
       <div
         role="group"
         aria-label={name}
-        className="relative flex flex-1 min-h-[380px] w-full items-center justify-center overflow-hidden rounded-[12px] border border-[#23375a] bg-[radial-gradient(ellipse_at_50%_45%,#1a2e55_0%,#0d1930_75%,#091224_100%)] p-4 select-none [container-type:size]"
+        className="relative flex flex-1 min-h-[260px] md:min-h-[380px] w-full items-center justify-center overflow-hidden rounded-[12px] border border-[#23375a] bg-[radial-gradient(ellipse_at_50%_45%,#1a2e55_0%,#0d1930_75%,#091224_100%)] p-2 md:p-4 select-none [container-type:size]"
       >
-        {/* Named inter-region gate jump buttons (H83 <-> H84 / T31) */}
-        {map.gates.length > 0 && (
-          <div className="absolute right-3 top-3 z-20 flex flex-wrap items-center gap-1.5">
-            {map.gates.map((gate) => (
-              <button
-                key={gate.to}
-                type="button"
-                aria-label={getRegion(gate.to)}
-                onClick={() => onGate(gate.to)}
-                className="inline-flex h-7 items-center gap-1 rounded-[8px] border border-[#5f82ba]/60 bg-[#172848]/90 px-2.5 text-[12px] font-medium text-[#e8f0ff] hover:border-[#9ec2ff] hover:bg-[#223966] transition-colors backdrop-blur-xs"
-              >
-                <span>{getRegion(gate.to)}</span>
-                <span aria-hidden="true">↗</span>
-              </button>
-            ))}
-          </div>
-        )}
-
         {/* Single aspect-locked box shared by WebP base image + % pins so drawer open/close never shifts alignment */}
         <div
           className="relative max-w-full"
@@ -273,32 +253,6 @@ export function StarseaMap({
               fontSize={11}
             >
               {getName(islet)}
-            </text>
-          </g>
-        );
-      })}
-      {map.gates.map((gate) => {
-        const x = Math.max(left + 54, Math.min(left + width - 54, gate.at[0]));
-        return (
-          <g
-            key={gate.to}
-            transform={`translate(${x} ${gate.at[1]})`}
-            role="button"
-            tabIndex={0}
-            aria-label={getRegion(gate.to)}
-            className="cursor-pointer outline-none focus-visible:[&>rect]:stroke-white"
-            onClick={() => onGate(gate.to)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault();
-                onGate(gate.to);
-              }
-            }}
-          >
-            <circle cx={gate.at[0] - x} r={5} fill="#a7c9ff" />
-            <rect x={-51} y={-12} width={102} height={24} rx={8} fill="#263c65" stroke="#8ca9da" />
-            <text y={4} textAnchor="middle" fill="#f1f5ff" fontSize={10}>
-              {getRegion(gate.to)} ↗
             </text>
           </g>
         );

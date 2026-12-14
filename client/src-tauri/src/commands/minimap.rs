@@ -142,7 +142,7 @@ fn apply_capture_protection(window: &WebviewWindow, protect: bool) {
     {
         match window.hwnd() {
             Ok(raw) => {
-                let hwnd = unsafe { winsafe::HWND::from_ptr(raw.0 as *mut _) };
+                let hwnd = unsafe { winsafe::HWND::from_ptr(raw.0) };
                 let affinity = if protect {
                     winsafe::co::WDA::EXCLUDEFROMCAPTURE
                 } else {

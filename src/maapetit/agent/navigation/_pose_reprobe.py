@@ -13,6 +13,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame
 from .map_panorama import IslandPanoramaCache
 from .map_player_locator import MapPlayerLocateState, locate_map_player
 from .map_rectify import build_player_overlay_mask, rectify_map_tile, transform_points
@@ -50,12 +51,12 @@ class DetailedPanoLocate:
     is_blurred: bool = False
 
 
-def _strip_player_mask(strip_bgr: np.ndarray) -> np.ndarray | None:
+def _strip_player_mask(strip_bgr: Frame) -> Frame | None:
     pose = detect_map_player_pose(strip_bgr, apply_ui_mask=False)
     return None if pose is None else build_player_overlay_mask(strip_bgr, pose, pad_px=4)
 
 
-def _is_identity_homography(h_rect: np.ndarray | None) -> bool:
+def _is_identity_homography(h_rect: Frame | None) -> bool:
     if h_rect is None:
         return True
     arr = np.asarray(h_rect, dtype=np.float64)
@@ -66,9 +67,9 @@ def _project_point_to_pano(
     frame_xy: tuple[float, float],
     rx: float,
     ry: float,
-    h_rect: np.ndarray | None,
+    h_rect: Frame | None,
     scale: float | tuple[float, float],
-    mat_2x3: np.ndarray,
+    mat_2x3: Frame,
     *,
     viewport_roi: tuple[int, int, int, int] | None = None,
     unwarp_spec: Any = None,
@@ -92,7 +93,7 @@ def _project_point_to_pano(
     return (px, py)
 
 
-def _tile_preproc(h_rect: np.ndarray | None):
+def _tile_preproc(h_rect: Frame | None):
     if _is_identity_homography(h_rect):
         return None
     assert h_rect is not None
@@ -128,12 +129,12 @@ def _edge_name_offscreen_fallback(res: Any, fallback_yaw_deg: float) -> Detailed
 
 
 def _fallback_via_map_player_locator(
-    full_720: np.ndarray, *, ocr_fn: Any = None, self_name: str | None = None,
+    full_720: Frame, *, ocr_fn: Any = None, self_name: str | None = None,
 ) -> tuple[Any | None, tuple[tuple[float, float], str] | None]:
     """铭牌锚定色度与纯视觉离屏白箭头兜底（应对边缘景深暗角模糊或无 OCR 离屏箭头）。"""
     reader = None
     if self_name and callable(ocr_fn):
-        def _crop_ocr(img: np.ndarray, roi_xywh: tuple[int, int, int, int]) -> str | None:
+        def _crop_ocr(img: Frame, roi_xywh: tuple[int, int, int, int]) -> str | None:
             hits = ocr_fn(roi=roi_xywh, frame=img) or ()
             parts = [
                 str(item.get("text", "") if isinstance(item, dict) else getattr(item, "text", item) or "").strip()
@@ -166,7 +167,7 @@ def _fallback_via_map_player_locator(
 
 
 def locate_player_on_pano_detailed(
-    pano_cache: IslandPanoramaCache, frame: np.ndarray, h_rect: np.ndarray | None,
+    pano_cache: IslandPanoramaCache, frame: Frame, h_rect: Frame | None,
     *, ocr_fn: Any = None, self_name: str | None = None, planet_name: str | None = None,
     predicted_frame_xy: tuple[float, float] | None = None, hint_pano_xy: tuple[float, float] | None = None,
     min_conf: float = 0.38, fallback_yaw_deg: float = 0.0,
@@ -197,7 +198,7 @@ def locate_player_on_pano_detailed(
             return None
         res = syn_res
 
-    vp_roi = tuple(int(v) for v in pano_cache.viewport_roi)
+    vp_roi = pano_cache.viewport_roi
     rx, ry = float(vp_roi[0]), float(vp_roi[1])
     sc = pano_cache.effective_strip_scale() if hasattr(pano_cache, 'effective_strip_scale') else float(pano_cache.scale)
     unwarp_raw = (pano_cache.meta or {}).get("unwarp")
@@ -246,20 +247,22 @@ def locate_player_on_pano_detailed(
         pano_yaw = _wrap_deg(fallback_yaw_deg)
         yaw_known = False
 
-    cands_p = tuple(
-        (c.name, *(round(v, 2) for v in _project_point_to_pano(c.foot_xy, rx, ry, h_rect, sc, mat, viewport_roi=vp_roi, unwarp_spec=unwarp_raw)))
-        for c in res.candidates
-    )
+    cands_p: list[tuple[str, float, float]] = []
+    for candidate in res.candidates:
+        cx, cy = _project_point_to_pano(
+            candidate.foot_xy, rx, ry, h_rect, sc, mat, viewport_roi=vp_roi, unwarp_spec=unwarp_raw,
+        )
+        cands_p.append((candidate.name, round(cx, 2), round(cy, 2)))
     return DetailedPanoLocate(
         pano_xy=(px, py), yaw_deg=float(pano_yaw), yaw_known=yaw_known, confidence=float(conf),
         frame_xy=res.foot_xy, source=res.source, discovered_name=res.discovered_name,
-        ambiguous=res.ambiguous, offscreen=False, offscreen_dir_xy=None, candidates_pano=cands_p,
+        ambiguous=res.ambiguous, offscreen=False, offscreen_dir_xy=None, candidates_pano=tuple(cands_p),
         is_blurred=bool(getattr(res, "is_blurred", False)),
     )
 
 
 def locate_player_on_pano_720p(
-    pano_cache: IslandPanoramaCache, frame: np.ndarray, h_rect: np.ndarray,
+    pano_cache: IslandPanoramaCache, frame: Frame, h_rect: Frame,
     *, ocr_fn: Any = None, self_name: str | None = None, planet_name: str | None = None,
     predicted_frame_xy: tuple[float, float] | None = None, min_conf: float = 0.38,
     fallback_yaw_deg: float = 0.0,

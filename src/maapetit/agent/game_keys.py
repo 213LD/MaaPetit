@@ -4,7 +4,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import lru_cache
 import json
-from pathlib import Path
 import re
 
 from maapetit.agent.client_config import node_action_params
@@ -67,8 +66,6 @@ NODE_ALIASES: dict[str, str] = {
 
 from maapetit.paths import app_root
 
-MOVEMENT = {"forward", "left", "backward", "right"}
-MACRO_KEYS = MOVEMENT | {"jump", "sprint", "primary_action"}
 _GAME_KEYS_PIPELINE = app_root() / "resource" / "pipeline" / "game_keys.json"
 
 
@@ -154,9 +151,3 @@ class GameKeys:
             except ValueError as error:
                 raise ValueError(f"游戏键位“{DEFAULTS[name][1]}”：{error}") from error
         return self.cache[name]
-
-    def movement(self) -> set[int]:
-        keys = [self.get(name) for name in ("forward", "left", "backward", "right")]
-        if any(key.kind != "key" for key in keys) or len(set(keys)) != 4:
-            raise ValueError("四个移动方向必须设置为不同的键盘按键。")
-        return {key.code for key in keys}

@@ -1,11 +1,235 @@
 {
   "option": {
+    "RecipeExplore_Mode": {
+      "type": "select",
+      "label": "$option.RecipeExplore_Mode.label",
+      "default_case": "hint",
+      "cases": [
+        {
+          "name": "hint",
+          "label": "$option.RecipeExplore_Mode.case.hint",
+          "pipeline_override": {
+            "MaaPetit_RecipeExplore": {
+              "custom_action_param": {
+                "mode": "hint",
+                "one_dish": false
+              }
+            }
+          }
+        },
+        {
+          "name": "current",
+          "label": "$option.RecipeExplore_Mode.case.current",
+          "pipeline_override": {
+            "MaaPetit_RecipeExplore": {
+              "custom_action_param": {
+                "mode": "current",
+                "one_dish": true
+              }
+            }
+          }
+        },
+        {
+          "name": "pending",
+          "label": "$option.RecipeExplore_Mode.case.pending",
+          "pipeline_override": {
+            "MaaPetit_RecipeExplore": {
+              "custom_action_param": {
+                "mode": "pending",
+                "one_dish": false
+              }
+            }
+          }
+        },
+        {
+          "name": "catalog",
+          "label": "$option.RecipeExplore_Mode.case.catalog",
+          "pipeline_override": {
+            "MaaPetit_RecipeExplore": {
+              "custom_action_param": {
+                "mode": "catalog",
+                "one_dish": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RecipeExplore_Reserve": {
+      "type": "input",
+      "label": "$option.RecipeExplore_Reserve.label",
+      "description": "$option.RecipeExplore_Reserve.description",
+      "inputs": [
+        {
+          "name": "reserve",
+          "label": "$option.RecipeExplore_Reserve.label",
+          "default": "1",
+          "placeholder": "1",
+          "pipeline_type": "int",
+          "verify": "^(0|[1-9][0-9]{0,2})$",
+          "pattern_msg": "$option.RecipeExplore_Reserve.description"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_RecipeExplore": {
+          "attach": {
+            "reserve": "{reserve}"
+          }
+        }
+      }
+    },
+    "RecipeExplore_MaxRuns": {
+      "type": "input",
+      "label": "$option.RecipeExplore_MaxRuns.label",
+      "description": "$option.RecipeExplore_MaxRuns.description",
+      "inputs": [
+        {
+          "name": "max_runs",
+          "label": "$option.RecipeExplore_MaxRuns.label",
+          "default": "5",
+          "placeholder": "5",
+          "pipeline_type": "int",
+          "verify": "^[1-9][0-9]{0,2}$",
+          "pattern_msg": "$option.RecipeExplore_MaxRuns.description"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_RecipeExplore": {
+          "attach": {
+            "max_runs": "{max_runs}"
+          }
+        }
+      }
+    },
+    "RecipeExplore_ConfirmRare": {
+      "type": "switch",
+      "label": "$option.RecipeExplore_ConfirmRare.label",
+      "description": "$option.RecipeExplore_ConfirmRare.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_RecipeExplore": {
+              "attach": {
+                "confirm_rare": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_RecipeExplore": {
+              "attach": {
+                "confirm_rare": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RecipeExplore_Rescan": {
+      "type": "switch",
+      "label": "$option.RecipeExplore_Rescan.label",
+      "description": "$option.RecipeExplore_Rescan.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_RecipeExplore": {
+              "attach": {
+                "rescan": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_RecipeExplore": {
+              "attach": {
+                "rescan": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RecipeExplore_MaxQuality": {
+      "type": "select",
+      "label": "$option.RecipeExplore_MaxQuality.label",
+      "description": "$option.RecipeExplore_MaxQuality.description",
+      "default_case": "blue",
+      "cases": [
+        {
+          "name": "white",
+          "label": "$option.RecipeExplore_MaxQuality.case.white",
+          "pipeline_override": {
+            "MaaPetit_RecipeExplore": {
+              "attach": {
+                "max_quality": "white"
+              }
+            }
+          }
+        },
+        {
+          "name": "blue",
+          "label": "$option.RecipeExplore_MaxQuality.case.blue",
+          "pipeline_override": {
+            "MaaPetit_RecipeExplore": {
+              "attach": {
+                "max_quality": "blue"
+              }
+            }
+          }
+        },
+        {
+          "name": "purple",
+          "label": "$option.RecipeExplore_MaxQuality.case.purple",
+          "pipeline_override": {
+            "MaaPetit_RecipeExplore": {
+              "attach": {
+                "max_quality": "purple"
+              }
+            }
+          }
+        },
+        {
+          "name": "gold",
+          "label": "$option.RecipeExplore_MaxQuality.case.gold",
+          "pipeline_override": {
+            "MaaPetit_RecipeExplore": {
+              "attach": {
+                "max_quality": "gold"
+              }
+            }
+          }
+        }
+      ]
+    },
     "AutoCook_MaxQuality": {
       "type": "select",
       "label": "$option.AutoCook_MaxQuality.label",
       "description": "$option.AutoCook_MaxQuality.description",
       "default_case": "blue",
       "cases": [
+        {
+          "name": "white",
+          "label": "$option.AutoCook_MaxQuality.case.white",
+          "pipeline_override": {
+            "MaaPetit_AutoCook": {
+              "custom_action_param": {
+                "max_quality": "white"
+              }
+            }
+          }
+        },
         {
           "name": "blue",
           "label": "$option.AutoCook_MaxQuality.case.blue",
@@ -35,6 +259,36 @@
             "MaaPetit_AutoCook": {
               "custom_action_param": {
                 "max_quality": "gold"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "AutoCook_MaxBatch": {
+      "type": "switch",
+      "label": "$option.AutoCook_MaxBatch.label",
+      "description": "$option.AutoCook_MaxBatch.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_AutoCook": {
+              "custom_action_param": {
+                "auto_max_batch": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_AutoCook": {
+              "custom_action_param": {
+                "auto_max_batch": false
               }
             }
           }
@@ -103,9 +357,236 @@
           }
         }
       ]
+    },
+    "AutoCook_MiracleFeastScreenshot": {
+      "type": "switch",
+      "label": "$option.AutoCook_MiracleFeastScreenshot.label",
+      "description": "$option.AutoCook_MiracleFeastScreenshot.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "option": ["AutoCook_MiracleFeastScreenshotDir", "AutoCook_MiracleFeastScreenshotMaskUid"],
+          "pipeline_override": {
+            "MaaPetit_AutoCook": { "custom_action_param": { "auto_miracle_feast_screenshot": true } }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_AutoCook": { "custom_action_param": { "auto_miracle_feast_screenshot": false } }
+          }
+        }
+      ]
+    },
+    "AutoCook_MiracleFeastScreenshotDir": {
+      "type": "input",
+      "label": "$option.AutoCook_MiracleFeastScreenshotDir.label",
+      "description": "$option.AutoCook_MiracleFeastScreenshotDir.description",
+      "inputs": [
+        {
+          "name": "directory",
+          "default": "",
+          "placeholder": "config/cooking_screenshots/miracle_feast",
+          "input_type": "directory",
+          "pipeline_type": "string"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_AutoCook": { "custom_action_param": { "miracle_feast_screenshot_dir": "{directory}" } }
+      }
+    },
+    "AutoCook_MiracleFeastScreenshotMaskUid": {
+      "type": "switch",
+      "label": "$option.AutoCook_MiracleFeastScreenshotMaskUid.label",
+      "description": "$option.AutoCook_MiracleFeastScreenshotMaskUid.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_AutoCook": { "custom_action_param": { "miracle_feast_screenshot_mask_uid": true } }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_AutoCook": { "custom_action_param": { "miracle_feast_screenshot_mask_uid": false } }
+          }
+        }
+      ]
+    },
+    "ShopBuy_Items": {
+      "type": "checkbox",
+      "label": "$option.ShopBuy_Items.label",
+      "description": "$option.ShopBuy_Items.description",
+      "default_case": [
+        "meat",
+        "egg",
+        "milk"
+      ],
+      "cases": [
+        {
+          "name": "meat",
+          "label": "$option.ShopBuy_Items.case.meat",
+          "pipeline_override": {
+            "MaaPetit_ShopBulkBuy": {
+              "custom_action_param": {
+                "items": {
+                  "meat": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "egg",
+          "label": "$option.ShopBuy_Items.case.egg",
+          "pipeline_override": {
+            "MaaPetit_ShopBulkBuy": {
+              "custom_action_param": {
+                "items": {
+                  "egg": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "milk",
+          "label": "$option.ShopBuy_Items.case.milk",
+          "pipeline_override": {
+            "MaaPetit_ShopBulkBuy": {
+              "custom_action_param": {
+                "items": {
+                  "milk": true
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ShopBuy_Loops": {
+      "type": "select",
+      "label": "$option.ShopBuy_Loops.label",
+      "description": "$option.ShopBuy_Loops.description",
+      "default_case": "10",
+      "cases": [
+        {
+          "name": "5",
+          "label": "$option.ShopBuy_Loops.case.5",
+          "pipeline_override": {
+            "MaaPetit_ShopBulkBuy": {
+              "custom_action_param": {
+                "loops": 5,
+                "use_custom_loops": false
+              }
+            }
+          }
+        },
+        {
+          "name": "10",
+          "label": "$option.ShopBuy_Loops.case.10",
+          "pipeline_override": {
+            "MaaPetit_ShopBulkBuy": {
+              "custom_action_param": {
+                "loops": 10,
+                "use_custom_loops": false
+              }
+            }
+          }
+        },
+        {
+          "name": "20",
+          "label": "$option.ShopBuy_Loops.case.20",
+          "pipeline_override": {
+            "MaaPetit_ShopBulkBuy": {
+              "custom_action_param": {
+                "loops": 20,
+                "use_custom_loops": false
+              }
+            }
+          }
+        },
+        {
+          "name": "30",
+          "label": "$option.ShopBuy_Loops.case.30",
+          "pipeline_override": {
+            "MaaPetit_ShopBulkBuy": {
+              "custom_action_param": {
+                "loops": 30,
+                "use_custom_loops": false
+              }
+            }
+          }
+        },
+        {
+          "name": "50",
+          "label": "$option.ShopBuy_Loops.case.50",
+          "pipeline_override": {
+            "MaaPetit_ShopBulkBuy": {
+              "custom_action_param": {
+                "loops": 50,
+                "use_custom_loops": false
+              }
+            }
+          }
+        },
+        {
+          "name": "custom",
+          "label": "$option.ShopBuy_Loops.case.custom",
+          "option": [
+            "ShopBuy_CustomLoops"
+          ],
+          "pipeline_override": {
+            "MaaPetit_ShopBulkBuy": {
+              "custom_action_param": {
+                "use_custom_loops": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ShopBuy_CustomLoops": {
+      "type": "input",
+      "label": "$option.ShopBuy_CustomLoops.label",
+      "inputs": [
+        {
+          "name": "custom_loops",
+          "label": "$option.ShopBuy_CustomLoops.input.custom_loops.label",
+          "default": "15",
+          "placeholder": "15",
+          "pipeline_type": "int",
+          "verify": "^[1-9][0-9]{0,2}$",
+          "pattern_msg": "$option.ShopBuy_CustomLoops.input.custom_loops.pattern_msg"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_ShopBulkBuy": {
+          "custom_action_param": {
+            "custom_loops": "{custom_loops}"
+          }
+        }
+      }
     }
   },
   "task": [
+    {
+      "name": "recipe_explore",
+      "label": "$task.recipe_explore.label",
+      "description": "$task.recipe_explore.description",
+      "group": ["periodic"],
+      "default_check": false,
+      "entry": "MaaPetit_RecipeExplore",
+      "controller": ["petit_windows"],
+      "option": ["RecipeExplore_Mode", "RecipeExplore_MaxQuality", "RecipeExplore_Reserve", "RecipeExplore_MaxRuns", "RecipeExplore_ConfirmRare", "RecipeExplore_Rescan"]
+    },
     {
       "name": "auto_cook",
       "label": "$task.auto_cook.label",
@@ -122,7 +603,40 @@
       ],
       "option": [
         "AutoCook_MaxQuality",
-        "AutoCook_MaxRounds"
+        "AutoCook_MaxBatch",
+        "AutoCook_MaxRounds",
+        "AutoCook_MiracleFeastScreenshot"
+      ]
+    },
+    {
+      "name": "shop_bulk_buy",
+      "label": "$task.shop_bulk_buy.label",
+      "description": "$task.shop_bulk_buy.description",
+      "group": [
+        "periodic"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_ShopBulkBuy",
+      "controller": [
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal"
+      ],
+      "pipeline_override": {
+        "MaaPetit_ShopBulkBuy": {
+          "custom_action_param": {
+            "from_ui": true,
+            "items": {
+              "meat": false,
+              "egg": false,
+              "milk": false
+            }
+          }
+        }
+      },
+      "option": [
+        "ShopBuy_Items",
+        "ShopBuy_Loops"
       ]
     }
   ]

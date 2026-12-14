@@ -440,7 +440,8 @@ export function recommendFertilizerCombos(
   const tiers = getFertilizerTiersForLevel(plantingLevel);
   const chosenTier =
     tiers.find((t) => t.bags === targetBags) ?? tiers[Math.min(2, tiers.length - 1)];
-  const bar = chosenTier.scoreBar;
+  // Keep the established inclusive tier model; add headroom only to suggested inputs.
+  const bar = chosenTier.scoreBar > 0 ? chosenTier.scoreBar + 1 : 0;
   const combos: RecommendedFertilizerCombo[] = [];
 
   const pushCombo = (

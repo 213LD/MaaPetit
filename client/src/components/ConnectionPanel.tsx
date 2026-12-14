@@ -17,9 +17,12 @@ import {
   CheckCircle,
   Settings2,
   History,
+  Unplug,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { maaService } from '@/services/maaService';
+import { queueWindowWork } from '@/services/explorationService';
+import { syncDisplayProfile } from '@/services/displayProfileService';
 import { useAppStore } from '@/stores/appStore';
 import { isControllerAllowed } from '@/stores/helpers';
 import { useShallow } from 'zustand/react/shallow';
@@ -117,6 +120,7 @@ export function ConnectionPanel({
     registerResIdName,
     registerResBatch,
     addLog,
+    releaseWindowWhenIdle,
   } = useAppStore(
     useShallow((state) => ({
       projectInterface: state.projectInterface,
@@ -148,6 +152,7 @@ export function ConnectionPanel({
       registerResIdName: state.registerResIdName,
       registerResBatch: state.registerResBatch,
       addLog: state.addLog,
+      releaseWindowWhenIdle: state.releaseWindowWhenIdle,
     })),
   );
 
@@ -163,6 +168,7 @@ export function ConnectionPanel({
   // 设备相关状态
   const [isSearching, setIsSearching] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
+  const [isDisconnecting, setIsDisconnecting] = useState(false);
   const [isConnected, setIsConnected] = useState(false);
   const [deviceError, setDeviceError] = useState<string | null>(null);
   const [selectedAdbDevice, setSelectedAdbDevice] = useState<AdbDevice | null>(null);
@@ -241,31 +247,91 @@ export function ConnectionPanel({
     void startGlobalCallbackListener().catch(() => {});
   }, []);
 
-  // 点击外部关闭下拉框
+  // 点击外部、焦点移出或按 Escape / Tab / 方向键操作下拉框（捕获阶段消费 Escape，避免直接关闭父级连接 Sheet）
   useEffect(() => {
     if (!showDeviceDropdown && !showResourceDropdown) return;
 
+    const isInsideDevice = (node: Node | null) =>
+      Boolean(node && (deviceDropdownRef.current?.contains(node) || deviceMenuRef.current?.contains(node)));
+    const isInsideResource = (node: Node | null) =>
+      Boolean(node && (resourceDropdownRef.current?.contains(node) || resourceMenuRef.current?.contains(node)));
+
     const handleClickOutside = (e: MouseEvent) => {
-      const target = e.target as Node;
-      // 检查点击是否在触发按钮或下拉菜单内部
-      if (showDeviceDropdown) {
-        const inButton = deviceDropdownRef.current?.contains(target);
-        const inMenu = deviceMenuRef.current?.contains(target);
-        if (!inButton && !inMenu) {
-          setShowDeviceDropdown(false);
-        }
+      const target = e.target as Node | null;
+      if (showDeviceDropdown && !isInsideDevice(target)) {
+        setShowDeviceDropdown(false);
       }
-      if (showResourceDropdown) {
-        const inButton = resourceDropdownRef.current?.contains(target);
-        const inMenu = resourceMenuRef.current?.contains(target);
-        if (!inButton && !inMenu) {
+      if (showResourceDropdown && !isInsideResource(target)) {
+        setShowResourceDropdown(false);
+      }
+    };
+
+    const handleFocusIn = (e: FocusEvent) => {
+      const target = e.target as Node | null;
+      if (showDeviceDropdown && !isInsideDevice(target)) {
+        setShowDeviceDropdown(false);
+      }
+      if (showResourceDropdown && !isInsideResource(target)) {
+        setShowResourceDropdown(false);
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (showDeviceDropdown) {
+          setShowDeviceDropdown(false);
+          deviceDropdownRef.current?.focus();
+        } else if (showResourceDropdown) {
           setShowResourceDropdown(false);
+          resourceDropdownRef.current?.focus();
         }
+        return;
+      }
+
+      if (e.key === 'Tab') {
+        if (showDeviceDropdown) setShowDeviceDropdown(false);
+        if (showResourceDropdown) setShowResourceDropdown(false);
+        return;
+      }
+
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        const activeNode = (document.activeElement as Node | null) ?? (e.target as Node | null);
+        const menuEl =
+          showDeviceDropdown && isInsideDevice(activeNode)
+            ? deviceMenuRef.current
+            : showResourceDropdown && isInsideResource(activeNode)
+              ? resourceMenuRef.current
+              : null;
+        if (!menuEl) return;
+        const buttons = Array.from(menuEl.querySelectorAll<HTMLButtonElement>('button:not([disabled])'));
+        if (buttons.length === 0) return;
+        e.preventDefault();
+        const active = document.activeElement as HTMLButtonElement | null;
+        const currentIdx = active ? buttons.indexOf(active) : -1;
+        const nextIdx =
+          e.key === 'ArrowDown'
+            ? currentIdx < 0 || currentIdx >= buttons.length - 1
+              ? 0
+              : currentIdx + 1
+            : currentIdx <= 0
+              ? buttons.length - 1
+              : currentIdx - 1;
+        buttons[nextIdx]?.focus();
       }
     };
 
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener('focusin', handleFocusIn);
+    document.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('focusin', handleFocusIn);
+      document.removeEventListener('keydown', handleKeyDown, true);
+    };
   }, [showDeviceDropdown, showResourceDropdown]);
 
   // 获取当前实例 ID
@@ -709,6 +775,8 @@ export function ConnectionPanel({
     const stillActive = isActiveInstance(instanceId);
 
     if (result === 'succeeded') {
+      // 连接到游戏窗口后立即识别画面比例，并把结果写回应用设置。
+      await syncDisplayProfile(instanceId);
       if (stillActive) {
         setIsConnected(true);
         setIsConnecting(false);
@@ -765,6 +833,63 @@ export function ConnectionPanel({
       lastLoadedResourceRef.current = null;
     }
     setInstanceResourceLoaded(id, false);
+  };
+
+  // 只断开游戏窗口，日志、任务结果和已加载的资源都保留。
+  // 和空闲断开、开始任务排同一个队列；有任务在运行或正在开始时后端会拒绝。返回是否已断开。
+  const releaseWindow = async (): Promise<boolean> => {
+    const outcome = await queueWindowWork(() => maaService.releaseController(instanceId));
+    if (outcome === 'busy') {
+      if (isActiveInstance(instanceId)) setDeviceError(t('controller.disconnectBusy'));
+      return false;
+    }
+    setInstanceConnectionStatus(instanceId, 'Disconnected', { keepRuntimeState: true });
+    if (isActiveInstance(instanceId)) setIsConnected(false);
+    return true;
+  };
+
+  // 手动断开：任务没在跑时才显示按钮
+  const handleDisconnect = async () => {
+    setIsDisconnecting(true);
+    setDeviceError(null);
+    try {
+      await releaseWindow();
+    } catch (err) {
+      if (isActiveInstance(instanceId)) {
+        setDeviceError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      setIsDisconnecting(false);
+    }
+  };
+
+  // 开了「空闲时断开游戏窗口」时，Win32 只在开始任务时连接：扫描和点选窗口都只记住窗口。
+  const connectOnTaskStartOnly = controllerType === 'Win32' && releaseWindowWhenIdle;
+
+  const rememberWindow = async (win: Win32Window) => {
+    setShowDeviceDropdown(false);
+    setDeviceError(null);
+    // 已连接其他窗口时先断开，避免任务使用旧窗口
+    if (isConnected && selectedWindow?.handle !== win.handle) {
+      try {
+        if (!(await releaseWindow())) return;
+      } catch (err) {
+        if (isActiveInstance(instanceId)) {
+          setDeviceError(err instanceof Error ? err.message : String(err));
+        }
+        return;
+      }
+    }
+    if (isActiveInstance(instanceId)) {
+      setSelectedWindow(win);
+    }
+    const prevSaved = useAppStore.getState().instances.find((i) => i.id === instanceId)
+      ?.savedDevice;
+    updateSavedDevice(instanceId, {
+      windowName: win.window_name,
+      ...(prevSaved?.windowName !== win.window_name && { connectedProgramPath: undefined }),
+    });
+    void fetchAndStoreProcessPath(win.handle);
   };
 
   // 连接设备
@@ -1104,6 +1229,10 @@ export function ConnectionPanel({
 
   // 选择 Win32 窗口并自动连接（如已连接会先断开旧连接，销毁失败时不改写原窗口与进程路径）
   const handleSelectWindow = async (win: Win32Window) => {
+    if (connectOnTaskStartOnly) {
+      await rememberWindow(win);
+      return;
+    }
     setShowDeviceDropdown(false);
     setIsConnecting(true);
     setInstanceConnectionStatus(instanceId, 'Connecting');
@@ -1885,6 +2014,18 @@ export function ConnectionPanel({
                   <span className="text-[14px] font-semibold text-text-primary">
                     {deviceList.some((d) => !d.isHistorical) ? '选择游戏窗口' : '未找到游戏窗口'}
                   </span>
+                  <div className="flex items-center gap-3">
+                  {isConnected && !isRunning && (
+                    <button
+                      type="button"
+                      onClick={() => void handleDisconnect()}
+                      disabled={isConnecting || isDisconnecting}
+                      className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-text-secondary hover:text-text-primary disabled:opacity-50"
+                    >
+                      <Unplug className="w-3.5 h-3.5" />
+                      <span>{t('controller.disconnect')}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleSearch}
@@ -1898,7 +2039,14 @@ export function ConnectionPanel({
                     )}
                     <span>重新扫描</span>
                   </button>
+                  </div>
                 </div>
+
+                {!isConnected && !isConnecting && connectOnTaskStartOnly && (
+                  <p className="text-[12px] leading-5 text-text-secondary">
+                    {t('controller.idleStandbyHint')}
+                  </p>
+                )}
 
                 {deviceList.some((d) => !d.isHistorical) ? (
                   <div className="space-y-2 max-h-56 overflow-y-auto">
@@ -2008,6 +2156,7 @@ export function ConnectionPanel({
                     ref={deviceDropdownRef}
                     onClick={() => {
                       if (!showDeviceDropdown) {
+                        setShowResourceDropdown(false);
                         setDeviceDropdownPos(calcDropdownPosition(deviceDropdownRef));
                       }
                       setShowDeviceDropdown(!showDeviceDropdown);
@@ -2167,6 +2316,7 @@ export function ConnectionPanel({
                     onClick={() => {
                       if (resourceDisabled) return;
                       if (!showResourceDropdown) {
+                        setShowDeviceDropdown(false);
                         setResourceDropdownPos(calcDropdownPositionUp(resourceDropdownRef));
                       }
                       setShowResourceDropdown(!showResourceDropdown);

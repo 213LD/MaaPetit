@@ -14,10 +14,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  preflight:
-    name: Preflight & Manifest Checks
+  changes:
+    name: Detect changed paths
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       python: ${{ steps.changes.outputs.python }}
       client: ${{ steps.changes.outputs.client }}
@@ -25,104 +28,92 @@ jobs:
       docs: ${{ steps.changes.outputs.docs }}
       github_yaml: ${{ steps.changes.outputs.github_yaml }}
     steps:
+      # Pull requests use the files API. Only push comparisons need Git history.
       - uses: actions/checkout@v6
+        if: github.event_name == 'push'
         with:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v6
-      - name: Detect changed areas
+      - uses: dorny/paths-filter@v3
         id: changes
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PUSH_BEFORE_SHA: ${{ github.event.before }}
-          HEAD_SHA: ${{ github.sha }}
-        run: |
-          uv run --no-project python - <<'PY'
-          import os, re, subprocess
+        with:
+          filters: |
+            python:
+              - 'src/**'
+              - 'tests/**'
+              - 'scripts/**'
+              - '.github/scripts/**'
+              - 'tasks/**'
+              - 'options/**'
+              - 'resource/**'
+              - 'ai/**'
+              - 'build/**'
+              - 'changelog.d/**'
+              - 'interface.json'
+              - '.python-version'
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - 'CHANGELOG.md'
+              - 'client/src/utils/cuisineRecipes.ts'
+              - 'client/src/utils/cuisineRecipesEn.ts'
+              - 'client/package.json'
+              - 'client/src-tauri/Cargo.toml'
+              - 'client/src-tauri/crates/**/Cargo.toml'
+              - 'client/src-tauri/Cargo.lock'
+              - 'client/src-tauri/tauri.conf.json'
+              - '.github/workflows/ci.yml'
+            client:
+              - 'client/src/**'
+              - 'client/public/**'
+              - 'client/index.html'
+              - 'client/package.json'
+              - 'client/pnpm-lock.yaml'
+              - 'client/tsconfig*.json'
+              - 'client/vite.config.*'
+              - '.node-version'
+              - '.github/workflows/ci.yml'
+            rust:
+              - 'client/package.json'
+              - 'client/src-tauri/**'
+              - 'rust-toolchain.toml'
+              - 'build/update-mirrors.json'
+              - 'resource/data/diagnostic_images.json'
+              - 'client/src/data/aggregatorWikiIcons.json'
+              - '.github/workflows/ci.yml'
+            docs:
+              - 'docs/**'
+              - 'ai/**'
+              - 'licenses/**'
+              - 'changelog.d/**'
+              - 'README.md'
+              - 'README.en.md'
+              - 'CHANGELOG.md'
+              - 'LICENSE'
+              - 'THIRD_PARTY_NOTICES.md'
+              - 'src/maapetit/mcp.py'
+              - 'tests/test_docs_and_mcp.py'
+              - '.github/workflows/ci.yml'
+            github_yaml:
+              - '.github/**/*.yml'
+              - '.github/**/*.yaml'
 
-          def git_diff(spec: str) -> list[str] | None:
-              res = subprocess.run(
-                  ["git", "-c", "core.quotepath=false", "diff", "--name-only", spec],
-                  capture_output=True,
-                  text=True,
-              )
-              if res.returncode != 0:
-                  return None
-              return [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
-
-          def has_commit(sha: str) -> bool:
-              if not sha or set(sha) == {"0"}:
-                  return False
-              return subprocess.run(
-                  ["git", "cat-file", "-e", f"{sha}^{{commit}}"],
-                  capture_output=True,
-              ).returncode == 0
-
-          event = os.environ.get("EVENT_NAME", "")
-          files: list[str] | None = None
-          if event == "pull_request":
-              base_sha = os.environ.get("PR_BASE_SHA", "")
-              head_sha = os.environ.get("PR_HEAD_SHA", "")
-              if has_commit(base_sha) and has_commit(head_sha):
-                  files = git_diff(f"{base_sha}...{head_sha}")
-              if files is None:
-                  files = git_diff("HEAD^1..HEAD")
-          elif event == "push":
-              before = os.environ.get("PUSH_BEFORE_SHA", "")
-              head = os.environ.get("HEAD_SHA", "HEAD")
-              if has_commit(before) and has_commit(head):
-                  files = git_diff(f"{before}..{head}")
-
-          # Fail open when diff range cannot be determined or ci.yml itself changes.
-          run_all = files is None or ".github/workflows/ci.yml" in files
-          py_re = re.compile(
-              r"^(src|tests|scripts|tasks|options|resource|ai|build|changelog\.d)/"
-              r"|^(interface\.json|\.python-version|pyproject\.toml|uv\.lock|CHANGELOG\.md)$"
-              r"|^client/src/utils/cuisineRecipes(En)?\.ts$"
-              r"|^client/src-tauri/(Cargo\.toml|tauri\.conf\.json)$"
-          )
-          client_re = re.compile(
-              r"^client/(src|public)/"
-              r"|^client/(index\.html|package\.json|pnpm-lock\.yaml|tsconfig.*\.json|vite\.config\..*)$"
-              r"|^\.node-version$"
-          )
-          rust_re = re.compile(
-              r"^client/src-tauri/|^rust-toolchain\.toml$"
-              r"|^build/update-mirrors\.json$|^resource/data/diagnostic_images\.json$"
-              r"|^client/src/data/aggregatorWikiIcons\.json$"
-          )
-          docs_re = re.compile(
-              r"^(docs|ai|licenses|changelog\.d)/"
-              r"|^(README(\.en)?\.md|CHANGELOG\.md|LICENSE|THIRD_PARTY_NOTICES\.md)$"
-              r"|^src/maapetit/mcp\.py$"
-              r"|^tests/test_docs_and_mcp\.py$"
-          )
-          yaml_re = re.compile(r"^\.github/.*\.ya?ml$")
-
-          flags = {
-              "python": run_all or any(py_re.match(f) for f in files),
-              "client": run_all or any(client_re.match(f) for f in files),
-              "rust": run_all or any(rust_re.match(f) for f in files),
-              "docs": run_all or any(docs_re.match(f) for f in files),
-              "github_yaml": run_all or any(yaml_re.match(f) for f in files),
-          }
-          print("Changed files count:", "ALL(fallback)" if files is None else len(files))
-          for k, v in flags.items():
-              print(f"  {k}={str(v).lower()}")
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-              for k, v in flags.items():
-                  fh.write(f"{k}={str(v).lower()}\n")
-          PY
+  preflight:
+    name: Preflight & Manifest Checks
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
       - name: Verify source manifests & model hashes
         run: uv run --no-project python scripts/release.py check
       - name: Validate .github YAML files
-        if: steps.changes.outputs.github_yaml == 'true'
+        if: needs.changes.outputs.github_yaml == 'true'
         run: |
-          if /usr/bin/python3 -c "import yaml" 2>/dev/null; then
-            /usr/bin/python3 - <<'PY'
+          uv run --no-project --with pyyaml python - <<'PY'
           import pathlib, yaml
           for p in sorted(pathlib.Path(".github").rglob("*.y*ml")):
               if p.suffix.lower() not in (".yml", ".yaml"):
@@ -134,17 +125,14 @@ jobs:
                       assert data.get(req), f"{p}: missing required Issue Form field '{req}'"
               print(f"YAML OK: {p}")
           PY
-          else
-            ruby -ryaml -e 'Dir.glob(".github/**/*.{yml,yaml}").sort.each { |f| d = YAML.safe_load_file(f, permitted_classes: [Date, Time], aliases: true); raise "#{f}: not a mapping" unless d.is_a?(Hash); puts "YAML OK: #{f}" }'
-          fi
       - name: Run lightweight docs & MCP tests
-        if: steps.changes.outputs.docs == 'true'
+        if: needs.changes.outputs.docs == 'true'
         run: PYTHONPATH=src uv run --no-project --with pytest pytest tests/test_docs_and_mcp.py -v
 
   python-checks:
     name: Python & Manifest Checks
-    needs: preflight
-    if: needs.preflight.outputs.python == 'true'
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: windows-2022
     timeout-minutes: 15
     env:
@@ -159,15 +147,15 @@ jobs:
           cache-dependency-glob: uv.lock
       - name: Sync locked Python environment
         run: uv sync --frozen
-      - name: Verify source manifests & model hashes
-        run: uv run --frozen python scripts/release.py check
+      - name: Run ty type check
+        run: uv run --frozen ty check
       - name: Run Python unit tests
-        run: uv run --frozen pytest -v
+        run: uv run --frozen pytest -n auto --dist worksteal --durations=20 -v
 
   client-checks:
     name: Client Typecheck & Build
-    needs: preflight
-    if: needs.preflight.outputs.client == 'true'
+    needs: changes
+    if: needs.changes.outputs.client == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -177,21 +165,14 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: client/package.json
       - uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
-      - name: Install pinned pnpm
-        id: pnpm
-        run: |
-          version=$(node -p "const pm = require('./package.json').packageManager || ''; const m = pm.match(/^pnpm@(\d+\.\d+\.\d+)/); if (!m) process.exit(1); m[1]")
-          npm install --global --no-audit --no-fund --loglevel=error "pnpm@${version}"
-          echo "store=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v5
-        with:
-          path: ${{ steps.pnpm.outputs.store }}
-          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('client/pnpm-lock.yaml') }}
-          restore-keys: |
-            ${{ runner.os }}-pnpm-store-
+          cache: pnpm
+          cache-dependency-path: client/pnpm-lock.yaml
       - name: Install client dependencies
         run: pnpm install --frozen-lockfile
       - name: Typecheck and build frontend
@@ -200,13 +181,28 @@ jobs:
         run: pnpm test
 
   rust-checks:
-    name: Rust Check & Unit Tests
-    needs: preflight
-    if: needs.preflight.outputs.rust == 'true'
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Rust Check & Unit Tests
+            mode: test
+            cache: v2-rust-ci
+          - name: Rust Clippy
+            mode: clippy
+            cache: v2-rust-clippy
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: windows-2022
     timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: client/src-tauri
     env:
       CARGO_INCREMENTAL: '0'
+      # Test inherits dev. Keep debug assertions, omit debug symbols from the CI cache.
+      CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v6
@@ -228,42 +224,65 @@ jobs:
           }
       - name: Install pinned Rust toolchain
         shell: pwsh
-        run: rustup show
+        run: |
+          # Both build scripts watch dist. Create the CI placeholder before Cargo fingerprints it.
+          if (!(Test-Path ../dist/index.html)) {
+            New-Item -ItemType File -Path ../dist/index.html -Force | Out-Null
+          }
+          rustup show
+          # Use the pinned toolchain's LLD for CI executables only. Set it before
+          # rust-cache so the linker participates in the compilation cache key.
+          if ('${{ matrix.mode }}' -eq 'test') {
+            'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld' >> $env:GITHUB_ENV
+          }
       - name: Restore Rust compilation cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: client/src-tauri
-          prefix-key: v1-rust-ci
+          prefix-key: ${{ matrix.cache }}
           cache-on-failure: false
-      - name: Check Rust client (locked)
-        run: cargo check --manifest-path client/src-tauri/Cargo.toml --locked
-      - name: Run Rust library unit tests (locked)
-        run: cargo test --manifest-path client/src-tauri/Cargo.toml --lib --locked
+      - name: Lint Rust workspace and all targets (locked)
+        if: matrix.mode == 'clippy'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Build normal binaries and test harnesses together so cargo test can reuse them.
+      - name: Build Rust workspace and all test targets (locked)
+        if: matrix.mode == 'test'
+        run: cargo build --workspace --all-targets --locked
+      - name: Run Rust workspace unit tests (locked)
+        if: matrix.mode == 'test'
+        run: cargo test --workspace --locked
 
   ci-gate:
     name: CI Gate
-    needs: [preflight, python-checks, client-checks, rust-checks]
+    needs: [changes, preflight, python-checks, client-checks, rust-checks]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Verify all required CI jobs passed
         env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
           PREFLIGHT_RESULT: ${{ needs.preflight.result }}
+          PYTHON_REQUIRED: ${{ needs.changes.outputs.python }}
+          CLIENT_REQUIRED: ${{ needs.changes.outputs.client }}
+          RUST_REQUIRED: ${{ needs.changes.outputs.rust }}
           PYTHON_RESULT: ${{ needs.python-checks.result }}
           CLIENT_RESULT: ${{ needs.client-checks.result }}
           RUST_RESULT: ${{ needs.rust-checks.result }}
         run: |
           echo "preflight=$PREFLIGHT_RESULT python=$PYTHON_RESULT client=$CLIENT_RESULT rust=$RUST_RESULT"
-          if [ "$PREFLIGHT_RESULT" != "success" ]; then
-            echo "::error::Preflight & Manifest Checks did not succeed ($PREFLIGHT_RESULT)"
+          if [ "$CHANGES_RESULT" != "success" ] || [ "$PREFLIGHT_RESULT" != "success" ]; then
+            echo "::error::Change detection ($CHANGES_RESULT) or preflight ($PREFLIGHT_RESULT) failed"
             exit 1
           fi
-          for pair in "python-checks:$PYTHON_RESULT" "client-checks:$CLIENT_RESULT" "rust-checks:$RUST_RESULT"; do
-            name="${pair%%:*}"
-            res="${pair#*:}"
-            if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
-              echo "::error::Job $name ended with result '$res'"
-              exit 1
+          check_job() {
+            local name=$1 required=$2 result=$3
+            if [[ "$result" == success || ( "$required" == false && "$result" == skipped ) ]]; then
+              return 0
             fi
-          done
+            echo "::error::Job $name ended with result '$result' (required=$required)"
+            exit 1
+          }
+          check_job python-checks "$PYTHON_REQUIRED" "$PYTHON_RESULT"
+          check_job client-checks "$CLIENT_REQUIRED" "$CLIENT_RESULT"
+          check_job rust-checks "$RUST_REQUIRED" "$RUST_RESULT"

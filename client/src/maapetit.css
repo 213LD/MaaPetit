@@ -606,6 +606,9 @@ html.dark .mp-select-trigger:hover:not(:disabled) {
   overflow-x: auto;
   scrollbar-width: none;
 }
+.mp-rail-scroll.mp-flow-rail-scroll {
+  gap: 2px;
+}
 .mp-rail-scroll::-webkit-scrollbar {
   display: none;
 }
@@ -626,6 +629,69 @@ html.dark .mp-select-trigger:hover:not(:disabled) {
 }
 .mp-rail-tab:not(.active):not(.is-active):hover {
   color: var(--color-text-primary);
+}
+.mp-flow-rail-scroll {
+  --mp-flow-tab-hover: color-mix(in srgb, var(--color-text-primary) 6%, var(--color-bg-panel, #eef2f7));
+}
+html.dark .mp-flow-rail-scroll {
+  --mp-flow-tab-hover: color-mix(in srgb, var(--color-bg-hover, #2f3440) 60%, var(--color-bg-panel, #262a33));
+}
+.mp-flow-rail-scroll > .mp-rail-tab {
+  line-height: 20px;
+}
+.mp-flow-rail-scroll > .mp-rail-tab > .truncate {
+  padding-bottom: 1px;
+}
+.mp-flow-rail-scroll > .mp-rail-tab:not(.active):not(.is-active):hover {
+  background: var(--mp-flow-tab-hover);
+}
+.mp-rail-tab-closable {
+  position: relative;
+  justify-content: center;
+  padding: 0 18px;
+}
+.mp-rail-tab-closable > .mp-rail-tab-label {
+  display: block;
+  min-width: 0;
+  transform: translateX(0);
+  transition: transform 200ms var(--mp-ease);
+}
+.mp-rail-tab-closable:is(.is-close-visible, :has(> .mp-rail-tab-close:focus-visible)) > .mp-rail-tab-label {
+  transform: translateX(-6px);
+}
+.mp-rail-tab-closable > .mp-rail-tab-close {
+  position: absolute;
+  right: 6px;
+  inset-block: 0;
+  margin-block: auto;
+  display: grid;
+  place-items: center;
+  line-height: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms var(--mp-ease), color 120ms var(--mp-ease), background-color 120ms var(--mp-ease);
+}
+.mp-rail-tab-closable > .mp-rail-tab-close svg {
+  display: block;
+}
+.mp-rail-tab-closable:is(.is-close-visible, :has(> .mp-rail-tab-close:focus-visible)) > .mp-rail-tab-close {
+  opacity: 1;
+}
+.mp-rail-tab-closable.is-close-armed > .mp-rail-tab-close,
+.mp-rail-tab-closable > .mp-rail-tab-close:focus-visible {
+  pointer-events: auto;
+}
+.mp-rail-tab-closable.is-close-armed > .mp-rail-tab-close:hover,
+.mp-rail-tab-closable > .mp-rail-tab-close:focus-visible:hover {
+  color: var(--color-error);
+  background-color: color-mix(in srgb, var(--color-error) 10%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .mp-flow-rail-scroll > .mp-rail-tab,
+  .mp-rail-tab-closable > .mp-rail-tab-label,
+  .mp-rail-tab-closable > .mp-rail-tab-close {
+    transition: none;
+  }
 }
 .mp-rail-tab:is(.active, .is-active) {
   background: var(--color-bg-elevated, #ffffff);
@@ -873,6 +939,12 @@ html.dark .mp-conn-pill-connecting {
   background: var(--mp-warn-btn-bg);
   border-color: var(--mp-warn-btn-border);
   color: var(--mp-warn-btn-text);
+}
+/* 空闲时断开：已选好游戏窗口，开始任务时才连接，不算异常 */
+.mp-conn-pill-idle {
+  background: var(--color-bg-elevated);
+  border-color: var(--color-border);
+  color: var(--color-text-secondary);
 }
 
 /* Chapter 8 8px hit-area resize handles with 2px accent guide line on hover */
@@ -1304,7 +1376,129 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   outline-offset: 2px;
 }
 
+@media (max-width: 767px) {
+  .mp-page-header {
+    height: 52px;
+    padding: 0 12px;
+    gap: 8px;
+  }
+
+  .mp-page-header-left {
+    gap: 8px;
+  }
+
+  .mp-page-header-right {
+    gap: 6px;
+  }
+
+  .mp-page-title {
+    font-size: 16px;
+    line-height: 22px;
+  }
+
+  .mp-tabs {
+    height: 44px;
+    gap: 14px;
+  }
+
+  .mp-touch-no-callout {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .task-running-indicator, .task-item-running, .animate-bell-shake,
+  .animate-bell-shake,
   .animate-pulse-glow-accent { animation: none; }
+}
+
+/* Starsea cards: soft background and pointer-following highlight. */
+.mp-starsea-aurora {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background:
+    radial-gradient(115% 85% at 8% 0%, var(--mp-accent-soft), transparent 56%),
+    radial-gradient(85% 75% at 96% 100%, rgba(168, 85, 247, 0.10), transparent 56%),
+    var(--color-bg-elevated);
+  transition: border-color 200ms ease, box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1), transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.mp-starsea-aurora::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(240px circle at var(--mx, 50%) var(--my, 50%), var(--mp-accent-soft), transparent 72%);
+  opacity: 0;
+  transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+  z-index: -1;
+}
+.mp-starsea-aurora:hover::before {
+  opacity: 1;
+}
+.mp-starsea-aurora:hover {
+  border-color: var(--mp-selected-border);
+}
+
+/* Aggregator High-Contrast Heart Like Button */
+@keyframes mpHeartPop {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.28); }
+  65% { transform: scale(0.92); }
+  100% { transform: scale(1); }
+}
+.mp-heart-btn {
+  border-color: rgba(244, 63, 94, 0.32) !important;
+  color: #e11d48 !important;
+  background: rgba(244, 63, 94, 0.08) !important;
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), background-color 160ms ease, border-color 160ms ease;
+}
+html.dark .mp-heart-btn {
+  border-color: rgba(251, 113, 133, 0.38) !important;
+  color: #fb7185 !important;
+  background: rgba(244, 63, 94, 0.14) !important;
+}
+.mp-heart-btn:hover:not(:disabled) {
+  background: rgba(244, 63, 94, 0.16) !important;
+  border-color: rgba(244, 63, 94, 0.55) !important;
+}
+.mp-heart-btn.is-liked {
+  border-color: rgba(244, 63, 94, 0.62) !important;
+  background: rgba(244, 63, 94, 0.20) !important;
+  color: #f43f5e !important;
+  opacity: 1 !important;
+}
+.mp-heart-btn.is-liked svg {
+  fill: #f43f5e;
+  color: #f43f5e;
+  animation: mpHeartPop 340ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Cooking Recipe Ingredient Rarity Chips */
+.mp-ing-chip-gold {
+  background: rgba(245, 177, 74, 0.14);
+  border: 1px solid rgba(245, 177, 74, 0.38);
+  color: #925c0b;
+}
+html.dark .mp-ing-chip-gold {
+  color: #f6c473;
+}
+.mp-ing-chip-purple {
+  background: rgba(168, 122, 255, 0.14);
+  border: 1px solid rgba(168, 122, 255, 0.36);
+  color: #6d31c8;
+}
+html.dark .mp-ing-chip-purple {
+  color: #c9abff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mp-starsea-aurora,
+  .mp-starsea-aurora::before,
+  .mp-heart-btn.is-liked svg {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
 }

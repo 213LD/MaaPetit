@@ -8,15 +8,16 @@
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Buffer, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 import math
-from typing import Any
+from typing import Any, Literal, SupportsFloat, SupportsIndex, overload
 
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import F32Array, Frame, MaskBool
 from ._panorama_affine import _check_affine_bounds, refine_tiles_affine_6dof
 from ._panorama_rigid import invert_rigid_2x3
 
@@ -56,17 +57,23 @@ class SphericalUnwarpSpec:
             return data
         if not isinstance(data, dict) or not data:
             return None
+
+        def number(value: object) -> float:
+            if isinstance(value, (float, int, str, SupportsFloat, SupportsIndex, Buffer)):
+                return float(value)
+            raise TypeError(f"Invalid spherical unwarp parameter: {value!r}")
+
         r_raw = data.get("R_px", data.get("R", cls.R_px))
         # 向后兼容旧版 spherical_pinhole_v1 缓存（未存 y_stretch 时保持 1.0 不错位）。
         ys_raw = data.get("y_stretch", 1.0)
         return cls(
-            R_px=float(r_raw),
-            phi0_deg=float(data.get("phi0_deg", cls.phi0_deg)),
-            h_rel=float(data.get("h_rel", cls.h_rel)),
-            cam_pitch_deg=float(data.get("cam_pitch_deg", cls.cam_pitch_deg)),
-            cx=float(data.get("cx", cls.cx)),
-            cy=float(data.get("cy", cls.cy)),
-            y_stretch=max(0.5, min(2.5, float(ys_raw))),
+            R_px=number(r_raw),
+            phi0_deg=number(data.get("phi0_deg", cls.phi0_deg)),
+            h_rel=number(data.get("h_rel", cls.h_rel)),
+            cam_pitch_deg=number(data.get("cam_pitch_deg", cls.cam_pitch_deg)),
+            cx=number(data.get("cx", cls.cx)),
+            cy=number(data.get("cy", cls.cy)),
+            y_stretch=max(0.5, min(2.5, number(ys_raw))),
             model=str(data.get("model", cls.model)),
         )
 
@@ -98,7 +105,7 @@ def build_spherical_remap_lut(
     h: int,
     viewport_roi: tuple[int, int, int, int] = DEFAULT_UNWARP_ROI,
     spec: SphericalUnwarpSpec = SphericalUnwarpSpec(),
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[F32Array, F32Array, MaskBool]:
     """构建并缓存 `(map_x, map_y, valid_mask)`，`INTER_CUBIC` 内缩 `1.5px` 杜绝黑边振铃。"""
     wi, hi = max(1, int(w)), max(1, int(h))
     y_st = max(0.5, min(2.5, float(spec.y_stretch)))
@@ -152,13 +159,33 @@ def build_spherical_remap_lut(
     return (mx32, my32, valid)
 
 
+@overload
 def unwarp_spherical_strip(
-    strip_bgr: np.ndarray,
+    strip_bgr: Frame,
+    viewport_roi: tuple[int, int, int, int] = DEFAULT_UNWARP_ROI,
+    spec: SphericalUnwarpSpec | dict[str, Any] | None = None,
+    *,
+    return_mask: Literal[True],
+) -> tuple[Frame, MaskBool]: ...
+
+
+@overload
+def unwarp_spherical_strip(
+    strip_bgr: Frame,
+    viewport_roi: tuple[int, int, int, int] = DEFAULT_UNWARP_ROI,
+    spec: SphericalUnwarpSpec | dict[str, Any] | None = None,
+    *,
+    return_mask: Literal[False] = False,
+) -> Frame: ...
+
+
+def unwarp_spherical_strip(
+    strip_bgr: Frame,
     viewport_roi: tuple[int, int, int, int] = DEFAULT_UNWARP_ROI,
     spec: SphericalUnwarpSpec | dict[str, Any] | None = None,
     *,
     return_mask: bool = False,
-) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
+) -> Frame | tuple[Frame, MaskBool]:
     """对裁剪地图条执行球面+针孔逆投影展平（`INTER_CUBIC` + 黑色常量边界）。"""
     sp = SphericalUnwarpSpec() if spec is None else coerce_unwarp_spec(spec)
     if sp is None or strip_bgr is None or getattr(strip_bgr, "size", 0) == 0:
@@ -263,9 +290,9 @@ def clamp_reprobe_grid(
 
 
 def build_rigid_valid_mask_with_unwarp(
-    pano_bgr: np.ndarray,
+    pano_bgr: Frame,
     meta: dict[str, Any] | None,
-) -> np.ndarray | None:
+) -> MaskBool | None:
     """结合 `tile_transforms` 与可选 `unwarp` 有效掩膜构建全景有效陆海掩膜，剔除黑边与 remap 楔角。"""
     if not meta or meta.get("stitch_mode") != "rigid_3dof":
         return None
@@ -287,7 +314,7 @@ def build_rigid_valid_mask_with_unwarp(
             for raw_m in t_mats.values():
                 m = np.asarray(raw_m, dtype=np.float64)
                 if m.shape == (2, 3):
-                    w_m = cv2.warpAffine(vm_u8, m, (pw, ph), flags=cv2.INTER_NEAREST, borderValue=0)
+                    w_m = cv2.warpAffine(vm_u8, m, (pw, ph), flags=cv2.INTER_NEAREST)
                     cv2.bitwise_or(cov, w_m, dst=cov)
             non_black = cv2.bitwise_and(non_black, cov)
     return cv2.erode(non_black, np.ones((5, 5), dtype=np.uint8)) > 0
@@ -319,7 +346,7 @@ def _is_connected_subset(nodes: set[int], kept_edges: Sequence[tuple[int, int]],
     return len(seen) == len(nodes)
 
 
-def _edge_step_and_angle(mat_uv: np.ndarray, t_center: np.ndarray) -> tuple[float, float, float]:
+def _edge_step_and_angle(mat_uv: Frame, t_center: Frame) -> tuple[float, float, float]:
     """给定 `u -> v` 刚性矩阵，返回 `v` 中心相对 `u` 中心的位移 `(dx, dy)` 与相对转角 `deg`。"""
     m_vu = invert_rigid_2x3(mat_uv)
     dv = (m_vu[:, :2] @ t_center + m_vu[:, 2]) - t_center
@@ -328,10 +355,10 @@ def _edge_step_and_angle(mat_uv: np.ndarray, t_center: np.ndarray) -> tuple[floa
 
 
 def prune_rigid_graph_edges(
-    edges: Sequence[tuple[int, int, np.ndarray, float]],
+    edges: Sequence[tuple[int, int, Frame, float]],
     grid_coords: Sequence[tuple[int, int]] | None,
     tile_wh: tuple[int, int],
-) -> tuple[list[tuple[int, int, np.ndarray, float]], int]:
+) -> tuple[list[tuple[int, int, Frame, float]], int]:
     """按同向 H/V 步长中位数与转角先验剪枝离群边（反号旋转/重复果树错跳），保留连通桥边。"""
     if not edges or grid_coords is None:
         return (list(edges), 0)
@@ -430,8 +457,8 @@ def prune_rigid_graph_edges(
 
 
 def optimize_rigid_pose_graph(
-    init_transforms: dict[int, np.ndarray],
-    edges: Sequence[tuple[int, int, np.ndarray, float]],
+    init_transforms: dict[int, Frame],
+    edges: Sequence[tuple[int, int, Frame, float]],
     root: int,
     tile_wh: tuple[int, int],
     *,
@@ -442,7 +469,7 @@ def optimize_rigid_pose_graph(
     huber_trans_px: float = 3.5,
     outer_rounds: int = 3,
     inner_iters: int = 12,
-) -> tuple[dict[int, np.ndarray], list[tuple[int, int, np.ndarray, float]], dict[str, float]]:
+) -> tuple[dict[int, Frame], list[tuple[int, int, Frame, float]], dict[str, float]]:
     """以 `root` 为固定锚点执行全局 Huber SE(2) Gauss-Newton IRLS 闭环平差与桥边保护剪枝。"""
     nodes = sorted(init_transforms.keys())
     if len(nodes) <= 1 or root not in init_transforms:
@@ -451,7 +478,7 @@ def optimize_rigid_pose_graph(
     tw, th = int(tile_wh[0]), int(tile_wh[1])
     t_center = np.array([tw * 0.5, th * 0.5], dtype=np.float64)
     node_set = set(nodes)
-    active: list[tuple[int, int, np.ndarray, float, float, np.ndarray]] = []
+    active: list[tuple[int, int, Frame, float, float, Frame]] = []
     for u, v, m_uv, cf in edges:
         if u not in node_set or v not in node_set or u == v:
             continue
@@ -608,7 +635,7 @@ def optimize_rigid_pose_graph(
     final_res = _edge_residuals(active)
     tr_errs = np.array([et for _, et in final_res], dtype=np.float64) if final_res else np.zeros(1)
     ang_errs = np.array([ea for ea, _ in final_res], dtype=np.float64) if final_res else np.zeros(1)
-    out_mats: dict[int, np.ndarray] = {}
+    out_mats: dict[int, Frame] = {}
     for u in nodes:
         cu, su = math.cos(theta[u]), math.sin(theta[u])
         r_m = np.array([[cu, -su], [su, cu]], dtype=np.float64)

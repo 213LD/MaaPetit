@@ -90,7 +90,17 @@ export class WorkbenchElement extends WorkbenchNode {
   readonly namespaceURI: string;
   readonly nodeName: string;
   readonly tagName: string;
-  readonly style: Record<string, string> = {};
+  readonly style: Record<string, unknown> & {
+    setProperty: (name: string, value: string) => void;
+    removeProperty: (name: string) => void;
+  } = {
+    setProperty(name: string, value: string) {
+      this[name] = value;
+    },
+    removeProperty(name: string) {
+      delete this[name];
+    },
+  };
   readonly attributes = new Map<string, string>();
   private inputValue = '';
 

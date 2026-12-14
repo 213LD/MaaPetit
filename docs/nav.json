@@ -72,8 +72,17 @@
               "file": "manual/features/fishing.md",
               "title": { "zh-cn": "自动钓鱼", "en-us": "Auto-Fishing" },
               "description": {
-                "zh-cn": "海岸巡逻、星空街市绕桥与定点钓鱼三种模式，以及鱼影筛选、焕彩鱼获与自动进食。",
-                "en-us": "Coastal patrol, Bazaar bridge, and spot fishing modes, plus target filters, radiant catches, and auto-eat."
+                "zh-cn": "海岸巡逻、鱼塘沿线、星空街市绕桥三种模式，以及鱼影筛选、焕彩鱼获与自动进食。",
+                "en-us": "Coastal patrol, pond line-route, and Bazaar bridge fishing modes, plus target filters, radiant catches, and auto-eat."
+              }
+            },
+            {
+              "slug": "manual/features/pond-fishing",
+              "file": "manual/features/pond-fishing.md",
+              "title": { "zh-cn": "鱼塘自动钓鱼", "en-us": "Pond Auto-Fishing" },
+              "description": {
+                "zh-cn": "沿鱼塘岸边白线路线自动巡逻钓鱼：路线铺法、环形闭环最佳实践、参数选项与排障。",
+                "en-us": "Pondside white-line auto-fishing: track layout, closed-loop best practices, options, and troubleshooting."
               }
             },
             {
@@ -83,6 +92,15 @@
               "description": {
                 "zh-cn": "灶台连做、食材品质范围自选与高品质确认弹窗处理。",
                 "en-us": "Continuous stovetop cooking with configurable ingredient quality ranges and confirmation handling."
+              }
+            },
+            {
+              "slug": "manual/features/tree-chopping",
+              "file": "manual/features/tree-chopping.md",
+              "title": { "zh-cn": "自动砍树", "en-us": "Auto Tree Chopping" },
+              "description": {
+                "zh-cn": "沿白线路线自动砍树：路线铺法、灌木让掉落物落在路边、参数选项与排障。",
+                "en-us": "Line-route tree chopping: route layout, shrubs that keep logs on the road side, options, and troubleshooting."
               }
             },
             {
@@ -214,6 +232,15 @@
           "description": {
             "zh-cn": "编写自定义 Action / Recognition、前后台协同控制、寻路与 ONNX 推理模块。",
             "en-us": "Writing custom actions and recognitions, cooperative task control, navigation, and ONNX inference."
+          }
+        },
+        {
+          "slug": "develop/notification-delivery-ipc",
+          "file": "develop/notification-delivery-ipc.md",
+          "title": { "zh-cn": "外部通知投递 IPC v2", "en-us": "External Notification Delivery IPC v2" },
+          "description": {
+            "zh-cn": "外部通知的 IPC 返回结构、QQ 回执与投递截止语义。",
+            "en-us": "IPC result fields, QQ acknowledgments, and delivery deadlines for external notifications."
           }
         },
         {

@@ -96,6 +96,24 @@ describe('wsService (Issue #208)', () => {
     expect(wsService.isConnected()).toBe(true);
   });
 
+  it('forwards structured agent events to every subscriber', async () => {
+    const wsService = await import('@/services/wsService');
+    const received: unknown[] = [];
+    const unsubscribe = wsService.onAgentEvent((payload) => received.push(payload));
+
+    wsService.connect();
+    const sock = MockWebSocket.instances[0];
+    sock.readyState = MockWebSocket.OPEN;
+    sock.emit('open');
+    const payload = { v: 1, kind: 'fishing.radiant_catch' };
+    sock.emit('message', {
+      data: JSON.stringify({ type: 'maa-agent-event', payload }),
+    });
+
+    expect(received).toEqual([payload]);
+    unsubscribe();
+  });
+
   it('isolates subscriber errors in message dispatch, onClose, and onConnectionStatus replay', async () => {
     const wsService = await import('@/services/wsService');
     const received: string[] = [];

@@ -12,20 +12,28 @@ import ctypes
 from ctypes import wintypes
 import os
 import time as wall_time
+from typing import assert_never
 
 from maa.custom_action import CustomAction
 
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.daily.runtime import Runtime
-from maapetit.agent.game_view import GameFrameSizeError, require_game_frame
+from maapetit.agent.game_view import GameFrameSizeError, parse_game_frame
+from maapetit.agent.img_types import Frame
 from maapetit.agent.navigation.models import GameWindowClosed
-from maapetit.agent.network_recovery import NetworkReconnectGuard
+from maapetit.agent.network_recovery import (
+    NetworkFatal,
+    NetworkHandback,
+    NetworkOk,
+    NetworkReconnectGuard,
+    NetworkRecovered,
+    NetworkStopped,
+)
 from maapetit.agent.registration import agent_action
 from maapetit.agent.task_control import TaskStopped, active_session, task_time as time
 
 
 TITLE_BTN_ROI = (480, 545, 320, 95)
-TITLE_BTN_FALLBACK = (640, 590)
 TOP_RIGHT_HUD_ROI = (860, 0, 420, 120)
 BOTTOM_LEFT_HUD_ROI = (0, 610, 220, 110)
 PHONE_APPS_ROI = (90, 140, 410, 440)
@@ -58,7 +66,7 @@ CONTINUE_KEYWORDS = (
 )
 
 
-def _is_in_game_ready(runtime: Runtime, frame) -> bool:
+def _is_in_game_ready(runtime: Runtime, frame: Frame) -> bool:
     if runtime.find_text(MAIN_HUD_KEYWORDS, roi=TOP_RIGHT_HUD_ROI, frame=frame) is not None:
         return True
     if runtime.find_text("显示鼠标", roi=BOTTOM_LEFT_HUD_ROI, frame=frame) is not None:
@@ -70,7 +78,7 @@ def _is_in_game_ready(runtime: Runtime, frame) -> bool:
 
 def _is_hwnd_alive(runtime: Runtime) -> bool:
     if os.name != "nt":
-        return bool(getattr(runtime.controller, "connected", True))
+        return bool(runtime.controller.connected)
     try:
         info = runtime.controller.info
     except Exception:
@@ -147,29 +155,29 @@ class StartGameAction(CustomAction):
                     time.sleep(1.0)
                     continue
 
-                if frame is None:
-                    time.sleep(1.0)
-                    continue
-
                 # 0. In-game network disconnect / fluctuation modal guard.
                 remaining_s = max(1.0, deadline - time.monotonic())
-                net_res = network_guard.check_and_recover(
+                net_res = network_guard.check_and_recover_or_handback(
                     runtime,
                     frame,
                     require_visual_hint=True,
                     max_wait_override=remaining_s,
-                    handback_on_update=True,
                 )
-                if net_res.fatal:
-                    context.tasker.post_stop()
-                    return False
-                if net_res.status == "stopped":
-                    return False
-                if net_res.recovered:
-                    runtime.log("已进入《星布谷地》游戏主页。")
-                    return True
-                if net_res.status == "handback" and net_res.frame is not None:
-                    frame = net_res.frame
+                match net_res:
+                    case NetworkFatal():
+                        context.tasker.post_stop()
+                        return False
+                    case NetworkStopped():
+                        return False
+                    case NetworkRecovered():
+                        runtime.log("已进入《星布谷地》游戏主页。")
+                        return True
+                    case NetworkHandback(frame=hb_frame):
+                        frame = hb_frame
+                    case NetworkOk():
+                        pass
+                    case _ as unreachable:
+                        assert_never(unreachable)
 
                 # 1. Already inside the 3D world / playable HUD -> done!
                 if _is_in_game_ready(runtime, frame):
@@ -223,22 +231,25 @@ class StartGameAction(CustomAction):
                                 # if the dialog is already gone, hand off to prepare_game()'s 15s HWND teardown wait.
                                 try:
                                     cap_job = runtime.controller.post_screencap().wait()
-                                    raw_frame = runtime.controller.cached_image if cap_job.succeeded else None
-                                    viewport = require_game_frame(raw_frame, runtime.display_profile)
-                                    check_frame = viewport.normalize(raw_frame)
+                                    if not cap_job.succeeded:
+                                        raise RuntimeError("screencap failed")
+                                    viewport, valid_frame = parse_game_frame(
+                                        runtime.controller.cached_image, runtime.display_profile
+                                    )
+                                    check_frame = viewport.normalize(valid_frame)
                                 except Exception:
-                                    check_frame = None
-                                if (
-                                    check_frame is not None
-                                    and _is_hwnd_alive(runtime)
-                                    and runtime.find_text(RESTART_KEYWORDS, roi=CENTER_DIALOG_ROI, frame=check_frame) is not None
-                                ):
-                                    retry_btn = runtime.find_text(CONFIRM_KEYWORDS, roi=CENTER_DIALOG_ROI, frame=check_frame) or btn
-                                    rx, ry, rw, rh = retry_btn.box
-                                    runtime.controller.post_click(
-                                        *viewport.to_capture(rx + rw // 2, ry + rh // 2)
-                                    ).wait()
-                                    _wait_window_closed_stoppable(runtime, 2.0)
+                                    pass
+                                else:
+                                    if (
+                                        _is_hwnd_alive(runtime)
+                                        and runtime.find_text(RESTART_KEYWORDS, roi=CENTER_DIALOG_ROI, frame=check_frame) is not None
+                                    ):
+                                        retry_btn = runtime.find_text(CONFIRM_KEYWORDS, roi=CENTER_DIALOG_ROI, frame=check_frame) or btn
+                                        rx, ry, rw, rh = retry_btn.box
+                                        runtime.controller.post_click(
+                                            *viewport.to_capture(rx + rw // 2, ry + rh // 2)
+                                        ).wait()
+                                        _wait_window_closed_stoppable(runtime, 2.0)
                             self.restart_requested = True
                             context.tasker.post_stop()
                             return False
@@ -259,23 +270,27 @@ class StartGameAction(CustomAction):
                     continue
 
                 # 4.5 Fallback OCR check for network disconnect dialogs if visual layout differed.
-                net_ocr = network_guard.check_and_recover(
+                net_ocr = network_guard.check_and_recover_or_handback(
                     runtime,
                     frame,
                     force_ocr=True,
                     max_wait_override=max(1.0, deadline - time.monotonic()),
-                    handback_on_update=True,
                 )
-                if net_ocr.fatal:
-                    context.tasker.post_stop()
-                    return False
-                if net_ocr.status == "stopped":
-                    return False
-                if net_ocr.recovered:
-                    runtime.log("已进入《星布谷地》游戏主页。")
-                    return True
-                if net_ocr.status == "handback":
-                    continue
+                match net_ocr:
+                    case NetworkFatal():
+                        context.tasker.post_stop()
+                        return False
+                    case NetworkStopped():
+                        return False
+                    case NetworkRecovered():
+                        runtime.log("已进入《星布谷地》游戏主页。")
+                        return True
+                    case NetworkHandback():
+                        continue
+                    case NetworkOk():
+                        pass
+                    case _ as unreachable:
+                        assert_never(unreachable)
 
                 # 5. Post-entry continue/skip overlays (only after clicking 进入游戏).
                 if clicked_enter:

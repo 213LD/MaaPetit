@@ -1,6 +1,6 @@
 # Documentation Guidelines
 
-MaaPetit's `docs/` directory serves four consumers from a single source tree: readers browsing Markdown on GitHub, offline docs bundled in the portable Windows release zip, the official static documentation site at [https://maapetit.com](https://maapetit.com) (`MaaPetit-website`), and the local AI setup tool `read_manual` in `ai/mcp_server.py`.
+MaaPetit's `docs/` directory serves four consumers from a single source tree: readers browsing Markdown on GitHub, offline docs bundled in the portable Windows release zip, the official static documentation site at [https://maapetit.com](https://maapetit.com) (`MaaPetit-website`), and the local AI setup tool `read_manual` in `src/maapetit/mcp.py`.
 
 ## Three-Tier Directory Layout
 
@@ -50,7 +50,7 @@ Use standard GitHub Flavored Markdown constructs instead:
 
 ## Screenshot Conventions (`docs/images/`)
 
-- Store all documentation images once in `docs/images/` using lowercase kebab-case PNG filenames (for example, `fishing-coastal.png`, `crop-workbench.png`, `settings-appearance.png`).
+- Store all documentation images once in `docs/images/` using lowercase kebab-case PNG filenames (for example, `fishing-coastal.png`, `crop-workbench.png`, `settings-appearance.png`). Pages with five or more figures get their own subdirectory `docs/images/<feature>/`, where filenames may drop the feature prefix (for example, `docs/images/tree-chopping/legend.png`). Exception: diagrams with text baked into the image (legend, route layout, wrong-layout examples) must ship one file per language, unsuffixed for Chinese and `-en` for English (for example, `tree-chopping/legend.png` and `tree-chopping/legend-en.png`), since a Chinese-labelled diagram cannot serve English readers.
 - Reference images with exact relative paths from the current Markdown file:
   - From `docs/{zh-cn,en-us}/README.md`: `../images/<name>.png`
   - From `docs/{zh-cn,en-us}/manual/*.md`: `../../images/<name>.png`
@@ -81,4 +81,4 @@ uv run --frozen pytest tests/test_docs_and_mcp.py -v
 1. `docs/nav.json` parses cleanly, every listed `file` exists under both `docs/zh-cn/` and `docs/en-us/`, and no unlisted orphan `.md` files exist in either locale directory.
 2. Every relative link and image path across `README.md`, `README.en.md`, `ai/README.md`, and `docs/**/*.md` (outside fenced code blocks and inline code spans) points to an existing file, and every `#anchor` fragment matches a real heading slug computed with GitHub/website rules.
 3. Every file under `docs/{zh-cn,en-us}/**/*.md` is UTF-8 without BOM and free of raw HTML block tags.
-4. `ai/mcp_server.py`'s `read_manual` tool resolves chapters across `docs/zh-cn/manual/` by slug, page title, and `## ` section heading, and preserves its `docs/manual.md` single-file fallback.
+4. `src/maapetit/mcp.py`'s `read_manual` tool resolves chapters across `docs/zh-cn/manual/` by slug, page title, and `## ` section heading, and preserves its `docs/manual.md` single-file fallback.

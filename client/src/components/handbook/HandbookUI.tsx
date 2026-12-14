@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useRef, type ReactNode, type Ref } from 'react';
 import { ArrowLeft, Check, Grid2X2, List, Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 import { ModalPortal, useModalFocusTrap } from '../ui/Modal';
+import { MobileNavTrigger } from '../shell/MobileNavTrigger';
 import { HandbookItemIcon } from './HandbookItemIcon';
 
 export type HandbookLayout = 'grid' | 'list';
@@ -43,11 +44,11 @@ export function HandbookProgressPill({
   const pct = Math.min(100, Math.round((current / Math.max(1, total)) * 100));
   return (
     <div className="mp-dex-prog" aria-label={`${label} ${current}/${total}`}>
-      <span>{label}</span>
+      <span className="hidden md:inline">{label}</span>
       <span className="text-text-primary">
         {current} / {total}
       </span>
-      <span className="mp-dex-prog-bar" aria-hidden="true">
+      <span className="mp-dex-prog-bar hidden md:inline-block" aria-hidden="true">
         <span
           className={clsx('mp-dex-prog-fill', (tone === 'ok' || pct === 100) && 'ok')}
           style={{ width: `${pct}%` }}
@@ -95,7 +96,8 @@ export function HandbookModal({
       <div className="flex-1 min-h-0 flex flex-col bg-bg-canvas text-text-primary overflow-hidden">
         <header className="mp-page-header">
           <div className="mp-page-header-left">
-            {backBanner}
+            <MobileNavTrigger />
+            {backBanner && <span className="hidden md:inline-flex shrink-0">{backBanner}</span>}
             {headerLeft ? (
               headerLeft
             ) : (
@@ -106,10 +108,15 @@ export function HandbookModal({
           </div>
           {headerExtra && <div className="mp-page-header-right">{headerExtra}</div>}
         </header>
+        {backBanner && (
+          <div className="md:hidden shrink-0 h-[34px] px-3 border-b border-[var(--mp-selected-border)] bg-[var(--mp-accent-soft)] flex items-center">
+            {backBanner}
+          </div>
+        )}
         {saveFailed && (
           <p
             role="alert"
-            className="shrink-0 border-b border-warning/30 bg-warning/10 px-6 py-2 text-xs text-text-primary"
+            className="shrink-0 border-b border-warning/30 bg-warning/10 px-3 md:px-6 py-2 text-xs text-text-primary"
           >
             {t('common.workbenchSaveFailed')}
           </p>
@@ -117,7 +124,7 @@ export function HandbookModal({
         <div
           className={clsx(
             'flex-1 min-h-0 flex flex-col',
-            noBodyPadding ? 'overflow-hidden' : 'overflow-y-auto px-6 py-5',
+            noBodyPadding ? 'overflow-hidden' : 'overflow-y-auto px-3 py-3 md:px-6 md:py-5',
           )}
         >
           {children}
@@ -230,14 +237,16 @@ export function HandbookChoice<T extends string>({
   options,
   onChange,
   label,
+  ref,
 }: {
+  ref?: Ref<HTMLDivElement>;
   value: T;
   options: ReadonlyArray<{ id: T; label: string }>;
   onChange: (value: T) => void;
   label: string;
 }) {
   return (
-    <div role="group" aria-label={label} className="mp-segmented">
+    <div ref={ref} role="group" aria-label={label} className="mp-segmented">
       {options.map((option) => (
         <button
           key={option.id}

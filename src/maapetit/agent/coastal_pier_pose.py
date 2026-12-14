@@ -23,6 +23,7 @@ import threading
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame
 from maapetit.agent.daily.runtime import RESOURCE
 
 
@@ -34,9 +35,15 @@ _RAMP_DECK_X_MIN: float = -10.0
 _RAMP_DECK_Y_MIN: float = -115.0
 _RAMP_DECK_Y_MAX: float = 145.0
 
+@dataclass(frozen=True)
+class _LocalizerCacheUninitialized:
+    """Process-wide pier localizer cache before its first load attempt."""
+
+
 _LOCALIZER_LOCK = threading.Lock()
-_CACHED_LOCALIZER: CoastalPierLocalizer | None = None
-_LOCALIZER_INIT_DONE = False
+_LOCALIZER_CACHE: _LocalizerCacheUninitialized | CoastalPierLocalizer | None = (
+    _LocalizerCacheUninitialized()
+)
 
 
 @dataclass(frozen=True)
@@ -52,13 +59,64 @@ class PierPose:
 
 
 @dataclass(frozen=True)
+class PierKeyframe:
+    """Single BEV SIFT reference keyframe stored in the unified wooden-pier atlas."""
+
+    name: str
+    x: float
+    y: float
+    yaw_deg: float
+    pts: Frame
+    desc: Frame
+
+
+@dataclass(frozen=True)
+class _BevFeatures:
+    """Non-empty BEV SIFT keypoints paired with their descriptor matrix."""
+
+    pts: Frame
+    desc: Frame
+
+
+@dataclass(frozen=True)
+class _LoadedPierAtlas:
+    """Immutable BEV homography and reference keyframes loaded atomically from `.npz`."""
+
+    h_ipm: Frame
+    p_be: tuple[float, float]
+    bev_size: tuple[int, int]
+    keyframes: tuple[PierKeyframe, ...]
+
+
+@dataclass(frozen=True)
+class _PierAtlasUnavailable:
+    """Localizer state when the atlas file is missing or yields no usable keyframes."""
+
+
+_PierAtlasState = _LoadedPierAtlas | _PierAtlasUnavailable
+
+
+@dataclass(frozen=True)
 class PierVoAnchor:
     """Live same-lighting BEV SIFT anchor for frame-to-frame visual odometry bridging."""
 
     pose: PierPose
-    pts: np.ndarray
-    desc: np.ndarray
+    pts: Frame
+    desc: Frame
     hops: int = 0
+
+    def can_step(self, max_hops: int) -> bool:
+        return self.hops < max_hops
+
+    def as_keyframe(self) -> PierKeyframe:
+        return PierKeyframe(
+            name="live_vo",
+            x=self.pose.x,
+            y=self.pose.y,
+            yaw_deg=self.pose.yaw_deg,
+            pts=self.pts,
+            desc=self.desc,
+        )
 
 
 def wrap_angle_deg(angle_deg: float) -> float:
@@ -173,7 +231,7 @@ def plan_pier_bypass_waypoints(
             if not (start_pose.y >= -95.0 and start_pose.x <= -28.0) and not is_pose_on_pier_deck(start_pose):
                 wps.append((-52.0, -105.0))
             wps.append((-52.0, 115.0))
-        wps.append((185.0, 245.0))
+        wps.append((185.0, 225.0))
     else:
         # Patrol advances toward -Y (south). If already south of the ramp (`y <= -105`),
         # skip both inland bypass waypoints and return directly seaward to the shoreline.
@@ -181,7 +239,7 @@ def plan_pier_bypass_waypoints(
             if not (start_pose.y <= 110.0 and start_pose.x <= -28.0) and not is_pose_on_pier_deck(start_pose):
                 wps.append((-52.0, 120.0))
             wps.append((-52.0, -110.0))
-        wps.append((210.0, -280.0))
+        wps.append((195.0, -225.0))
     return wps
 
 
@@ -190,58 +248,81 @@ class CoastalPierLocalizer:
 
     def __init__(self, atlas_path: Path = PIER_ATLAS_PATH) -> None:
         self._atlas_path = Path(atlas_path)
-        self._h_ipm: np.ndarray | None = None
-        self._p_be: tuple[float, float] = (423.1, 355.7)
-        self._bev_size: tuple[int, int] = (980, 540)
-        self._keyframes: list[tuple[str, tuple[float, float, float], np.ndarray, np.ndarray]] = []
-        self._sift = cv2.SIFT_create(nfeatures=950, contrastThreshold=0.015, edgeThreshold=14)
+        self._sift = cv2.SIFT.create(nfeatures=950, contrastThreshold=0.015, edgeThreshold=14)
         self._clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
         self._bf = cv2.BFMatcher(cv2.NORM_L2)
         self._lock = threading.Lock()
-        self._load_atlas()
+        self._atlas: _PierAtlasState = self._load_atlas(self._atlas_path)
 
-    def _load_atlas(self) -> None:
-        if not self._atlas_path.is_file():
-            return
-        with np.load(str(self._atlas_path), allow_pickle=False) as data:
-            self._h_ipm = np.asarray(data["h_ipm"], dtype=np.float32)
-            p_be = np.asarray(data["p_be"], dtype=np.float32).reshape(-1)
-            self._p_be = (float(p_be[0]), float(p_be[1]))
+    @staticmethod
+    def _load_atlas(atlas_path: Path) -> _PierAtlasState:
+        if not atlas_path.is_file():
+            return _PierAtlasUnavailable()
+        with np.load(str(atlas_path), allow_pickle=False) as data:
+            h_ipm = np.asarray(data["h_ipm"], dtype=np.float32)
+            p_be_arr = np.asarray(data["p_be"], dtype=np.float32).reshape(-1)
+            p_be = (float(p_be_arr[0]), float(p_be_arr[1]))
+            bev_size = (980, 540)
             if "bev_size" in data:
                 bs = np.asarray(data["bev_size"], dtype=np.int32).reshape(-1)
-                self._bev_size = (int(bs[0]), int(bs[1]))
+                bev_size = (int(bs[0]), int(bs[1]))
             names = [str(n) for n in data["names"]]
             poses = np.asarray(data["poses"], dtype=np.float32)
+            keyframes: list[PierKeyframe] = []
             for idx, name in enumerate(names):
                 pts = np.asarray(data[f"pts_{name}"], dtype=np.float32)
                 desc = np.asarray(data[f"desc_{name}"], dtype=np.uint8).astype(np.float32)
-                pose = (float(poses[idx, 0]), float(poses[idx, 1]), float(poses[idx, 2]))
                 if len(pts) >= 10:
-                    self._keyframes.append((name, pose, pts, desc))
+                    keyframes.append(
+                        PierKeyframe(
+                            name=name,
+                            x=float(poses[idx, 0]),
+                            y=float(poses[idx, 1]),
+                            yaw_deg=float(poses[idx, 2]),
+                            pts=pts,
+                            desc=desc,
+                        )
+                    )
+        if not keyframes:
+            return _PierAtlasUnavailable()
+        return _LoadedPierAtlas(
+            h_ipm=h_ipm,
+            p_be=p_be,
+            bev_size=bev_size,
+            keyframes=tuple(keyframes),
+        )
 
     @property
     def ready(self) -> bool:
-        return self._h_ipm is not None and bool(self._keyframes)
+        return isinstance(self._atlas, _LoadedPierAtlas)
 
     @property
     def keyframe_count(self) -> int:
-        return len(self._keyframes)
+        atlas = self._atlas
+        return len(atlas.keyframes) if isinstance(atlas, _LoadedPierAtlas) else 0
+
+    @property
+    def keyframes(self) -> tuple[PierKeyframe, ...]:
+        atlas = self._atlas
+        return atlas.keyframes if isinstance(atlas, _LoadedPierAtlas) else ()
 
     def _extract_bev_features(
         self,
-        bgr: np.ndarray,
+        bgr: Frame,
         *,
-        ocean_mask: np.ndarray | None = None,
-    ) -> tuple[np.ndarray, np.ndarray | None]:
-        assert self._h_ipm is not None
+        ocean_mask: Frame | None = None,
+    ) -> _BevFeatures | None:
+        atlas = self._atlas
+        if not isinstance(atlas, _LoadedPierAtlas):
+            return None
         im = bgr if (bgr.shape[1] == 1280 and bgr.shape[0] == 720) else cv2.resize(bgr, (1280, 720))
         mask = np.full((720, 1280), 255, dtype=np.uint8)
         mask[:92, :180] = 0
-        mask[:395, :255] = 0
-        mask[:92, 830:] = 0
-        mask[610:, :225] = 0
-        mask[515:, 955:] = 0
-        cv2.circle(mask, (640, 415), 78, 0, -1)
+        mask[:395, :265] = 0
+        mask[:96, 740:] = 0
+        mask[605:, :235] = 0
+        mask[510:, 945:] = 0
+        cv2.ellipse(mask, (640, 385), (92, 118), 0, 0, 360, (0,), -1)
         if ocean_mask is not None and ocean_mask.size > 0:
             oc = (
                 ocean_mask
@@ -249,32 +330,35 @@ class CoastalPierLocalizer:
                 else cv2.resize(ocean_mask, (1280, 720), interpolation=cv2.INTER_NEAREST)
             )
             mask[oc > 0] = 0
-        bev_w, bev_h = self._bev_size
-        bev = cv2.warpPerspective(im, self._h_ipm, (bev_w, bev_h), flags=cv2.INTER_LINEAR)
-        m_bev = cv2.warpPerspective(mask, self._h_ipm, (bev_w, bev_h), flags=cv2.INTER_NEAREST)
+        bev_w, bev_h = atlas.bev_size
+        bev = cv2.warpPerspective(im, atlas.h_ipm, (bev_w, bev_h), flags=cv2.INTER_LINEAR)
+        m_bev = cv2.warpPerspective(mask, atlas.h_ipm, (bev_w, bev_h), flags=cv2.INTER_NEAREST)
         m_bev = cv2.erode(m_bev, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
-        gray = self._clahe.apply(cv2.cvtColor(bev, cv2.COLOR_BGR2GRAY))
+        gray_raw = cv2.cvtColor(bev, cv2.COLOR_BGR2GRAY)
+        min_val, max_val, _, _ = cv2.minMaxLoc(gray_raw, mask=m_bev)
+        if min_val == max_val:
+            return None
+        gray = self._clahe.apply(gray_raw)
         kps, desc = self._sift.detectAndCompute(gray, m_bev)
         if not kps or desc is None:
-            return (np.zeros((0, 2), dtype=np.float32), None)
-        pts = np.float32([k.pt for k in kps])
-        return (pts, np.asarray(desc, dtype=np.float32))
+            return None
+        pts = np.asarray([k.pt for k in kps], dtype=np.float32)
+        return _BevFeatures(pts=pts, desc=np.asarray(desc, dtype=np.float32))
 
     def _match_keyframe(
         self,
-        qpts: np.ndarray,
-        qdesc: np.ndarray,
-        kf: tuple[str, tuple[float, float, float], np.ndarray, np.ndarray],
+        features: _BevFeatures,
+        kf: PierKeyframe,
         *,
+        p_be: tuple[float, float],
         min_inliers: int,
     ) -> PierPose | None:
-        name, (xk, yk, yawk), rpts, rdesc = kf
-        matches = self._bf.knnMatch(qdesc, rdesc, k=2)
+        matches = self._bf.knnMatch(features.desc, kf.desc, k=2)
         good = [m[0] for m in matches if len(m) == 2 and m[0].distance < 0.78 * m[1].distance]
         if len(good) < max(8, min_inliers):
             return None
-        p1 = qpts[[m.queryIdx for m in good]].reshape(-1, 1, 2)
-        p2 = rpts[[m.trainIdx for m in good]].reshape(-1, 1, 2)
+        p1 = features.pts[[m.queryIdx for m in good]].reshape(-1, 1, 2)
+        p2 = kf.pts[[m.trainIdx for m in good]].reshape(-1, 1, 2)
         M, inl = cv2.estimateAffinePartial2D(
             p1, p2, method=cv2.RANSAC, ransacReprojThreshold=5.5, maxIters=500
         )
@@ -286,7 +370,7 @@ class CoastalPierLocalizer:
         if n_in < req_inliers or not (0.60 <= sc <= 1.40):
             return None
 
-        qx0, qy0 = self._p_be
+        qx0, qy0 = p_be
         rx0 = float(M[0, 0] * qx0 + M[0, 1] * qy0 + M[0, 2])
         ry0 = float(M[1, 0] * qx0 + M[1, 1] * qy0 + M[1, 2])
         rx1 = float(M[0, 0] * qx0 + M[0, 1] * (qy0 - 50.0) + M[0, 2])
@@ -295,52 +379,56 @@ class CoastalPierLocalizer:
         du = rx0 - qx0
         dfwd = -(ry0 - qy0)
         rel_yaw = float(math.degrees(math.atan2(rx1 - rx0, -(ry1 - ry0))))
-        rad = math.radians(yawk)
-        wx = xk + du * math.cos(rad) + dfwd * math.sin(rad)
-        wy = yk - du * math.sin(rad) + dfwd * math.cos(rad)
-        wyaw = wrap_angle_deg(yawk + rel_yaw)
+        rad = math.radians(kf.yaw_deg)
+        wx = kf.x + du * math.cos(rad) + dfwd * math.sin(rad)
+        wy = kf.y - du * math.sin(rad) + dfwd * math.cos(rad)
+        wyaw = wrap_angle_deg(kf.yaw_deg + rel_yaw)
         if abs(wx) > 800.0 or abs(wy) > 900.0:
             return None
-        return PierPose(x=wx, y=wy, yaw_deg=wyaw, inliers=n_in, keyframe=name, scale=sc)
+        return PierPose(x=wx, y=wy, yaw_deg=wyaw, inliers=n_in, keyframe=kf.name, scale=sc)
 
     def _select_ordered_keyframes(
         self,
         *,
         hint_xy: tuple[float, float] | None,
-        ocean_side: str | None,
-    ) -> list[tuple[str, tuple[float, float, float], np.ndarray, np.ndarray]]:
+        ocean_side: str,
+    ) -> list[PierKeyframe]:
+        atlas = self._atlas
+        if not isinstance(atlas, _LoadedPierAtlas):
+            return []
+        all_kfs = atlas.keyframes
         if ocean_side == "right":
-            ordered = [k for k in self._keyframes if abs(k[1][2]) <= 100.0] or self._keyframes
+            ordered = [k for k in all_kfs if abs(k.yaw_deg) <= 100.0] or list(all_kfs)
         elif ocean_side == "left":
-            ordered = [k for k in self._keyframes if abs(k[1][2]) >= 80.0] or self._keyframes
+            ordered = [k for k in all_kfs if abs(k.yaw_deg) >= 80.0] or list(all_kfs)
         else:
-            ordered = self._keyframes
+            ordered = list(all_kfs)
         if hint_xy is not None:
             hx, hy = float(hint_xy[0]), float(hint_xy[1])
             ordered = sorted(
                 ordered,
-                key=lambda k: (k[1][0] - hx) ** 2 + (k[1][1] - hy) ** 2,
+                key=lambda k: (k.x - hx) ** 2 + (k.y - hy) ** 2,
             )
         return ordered
 
     def _match_live_vo_anchor(
         self,
-        qpts: np.ndarray,
-        qdesc: np.ndarray,
+        features: _BevFeatures,
         anchor: PierVoAnchor,
         *,
+        p_be: tuple[float, float],
         min_inliers: int = 12,
         max_step_px: float = 220.0,
         max_step_yaw_deg: float = 45.0,
     ) -> PierPose | None:
         """Estimate live relative 3-DOF pose against the same-lighting BEV VO anchor."""
-        if len(qpts) < min_inliers or len(anchor.pts) < min_inliers:
+        if len(features.pts) < min_inliers or len(anchor.pts) < min_inliers:
             return None
         ap = anchor.pose
         cand = self._match_keyframe(
-            qpts,
-            qdesc,
-            ("live_vo", (ap.x, ap.y, ap.yaw_deg), anchor.pts, anchor.desc),
+            features,
+            anchor.as_keyframe(),
+            p_be=p_be,
             min_inliers=min_inliers,
         )
         if cand is None:
@@ -356,11 +444,11 @@ class CoastalPierLocalizer:
 
     def estimate_pose_tracked(
         self,
-        bgr: np.ndarray,
+        bgr: Frame,
         *,
-        ocean_mask: np.ndarray | None = None,
+        ocean_mask: Frame | None = None,
         hint_xy: tuple[float, float] | None = None,
-        ocean_side: str | None = None,
+        ocean_side: str,
         vo_anchor: PierVoAnchor | None = None,
         min_inliers: int = 10,
         vo_min_inliers: int = 12,
@@ -380,11 +468,12 @@ class CoastalPierLocalizer:
            track smoothly against the same-lighting live anchor frame, promoting a new anchor
            only after moving `>= vo_promote_dist_px` or rotating `>= vo_promote_yaw_deg`.
         """
-        if not self.ready or bgr is None or getattr(bgr, "size", 0) == 0:
+        atlas = self._atlas
+        if not isinstance(atlas, _LoadedPierAtlas) or bgr.size == 0:
             return (None, vo_anchor)
         with self._lock:
-            qpts, qdesc = self._extract_bev_features(bgr, ocean_mask=ocean_mask)
-            if qdesc is None or len(qpts) < min_inliers:
+            features = self._extract_bev_features(bgr, ocean_mask=ocean_mask)
+            if features is None or len(features.pts) < min_inliers:
                 return (None, vo_anchor)
 
             ordered = self._select_ordered_keyframes(
@@ -394,32 +483,42 @@ class CoastalPierLocalizer:
 
             best: PierPose | None = None
             for idx, kf in enumerate(ordered):
-                cand = self._match_keyframe(qpts, qdesc, kf, min_inliers=min_inliers)
+                cand = self._match_keyframe(
+                    features,
+                    kf,
+                    p_be=atlas.p_be,
+                    min_inliers=min_inliers,
+                )
                 if cand is not None and (best is None or cand.inliers > best.inliers):
                     best = cand
                 if hint_xy is not None and idx >= 4 and best is not None and best.inliers >= 22:
                     break
 
             if best is not None:
+                if hint_xy is not None:
+                    jump = math.hypot(best.x - float(hint_xy[0]), best.y - float(hint_xy[1]))
+                    if jump > 240.0 and best.inliers < 18:
+                        best = None
+            if best is not None:
                 next_anchor = (
-                    PierVoAnchor(pose=best, pts=qpts, desc=qdesc, hops=0)
-                    if len(qpts) >= 20
+                    PierVoAnchor(pose=best, pts=features.pts, desc=features.desc, hops=0)
+                    if len(features.pts) >= 20
                     else vo_anchor
                 )
                 return (best, next_anchor)
 
-            if vo_anchor is not None and vo_anchor.hops < max_vo_hops:
+            if vo_anchor is not None and vo_anchor.can_step(max_vo_hops):
                 vo_pose = self._match_live_vo_anchor(
-                    qpts,
-                    qdesc,
+                    features,
                     vo_anchor,
+                    p_be=atlas.p_be,
                     min_inliers=vo_min_inliers,
                 )
                 if vo_pose is not None:
                     moved = math.hypot(vo_pose.x - vo_anchor.pose.x, vo_pose.y - vo_anchor.pose.y)
                     dyaw = abs(wrap_angle_deg(vo_pose.yaw_deg - vo_anchor.pose.yaw_deg))
                     should_promote = (
-                        len(qpts) >= 24
+                        len(features.pts) >= 24
                         and (
                             moved >= vo_promote_dist_px
                             or dyaw >= vo_promote_yaw_deg
@@ -427,7 +526,12 @@ class CoastalPierLocalizer:
                         )
                     )
                     next_anchor = (
-                        PierVoAnchor(pose=vo_pose, pts=qpts, desc=qdesc, hops=vo_anchor.hops + 1)
+                        PierVoAnchor(
+                            pose=vo_pose,
+                            pts=features.pts,
+                            desc=features.desc,
+                            hops=vo_anchor.hops + 1,
+                        )
                         if should_promote
                         else vo_anchor
                     )
@@ -437,17 +541,15 @@ class CoastalPierLocalizer:
 
     def estimate_pose(
         self,
-        bgr: np.ndarray,
+        bgr: Frame,
         *,
-        ocean_mask: np.ndarray | None = None,
         hint_xy: tuple[float, float] | None = None,
-        ocean_side: str | None = None,
+        ocean_side: str,
         min_inliers: int = 10,
     ) -> PierPose | None:
         """Estimate exact player world pose `(x, y, yaw_deg)` in unified wooden-pier coordinates."""
         pose, _ = self.estimate_pose_tracked(
             bgr,
-            ocean_mask=ocean_mask,
             hint_xy=hint_xy,
             ocean_side=ocean_side,
             vo_anchor=None,
@@ -458,19 +560,22 @@ class CoastalPierLocalizer:
 
 def get_coastal_pier_localizer() -> CoastalPierLocalizer | None:
     """Return process-wide cached `CoastalPierLocalizer` (None if atlas unavailable)."""
-    global _CACHED_LOCALIZER, _LOCALIZER_INIT_DONE
-    if _LOCALIZER_INIT_DONE:
-        return _CACHED_LOCALIZER
+    global _LOCALIZER_CACHE
+    cached = _LOCALIZER_CACHE
+    if not isinstance(cached, _LocalizerCacheUninitialized):
+        return cached
     with _LOCALIZER_LOCK:
-        if not _LOCALIZER_INIT_DONE:
+        cached = _LOCALIZER_CACHE
+        if isinstance(cached, _LocalizerCacheUninitialized):
             loc = CoastalPierLocalizer()
-            _CACHED_LOCALIZER = loc if loc.ready else None
-            _LOCALIZER_INIT_DONE = True
-    return _CACHED_LOCALIZER
+            cached = loc if loc.ready else None
+            _LOCALIZER_CACHE = cached
+    return cached
 
 
 __all__ = [
     "PIER_ATLAS_PATH",
+    "PierKeyframe",
     "PierPose",
     "PierVoAnchor",
     "CoastalPierLocalizer",

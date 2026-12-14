@@ -360,8 +360,11 @@ class LiveAgentRuntime:
         try:
             from maa.pipeline import JOCR, JRecognitionType
 
+            if len(roi) != 4:
+                return []
+            roi_tuple = (int(roi[0]), int(roi[1]), int(roi[2]), int(roi[3]))
             param = JOCR(
-                roi=[int(v) for v in roi],
+                roi=roi_tuple,
                 expected=list(expected) if expected else [],
             )
             job = tsk.post_recognition(JRecognitionType.OCR, param, img)
@@ -438,7 +441,10 @@ def _encode_jpeg_b64(bgr: Any, quality: int = 82) -> str:
 
 
 def _summarize_player_det(result: Any) -> dict[str, Any]:
-    from maapetit.agent.navigation.map_player_locator import to_normalized_1280x720
+    from maapetit.agent.navigation.map_player_locator import (
+        angle_to_cardinal8,
+        to_normalized_1280x720,
+    )
 
     det = getattr(result, "primary", None)
     state_val = getattr(getattr(result, "state", None), "value", "not_found")
@@ -453,7 +459,7 @@ def _summarize_player_det(result: Any) -> dict[str, Any]:
     }
     if det.orange_arrow is not None:
         out["heading_deg"] = round(float(det.orange_arrow.compass_heading_deg), 1)
-        out["cardinal8"] = det.orange_arrow.cardinal8
+        out["cardinal8"] = angle_to_cardinal8(det.orange_arrow.facing_angle_deg)
         out["is_blurred"] = bool(det.orange_arrow.is_blurred)
     if det.white_arrow is not None:
         out["offscreen_dir"] = [round(float(v), 3) for v in det.white_arrow.direction_vec]
@@ -679,6 +685,10 @@ class LiveGameAgentSession:
                         driver.jump()
                         jumped = True
                     time.sleep(min(0.045, max(0.005, deadline - time.monotonic())))
+                # 短时移动遇到系统 sleep 过冲提前越过 deadline 时，确保请求的跳跃不会静默丢失。
+                if want_jump and not jumped and adapter.foreground():
+                    driver.jump()
+                    jumped = True
             finally:
                 driver.release_all()
             time.sleep(0.06)
@@ -924,6 +934,7 @@ class LiveGameAgentSession:
             from maapetit.agent.navigation.game_cache import WorldGrid
             from maapetit.agent.navigation.island_cache import IslandCacheStore, load_player_name
             from maapetit.agent.navigation.map_player_locator import (
+                angle_to_cardinal8,
                 locate_player_on_map_closed_loop,
                 to_normalized_1280x720,
             )
@@ -957,7 +968,7 @@ class LiveGameAgentSession:
                 res["screen_xy_720p"] = [pred_fxy[0], pred_fxy[1]]
                 if summary.detection.orange_arrow is not None:
                     res["heading_deg"] = round(float(summary.detection.orange_arrow.compass_heading_deg), 1)
-                    res["cardinal8"] = summary.detection.orange_arrow.cardinal8
+                    res["cardinal8"] = angle_to_cardinal8(summary.detection.orange_arrow.facing_angle_deg)
 
             # 若存在岛屿全景缓存，同步投影出全岛像素坐标与 0.6m 网格/区块坐标。
             want_cid = str(opts.get("island_id") or "").strip()
@@ -983,14 +994,18 @@ class LiveGameAgentSession:
                         res["pano_match_confidence"] = round(float(det_p.confidence), 3)
                         grid = store.load_grid(cid)
                         if grid is not None:
-                            attach_terrain_from_meta(grid, meta, cid, log_fn=rt.log)
+                            attach_terrain_from_meta(rt, grid, meta)
                             col, row = grid.world_to_cell(px, py)
                             res["grid_cell"] = [int(col), int(row)]
                             raw_wg = meta.get("world_grid")
                             if isinstance(raw_wg, dict):
                                 try:
-                                    wg = WorldGrid.from_dict(raw_wg)
-                                    res["world_chunk"] = [int(wg.gx_min + col), int(wg.gz_min + wg.height - 1 - row)]
+                                    wg = WorldGrid.from_meta(raw_wg)
+                                    if wg is not None:
+                                        res["world_chunk"] = [
+                                            int(wg.gx_min + col),
+                                            int(wg.gz_min + wg.height - 1 - row),
+                                        ]
                                 except Exception:
                                     pass
                         break

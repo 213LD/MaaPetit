@@ -19,7 +19,7 @@ MaaPetit 不内置模型。使用 Codex、Claude Code 等工具的用户，可�
 写入时：
 
 - MaaPetit 运行时会拒绝写入，因为软件保存时会覆盖修改。
-- 每次写入前都备份到 `config/ai-backups/`，保留最近 20 份。要恢复时，关闭软件后把备份复制回 `config/mxu-MaaPetit.json`。
+- 每次写入前都备份到 `config/ai-backups/`，保留最近 20 份。若旧配置仍含无法安全备份的敏感字段，MCP 会停止写入。请先在桌面端保存配置并关闭软件，清除仍以明文保存的代理凭据后再重试。要恢复时，关闭软件后把备份复制回 `config/mxu-MaaPetit.json`。
 - 选项值会先按任务定义校验，不合法时返回原因，不会写入。
 
 ## 工具

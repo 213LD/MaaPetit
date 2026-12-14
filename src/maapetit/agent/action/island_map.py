@@ -23,6 +23,7 @@ import cv2
 import numpy as np
 from maa.custom_action import CustomAction
 
+from maapetit.agent.img_types import Frame, MaskBool, U8Array
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.navigation.island_cache import (
@@ -108,7 +109,7 @@ def _same_planet_dir(island_id: str, planet_name: str | None) -> bool:
     return same_planet_name(prefix, planet_name)
 
 
-def read_planet_name(runtime: Any, map_frame: np.ndarray | None) -> str:
+def read_planet_name(runtime: Any, map_frame: Frame | None) -> str:
     """OCR `M` 地图左上角星球名；识别失败回退 `"home"`。"""
     ocr_fn = getattr(runtime, "ocr", None)
     if map_frame is None or not callable(ocr_fn):
@@ -129,7 +130,7 @@ def _clean_player_name_token(raw: str, *, planet_name: str | None = None) -> str
     return clean_player_name_token(raw, planet_name=planet_name)
 
 
-def _read_self_name(runtime: Any, frame: np.ndarray, pose: PlayerArrowPose | None) -> str:
+def _read_self_name(runtime: Any, frame: Frame, pose: PlayerArrowPose | None) -> str:
     """读取玩家头顶昵称并严格过滤低置信度（`< 0.60`）/单字符/纯数字 OCR 噪声。"""
     ocr_fn = getattr(runtime, "ocr", None)
     if pose is None or not callable(ocr_fn):
@@ -150,7 +151,7 @@ def _read_self_name(runtime: Any, frame: np.ndarray, pose: PlayerArrowPose | Non
     return _clean_player_name_token(joined)
 
 
-def _zoom_out_to_min(runtime: Any, initial_frame: np.ndarray, session: MapViewSession) -> np.ndarray | None:
+def _zoom_out_to_min(runtime: Any, initial_frame: Frame, session: MapViewSession) -> Frame | None:
     click_fn = getattr(runtime, "click", None)
     if not callable(click_fn):
         return initial_frame
@@ -162,19 +163,19 @@ def _zoom_out_to_min(runtime: Any, initial_frame: np.ndarray, session: MapViewSe
     return nxt if (nxt is not None and session.is_visible(nxt, runtime=runtime)) else initial_frame
 
 
-def _player_mask_for_strip(strip_bgr: np.ndarray) -> np.ndarray | None:
+def _player_mask_for_strip(strip_bgr: Frame) -> Frame | None:
     pose = detect_map_player_pose(strip_bgr, apply_ui_mask=False)
     return None if pose is None else build_player_overlay_mask(strip_bgr, pose, pad_px=4)
 
 
-def _clean_residual_player(pano_bgr: np.ndarray) -> np.ndarray:
+def _clean_residual_player(pano_bgr: Frame) -> Frame:
     """若单帧区域无重叠瓦片覆盖导致玩家三角残留，用 inpaint 清理供物体检测。"""
     pose = detect_map_player_pose(pano_bgr, apply_ui_mask=False)
     return pano_bgr if pose is None else mask_player_overlay(pano_bgr, pose, pad_px=4)
 
 
 def _locate_player_on_pano(
-    pano_cache: IslandPanoramaCache, frame: np.ndarray, h_rect: np.ndarray,
+    pano_cache: IslandPanoramaCache, frame: Frame, h_rect: Frame,
     *, ocr_fn: Any = None, self_name: str | None = None,
 ) -> tuple[tuple[float, float], float] | None:
     """委托 `pose_fusion.locate_player_on_pano_720p` 在 1280×720 全画幅定位并映射至全景。"""
@@ -228,7 +229,9 @@ def _walk_with_stall_guard(
     return (elapsed, stalled)
 
 
-def _unpack_probe_pose(raw: Any) -> tuple[tuple[float, float], float, bool]:
+def _unpack_probe_pose(
+    raw: tuple[tuple[float, float], float] | tuple[tuple[float, float], float, bool],
+) -> tuple[tuple[float, float], float, bool]:
     """兼容旧 2 元组 `(xy, yaw)`（视作 `yaw_known=True`）与新 3 元组 `(xy, yaw, yaw_known)`。"""
     if len(raw) >= 3:
         return (raw[0], float(raw[1]), bool(raw[2]))
@@ -237,7 +240,7 @@ def _unpack_probe_pose(raw: Any) -> tuple[tuple[float, float], float, bool]:
 
 def _probe_pano_pose(
     map_session: MapViewSession, runtime: Any, pano_cache: IslandPanoramaCache,
-    h_rect: np.ndarray, self_name: str, *, planet_name: str | None = None,
+    h_rect: Frame, self_name: str, *, planet_name: str | None = None,
     predicted_xy: tuple[float, float] | None = None, grid_rows: int = 4, grid_cols: int = 4,
 ) -> tuple[tuple[float, float], float, bool] | None:
     if callable(getattr(runtime, "swipe", None)):
@@ -260,7 +263,7 @@ def _probe_pano_pose(
         return None if (det is None or det.pano_xy is None) else (det.pano_xy, det.yaw_deg, bool(det.yaw_known))
 
 
-def _build_rigid_valid_mask(pano_bgr: np.ndarray, meta: dict[str, Any] | None) -> np.ndarray | None:
+def _build_rigid_valid_mask(pano_bgr: Frame, meta: dict[str, Any] | None) -> MaskBool | None:
     """`rigid_3dof` 旋转/球面展平全景剔除外围纯黑未覆盖与 remap 楔形区并内缩 2px。"""
     return build_rigid_valid_mask_with_unwarp(pano_bgr, meta)
 
@@ -268,7 +271,7 @@ def _build_rigid_valid_mask(pano_bgr: np.ndarray, meta: dict[str, Any] | None) -
 def run_safe_auto_calibration(
     runtime: Any, pano_cache: IslandPanoramaCache, grid: WeightedTraversableGrid,
     start_pose_pano: tuple[tuple[float, float], float] | tuple[tuple[float, float], float, bool] | None,
-    h_rect: np.ndarray, *, map_session: MapViewSession, motion_driver: Any | None = None,
+    h_rect: Frame, *, map_session: MapViewSession, motion_driver: Any | None = None,
     self_name: str = "", planet_name: str | None = None, start_yaw_known: bool | None = None,
     grid_rows: int = 4, grid_cols: int = 4, walk_sec: float = 1.2, turn_mouse_dx: int = 360,
     turn_walk_sec: float = 0.40, stall_detector: StallDetector | None = None,
@@ -360,7 +363,7 @@ def run_safe_auto_calibration(
     return cal
 
 
-def _align_panorama_shift(old_pano: np.ndarray, new_pano: np.ndarray) -> tuple[bool, float, float, float]:
+def _align_panorama_shift(old_pano: Frame, new_pano: Frame) -> tuple[bool, float, float, float]:
     """估计 `new_pano` 相对 `old_pano` 的背景平移 `(ok, dx, dy, conf)`，兼容两图尺寸不等。"""
     oh, ow = old_pano.shape[:2]
     nh, nw = new_pano.shape[:2]
@@ -401,7 +404,7 @@ def _format_rejection_summary(meta: dict[str, Any], rejections: list[tuple[int, 
     return ", ".join(f"{r}×{n}" for r, n in cnt.most_common(5))
 
 
-def _dump_debug_tiles(target_dir: Path, tiles: list[np.ndarray], *, max_tiles: int = 48) -> str:
+def _dump_debug_tiles(target_dir: Path, tiles: list[Frame], *, max_tiles: int = 48) -> str:
     """将原始拉正瓦片以原子 PNG 写入 `debug_tiles/`（最多 48 块，覆盖旧目录）供实机排障。"""
     if not tiles:
         return ""
@@ -428,8 +431,8 @@ def _dump_debug_tiles(target_dir: Path, tiles: list[np.ndarray], *, max_tiles: i
 
 
 def _sweep_2d_rectified(
-    pano_cache: IslandPanoramaCache, runtime: Any, center_frame: np.ndarray, session: MapViewSession,
-    h_rect: np.ndarray, rows: int, cols: int, *, rigid_mode: bool = True, auto_expand: bool = True,
+    pano_cache: IslandPanoramaCache, runtime: Any, center_frame: Frame, session: MapViewSession,
+    h_rect: Frame, rows: int, cols: int, *, rigid_mode: bool = True, auto_expand: bool = True,
     spherical_unwarp: Any = None,
 ) -> bool:
     is_eye = bool(np.allclose(np.asarray(h_rect, dtype=np.float64), np.eye(3), atol=1e-5))
@@ -457,7 +460,7 @@ def _sweep_2d_rectified(
 RECT_CELL_PX = 32
 
 
-def _grid_line_exclusion(pano_w: int, pano_h: int, grid: Any, cell_px: int) -> np.ndarray:
+def _grid_line_exclusion(pano_w: int, pano_h: int, grid: Any, cell_px: int) -> U8Array:
     """拉正图上「区块边界 + 绿色网格线」的掩膜，建栅格时用作排除区。
 
     不排除的话，绿色网格线会在加权栅格里被当成可走地形，寻路会沿网格线跑；
@@ -482,10 +485,10 @@ PANO_MAX_DIM = 4096
 
 
 def _rectify_pano_by_chunk_grid(
-    runtime: Any, pano: np.ndarray, resolution_px: int, *,
-    already_cropped_valid: bool = False, valid_mask: np.ndarray | None = None,
+    runtime: Any, pano: Frame, resolution_px: int, *,
+    already_cropped_valid: bool = False, valid_mask: Frame | None = None,
     cache_world: Any = None,
-) -> tuple[np.ndarray, np.ndarray | None, dict[str, Any] | None]:
+) -> tuple[Frame, Frame | None, dict[str, Any] | None]:
     """裁黑边 → 检测 16×16 区块网格（有游戏缓存时逐区块/逐格锁定全岛范围，含北部扩建区块）→ 分段线性拉正 → 填黑块。"""
     from maapetit.agent.navigation.flat_map import detect_chunk_grid, rectify_to_square_chunks
     from ._island_flat import _largest_valid_rect, _repair_black_holes
@@ -565,7 +568,7 @@ def _probe_game_cache_world(
     try:
         from maapetit.agent.navigation.game_cache import WorldGrid
         from maapetit.agent.navigation.game_cache_map import select_cache_set, world_grid_meta
-        info = meta.get("game_cache") if isinstance(meta.get("game_cache"), dict) else {}
+        info = meta["game_cache"] if isinstance(meta.get("game_cache"), dict) else {}
         eff_root = root if root is not None else info.get("root")
         chosen = select_cache_set(
             eff_root,
@@ -612,7 +615,7 @@ def _inject_game_cache_meta(runtime: Any, meta: dict[str, Any], root: Path | str
 
 
 def _save_island_artifacts(
-    store: IslandCacheStore, island_id: str, clean_pano: np.ndarray, center_rect: np.ndarray,
+    store: IslandCacheStore, island_id: str, clean_pano: Frame, center_rect: Frame,
     meta: dict[str, Any], grid: WeightedTraversableGrid, obj_result: MapObjectResult,
     overrides: dict[str, Any], *, calibration: dict[str, Any] | None = None, export_diagnostic: bool = True,
 ) -> str:
@@ -631,7 +634,7 @@ def _save_island_artifacts(
 
 
 def _publish_ready_snapshot(
-    store: IslandCacheStore, island_id: str, pano: np.ndarray,
+    store: IslandCacheStore, island_id: str, pano: Frame,
     meta: dict[str, Any], obj_result: MapObjectResult, overrides: dict[str, Any],
 ) -> None:
     """建图/更新完成后发布一帧 `phase="ready"` 摘要快照并置 `active=false`。"""
@@ -654,7 +657,7 @@ def _publish_ready_snapshot(
         pass
 
 
-def _build_homography(sw: int, sh: int, cfg: RectifyConfig) -> np.ndarray:
+def _build_homography(sw: int, sh: int, cfg: RectifyConfig) -> Frame:
     return build_trapezoid_homography(
         sw, sh, cfg.top_width_ratio, cfg.center_x_ratio,
         ref_aspect=cfg.ref_aspect, normalize_aspect=cfg.normalize_aspect,
@@ -685,8 +688,8 @@ def run_island_map_init(
     )
     planet_name = "home"
     self_name = load_player_name(store.root)
-    center_rect: np.ndarray | None = None
-    h_rect: np.ndarray | None = None
+    center_rect: Frame | None = None
+    h_rect: Frame | None = None
     start_pose_pano: tuple[tuple[float, float], float, bool] | None = None
 
     try:
@@ -860,7 +863,7 @@ def run_island_map_init(
     )
     used_n, raw_n, rej_n = int(meta.get("tile_count", 0) or 0), int(meta.get("raw_tile_count", 0) or 0), int(meta.get("rejected_count", 0) or 0)
     raw_n = raw_n or used_n
-    b_ratios = meta.get("border_land_ratios") if isinstance(meta.get("border_land_ratios"), dict) else {}
+    b_ratios = meta["border_land_ratios"] if isinstance(meta.get("border_land_ratios"), dict) else {}
     incomplete_edge = any(float(v or 0.0) >= 0.20 for v in b_ratios.values())
     if export_diagnostic and (rej_n > 0 or incomplete_edge) and pano_cache.last_raw_tiles:
         dumped = _dump_debug_tiles(store.island_dir(island_id) / "debug_tiles", pano_cache.last_raw_tiles)
@@ -904,8 +907,8 @@ def run_island_map_update(
     pano_cache = IslandPanoramaCache(cache_dir=tmp_dir, config=ISLAND_2D_CONFIG, scale=scale)
     planet_name, island_id = "home", None
     rect_cfg = RectifyConfig(top_width_ratio=1.0, source="rigid_3dof") if rigid_mode else RectifyConfig()
-    center_rect: np.ndarray | None = None
-    h_rect: np.ndarray | None = None
+    center_rect: Frame | None = None
+    h_rect: Frame | None = None
 
     try:
         with session.open(runtime) as open_frame:

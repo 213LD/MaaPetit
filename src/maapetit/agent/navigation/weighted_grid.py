@@ -22,7 +22,9 @@ import tempfile
 from typing import Any
 
 import numpy as np
+from numpy.typing import NDArray
 
+from maapetit.agent.img_types import F32Array, MaskBool, U8Array
 from .jump_edges import STEP_DOWN_FREE, WALK_STEP_TOL, HeightTerrain
 from .terrain_cost import (   # noqa: F401  再导出：下游一直从这里导入这些名字
     TERRAIN_BRIDGE, TERRAIN_BUILDING, TERRAIN_CLIFF_1, TERRAIN_CLIFF_HIGH,
@@ -80,12 +82,12 @@ class _SearchCache:
     （`block_jump_cell_edges` 等重建路径都是新建栅格，因此不会踩到脏缓存）。
     """
 
-    cost: np.ndarray
+    cost: F32Array
     terrain: HeightTerrain | None
     steps: tuple[tuple[int, int, int, memoryview], ...]
     los: bytearray
     height_view: memoryview | None
-    reach: Any = None
+    reach: _ReachIndex | None = None
     reach_failed: bool = False
 
 
@@ -98,7 +100,7 @@ class _ReachIndex:
     所以精确可达性可以预先算完，查询退化成一次 `==` 加一次 set 成员判断。
     """
 
-    labels: np.ndarray                      # 每格所属 SCC（-1 = 不可走）
+    labels: NDArray[np.int32]                      # 每格所属 SCC（-1 = 不可走）
     closure: dict[int, frozenset[int]]       # 只收录真有出边的 SCC
 
     def can_reach(self, a: int, b: int) -> bool:
@@ -112,9 +114,9 @@ class _ReachIndex:
 class WeightedTraversableGrid:
     """2D 加权地形栅格（`cost=inf` 表示不可通行，`jump_mask=1` 表示需起跳通过）。"""
 
-    cost: np.ndarray
-    jump_mask: np.ndarray
-    terrain_code: np.ndarray
+    cost: F32Array
+    jump_mask: U8Array
+    terrain_code: U8Array
     resolution_px: int = 6
     pano_w: int = 0
     pano_h: int = 0
@@ -286,7 +288,7 @@ def _supercover_cells(a: tuple[int, int], b: tuple[int, int]) -> list[tuple[int,
     return cells
 
 
-def _shift_arr(arr: np.ndarray, dy: int, dx: int, fill: Any) -> np.ndarray:
+def _shift_arr[T: np.generic](arr: NDArray[T], dy: int, dx: int, fill: float) -> NDArray[T]:
     """`out[y, x] = arr[y + dy, x + dx]`，越界填 `fill`（不用 `roll`，避免环绕假边）。"""
     out = np.full_like(arr, fill)
     gh, gw = arr.shape
@@ -303,7 +305,7 @@ def _search_cache(grid: WeightedTraversableGrid) -> _SearchCache:
     （`math.isfinite` / `HeightTerrain.step_ok`）；折叠后每个邻居只剩一次 memoryview
     索引，并且四周留 1 格 `inf` 哨兵环，连边界判断都不需要（越界索引落进哨兵格）。
     """
-    cache = getattr(grid, "_cache", None)
+    cache = grid._cache
     if cache is not None and cache.cost is grid.cost and cache.terrain is grid.terrain:
         return cache
     cost = grid.cost
@@ -330,7 +332,7 @@ def _search_cache(grid: WeightedTraversableGrid) -> _SearchCache:
     return cache
 
 
-def _move_ok(walk: np.ndarray, height: np.ndarray | None, dy: int, dx: int) -> np.ndarray:
+def _move_ok(walk: MaskBool, height: F32Array | None, dy: int, dx: int) -> MaskBool:
     """源格索引的"能不能走这一步"掩膜（`ok[y, x]` = (y,x) -> (y+dy, x+dx) 可走）。
 
     A* 的边代价表与连通性索引都由它生成，保证两边判据逐位一致（否则预判会误判不可达）。
@@ -345,7 +347,7 @@ def _move_ok(walk: np.ndarray, height: np.ndarray | None, dy: int, dx: int) -> n
     return ok
 
 
-def _tarjan_scc_csr(n_nodes: int, u: np.ndarray, v: np.ndarray) -> np.ndarray:
+def _tarjan_scc_csr(n_nodes: int, u: NDArray[np.int32], v: NDArray[np.int32]) -> NDArray[np.int32]:
     """基于 CSR 邻接的非递归 Tarjan 强连通分量（零外部 scipy 依赖）。"""
     labels = np.full(n_nodes, -1, dtype=np.int32)
     if n_nodes == 0:
@@ -486,7 +488,7 @@ def _has_flat_los(
             return False
         # 抽稀不能跨台阶：直线每格都得在同一高程级（未知高度不断链，否则 NaN 会抛空空隙）。
         if hview is not None:
-            cur_h = hview[u]
+            cur_h = float(hview[u])
             if cur_h == cur_h:
                 if prev_h is not None and abs(cur_h - prev_h) > WALK_STEP_TOL:
                     return False

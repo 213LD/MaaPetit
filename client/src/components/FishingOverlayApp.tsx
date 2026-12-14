@@ -5,10 +5,17 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { ChevronDown, ChevronUp, Fish, GripHorizontal, Lock, Sparkles, Unlock } from 'lucide-react';
 
 import type { FishingStatsResponse } from '@/components/FishingReportPanel';
+import { useOverlayWindowSync } from '@/hooks/useOverlayWindowSync';
+import { resolvePreferredAccountKey } from '@/utils/fishingAccounts';
+import {
+  applyIncomingOverlayConfig,
+  initializeOverlayConfigSubscription,
+} from '@/utils/fishingOverlayProtocol';
 import {
   buildFishingOverlayViewModel,
   type OverlaySpeciesItem,
 } from '@/utils/fishingOverlayStats';
+import { isTauri } from '@/utils/paths';
 
 interface OverlayBackendConfig {
   enabled: boolean;
@@ -21,18 +28,22 @@ interface OverlayBackendConfig {
   opacity: number;
   headerHeight?: number;
   fishingActive: boolean;
+  preview?: boolean;
   language?: string | null;
+  configSeq?: number;
 }
 
 const DEFAULT_CONFIG: OverlayBackendConfig = {
   enabled: true,
-  visible: true,
+  visible: false,
   position: 'top-right',
   collapsed: false,
   clickThroughLocked: false,
   opacity: 0.84,
   headerHeight: 36,
   fishingActive: false,
+  preview: false,
+  configSeq: 0,
 };
 
 function formatNumber(n: number): string {
@@ -90,11 +101,26 @@ export function FishingOverlayApp() {
   const rootRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
-  const lastReportedSizeRef = useRef<{ w: number; h: number; hh: number } | null>(null);
+  const visibleRef = useRef(false);
+  visibleRef.current = config.visible;
+  const lastConfigSeqRef = useRef(-1);
+  const statsReqSeqRef = useRef(0);
 
   const loadStats = useCallback(async () => {
+    if (!isTauri() || !visibleRef.current) return;
+    const reqSeq = ++statsReqSeqRef.current;
     try {
-      const res = await invoke<FishingStatsResponse>('get_fishing_stats', { accountKey: null });
+      let res = await invoke<FishingStatsResponse>('get_fishing_stats', { accountKey: null });
+      if (reqSeq !== statsReqSeqRef.current || !visibleRef.current) return;
+      const preferredKey = resolvePreferredAccountKey(
+        res.accounts ?? [],
+        null,
+        res.selected_key,
+      );
+      if (preferredKey !== res.selected_key) {
+        res = await invoke<FishingStatsResponse>('get_fishing_stats', { accountKey: preferredKey });
+        if (reqSeq !== statsReqSeqRef.current || !visibleRef.current) return;
+      }
       setStats(res);
       setNowTick(Date.now());
     } catch {
@@ -102,32 +128,46 @@ export function FishingOverlayApp() {
     }
   }, []);
 
-  // 初始化配置与实时事件监听
+  // 先注册配置事件监听，再拉取初始配置快照；通过单调 configSeq 防止旧快照覆盖新事件
   useEffect(() => {
+    if (!isTauri()) return;
     let disposed = false;
     const unlisteners: Array<() => void> = [];
 
-    invoke<OverlayBackendConfig>('get_fishing_overlay_config')
-      .then((cfg) => {
-        if (!disposed && cfg) {
-          setConfig((prev) => ({ ...prev, ...cfg }));
-        }
-      })
-      .catch(() => {});
-
-    void loadStats();
-
-    void listen<OverlayBackendConfig>('fishing-overlay-config', (event) => {
-      if (!disposed && event.payload) {
-        setConfig((prev) => ({ ...prev, ...event.payload }));
+    const applyConfig = (incoming: Partial<OverlayBackendConfig>) => {
+      const incomingSeq =
+        typeof incoming.configSeq === 'number' && Number.isFinite(incoming.configSeq)
+          ? incoming.configSeq
+          : null;
+      if (incomingSeq !== null && incomingSeq < lastConfigSeqRef.current) {
+        return;
       }
-    }).then((fn) => {
+      const prevSeq = lastConfigSeqRef.current;
+      if (incomingSeq !== null) {
+        lastConfigSeqRef.current = incomingSeq;
+      }
+      setConfig((prev) => applyIncomingOverlayConfig(prev, prevSeq, incoming).nextConfig);
+    };
+
+    void initializeOverlayConfigSubscription<OverlayBackendConfig>(
+      {
+        subscribe: (onEvent) =>
+          listen<OverlayBackendConfig>('fishing-overlay-config', (event) => {
+            if (event.payload) {
+              onEvent(event.payload);
+            }
+          }),
+        fetchSnapshot: () => invoke<OverlayBackendConfig>('get_fishing_overlay_config'),
+        onConfig: applyConfig,
+      },
+      () => disposed,
+    ).then((fn) => {
       if (disposed) fn();
       else unlisteners.push(fn);
     });
 
     void listen('fishing-stats-changed', () => {
-      if (!disposed) {
+      if (!disposed && visibleRef.current) {
         void loadStats();
       }
     }).then((fn) => {
@@ -141,48 +181,34 @@ export function FishingOverlayApp() {
     };
   }, [loadStats]);
 
-  // 挂机期间 2 秒轮询，空闲时 5 秒轮询
+  // 挂机期间 2 秒轮询，空闲时 5 秒轮询；窗口隐藏时暂停轮询并使在途请求失效，重新显示时统一触发刷新
   useEffect(() => {
+    if (!config.visible) {
+      statsReqSeqRef.current += 1;
+      return;
+    }
+    void loadStats();
     const intervalMs = config.fishingActive ? 2000 : 5000;
     const timer = window.setInterval(() => {
       void loadStats();
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [config.fishingActive, loadStats]);
+  }, [config.visible, config.fishingActive, loadStats]);
 
   const vm = useMemo(
     () => buildFishingOverlayViewModel(stats, new Date(nowTick)),
     [stats, nowTick],
   );
 
-  // 监听内容尺寸变化并通知原生窗口精准包络（展开/收起时自动重锚定角位）
-  useEffect(() => {
-    const el = rootRef.current;
-    if (!el) return;
-
-    const reportSize = () => {
-      const rect = el.getBoundingClientRect();
-      const headerH = headerRef.current?.getBoundingClientRect().height ?? 36;
-      const w = Math.ceil(rect.width);
-      const h = Math.ceil(rect.height);
-      const hh = Math.ceil(headerH);
-      if (w < 100 || h < 24) return;
-      const prev = lastReportedSizeRef.current;
-      if (prev && Math.abs(prev.w - w) <= 1 && Math.abs(prev.h - h) <= 1 && Math.abs(prev.hh - hh) <= 1) {
-        return;
-      }
-      lastReportedSizeRef.current = { w, h, hh };
-      void invoke('fishing_overlay_set_size', { width: w, height: h, headerHeight: hh }).catch(() => {});
-    };
-
-    const observer = new ResizeObserver(() => {
-      reportSize();
-    });
-    observer.observe(el);
-    reportSize();
-
-    return () => observer.disconnect();
-  }, [config.collapsed, vm.speciesCount, vm.hourlySlots.length]);
+  // 监听内容自然尺寸、DPI/文本缩放与可用区域变化，同步原生窗口物理尺寸
+  const { fitTransformStyle, requestResync } = useOverlayWindowSync({
+    rootRef,
+    headerRef,
+    sizeCommand: 'fishing_overlay_set_size',
+    layoutEvent: 'fishing-overlay-layout',
+    fallbackHeaderHeight: 36,
+    layoutKey: `${config.collapsed ? 'c' : 'e'}:${vm.speciesCount}:${vm.hourlySlots.length}`,
+  });
 
   const toggleCollapsed = useCallback(() => {
     setConfig((prev) => {
@@ -233,6 +259,7 @@ export function FishingOverlayApp() {
             } finally {
               draggingRef.current = false;
               await invoke('fishing_overlay_finish_drag').catch(() => {});
+              requestResync({ resetCalibration: false });
             }
           })();
         }
@@ -255,7 +282,7 @@ export function FishingOverlayApp() {
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onUp);
     },
-    [toggleCollapsed],
+    [requestResync, toggleCollapsed],
   );
 
   const bgAlpha = Math.max(0.45, Math.min(0.95, config.opacity > 1 ? config.opacity / 100 : config.opacity));
@@ -284,8 +311,9 @@ export function FishingOverlayApp() {
       style={{
         backgroundColor: `rgba(14, 24, 34, ${bgAlpha.toFixed(2)})`,
         width: config.collapsed ? '420px' : '548px',
+        ...fitTransformStyle,
       }}
-      className="select-none rounded-xl border border-sky-200/20 text-slate-100 shadow-2xl backdrop-blur-md transition-[width] duration-150"
+      className="select-none rounded-xl border border-sky-200/20 text-slate-100 shadow-2xl backdrop-blur-md"
     >
       {/* 顶部抬头栏：单击展开/收起，按住拖动位置 */}
       <div
@@ -328,10 +356,14 @@ export function FishingOverlayApp() {
           <span className="inline-flex items-center gap-1 rounded-full bg-white/8 px-2 py-0.5 text-[10px] font-medium text-slate-200">
             <span
               className={`h-1.5 w-1.5 rounded-full ${
-                isLive ? 'bg-emerald-400 animate-pulse' : 'bg-slate-400'
+                isLive
+                  ? 'bg-emerald-400 animate-pulse'
+                  : config.preview
+                    ? 'bg-amber-400'
+                    : 'bg-slate-400'
               }`}
             />
-            {isLive ? '挂机中' : '已连接'}
+            {isLive ? '挂机中' : config.preview ? '预览中' : '已连接'}
           </span>
 
           <button

@@ -25,7 +25,7 @@ MaaPetit implements the MaaFramework ProjectInterface v2 contract split across a
 | `controller` | `object[]` | `[petit_windows, petit_linux_gamescope, petit_linux_portal]` | Win32 and Linux controller definitions (filtered by backend OS) |
 | `resource` | `object[]` | `[default]` | Points MaaFramework at `./resource` for Windows and Linux controllers |
 | `agent` | `object` | `child_exec`, `child_args` | Spawns `./python/python.exe -u ./agent/main.py <socket_id>` (auto-resolved on Linux) |
-| `group` | `object[]` | 5 task groups | UI grouping metadata (`routine`, `game_control`, `periodic`, `daily`, `developer`) |
+| `group` | `object[]` | 6 task groups | UI grouping metadata (`routine`, `game_control`, `periodic`, `experimental`, `daily`, `developer`) |
 | `telemetry` | `object` | `sentry` config | Production crash/trace DSN and diagnostic upload endpoints |
 | `import` | `string[]` | 10 relative paths | Ordered list of `options/*.json` and `tasks/*.json` fragments |
 | `task` | `object[]` | `[]` | Empty in root manifest; populated from `import` files |
@@ -97,13 +97,14 @@ Any UI text field (`label`, `description`, `welcome`, `contact`, or `pattern_msg
 
 ## Task Groups & `HIDDEN_GROUPS`
 
-`interface.json` defines five groups:
+`interface.json` defines six groups:
 
 | Group `name` | English Label | Icon | Visibility |
 | --- | --- | --- | --- |
 | `routine` | Daily Claims & Navigation | `Gift` | User-visible |
-| `periodic` | Fishing & Cooking | `Compass` | User-visible |
+| `periodic` | Fishing, Cooking & Chopping | `Compass` | User-visible |
 | `game_control` | Game Launch & Exit | `Power` | User-visible |
+| `experimental` | Experimental Tasks | `FlaskConical` | Visible to all users |
 | `daily` | Daily Placeholders | `Calendar` | Development placeholders (`tasks/Daily.json`) |
 | `developer` | Developer Diagnostics | `Wrench` | Hidden (`HIDDEN_GROUPS`) |
 
@@ -129,20 +130,23 @@ Hidden/developer tasks exist for developer testing and manual UI snapshot calibr
 8. `tasks/Daily.json`
 9. `tasks/Exploration.json`
 10. `tasks/Presets.json`
+11. `tasks/AutoRecovery.json`
 
 ## Presets Reference (`tasks/Presets.json`)
 
 | Preset `name` | English Label | Icon | Default Queue (`enabled`) |
 | --- | --- | --- | --- |
 | `DailyClaims` | Daily Claims | `Gift` | `claim_mail` (`true`), `claim_events` (`true`), `claim_footprints` (`true`), `claim_encyclopedia` (`true`), `close_game` (`false`) |
-| `Fishing` | Spot Auto-Fishing | `Fish` | `fishing_spot` (`true`), `close_game` (`false`) |
+| `InlandLakeFishing` | Pond Auto-Fishing | `Compass` | `fishing_inland_lake` (`true`), `close_game` (`false`) |
+| `AutoCook` | Auto-Cooking | `ChefHat` | `auto_cook` (`true`), `close_game` (`false`) |
+| `TreeChopping` | Auto Tree Chopping | `TreePine` | `tree_chopping` (`true`), `close_game` (`false`) |
 | `CoastalFishing` | Coastal Patrol Fishing | `Compass` | `fishing_coastal` (`true`), `close_game` (`false`) |
 | `BazaarBridgeFishing` | Bazaar Bridge Fishing | `Compass` | `fishing_bazaar_bridge` (`true`), `close_game` (`false`) |
 
 ## Pretasks & Tasks Reference
 
 > [!NOTE]
-> `start_game` is declared under `pretask` in `tasks/StartGame.json` rather than `task`. On Windows it runs `./python/python.exe -m maapetit.agent.start_game`. In `config/mxu-MaaPetit.json` and `ai/mcp_server.py`, its task identifier is prefixed as `__MXU_PRETASK__start_game`. Resident Assist (`MaaPetit_Exploration`) runs from its dedicated sidebar toggle rather than a queue `task` entry, reading its 11 switches from `tasks/Exploration.json`.
+> `start_game` is declared under `pretask` in `tasks/StartGame.json` rather than `task`. On Windows it runs `./python/python.exe -m maapetit.agent.start_game`. In `config/mxu-MaaPetit.json` and `ai/mcp_server.py`, its task identifier is prefixed as `__MXU_PRETASK__start_game`. Resident Assist (`MaaPetit_Exploration`) runs from its dedicated sidebar toggle rather than a queue `task` entry, reading its 13 switches from `tasks/Exploration.json`.
 
 | Name | Source File | Pipeline `entry` | Group | Default Check | Options |
 | --- | --- | --- | --- | --- | --- |
@@ -154,13 +158,14 @@ Hidden/developer tasks exist for developer testing and manual UI snapshot calibr
 | `claim_bazaar_daily` | `tasks/Routine.json` | `MaaPetit_ClaimBazaarDaily` | `routine` | `false` | None |
 | `auto_navigate` | `tasks/Routine.json` | `MaaPetit_AutoNavigate` | `routine` | `false` | `Nav_Mode`, `Nav_CustomNpc` |
 | `redeem_codes` | `tasks/Routine.json` | `MaaPetit_RedeemCodes` | `routine` | `false` | `Redeem_UseBuiltin`, `Redeem_Codes` |
-| `fishing_spot` | `tasks/Fishing.json` | `MaaPetit_Fishing` | `periodic` | `true` | `Fishing_MaxCasts`, `Fishing_CustomStop`, `Fishing_CastHold`, `Fishing_AutoAim`, `Fishing_TargetQuality`, `Fishing_AutoEat`, `Fishing_RecordHarvest` |
-| `fishing_coastal` | `tasks/Fishing.json` | `MaaPetit_CoastalFishing` | `periodic` | `false` | `CoastalFishing_MaxCatches`, `CoastalFishing_CustomStop`, `CoastalFishing_TargetQuality`, `CoastalFishing_AutoEat`, `CoastalFishing_RecordHarvest` |
+| `fishing_coastal` | `tasks/Fishing.json` | `MaaPetit_CoastalFishing` | `periodic` | `false` | `CoastalFishing_MaxCatches`, `CoastalFishing_CustomStop`, `CoastalFishing_AutoRecover`, `CoastalFishing_TargetQuality`, `CoastalFishing_AutoEat`, `CoastalFishing_RecordHarvest` |
 | `fishing_bazaar_bridge` | `tasks/Fishing.json` | `MaaPetit_BazaarBridgeFishing` | `periodic` | `false` | `BazaarFishing_MaxCatches`, `BazaarFishing_AvoidCompetition`, `BazaarFishing_AutoEat`, `BazaarFishing_RecordHarvest` |
 | `auto_cook` | `tasks/Cooking.json` | `MaaPetit_AutoCook` | `periodic` | `false` | `AutoCook_MaxQuality`, `AutoCook_MaxRounds` |
+| `shop_bulk_buy` | `tasks/Cooking.json` | `MaaPetit_ShopBulkBuy` | `periodic` | `false` | `ShopBuy_Items`, `ShopBuy_Loops`, `ShopBuy_CustomLoops` |
 | `close_game` | `tasks/CloseGame.json` | `MaaPetit_CloseGame` | `game_control` | `false` | `CloseGame_Mode` |
 | `coastal_patrol_test` | `tasks/Fishing.json` | `MaaPetit_CoastalPatrolTest` | `developer` (hidden) | `false` | None |
 | `inspect_daily_ui` | `tasks/Fishing.json` | `MaaPetit_InspectUI` | `developer` (hidden) | `false` | `Inspect_Tag` |
+| `auto_recovery` | `tasks/AutoRecovery.json` | `MaaPetit_AutoRecovery` | `experimental` | `false` | `AutoRecovery_CustomMovement` switch with an ordered list of steps in `AutoRecovery_Movements` |
 | `daily_routine` | `tasks/Daily.json` | `MaaPetit_DailyRoutine` | `daily` (dev placeholder) | `false` | `Daily_Modules`, `Daily_T1_Modules`, `Daily_T2_Modules`, `Daily_BuyStarAnchors`, `Daily_CropMarketMinRatio`, `Daily_StarExpressMaxOrders`, `Daily_ReturnHome`, `Daily_SkipCompletedToday`, `Daily_LittleCornerBrowseCount`, `Daily_DeleteReadMail`, `GameKey_Phone`, `GameKey_Map`, `GameKey_Backpack`, `GameKey_Interact` |
 | `crop_market_check` | `tasks/Daily.json` | `MaaPetit_CropMarket` | `daily` (dev placeholder) | `false` | `Daily_CropMarketMinRatio`, `GameKey_Map`, `GameKey_Interact` |
 | `galactic_bazaar_daily` | `tasks/Daily.json` | `MaaPetit_GalacticBazaar` | `daily` (dev placeholder) | `false` | `GameKey_Map`, `GameKey_Phone` |
@@ -176,7 +181,7 @@ Each entry in an `option` map uses one of four schema types (`select` is assumed
 | `checkbox` | `default_case` (`string[]`), `cases[]` (`name`, `label`, `pipeline_override`) | `{"type": "checkbox", "caseNames": ["..."]}` | Merges `pipeline_override` blocks from every checked case in order |
 | `input` | `inputs[]` (`name`, `label`, `default`, optional `pipeline_type`, regex `verify`, `pattern_msg`), optional `min_filled`, `min_filled_msg`, `pipeline_override` | `{"type": "input", "values": {"<field>": "<text>"}}` | Interpolates `{field_name}` placeholders inside the option's `pipeline_override` (`pipeline_type: "int"` falls back to `0` when empty; `verify` checks non-empty values when `min_filled > 0`) |
 
-Cases on `select` and `switch` options can declare nested `option: ["ChildOptionKey"]` arrays (for example, `Nav_Mode` case `custom` reveals `Nav_CustomNpc`, and `Fishing_CustomStop` case `Yes` reveals `Fishing_CustomStopLimits`). Resolvers traverse nested `cases[].option` recursively when collecting a task's valid option keys.
+Cases on `select` and `switch` options can declare nested `option: ["ChildOptionKey"]` arrays (for example, `Nav_Mode` case `custom` reveals `Nav_CustomNpc`, and `CoastalFishing_CustomStop` case `Yes` reveals `CoastalFishing_CustomStopLimits`). Resolvers traverse nested `cases[].option` recursively when collecting a task's valid option keys.
 
 ## Global, Setting & Resident Assist Options
 
@@ -189,10 +194,13 @@ Cases on `select` and `switch` options can declare nested `option: ["ChildOption
 | `AssistDialogueChoiceSkipNpc` | `options/GameKeys.json` (`game_keys`) | `switch` | `Yes`, `No` | `"Yes"` | `MaaPetit_Assist_DialogueChoice` |
 | `AssistDialogueChoiceBlacklist` | `options/GameKeys.json` (`game_keys`) | `input` | `keywords` (string) | `""` | `MaaPetit_Assist_DialogueChoice` |
 | `FocusLostBehavior` | `options/Runtime.json` (`runtime_behavior`) | `select` | `Pause`, `Return`, `Background` | `"Pause"` | `MaaPetit_FocusLost` |
+| `TaskKeepAwake` | `options/Runtime.json` (`runtime_behavior`, Windows only) | `select` | `Off`, `System`, `Display` | `"System"` | — |
 | `GameDisplayProfile` | `options/Runtime.json` (`runtime_behavior`) | `select` | `Windowed16x9`, `Fullscreen16x10` | `"Windowed16x9"` | `MaaPetit_DisplayProfile` |
+| `MouseMotionSpeed` | `options/Runtime.json` (`runtime_behavior`) | `select` | `Instant`, `Brisk`, `Natural`, `Relaxed` | `"Instant"` | `MaaPetit_MouseMotion` |
 | `AssistPickupAllowPick` | `tasks/Exploration.json` (`pickup_assist`) | `switch` | `Yes`, `No` | `"Yes"` | `MaaPetit_Assist_PickupFilter` |
 | `AssistPickupAllowHarvest` | `tasks/Exploration.json` (`pickup_assist`) | `switch` | `Yes`, `No` | `"No"` | `MaaPetit_Assist_PickupFilter` |
 | `AssistPickupAllowSnowball` | `tasks/Exploration.json` (`pickup_assist`) | `switch` | `Yes`, `No` | `"No"` | `MaaPetit_Assist_PickupFilter` |
+| `AssistPickupAllowOpen` | `tasks/Exploration.json` (`pickup_assist`) | `switch` | `Yes`, `No` | `"No"` | `MaaPetit_Assist_PickupFilter` |
 | `AssistPickupWhitelist` | `tasks/Exploration.json` (`pickup_assist`) | `input` | `keywords` (string) | `""` | `MaaPetit_Assist_PickupFilter` |
 | `AssistPickupBlacklist` | `tasks/Exploration.json` (`pickup_assist`) | `input` | `keywords` (string) | `""` | `MaaPetit_Assist_PickupFilter` |
 
@@ -200,7 +208,7 @@ Cases on `select` and `switch` options can declare nested `option: ["ChildOption
 
 ### Resident Assist Switches (`tasks/Exploration.json`)
 
-All 11 Resident Assist items are `switch` options (`Yes` / `No`) overriding their corresponding `MaaPetit_Assist_*` settings carrier node in `resource/pipeline/exploration.json`:
+All 13 Resident Assist items are `switch` options (`Yes` / `No`) overriding their corresponding `MaaPetit_Assist_*` settings carrier node in `resource/pipeline/exploration.json`:
 
 | Option Key | English Label | Default | Target Override Node |
 | --- | --- | --- | --- |
@@ -211,6 +219,7 @@ All 11 Resident Assist items are `switch` options (`Yes` / `No`) overriding thei
 | `AssistAutoJump` | Auto-Jump | `"No"` | `MaaPetit_Assist_AutoJump` |
 | `AssistAutoCatch` | Auto-Clamming | `"No"` | `MaaPetit_Assist_AutoCatch` |
 | `AssistAutoBug` | Auto-Bug Catching | `"No"` | `MaaPetit_Assist_AutoBug` |
+| `AssistHarvestStats` | Resident Harvest Stats | `"Yes"` | `MaaPetit_Assist_HarvestStats` |
 | `AssistRhythm` | Auto-Rhythm Challenge | `"No"` | `MaaPetit_Assist_Rhythm` |
 | `AssistCooking` | Cooking Assist | `"No"` | `MaaPetit_Assist_Cooking` |
 | `AssistCrafting` | Crafting Assist | `"No"` | `MaaPetit_Assist_Crafting` |
@@ -230,17 +239,10 @@ All 11 Resident Assist items are `switch` options (`Yes` / `No`) overriding thei
 | `Nav_CustomNpc` | `auto_navigate` | `input` | `npc_name` | `"艾莎莎尼"` |
 | `Redeem_UseBuiltin` | `redeem_codes` | `switch` | `Yes`, `No` | `"Yes"` |
 | `Redeem_Codes` | `redeem_codes` | `input` | `codes` | `""` |
-| `Fishing_MaxCasts` | `fishing_spot` | `select` | `10`, `20`, `50`, `100` | `"20"` |
-| `Fishing_CustomStop` | `fishing_spot` | `switch` | `Yes` (reveals `Fishing_CustomStopLimits`), `No` | `"No"` |
-| `Fishing_CustomStopLimits` | `fishing_spot` | `input` | `target_catches`, `max_duration_minutes` (`^[1-9][0-9]*$`, `min_filled: 1`) | `""` / `""` |
-| `Fishing_CastHold` | `fishing_spot` | `select` | `short` (`0.20s`), `normal` (`0.35s`), `long` (`0.65s`) | `"normal"` |
-| `Fishing_AutoAim` | `fishing_spot` | `switch` | `Yes`, `No` | `"Yes"` |
-| `Fishing_TargetQuality` | `fishing_spot` | `select` | `all`, `gold_priority` | `"all"` |
-| `Fishing_AutoEat` | `fishing_spot` | `switch` | `Yes`, `No` | `"Yes"` |
-| `Fishing_RecordHarvest` | `fishing_spot` | `switch` | `Yes`, `No` | `"Yes"` |
 | `CoastalFishing_MaxCatches` | `fishing_coastal` | `select` | `unlimited`, `20`, `50`, `100` | `"unlimited"` |
 | `CoastalFishing_CustomStop` | `fishing_coastal` | `switch` | `Yes` (reveals `CoastalFishing_CustomStopLimits`), `No` | `"No"` |
 | `CoastalFishing_CustomStopLimits` | `fishing_coastal` | `input` | `target_catches`, `max_duration_minutes` (`^[1-9][0-9]*$`, `min_filled: 1`) | `""` / `""` |
+| `CoastalFishing_AutoRecover` | `fishing_coastal` | `switch` | `Yes`, `No` | `"No"` |
 | `CoastalFishing_TargetQuality` | `fishing_coastal` | `select` | `all`, `gold_priority`, `gold_only` | `"all"` |
 | `CoastalFishing_AutoEat` | `fishing_coastal` | `switch` | `Yes`, `No` | `"Yes"` |
 | `CoastalFishing_RecordHarvest` | `fishing_coastal` | `switch` | `Yes`, `No` | `"Yes"` |
@@ -251,6 +253,9 @@ All 11 Resident Assist items are `switch` options (`Yes` / `No`) overriding thei
 | `Inspect_Tag` | `inspect_daily_ui` | `input` | `tag` | `"fishing"` |
 | `AutoCook_MaxQuality` | `auto_cook` | `select` | `blue`, `purple`, `gold` | `"blue"` |
 | `AutoCook_MaxRounds` | `auto_cook` | `select` | `unlimited`, `5`, `10`, `20`, `50` | `"unlimited"` |
+| `ShopBuy_Items` | `shop_bulk_buy` | `checkbox` | `meat`, `egg`, `milk` | All 3 checked |
+| `ShopBuy_Loops` | `shop_bulk_buy` | `select` | `5`, `10`, `20`, `30`, `50`, `custom` (reveals `ShopBuy_CustomLoops`) | `"10"` |
+| `ShopBuy_CustomLoops` | `shop_bulk_buy` | `input` | `custom_loops` (`^[1-9][0-9]{0,2}$`, `pipeline_type: "int"`, 1-999) | `"15"` |
 | `CloseGame_Mode` | `close_game` | `select` | `graceful_then_force`, `graceful_only` | `"graceful_then_force"` |
 
 ### Development Placeholder Options (`tasks/Daily.json`)

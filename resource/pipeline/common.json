@@ -194,22 +194,6 @@
     },
     "timeout": 180000
   },
-  "MaaPetit_Fishing": {
-    "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "maapetit.fishing",
-    "custom_action_param": {
-      "max_casts": 20,
-      "cast_hold": 0.35,
-      "bite_timeout": 18.0,
-      "reel_timeout": 45.0,
-      "auto_eat": true,
-      "auto_aim": true,
-      "target_quality": "all",
-      "record_harvest": true
-    },
-    "timeout": 1800000
-  },
   "MaaPetit_CoastalFishing": {
     "recognition": "DirectHit",
     "action": "Custom",
@@ -217,11 +201,13 @@
     "custom_action_param": {
       "max_catches": 0,
       "patrol_profile": "contour_2d",
+      "pier_bypass_mode": "contour_2d",
+      "always_sprint": false,
       "bite_timeout": 18.0,
       "reel_timeout": 45.0,
       "auto_eat": true,
       "target_quality": "all",
-      "cast_strategy": "center_recheck",
+      "cast_strategy": "flick_cast",
       "record_harvest": true,
       "coast_offset_px": 45
     },
@@ -247,6 +233,7 @@
     "custom_action_param": {
       "patrol_only": true,
       "pier_shuttle_test": true,
+      "pier_bypass_mode": "contour_2d",
       "shuttle_post_pass_s": 2.5,
       "patrol_profile": "contour_2d",
       "auto_eat": false,
@@ -268,15 +255,81 @@
     },
     "timeout": 7200000
   },
+  "MaaPetit_InlandLakeFishing": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.inland_lake_fishing",
+    "custom_action_param": {
+      "max_catches": 0,
+      "bite_timeout": 20.0,
+      "reel_timeout": 45.0,
+      "auto_eat": true,
+      "target_quality": "all",
+      "cast_strategy": "flick_cast",
+      "route_end_mode": "turnaround",
+      "enable_sprint": true,
+      "sunrise": "07:00",
+      "sunset": "16:00",
+      "record_harvest": true,
+      "align_camera": true
+    },
+    "timeout": 7200000
+  },
+  "MaaPetit_RecipeExplore": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.recipe_explore",
+    "timeout": 7200000
+  },
   "MaaPetit_AutoCook": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "maapetit.auto_cook",
     "custom_action_param": {
       "max_rounds": 0,
-      "max_quality": "blue"
+      "max_quality": "blue",
+      "auto_max_batch": true
     },
     "timeout": 3600000
+  },
+  "MaaPetit_TreeChopping": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.tree_chopping",
+    "custom_action_param": {
+      "route_style": "line",
+      "path_tile": "square_stone",
+      "chop_tile": "tan_square",
+      "custom_path_hsv": "",
+      "custom_chop_hsv": "",
+      "chop_hits": 3,
+      "chop_interval_s": 1.7,
+      "chop_hold_s": 3.5,
+      "sunrise": "07:00",
+      "sunset": "16:00",
+      "pickup_hold_s": 1.0,
+      "auto_eat": true,
+      "align_camera": true,
+      "max_trees": 0
+    },
+    "timeout": 3600000
+  },
+  "MaaPetit_ShopBulkBuy": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.shop_bulk_buy",
+    "custom_action_param": {
+      "from_ui": true,
+      "items": {
+        "meat": true,
+        "egg": true,
+        "milk": true
+      },
+      "loops": 10,
+      "use_custom_loops": false,
+      "custom_loops": 15
+    },
+    "timeout": 1800000
   },
   "MaaPetit_CloseGame": {
     "recognition": "DirectHit",

@@ -453,8 +453,8 @@ export function RouteEditorPage({ onClose }: { onClose: () => void }) {
               <span className="block truncate text-xs font-medium">{item.title || item.id}</span>
               <span className="block text-[11px] text-text-muted">{maps.find((value) => value.id === item.map)?.title} · {item.points} 点</span>
             </button>
-            <button onClick={() => void revealItemInDir(item.path)} title="打开所在文件夹" className="hidden p-1.5 text-text-muted hover:text-text-primary group-hover:block"><FolderOpen className="h-3.5 w-3.5" /></button>
-            <button onClick={() => setPendingDelete(item)} title="删除"className="hidden p-1.5 pr-2 text-text-muted hover:text-error group-hover:block"><Trash2 className="h-3.5 w-3.5" /></button>
+            <button onClick={() => void revealItemInDir(item.path)} title="打开所在文件夹" className="hidden p-1.5 text-text-muted hover:text-text-primary group-hover:block [@media(any-hover:none)]:block"><FolderOpen className="h-3.5 w-3.5" /></button>
+            <button onClick={() => setPendingDelete(item)} title="删除" className="hidden p-1.5 pr-2 text-text-muted hover:text-error group-hover:block [@media(any-hover:none)]:block"><Trash2 className="h-3.5 w-3.5" /></button>
           </div>)}
           <button onClick={() => setShowBuiltin(!showBuiltin)} className="mt-2 flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs text-text-secondary hover:bg-bg-hover">
             内置路线（参考）<span className="tabular-nums text-text-muted">{routes.builtin.length}</span>
@@ -601,7 +601,7 @@ export function RouteEditorPage({ onClose }: { onClose: () => void }) {
                 <span className="h-2 w-2 shrink-0 rounded-full border border-border" style={item.action ? { background: actionMeta(item.action).color, borderColor: 'transparent' } : undefined} />
                 <span className={clsx('truncate', !item.action && 'text-text-secondary')}>{pointLabel(item)}{item.jump && <span className="ml-1 text-warning">· 跳跃</span>}</span>
               </button>
-              {!readOnly && <span className="hidden pr-1 group-hover:flex">
+              {!readOnly && <span className="hidden pr-1 group-hover:flex [@media(any-hover:none)]:flex">
                 <button onClick={() => movePoint(index, -1)} title="上移" className="rounded p-1 text-text-muted hover:text-text-primary"><ArrowUp className="h-3 w-3" /></button>
                 <button onClick={() => movePoint(index, 1)} title="下移" className="rounded p-1 text-text-muted hover:text-text-primary"><ArrowDown className="h-3 w-3" /></button>
               </span>}

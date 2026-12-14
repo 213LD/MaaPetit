@@ -3,13 +3,16 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from unittest import mock
 
 import changelog_fragments
 import publish_release
+import release
 
 
 class ChangelogFragmentParsingTests(unittest.TestCase):
@@ -31,6 +34,9 @@ class ChangelogFragmentParsingTests(unittest.TestCase):
             (frag_dir / "c-opt.opt.md").write_text(
                 "- (性能) 优化启动速度。 @dave\n", encoding="utf-8"
             )
+            (frag_dir / "e-refactor.refactor.md").write_text(
+                "- (钓鱼架构) 梳理内部状态流转结构。 @frank\n", encoding="utf-8"
+            )
             (frag_dir / "d-docs.docs.md").write_text(
                 "- (文档) 补充使用说明。 @erin\n", encoding="utf-8"
             )
@@ -39,7 +45,14 @@ class ChangelogFragmentParsingTests(unittest.TestCase):
 
             self.assertEqual(
                 [p.name for p in paths],
-                ["a-fix.fix.md", "b-fix.fix.md", "c-opt.opt.md", "d-docs.docs.md", "z-feat.feat.md"],
+                [
+                    "a-fix.fix.md",
+                    "b-fix.fix.md",
+                    "c-opt.opt.md",
+                    "d-docs.docs.md",
+                    "e-refactor.refactor.md",
+                    "z-feat.feat.md",
+                ],
             )
             expected = (
                 "### ✨ 新功能\n\n"
@@ -49,6 +62,8 @@ class ChangelogFragmentParsingTests(unittest.TestCase):
                 "### 🐛 Bug 修复\n\n"
                 "- (钓鱼) 修复第一项问题。 @alice\n"
                 "- (钓鱼) 修复第二项问题。 @bob\n\n"
+                "### ♻️ 重构\n\n"
+                "- (钓鱼架构) 梳理内部状态流转结构。 @frank\n\n"
                 "### 📚 文档\n\n"
                 "- (文档) 补充使用说明。 @erin\n\n"
             )
@@ -87,17 +102,38 @@ class ChangelogFragmentParsingTests(unittest.TestCase):
 
 
 class PrepareReleaseWithFragmentsTests(unittest.TestCase):
+    _template_tmp: tempfile.TemporaryDirectory[str]
+    _template_repo: Path
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls._template_tmp = tempfile.TemporaryDirectory()
+        repo = Path(cls._template_tmp.name) / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+        with (repo / ".git" / "config").open("a", encoding="utf-8") as cfg:
+            cfg.write("\n[user]\n\tname = Test User\n\temail = test@example.com\n")
+        (repo / "changelog.d").mkdir()
+        (repo / "changelog.d/README.md").write_text("# Fragments\n", encoding="utf-8")
+        cls._template_repo = repo
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._template_tmp.cleanup()
+        super().tearDownClass()
+
     def _init_repo(
         self,
         root: Path,
         *,
         changelog_text: str,
         interface_version: str = "0.2.4",
+        client_version: str = "1.0.0",
+        cargo_version: str | None = None,
         fragments: dict[str, str] | None = None,
     ) -> Path:
-        subprocess.run(["git", "init", "-b", "main"], cwd=root, check=True, capture_output=True)
-        subprocess.run(["git", "config", "user.name", "Test User"], cwd=root, check=True)
-        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True)
+        shutil.copytree(self._template_repo, root, dirs_exist_ok=True)
 
         (root / "CHANGELOG.md").write_bytes(changelog_text.replace("\n", "\r\n").encode("utf-8"))
         (root / "interface.json").write_text(
@@ -107,19 +143,55 @@ class PrepareReleaseWithFragmentsTests(unittest.TestCase):
             ) + "\n",
             encoding="utf-8",
         )
+        cargo_ver = cargo_version or client_version
         for rel, body in (
-            ("client/package.json", '{"version": "1.0.0"}\n'),
-            ("client/src-tauri/tauri.conf.json", '{"version": "1.0.0"}\n'),
-            ("client/src-tauri/Cargo.toml", 'name = "mxu"\nversion = "1.0.0"\n'),
-            ("client/src-tauri/Cargo.lock", '[[package]]\nname = "mxu"\nversion = "1.0.0"\n'),
+            ("build/resource-models.lock.json", '{"files": []}\n'),
+            (
+                "client/package.json",
+                f'{{\n  "name": "maapetit-client",\n  "version": "{client_version}",\n  "private": true\n}}\n',
+            ),
+            ("client/src-tauri/tauri.conf.json", '{\n  "version": "../package.json"\n}\n'),
+            (
+                "client/src-tauri/Cargo.toml",
+                '[workspace]\n'
+                'members = [".", "crates/maapetit-core", "crates/maapetit-daemon"]\n'
+                'resolver = "2"\n\n'
+                '[workspace.package]\n'
+                f'version = "{cargo_ver}"\n\n'
+                '[package]\n'
+                'name = "mxu"\n'
+                'version.workspace = true\n',
+            ),
+            (
+                "client/src-tauri/crates/maapetit-core/Cargo.toml",
+                '[package]\nname = "maapetit-core"\nversion.workspace = true\n',
+            ),
+            (
+                "client/src-tauri/crates/maapetit-daemon/Cargo.toml",
+                '[package]\nname = "maapetit-daemon"\nversion.workspace = true\n',
+            ),
+            (
+                "client/src-tauri/Cargo.lock",
+                '[[package]]\n'
+                'name = "maapetit-core"\n'
+                f'version = "{cargo_ver}"\n\n'
+                '[[package]]\n'
+                'name = "maapetit-daemon"\n'
+                f'version = "{cargo_ver}"\n\n'
+                '[[package]]\n'
+                'name = "mxu"\n'
+                f'version = "{cargo_ver}"\n\n'
+                '[[package]]\n'
+                'name = "serde"\n'
+                'version = "1.0.219"\n'
+                'source = "registry+https://github.com/rust-lang/crates.io-index"\n',
+            ),
         ):
             target = root / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(body, encoding="utf-8")
 
         frag_dir = root / "changelog.d"
-        frag_dir.mkdir(exist_ok=True)
-        (frag_dir / "README.md").write_text("# Fragments\n", encoding="utf-8")
         for name, content in (fragments or {}).items():
             (frag_dir / name).write_text(content, encoding="utf-8")
 
@@ -472,6 +544,228 @@ class PrepareReleaseWithFragmentsTests(unittest.TestCase):
                     "0.2.5",
                 )
             self.assertEqual(baseline, "0.2.5-beta.1")
+
+    def test_auto_bump_and_sync_updates_package_json_and_cargo_workspace_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._init_repo(
+                Path(tmp),
+                changelog_text="# 更新日志\n\n## [0.2.4] - 2026-12-09\n\n- (旧版) 条目。 @dev\n",
+                interface_version="0.2.4",
+                client_version="2.7.1-maapetit.24",
+            )
+            subprocess.run(["git", "tag", "v0.2.4"], cwd=root, check=True)
+            (root / "client/src").mkdir(parents=True, exist_ok=True)
+            (root / "client/src/app.ts").write_text("export const x = 1;\n", encoding="utf-8")
+            subprocess.run(["git", "add", "client/src/app.ts"], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-m", "feat(client): change"], cwd=root, check=True, capture_output=True)
+
+            tauri_before = (root / "client/src-tauri/tauri.conf.json").read_text(encoding="utf-8")
+            core_before = (root / "client/src-tauri/crates/maapetit-core/Cargo.toml").read_text(encoding="utf-8")
+            daemon_before = (root / "client/src-tauri/crates/maapetit-daemon/Cargo.toml").read_text(encoding="utf-8")
+
+            with mock.patch.object(publish_release, "ROOT", root):
+                publish_release.maybe_bump_client_version("0.2.4")
+                publish_release.sync_cargo_workspace_version(release.expected_client_version(root))
+
+            self.assertEqual(release.expected_client_version(root), "2.7.1-maapetit.25")
+            manifest = tomllib.loads((root / "client/src-tauri/Cargo.toml").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["workspace"]["package"]["version"], "2.7.1-maapetit.25")
+            lock = tomllib.loads((root / "client/src-tauri/Cargo.lock").read_text(encoding="utf-8"))
+            versions = {pkg["name"]: pkg["version"] for pkg in lock["package"]}
+            self.assertEqual(
+                versions,
+                {
+                    "maapetit-core": "2.7.1-maapetit.25",
+                    "maapetit-daemon": "2.7.1-maapetit.25",
+                    "mxu": "2.7.1-maapetit.25",
+                    "serde": "1.0.219",
+                },
+            )
+            self.assertEqual((root / "client/src-tauri/tauri.conf.json").read_text(encoding="utf-8"), tauri_before)
+            self.assertEqual(
+                (root / "client/src-tauri/crates/maapetit-core/Cargo.toml").read_text(encoding="utf-8"),
+                core_before,
+            )
+            self.assertEqual(
+                (root / "client/src-tauri/crates/maapetit-daemon/Cargo.toml").read_text(encoding="utf-8"),
+                daemon_before,
+            )
+
+    def test_sync_cargo_workspace_version_overwrites_stale_cargo_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._init_repo(
+                Path(tmp),
+                changelog_text="# 更新日志\n\n## [0.2.4] - 2026-12-09\n\n- (旧版) 条目。 @dev\n",
+                interface_version="0.2.4",
+                client_version="2.7.1-maapetit.25",
+                cargo_version="2.7.1-maapetit.24",
+            )
+            with mock.patch.object(publish_release, "ROOT", root):
+                publish_release.sync_cargo_workspace_version("2.7.1-maapetit.25")
+
+            manifest = tomllib.loads((root / "client/src-tauri/Cargo.toml").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["workspace"]["package"]["version"], "2.7.1-maapetit.25")
+            lock = tomllib.loads((root / "client/src-tauri/Cargo.lock").read_text(encoding="utf-8"))
+            versions = {pkg["name"]: pkg["version"] for pkg in lock["package"]}
+            self.assertEqual(
+                versions,
+                {
+                    "maapetit-core": "2.7.1-maapetit.25",
+                    "maapetit-daemon": "2.7.1-maapetit.25",
+                    "mxu": "2.7.1-maapetit.25",
+                    "serde": "1.0.219",
+                },
+            )
+
+            with (
+                mock.patch.object(publish_release, "ROOT", root),
+                mock.patch.object(publish_release, "replace_once", side_effect=AssertionError("should not rewrite")),
+            ):
+                publish_release.sync_cargo_workspace_version("2.7.1-maapetit.25")
+
+    def test_verify_client_versions_rejects_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._init_repo(Path(tmp), changelog_text="# Changelog\n")
+            release.verify_client_versions(root)
+            for filename, old, new, error in (
+                ("tauri.conf.json", "../package.json", "1.0.0", "tauri.conf.json"),
+                ("Cargo.toml", "1.0.0", "0.9.0", "workspace.package"),
+                ("crates/maapetit-core/Cargo.toml", "version.workspace = true", 'version = "1.0.0"', "version.workspace"),
+                ("Cargo.lock", "1.0.0", "0.9.0", "maapetit-core"),
+                ("Cargo.lock", "maapetit-daemon", "other", "maapetit-daemon"),
+            ):
+                with self.subTest(filename=filename, old=old):
+                    path = root / "client/src-tauri" / filename
+                    original = path.read_text(encoding="utf-8")
+                    path.write_text(original.replace(old, new, 1), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, error):
+                        release.verify_client_versions(root)
+                    path.write_text(original, encoding="utf-8")
+
+    def test_expected_client_version_rejects_missing_or_invalid_semver(self):
+        for payload in (
+            "{}",
+            '{"version": ""}',
+            '{"version": 123}',
+            '{"version": "not-a-semver"}',
+        ):
+            with self.subTest(payload=payload), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "client").mkdir(parents=True)
+                (root / "client/package.json").write_text(payload + "\n", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "Invalid client/package.json version"):
+                    release.expected_client_version(root)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "client").mkdir(parents=True)
+            (root / "client/package.json").write_text('{"version": "2.7.1-maapetit.24"}\n', encoding="utf-8")
+            self.assertEqual(release.expected_client_version(root), "2.7.1-maapetit.24")
+
+    def test_prepare_release_e2e_commits_synced_cargo_workspace_files(self):
+        cases = (
+            ("auto_bump", "2.7.1-maapetit.24", "2.7.1-maapetit.24", "2.7.1-maapetit.25", True),
+            ("manual_bump", "2.7.1-maapetit.25", "2.7.1-maapetit.24", "2.7.1-maapetit.25", False),
+        )
+        for case_name, client_ver, cargo_ver, expected_ver, expect_pkg_modified in cases:
+            with self.subTest(case=case_name), tempfile.TemporaryDirectory() as tmp:
+                root = self._init_repo(
+                    Path(tmp),
+                    changelog_text=(
+                        "# 更新日志\n\n"
+                        "## [0.2.4] - 2026-12-09\n\n"
+                        "### 🐛 Bug 修复\n\n"
+                        "- (旧版) 历史条目。 @dev\n"
+                    ),
+                    interface_version="0.2.4",
+                    client_version="2.7.1-maapetit.24",
+                    cargo_version="2.7.1-maapetit.24",
+                )
+                subprocess.run(["git", "tag", "v0.2.4"], cwd=root, check=True)
+
+                (root / "client/src").mkdir(parents=True, exist_ok=True)
+                (root / "client/src/app.ts").write_text("export const v = 2;\n", encoding="utf-8")
+                if client_ver != "2.7.1-maapetit.24":
+                    (root / "client/package.json").write_text(
+                        f'{{\n  "name": "maapetit-client",\n  "version": "{client_ver}",\n  "private": true\n}}\n',
+                        encoding="utf-8",
+                    )
+                (root / "changelog.d/e2e.feat.md").write_text(
+                    "- (客户端) 验证版本同步。 @alice\n", encoding="utf-8"
+                )
+                subprocess.run(["git", "add", "."], cwd=root, check=True)
+                subprocess.run(["git", "commit", "-m", "feat: client update"], cwd=root, check=True, capture_output=True)
+
+                event_path = root / ".github-event.json"
+                event_path.write_text(json.dumps({"repository": {"default_branch": "main"}}), encoding="utf-8")
+                output_path = root / ".github-output.txt"
+                env = {
+                    "GITHUB_ACTIONS": "true",
+                    "GITHUB_EVENT_NAME": "workflow_dispatch",
+                    "GITHUB_EVENT_PATH": str(event_path),
+                    "GITHUB_REF": "refs/heads/main",
+                    "GITHUB_OUTPUT": str(output_path),
+                    "GITHUB_REPOSITORY": "architect9331/MaaPetit",
+                    "INPUT_VERSION": "",
+                }
+                real_run = subprocess.run
+                pushed_cmds: list[list[str]] = []
+
+                def fake_run(cmd, *args, **kwargs):
+                    if isinstance(cmd, list) and cmd[:2] == ["git", "push"]:
+                        pushed_cmds.append(cmd)
+                        return subprocess.CompletedProcess(cmd, 0)
+                    return real_run(cmd, *args, **kwargs)
+
+                with (
+                    mock.patch.dict(os.environ, env, clear=False),
+                    mock.patch.object(publish_release, "ROOT", root),
+                    mock.patch.object(release, "ROOT", root),
+                    mock.patch.object(release.shutil, "which", return_value=None),
+                    mock.patch.object(publish_release, "published_releases", return_value={"0.2.4": {"tag_name": "v0.2.4"}}),
+                    mock.patch.object(publish_release.subprocess, "run", side_effect=fake_run),
+                ):
+                    publish_release.prepare_release()
+
+                outputs = dict(
+                    line.partition("=")[::2]
+                    for line in output_path.read_text(encoding="utf-8").splitlines()
+                    if "=" in line
+                )
+                self.assertEqual(outputs["should_build"], "true")
+                self.assertEqual(outputs["version"], "0.2.5")
+                self.assertEqual(len(pushed_cmds), 1)
+
+                committed = subprocess.check_output(
+                    ["git", "show", "--name-status", "--format=", "HEAD"],
+                    cwd=root,
+                    text=True,
+                    encoding="utf-8",
+                )
+                committed_lines = set(committed.strip().splitlines())
+                expected_lines = {
+                    "M\tCHANGELOG.md",
+                    "M\tinterface.json",
+                    "M\tclient/src-tauri/Cargo.toml",
+                    "M\tclient/src-tauri/Cargo.lock",
+                    "D\tchangelog.d/e2e.feat.md",
+                }
+                if expect_pkg_modified:
+                    expected_lines.add("M\tclient/package.json")
+                self.assertEqual(committed_lines, expected_lines)
+
+                self.assertEqual(release.expected_client_version(root), expected_ver)
+                manifest = tomllib.loads((root / "client/src-tauri/Cargo.toml").read_text(encoding="utf-8"))
+                self.assertEqual(manifest["workspace"]["package"]["version"], expected_ver)
+                lock = tomllib.loads((root / "client/src-tauri/Cargo.lock").read_text(encoding="utf-8"))
+                self.assertEqual(
+                    {pkg["name"]: pkg["version"] for pkg in lock["package"] if not pkg.get("source")},
+                    {
+                        "maapetit-core": expected_ver,
+                        "maapetit-daemon": expected_ver,
+                        "mxu": expected_ver,
+                    },
+                )
 
 
 if __name__ == "__main__":

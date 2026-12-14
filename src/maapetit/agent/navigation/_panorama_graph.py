@@ -18,6 +18,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame, MaskBool
 from ._panorama_rigid import compose_rigid_2x3, invert_rigid_2x3, prepare_rigid_tile_features
 from ._panorama_sweep import (
     border_land_ratio, compute_outer_border_land_ratios, expand_2d_grid_edges,
@@ -51,11 +52,12 @@ def _connected_components(n: int, adj: list[list[tuple[int, float, float, float]
 
 def _pick_main_component(comps: list[list[int]], grid_coords: Sequence[tuple[int, int]] | None) -> list[int]:
     if grid_coords:
+        coords = grid_coords
         mr = sum(r for r, _ in grid_coords) / float(len(grid_coords))
         mc = sum(c for _, c in grid_coords) / float(len(grid_coords))
 
         def _center_score(comp: list[int]) -> float:
-            return -min(math.hypot(grid_coords[i][0] - mr, grid_coords[i][1] - mc) for i in comp)
+            return -min(math.hypot(coords[i][0] - mr, coords[i][1] - mc) for i in comp)
     else:
         def _center_score(comp: list[int]) -> float:
             return -float(min(comp))
@@ -114,7 +116,7 @@ def _expand_component_positions(
 
 
 def solve_tile_positions_graph(
-    strips: Sequence[np.ndarray],
+    strips: Sequence[Frame],
     *,
     estimate_fn: Callable[..., Any],
     expected_signs: Sequence[tuple[int, int] | None] | None = None,
@@ -268,7 +270,7 @@ def solve_tile_positions_graph(
 
 def _pick_rigid_seed(
     comp: list[int],
-    adj: list[list[tuple[int, np.ndarray, float]]],
+    adj: list[list[tuple[int, Frame, float]]],
     grid_coords: Sequence[tuple[int, int]] | None,
 ) -> int:
     """选取主分量内最贴近网格中心且连接度/置信度最高的瓦片作为 `angle=0°` 锚点，避免全岛歪斜。"""
@@ -293,12 +295,12 @@ def _pick_rigid_seed(
 
 
 def _average_rigid_predictions(
-    preds: list[tuple[float, np.ndarray]],
-    tile_center: np.ndarray,
+    preds: list[tuple[float, Frame]],
+    tile_center: Frame,
     *,
     agree_tol: float,
     angle_tol_rad: float = math.radians(4.5),
-) -> tuple[float, np.ndarray]:
+) -> tuple[float, Frame]:
     """对与最高置信度父边一致的多条 SE(2) 刚性预测做圆均值角度 + 瓦片中心加权平均。"""
     preds.sort(key=lambda item: item[0], reverse=True)
     best_c, best_m = preds[0]
@@ -329,7 +331,7 @@ def _average_rigid_predictions(
 
 
 def solve_tile_transforms_rigid_graph(
-    strips: Sequence[np.ndarray],
+    strips: Sequence[Frame],
     *,
     estimate_rigid_fn: Callable[..., Any],
     expected_signs: Sequence[tuple[int, int] | None] | None = None,
@@ -345,10 +347,10 @@ def solve_tile_transforms_rigid_graph(
     min_overlap_ncc: float = 0.38,
     use_irls: bool = False,
     refine_affine_6dof: bool = False,
-    tile_valid_mask: np.ndarray | None = None,
-    dyn_masks: Sequence[np.ndarray] | None = None,
-    player_masks: Sequence[np.ndarray | None] | None = None,
-) -> tuple[list[int], list[np.ndarray], list[tuple[int, str, float]], list[tuple[int, int, float, float]]]:
+    tile_valid_mask: MaskBool | None = None,
+    dyn_masks: Sequence[MaskBool] | None = None,
+    player_masks: Sequence[MaskBool | None] | None = None,
+) -> tuple[list[int], list[Frame], list[tuple[int, str, float]], list[tuple[int, int, float, float]]]:
     """基于 2D 多父节点 3-DOF 刚性位移图求解每块瓦片的 `tile -> pano` 2×3 仿射矩阵。"""
     eye = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float64)
     n = len(strips)
@@ -378,9 +380,9 @@ def solve_tile_transforms_rigid_graph(
                 if abs(rv - ru) + abs(cv - cu) == 1 and (u, v) not in cand_edges:
                     cand_edges[(u, v)] = (_sign(cv - cu), _sign(rv - ru))
 
-    adj: list[list[tuple[int, np.ndarray, float]]] = [[] for _ in range(n)]
+    adj: list[list[tuple[int, Frame, float]]] = [[] for _ in range(n)]
     adj_dummy: list[list[tuple[int, float, float, float]]] = [[] for _ in range(n)]
-    raw_edges: list[tuple[int, int, np.ndarray, float]] = []
+    raw_edges: list[tuple[int, int, Frame, float]] = []
     edge_stats: list[tuple[int, int, float, float]] = []
     fail_info: dict[int, tuple[str, float]] = {}
 
@@ -454,7 +456,7 @@ def solve_tile_transforms_rigid_graph(
     main_comp = _pick_main_component(_connected_components(n, adj_dummy), use_gc)
     comp_set = set(main_comp)
     seed = _pick_rigid_seed(main_comp, adj, use_gc)
-    transforms: dict[int, np.ndarray] = {seed: eye.copy()}
+    transforms: dict[int, Frame] = {seed: eye.copy()}
     bound_rej: dict[int, tuple[str, float]] = {}
     heap: list[tuple[float, int]] = [(-cf, v) for v, _, cf in adj[seed] if v in comp_set]
     heapq.heapify(heap)
@@ -493,7 +495,7 @@ def solve_tile_transforms_rigid_graph(
                 placed.sort(key=lambda u: (abs(use_gc[u][0] - ro) + abs(use_gc[u][1] - co), abs(u - o)))
             else:
                 placed.sort(key=lambda u: abs(u - o))
-            best_fit: tuple[float, np.ndarray, int, float, np.ndarray] | None = None
+            best_fit: tuple[float, Frame, int, float, Frame] | None = None
             for u in placed[:6]:
                 if use_gc is not None:
                     dr, dc = use_gc[o][0] - use_gc[u][0], use_gc[o][1] - use_gc[u][1]
@@ -566,15 +568,15 @@ def solve_tile_transforms_rigid_graph(
 
 
 def blend_translation_tiles(
-    strips: Sequence[np.ndarray],
+    strips: Sequence[Frame],
     used_indices: Sequence[int],
     positions: Sequence[tuple[float, float]],
-    dyn_masks: Sequence[np.ndarray],
-    player_masks: Sequence[np.ndarray | None],
+    dyn_masks: Sequence[MaskBool],
+    player_masks: Sequence[MaskBool | None],
     *,
     max_canvas_w: int,
     max_canvas_h: int,
-) -> tuple[np.ndarray, float, float]:
+) -> tuple[Frame, float, float]:
     """将纯平移瓦片按 Hanning^2 中心强权羽化融合，并降权左右离屏边带与动态/玩家掩膜。"""
     th, tw = strips[0].shape[:2]
     min_x, min_y = min(px for px, _ in positions), min(py for _, py in positions)

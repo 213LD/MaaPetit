@@ -35,7 +35,16 @@ function isInstanceNotFoundError(error: unknown): boolean {
   return message.includes('Instance not found');
 }
 
-async function waitForTaskStop(instanceId: string, timeoutMs: number = STOP_TIMEOUT_MS) {
+async function isStoppedOrMissing(instanceId: string): Promise<boolean> {
+  try {
+    return !(await maaService.isRunning(instanceId));
+  } catch (error) {
+    if (isInstanceNotFoundError(error)) return true;
+    throw error;
+  }
+}
+
+async function waitForTaskStop(instanceId: string, token: string, timeoutMs = STOP_TIMEOUT_MS) {
   const start = Date.now();
   let lastPost = start;
 
@@ -55,7 +64,7 @@ async function waitForTaskStop(instanceId: string, timeoutMs: number = STOP_TIME
     if (Date.now() - lastPost >= STOP_REPOST_INTERVAL_MS) {
       lastPost = Date.now();
       try {
-        await maaService.stopTask(instanceId);
+        if (await maaService.stopTask(instanceId, token) !== token) return 'superseded';
       } catch (error) {
         if (isInstanceNotFoundError(error)) {
           return true;
@@ -90,8 +99,9 @@ export async function stopInstanceTasks(instanceId: string): Promise<boolean> {
     let succeeded = false;
 
     try {
+      let token: string | null = null;
       try {
-        await maaService.stopTask(instanceId);
+        token = await maaService.stopTask(instanceId);
       } catch (error) {
         if (isInstanceNotFoundError(error)) {
           log.info(`[task-stop#${instanceId}] 实例不存在，跳过首次 stop 错误`);
@@ -114,29 +124,39 @@ export async function stopInstanceTasks(instanceId: string): Promise<boolean> {
         }
       }
 
+      // 没有令牌时只确认一次状态，不轮询、重发或断开 Agent，以免误停新队列。
+      if (!token) {
+        if (!(await isStoppedOrMissing(instanceId))) return false;
+        cleanupTaskState(instanceId);
+        succeeded = true;
+        return true;
+      }
+
       const agentConfigs = normalizeAgentConfigs(useAppStore.getState().projectInterface?.agent);
       const hasAgents = !!(agentConfigs && agentConfigs.length > 0);
       let agentStopped = false;
 
-      let stopped = await waitForTaskStop(instanceId);
+      let stopped = await waitForTaskStop(instanceId, token);
+      if (stopped === 'superseded') return false;
       if (!stopped && hasAgents) {
         // Agent 进程异常退出/卡死时，Tasker 可能仍在等待旧 Agent IPC 超时；
         // 先断开 AgentClient 以解除阻塞，再做一次短轮询确认任务真正停止。
         log.warn(`[task-stop#${instanceId}] 等待任务停止超时，尝试断开 Agent 后继续等待`);
         agentStopped = true;
         try {
-          await maaService.stopAgent(instanceId);
+          if (!await maaService.stopAgent(instanceId, token)) return false;
         } catch (error) {
           log.warn(`[task-stop#${instanceId}] 超时兜底断开 Agent 失败:`, error);
         }
         try {
-          await maaService.stopTask(instanceId);
+          if (await maaService.stopTask(instanceId, token) !== token) return false;
         } catch (error) {
           if (!isInstanceNotFoundError(error)) {
             log.warn(`[task-stop#${instanceId}] 断开 Agent 后重发停止请求失败:`, error);
           }
         }
-        stopped = await waitForTaskStop(instanceId, STOP_AFTER_AGENT_TIMEOUT_MS);
+        stopped = await waitForTaskStop(instanceId, token, STOP_AFTER_AGENT_TIMEOUT_MS);
+        if (stopped === 'superseded') return false;
       }
 
       if (!stopped) {
@@ -146,9 +166,10 @@ export async function stopInstanceTasks(instanceId: string): Promise<boolean> {
 
       if (hasAgents && !agentStopped) {
         try {
-          await maaService.stopAgent(instanceId);
+          if (!await maaService.stopAgent(instanceId, token)) return false;
         } catch (error) {
-          log.warn(`[task-stop#${instanceId}] 停止 Agent 失败，继续清理前端状态:`, error);
+          log.warn('停止 Agent 失败，重新确认运行状态:', error);
+          if (!(await isStoppedOrMissing(instanceId))) return false;
         }
       }
 

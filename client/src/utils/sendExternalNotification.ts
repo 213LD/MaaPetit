@@ -1,71 +1,61 @@
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '@/stores/appStore';
-import type { LastNotificationDispatch } from '@/stores/types';
-import type { ExternalNotificationConfig } from '@/types/config';
+import type { ChannelDeliveryResult, DeliverySource } from '@/stores/types';
+import type { ExternalNotificationConfig, ExternalNotificationDeliverySettings } from '@/types/config';
+import { withFieldDefaults } from '@/utils/notificationConfig';
+import type { NotificationReport } from '@/utils/notificationReport';
+import { escapeQqLine, renderQqMarkdown } from '@/utils/notificationRenderers';
+import { notificationSecrets, sanitizeNotificationText } from '@/utils/notificationText';
+import i18n from '@/i18n';
 import { loggers } from '@/utils/logger';
+import { normalizeDeliveryResult, type LegacyChannelResult } from '@/utils/notificationDeliveryHistory';
 
-const log = loggers.app;
-
-interface ChannelResult {
-  id: string;
-  type: string;
-  success: boolean;
-  error?: string | null;
+async function deliver(
+  configs: ExternalNotificationConfig[],
+  source: DeliverySource,
+  send: () => Promise<(ChannelDeliveryResult | LegacyChannelResult)[]>,
+): Promise<void> {
+  if (!configs.length) return;
+  const generation = useAppStore.getState().beginNotificationDispatch(configs.map(({ id }) => id), source);
+  let results: ChannelDeliveryResult[];
+  try {
+    results = (await send()).map(normalizeDeliveryResult);
+  } catch {
+    // The IPC response may have been lost after the backend started sending.
+    results = configs.map(({ id, type }) => normalizeDeliveryResult({ id, type, success: false }));
+  }
+  if (results.some(({ success }) => !success)) {
+    loggers.app.warn(i18n.t('notificationReport.reportDispatchError'));
+  }
+  useAppStore.getState().finishNotificationDispatch(generation, results, source);
 }
 
-function recordDispatch(
-  total: number,
-  ok: number,
-  failures: LastNotificationDispatch['failures'],
-  source: LastNotificationDispatch['source'],
-): void {
-  useAppStore.getState().setLastNotificationDispatch({
-    at: Date.now(),
-    ok,
-    total,
-    failures,
-    source,
-  });
-}
-
-/**
- * 向已配置的外部通知渠道分发一条消息（运行结果通知、定时启动失败通知共用）。
- * 只负责发送与失败日志；是否启用、投递条件（sendWhenComplete / sendWhenError）
- * 由调用方按场景判断。发送失败不抛错，不影响调用方主流程。
- * 发送结果写入内存态 `lastNotificationDispatch`，供设置页展示「最近一次发送」。
- */
-export async function dispatchExternalNotification(
+export function dispatchExternalNotification(
   configs: ExternalNotificationConfig[],
   title: string,
   content: string,
-  source: LastNotificationDispatch['source'] = 'run',
+  source: DeliverySource = 'run',
+  context?: { report: NotificationReport; delivery: ExternalNotificationDeliverySettings },
 ): Promise<void> {
-  if (configs.length === 0) return;
-  try {
-    const channelResults = await invoke<ChannelResult[]>('send_external_notifications', {
-      configs,
-      title,
-      content,
+  const enabledConfigs = configs.filter((config) => config.enabled !== false);
+  return deliver(enabledConfigs, source, () => {
+    let markdown: string | undefined;
+    const channels = enabledConfigs.map((raw) => {
+      const config = withFieldDefaults(raw);
+      if (config.type !== 'qqBot' || config.format !== 'markdown') return config;
+      markdown ??= context
+        ? renderQqMarkdown(context.report, context.delivery)
+        : [title, content].map((line) =>
+            escapeQqLine(sanitizeNotificationText(line, 256, notificationSecrets(configs)))).join('\n');
+      return { ...config, qqMarkdown: markdown };
     });
-    const failures: LastNotificationDispatch['failures'] = [];
-    for (const channelResult of channelResults) {
-      if (!channelResult.success) {
-        failures.push({
-          id: channelResult.id,
-          type: channelResult.type,
-          error: channelResult.error ?? null,
-        });
-        log.warn(`外部通知发送失败 (${channelResult.type}):`, channelResult.error ?? '');
-      }
-    }
-    recordDispatch(channelResults.length, channelResults.length - failures.length, failures, source);
-  } catch (error) {
-    log.warn('外部通知发送失败:', error);
-    recordDispatch(
-      configs.length,
-      0,
-      configs.map((config) => ({ id: config.id, type: config.type, error: String(error) })),
-      source,
-    );
-  }
+    return invoke<ChannelDeliveryResult[]>('send_external_notifications_v2', { configs: channels, title, content });
+  });
+}
+
+export async function testExternalNotification(config: ExternalNotificationConfig, locale?: string): Promise<void> {
+  if (useAppStore.getState().notificationDeliveryHistory.pendingTests.has(config.id)) return;
+  return deliver([config], 'test', async () => [
+    await invoke<ChannelDeliveryResult>('test_external_notification_v2', { config: withFieldDefaults(config), locale }),
+  ]);
 }

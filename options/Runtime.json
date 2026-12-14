@@ -1,7 +1,10 @@
 {
   "global_option": [
     "FocusLostBehavior",
+    "TaskKeepAwake",
     "GameDisplayProfile",
+    "MouseMotionSpeed",
+    "DirectMLAcceleration",
     "NetworkReconnect"
   ],
   "setting": [
@@ -10,7 +13,10 @@
       "label": "$setting.runtime_behavior.label",
       "option": [
         "FocusLostBehavior",
+        "TaskKeepAwake",
         "GameDisplayProfile",
+        "MouseMotionSpeed",
+        "DirectMLAcceleration",
         "NetworkReconnect"
       ],
       "default_expand": true
@@ -58,6 +64,17 @@
         }
       ]
     },
+    "TaskKeepAwake": {
+      "type": "select",
+      "label": "$option.TaskKeepAwake.label",
+      "description": "$option.TaskKeepAwake.description",
+      "default_case": "System",
+      "cases": [
+        { "name": "Off", "label": "$option.TaskKeepAwake.case.Off" },
+        { "name": "System", "label": "$option.TaskKeepAwake.case.System" },
+        { "name": "Display", "label": "$option.TaskKeepAwake.case.Display" }
+      ]
+    },
     "GameDisplayProfile": {
       "type": "select",
       "label": "$option.GameDisplayProfile.label",
@@ -84,6 +101,91 @@
                 "profile": "Fullscreen16x10"
               }
             }
+          }
+        },
+        {
+          "name": "Ultrawide",
+          "label": "$option.GameDisplayProfile.case.Ultrawide",
+          "pipeline_override": {
+            "MaaPetit_DisplayProfile": {
+              "custom_action_param": {
+                "profile": "Ultrawide"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "MouseMotionSpeed": {
+      "type": "select",
+      "label": "$option.MouseMotionSpeed.label",
+      "description": "$option.MouseMotionSpeed.description",
+      "default_case": "Instant",
+      "cases": [
+        {
+          "name": "Instant",
+          "label": "$option.MouseMotionSpeed.case.Instant",
+          "pipeline_override": {
+            "MaaPetit_MouseMotion": {
+              "custom_action_param": {
+                "speed": "instant"
+              }
+            }
+          }
+        },
+        {
+          "name": "Brisk",
+          "label": "$option.MouseMotionSpeed.case.Brisk",
+          "pipeline_override": {
+            "MaaPetit_MouseMotion": {
+              "custom_action_param": {
+                "speed": "brisk"
+              }
+            }
+          }
+        },
+        {
+          "name": "Natural",
+          "label": "$option.MouseMotionSpeed.case.Natural",
+          "pipeline_override": {
+            "MaaPetit_MouseMotion": {
+              "custom_action_param": {
+                "speed": "natural"
+              }
+            }
+          }
+        },
+        {
+          "name": "Relaxed",
+          "label": "$option.MouseMotionSpeed.case.Relaxed",
+          "pipeline_override": {
+            "MaaPetit_MouseMotion": {
+              "custom_action_param": {
+                "speed": "relaxed"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "DirectMLAcceleration": {
+      "type": "switch",
+      "label": "$option.DirectMLAcceleration.label",
+      "description": "$option.DirectMLAcceleration.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_DirectMLAcceleration": { "custom_action_param": { "enabled": true } }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_DirectMLAcceleration": { "custom_action_param": { "enabled": false } }
           }
         }
       ]

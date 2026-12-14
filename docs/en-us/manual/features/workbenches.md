@@ -10,7 +10,7 @@ Open **Crop & Compost Workbench** from the Quick Assist card (or click the **Gle
 
 - **Crop Handbook**: Browse all 17 crops as illustrated cards, search, filter by collection status, and switch between grid and list. Open a crop to inspect seeds, seasons, growth stages, harvest rounds, and fruit counts, follow the three-step Dream King diagram, and mark normal fruit and Dream Kings as collected. Growth stages are not days. **Dishes You Can Cook** matches recipes using the crop directly or through an ingredient category; click a dish icon to open its cooking detail. The Radiant probability shortcut returns to the existing planner.
 
-![Crop & Compost Workbench: 68 Radiant King mutations and pity tracker](../../../images/crop-workbench.png)
+![Crop & Compost Workbench: 68 Radiant King mutations and pity tracker](../../../images/crop-workbench-en.png)
 
 - **Formations & Radiant Kings**:
   - Covers all **17 crops** and **68 Radiant King mutations** (4 variants per crop, including **17 rare material variants**).
@@ -20,7 +20,7 @@ Open **Crop & Compost Workbench** from the Quick Assist card (or click the **Gle
   - Calculates hidden Nitrogen (`N >= 8` for Superior), Phosphorus (`P >= 6` for Fast-Grow), and Potassium (`K >= 2` required) thresholds alongside total quantity points across all **12 planting levels** (`Lv. 1` to `Lv. 12`).
   - Offers one-click **Low-Cost Fertilizer Presets** (such as zero-rare normal crop + weed combos or withered-seedling fills) and shows the actual yield, fermentation time, and overflow points.
 
-![Compost N-P-K calculator and recommended presets](../../../images/crop-fertilizer.png)
+![Compost N-P-K calculator and recommended presets](../../../images/crop-fertilizer-en.png)
 
 - **Market Profit**:
   - Synced to **Glenn's Market** `12:00` and `20:00` server-time price refreshes across all 14 market crops.
@@ -34,15 +34,21 @@ Open **Flower Hybrid Workbench** to browse **14 flower families and 93 colors** 
 
 - **Flower Types & Details**: Use illustrated family tabs, category, Chinese/pinyin search, and collection filters; switch between grid and list or mark matching colors in bulk. The variety chart groups colors by quality and shows parent relationships. Open a color for its description, price, seed sources, growing guide, gift and DIY uses, and possible next hybrids. Send a known formula to the layout solver, or click a source islet or gift recipient to open Starsea or Neighbor details. Candidate or disputed formulas retain their source notes.
 
-![Flower Hybrid Workbench: dual-constraint layout solver](../../../images/flower-workbench.png)
+![Flower Hybrid Workbench: dual-constraint layout solver](../../../images/flower-workbench-en.png)
 
 - **Recipes & Lookup**:
   - Select any family and target color to inspect its multi-generation breeding tree, single-step parent formulas, byproduct colors, and friend/Neighbor watering bonus multipliers.
   - Check **Unlockable in One Step Now** to reverse-search new hybrid colors you can breed immediately from colors marked as owned.
 - **Dual-Constraint Solver**:
   - Solves layouts under two space modes: **Open Ground (Count-First)** (compact footprint with a 1-tile open-grass margin reminder) and **Custom Terrain** (paintable obstacles for rivers, cliffs, or paths, switchable between `Open Grass Edge` and `Walled Edge`, plus a manual plant brush).
-  - Supports adjustable plant upper limits from **`4` to `300` plants** (default cap `50`, saved automatically) with direct numeric entry, `Set A / B Counts`, `Auto Split Total`, and `Fill Space`.
-  - Toggle **Strictly forbid byproduct self-crosses** to eliminate same-color parent interference, view blocked-plant warnings (plants lacking an empty orthogonal neighbor), and compare next-day target bud probability distributions.
+  - **Board inventory** is the default. Enter flower counts on the **Breeding Board**. When you return to the solver, it uses the latest stock. Targets with missing parents stay selected. Select **Try a simulation** next to the warning to preview a layout. Restocking adds those targets back to the board layout. Self-crosses require two plants of the same color.
+  - Try other counts with **Set A / B Counts**, **Auto Split Total** or **Fill Space** on custom terrain. Simulations leave the board inventory unchanged. The saved slider limit defaults to `50` and can be set from `4` to `300` plants. It applies only to simulations.
+  - Toggle **Strictly forbid byproduct self-crosses** to eliminate same-color parent interference, view blocked-plant warnings (plants lacking an empty tile in their 3×3 neighborhood), and compare next-day target bud probability distributions.
+  - Click a result on the breeding chart to select a single recipe. Use the plus and checkmark buttons next to the results to add or remove targets.
+  - **Target priority** appears when you select multiple recipes. **Quality first** ranks the target colors by gold, purple, blue, then common. Ties share priority. Use **Custom** and the up and down arrows to reorder targets, or **Balanced** to give them equal priority. The list shows total checks per target. The × number on a tile counts checks for that plant.
+  - If recipes share a parent and the other parents cannot cross with one another, higher-priority targets get the positions with more checks. If the garden cannot fit all the requested parents, the solver reserves one spot per target in priority order, then fills remaining spots by priority. For example, to grow more Frostwhite, give its Ice Blue parents the open positions with the most white neighbors. For chains and other complex combinations, the solver compares the selected objective, total checks and byproducts before using target priority to break ties. When editing manually, recalculate to apply the new order to the grid.
+  - The solver defaults to **Max Target Checks**. If you select **Max Expected Yield**, the solver keeps that choice the next time you open it.
+  - When you reopen the workbench, the solver keeps the target order and terrain and recalculates the layout using the current board inventory. Switching pages keeps the strict byproduct setting, watering counts and base rate until you restart the app. Hand-placed plants and temporary quantities are discarded.
 - **Collection**:
   - Locally tracks unlocked base seeds and hybrid colors across all 14 flower families.
 
@@ -52,7 +58,7 @@ Open **Cooking Recipe Workbench** to search and match all **165 cooking recipes*
 
 - **Illustrated Cards & Recipe Details**: The three existing tabs and filters remain, with grid/list switching added. Open a recipe for its description, appliance, cooking level or unlock source, stamina, price, buff probability, and proficiency. Extended data covers 146 recipes; the other 19 retain their existing fields and notes. Concrete ingredients for each slot are sorted by price, with the first eight shown initially and an option to expand all. Click an ingredient to return to the cooking list and find recipes using it. Gift recipient portraits open Neighbor details, and related dishes switch directly to their recipe detail.
 
-![Cooking Recipe Workbench: all 165 dishes](../../../images/cooking-workbench.png)
+![Cooking Recipe Workbench: all 165 dishes](../../../images/cooking-workbench-en.png)
 
 - **Recipes & Buffs**:
   - Search by dish name, ingredient, buff, tag, Neighbor, or quest source, and filter across **4** appliances, **7** recipe categories (with live counts), quality tiers, and **8** buff groups (*Fishing Power*, *Light Stealth*, *Mighty Chop*, *Mighty Sow*, *Swift Tilling*, *Spreading Joy*, *Mysterious Flavor*, and stamina-only dishes).
@@ -61,7 +67,7 @@ Open **Cooking Recipe Workbench** to search and match all **165 cooking recipes*
   - Uses a wide two-column layout: pick ingredients or categories you have on the left and inspect cookable dishes live on the right.
   - Infers parent ingredient tags automatically (for example, *Sea Fish* satisfies *Fish* and *Savory*; *Blueberry* satisfies *Blue Fruit*, *Fruit*, and *Veggie*), provides four quick presets (*Fishing Loop*, *Beachcombing Loop*, *Fish + Common Crops*, and *Basic Farm Crops*), filters by `Normal Only (No Purple/Gold)` / `Up to Superior (Purple)` / `Any Quality`, and highlights **Missing Just 1 Ingredient** recipes.
 
-![Pantry Matcher: wide two-column real-time recipe matching](../../../images/cooking-pantry.png)
+![Pantry Matcher: wide two-column real-time recipe matching](../../../images/cooking-pantry-en.png)
 
 - **Collection**:
   - Tracks unlocked dishes by category and appliance, including a one-click **Select All Basic Recipes** helper stored locally.
@@ -74,7 +80,10 @@ Details include gift preferences and tag previews, signature recipes, birthdays,
 
 ## Creature Handbook
 
-Open **Creature Handbook** to search **317 creatures and 27 collection sets**. Choose Hexia, Tafa, or Starsea exploration, then filter fish, shore creatures, or insects. Home-planet creatures without an exclusive-planet label are shared by Hexia and Tafa. Advanced filters cover collection status, season, time, weather, and rarity. Each page shows up to 36 entries; bulk marking applies to all current filtered results.
+Open **Creature Handbook** to search **317 creatures and 27 collection sets**, with two views: **Condition Search** and **Planner & Compare**:
+
+- **Condition Search**: Filter by area (including **All areas**, Hexia, Tafa, Starsea exploration, and specific Starsea zones or islets), category (fish, shore, insects), **habitat** (sea, river, high/low lakes, waterfall, intertidal, and insect habitats), collection status, season, time, weather (including clear non-rain/snow weather), and rarity. Switch between **Scenario pool** (includes always-available species) and **Condition-exclusive only**, sort by missing/rarity/price, inspect the live pool summary, and pin any filtered scenario for comparison. Home-planet creatures without an exclusive-planet label are shared by Hexia and Tafa. Each page shows up to 36 entries, and bulk marking applies to all current filtered results.
+- **Planner & Compare**: Click **Plan farming & bycatch** on any creature detail or multi-select one or more target creatures (across fish, shore, and insects) in the planner tab to automatically derive viable home-planet scenarios and Starsea islet plans. Rank plans by target coverage, missing bycatch, smallest pool (focused farming), or rare bycatch, inspect co-occurring bycatch with inline collection toggles, and pin up to **3 plans** to compare pool sizes, missing/rare bycatch, average prices, and shared vs. unique species side by side (computed from offline spawn-condition overlap without hidden in-game spawn weights).
 
 Open a creature for its names, rarity, size, price, description, and capture conditions. Restricted seasons, times, and weather receive a highlighted background and must all be satisfied. Collection sets show progress and related creatures; click a member to switch details. Open an encounter islet to enter Starsea exploration with islets containing that creature highlighted.
 
@@ -87,13 +96,15 @@ Open **Starsea Exploration** to browse **two galaxies, three regions, and 45 isl
 
 ## Local Progress & Save Warnings
 
-Collection marks and the layout plant limit are stored in the current client or browser's local storage. They do not read game progress or sync between devices. Continuing with the same client profile or browser origin preserves access to the existing records; clearing site data or changing profiles or devices may make them unavailable. Normal updates retain the existing keys and the legacy recipe and flower ID migrations.
+The current client or browser stores collection marks, board inventory, the simulation slider limit and layout settings locally. These records do not read game progress or sync between devices. Continuing with the same client profile or browser origin preserves access to the existing records. Clearing site data or changing profiles or devices may make them unavailable. Normal updates retain the existing keys and the legacy recipe and flower ID migrations.
 
 | Local storage key | Contents |
 | --- | --- |
 | `maapetit-cuisine-owned-v1` | Unlocked recipes |
 | `maapetit-flower-owned-v1` | Owned flower colors |
 | `maapetit-flower-max-count-v1` | Layout plant-limit preference |
+| `maapetit-flower-inventory-v1` | Flower counts shared by the Breeding Board and the solver |
+| `maapetit-flower-plan-v1` | Selected flower family, target colors, priorities and terrain |
 | `maapetit-crop-owned-v1` | Collected crop fruits |
 | `maapetit-crop-meta-v1` | Planting level and Dream King pity counters |
 | `maapetit-neighbor-met-v1` | Met Neighbors |

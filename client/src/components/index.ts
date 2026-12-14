@@ -25,6 +25,7 @@ export { SchedulePanel } from './SchedulePanel';
 export { ContextMenu, useContextMenu } from './ContextMenu';
 export type { MenuItem, ContextMenuState } from './ContextMenu';
 export { InstallConfirmModal } from './InstallConfirmModal';
+export { ChangelogModal } from './ChangelogModal';
 export { VCRedistModal } from './VCRedistModal';
 export { BadPathModal } from './BadPathModal';
 export type { BadPathType } from './BadPathModal';

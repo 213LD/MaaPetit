@@ -4,7 +4,9 @@
  */
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { FolderOpen } from 'lucide-react';
+import { ExternalLink, FolderOpen } from 'lucide-react';
+import { toast } from 'sonner';
+import { openScreenshotFolder } from '@/utils/screenshotFolder';
 import clsx from 'clsx';
 import { open } from '@tauri-apps/plugin-dialog';
 import { isTauri } from '@tauri-apps/api/core';
@@ -22,11 +24,16 @@ interface SwitchButtonProps {
   onChange: (value: boolean) => void;
   disabled?: boolean;
   tabIndex?: number;
+  ariaLabel?: string;
 }
 
-export function SwitchButton({ value, onChange, disabled, tabIndex }: SwitchButtonProps) {
+export function SwitchButton({ value, onChange, disabled, tabIndex, ariaLabel }: SwitchButtonProps) {
   return (
     <button
+      type="button"
+      role="switch"
+      aria-checked={value}
+      aria-label={ariaLabel}
       onClick={() => !disabled && onChange(!value)}
       disabled={disabled}
       tabIndex={tabIndex}
@@ -377,6 +384,8 @@ interface FileInputProps {
   disabled?: boolean;
   filters?: { name: string; extensions: string[] }[];
   browseTitle?: string;
+  directory?: boolean;
+  defaultDirectory?: string;
   className?: string;
 }
 
@@ -392,17 +401,33 @@ export function FileInput({
   disabled,
   filters = defaultFileFilters,
   browseTitle,
+  directory = false,
+  defaultDirectory,
   className,
 }: FileInputProps) {
   const { t } = useTranslation();
+  const [opening, setOpening] = useState(false);
 
-  const handleSelectFile = async () => {
+  const handleOpen = async () => {
+    if (!isTauri() || opening || !directory || !defaultDirectory) return;
+    setOpening(true);
+    try {
+      await openScreenshotFolder(value, defaultDirectory);
+    } catch {
+      toast.error(t('silentUpdate.openPathFailed'));
+    } finally {
+      setOpening(false);
+    }
+  };
+
+  const handleBrowse = async () => {
     if (!isTauri() || disabled) return;
 
     try {
       const selected = await open({
         multiple: false,
-        filters,
+        directory,
+        ...(directory ? {} : { filters }),
       });
 
       if (selected && typeof selected === 'string') {
@@ -424,7 +449,8 @@ export function FileInput({
       />
       {isTauri() && (
         <button
-          onClick={handleSelectFile}
+          type="button"
+          onClick={handleBrowse}
           disabled={disabled}
           className={clsx(
             'px-2.5 py-1.5 rounded-lg border border-border',
@@ -433,8 +459,22 @@ export function FileInput({
             disabled && 'opacity-60 cursor-not-allowed',
           )}
           title={browseTitle || t('action.browse')}
+          aria-label={browseTitle || t('action.browse')}
         >
           <FolderOpen className="w-4 h-4" />
+        </button>
+      )}
+      {isTauri() && directory && defaultDirectory && (
+        <button
+          type="button"
+          onClick={handleOpen}
+          disabled={opening}
+          title={t('silentUpdate.openDirectory')}
+          aria-label={t('silentUpdate.openDirectory')}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border bg-bg-secondary px-2.5 py-1.5 text-sm text-text-secondary transition-colors hover:bg-bg-hover disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          <ExternalLink className="h-4 w-4" aria-hidden="true" />
+          <span className="hidden lg:inline">{t('silentUpdate.openDirectory')}</span>
         </button>
       )}
     </div>

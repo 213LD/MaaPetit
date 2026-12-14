@@ -4,7 +4,7 @@
 
 This directory holds the English documentation for MaaPetit. Start with the **User Manual** for installation, HDR setup, task configuration, planning workbenches, and troubleshooting. See **Protocols** and **Development** if you are integrating MCP tools, editing task definitions, or contributing code.
 
-![MaaPetit main interface](../images/overview-light.png)
+![MaaPetit main interface](../images/overview-light-en.png)
 
 ## User Manual
 
@@ -15,8 +15,9 @@ Practical setup and feature guides for *Petit Planet* PC players.
 - [Connection, Display & HDR](manual/connection.md): Window binding, 16:9 and 16:10 display profiles, Windows HDR FP16 tone mapping, focus-lost rules, and Administrator permissions.
 - [Features & Task Queue](manual/features/README.md): Built-in presets, single-task and queue controls, special actions, auto launch/close, schedules, and webhooks.
   - [Daily Claims & Auto-Navigation](manual/features/daily.md): Mailbox, Event Center, Loomi Footprints, Encyclopedia, Galactic Bazaar daily social rewards, gift codes, and 3D beacon navigation.
-  - [Auto-Fishing](manual/features/fishing.md): Coastal patrol, Galactic Bazaar arch bridge, and spot fishing modes, including golden-rim filters, radiant catch tracking, and auto-eat protection.
+  - [Auto-Fishing](manual/features/fishing.md): Coastal patrol, pond routes, and Galactic Bazaar arch bridge fishing modes, including golden-rim filters, radiant catch tracking, and auto-eat protection.
   - [Auto-Cooking](manual/features/cooking.md): Continuous stovetop cooking with configurable ingredient quality ranges and confirmation handling.
+  - [Auto Tree Chopping](manual/features/tree-chopping.md): Chops trees along a white-line route; route layout and options.
   - [Resident Assist (11 Items)](manual/features/resident-assist.md): Real-time exploration helpers, global hotkeys, dialogue menu protection, and 3-toggle pickup filters.
   - [Planning Workbenches](manual/features/workbenches.md): Offline calculators and trackers for 17 crops & N-P-K compost, 13 flower families, and all 165 cooking recipes.
 - [Settings, Themes & Updates](manual/settings.md): UI languages, 8 accent palettes, game keybinds, local web server, incremental updates, and optional diagnostics.

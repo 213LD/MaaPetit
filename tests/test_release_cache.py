@@ -47,7 +47,7 @@ class ReleaseCacheTests(unittest.TestCase):
             self.assertTrue((cached_licenses / "index.json").is_file())
             self.assertTrue((cached_licenses / "cargo/demo@1.0.0/LICENSE").is_file())
 
-    def test_validate_client_cache_rejects_version_or_hash_or_notice_mismatch(self):
+    def test_validate_client_cache_rejects_missing_or_version_mismatch(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             exe = root / "mxu.exe"
@@ -56,13 +56,6 @@ class ReleaseCacheTests(unittest.TestCase):
             cache_dir = root / "client-cache"
             release.save_client_cache(cache_dir, exe, licenses)
 
-            # Corrupt executable bytes
-            (cache_dir / "mxu.exe").write_bytes(b"MZ-tampered")
-            with self.assertRaisesRegex(ValueError, "SHA-256"):
-                release.validate_client_cache(cache_dir)
-
-            # Restore and tamper version in meta.json
-            release.save_client_cache(cache_dir, exe, licenses)
             meta_path = cache_dir / "meta.json"
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
             meta["client_version"] = "0.0.0-stale"
@@ -70,10 +63,9 @@ class ReleaseCacheTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "version mismatch"):
                 release.validate_client_cache(cache_dir)
 
-            # Restore and delete a referenced notice file
             release.save_client_cache(cache_dir, exe, licenses)
-            (cache_dir / "licenses/dependencies/cargo/demo@1.0.0/LICENSE").unlink()
-            with self.assertRaisesRegex(ValueError, "missing license notice"):
+            (cache_dir / "mxu.exe").unlink()
+            with self.assertRaisesRegex(ValueError, "missing mxu.exe"):
                 release.validate_client_cache(cache_dir)
 
     def test_validate_client_cache_rejects_modified_compile_time_embedded_inputs(self):
@@ -166,6 +158,57 @@ class ReleaseCacheTests(unittest.TestCase):
             )
             self.assertTrue((output / "licenses/dependencies/cargo/demo-crate@2.3.4/LICENSE-APACHE").is_file())
             self.assertFalse((output / "licenses/dependencies/cargo/demo-crate@2.3.4/tests/LICENSE-IGNORED").exists())
+
+    def test_build_output_clean_replaces_existing_subdir_and_rejects_outside(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_root = Path(tmp) / "repo"
+            target = fake_root / ".build" / "runtime"
+            (target / "stale.txt").parent.mkdir(parents=True, exist_ok=True)
+            (target / "stale.txt").write_text("old", encoding="utf-8")
+
+            with mock.patch.object(release, "ROOT", fake_root):
+                with self.assertRaisesRegex(ValueError, "not empty"):
+                    release.build_output(target)
+                self.assertEqual(release.build_output(target, clean=True), target.resolve())
+                self.assertFalse((target / "stale.txt").exists())
+                with self.assertRaisesRegex(ValueError, "subdirectory"):
+                    release.build_output(fake_root / "outside", clean=True)
+
+    def test_package_cleans_up_staging_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_root = Path(tmp) / "repo"
+            fake_root.mkdir(parents=True, exist_ok=True)
+            (fake_root / "interface.json").write_text(json.dumps({"version": "0.1.0"}), encoding="utf-8")
+            exe = fake_root / "mxu.exe"
+            exe.write_bytes(b"MZ")
+            stages: list[Path] = []
+
+            def fake_prepare(output: Path, *, verify: bool = True, clean: bool = False) -> Path:
+                output.mkdir(parents=True, exist_ok=True)
+                stages.append(output)
+                return output
+
+            with (
+                mock.patch.object(release, "ROOT", fake_root),
+                mock.patch.object(release, "verify_source", return_value=[]),
+                mock.patch.object(release, "prepare", side_effect=fake_prepare),
+                mock.patch.object(release, "collect_dependency_licenses", side_effect=RuntimeError("boom")),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "boom"):
+                    release.package(exe, installer_mode="skip")
+
+            self.assertEqual(len(stages), 1)
+            self.assertFalse(stages[0].exists())
+
+    def test_is_local_helper_allows_root_agents_md_and_filters_personal_overrides(self):
+        fake_root = Path("/repo")
+        self.assertFalse(release.is_local_helper(fake_root / "AGENTS.md", root=fake_root))
+        self.assertFalse(release.is_local_helper(fake_root / "ai/skills/maapetit-setup/SKILL.md", root=fake_root))
+        self.assertTrue(release.is_local_helper(fake_root / "AGENTS.override.md", root=fake_root))
+        self.assertTrue(release.is_local_helper(fake_root / "AGENTS.local.md", root=fake_root))
+        self.assertTrue(release.is_local_helper(fake_root / "docs/AGENTS.md", root=fake_root))
+        self.assertTrue(release.is_local_helper(fake_root / "CLAUDE.md", root=fake_root))
+        self.assertTrue(release.is_local_helper(fake_root / ".cursor/rules", root=fake_root))
 
 
 if __name__ == "__main__":

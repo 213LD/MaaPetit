@@ -58,7 +58,7 @@ class MetricField:
         self._canvas: tuple[float, float] | None = None
 
     @classmethod
-    def from_meta(cls, meta: dict | None) -> "MetricField":
+    def from_meta(cls, meta: dict[str, Any] | None) -> "MetricField":
         """从 `meta`（或 `calibration`）读取双轴速度比，缺省 `diag(1, 1)`。
 
         `v_x` / `v_y` 是图面东西向与南北向速度（px/s 或已归一的比例均可），只取比值；
@@ -158,7 +158,7 @@ class MetricField:
                 v10 = float(grid[y1, x0, r, c])
                 v11 = float(grid[y1, x1, r, c])
                 row.append((1.0 - wy) * ((1.0 - wx) * v00 + wx * v01) + wy * ((1.0 - wx) * v10 + wx * v11))
-            out.append(tuple(row))
+            out.append((row[0], row[1]))
         return (out[0], out[1])
 
     def _bilinear_apply(

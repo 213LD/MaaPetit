@@ -54,12 +54,18 @@ class UITemplateRecognition(CustomRecognition):
                                   np.array(color[0]), np.array(color[1])) if color else
                       cv2.threshold(cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY),
                                     gray[0], gray[1], cv2.THRESH_BINARY)[1])
-            preprocessing = {"color": color} if color else {"gray_limit": gray}
+            preprocessing: dict[str, object] = {"color": color} if color else {"gray_limit": gray}
             masked = param.get("mask", False)
             if type(masked) is not bool:
                 raise ValueError("页面模板遮罩参数无效。")
             if masked:
                 preprocessing["mask"] = "alpha"
+            scale_x = param.get("scale_x", 1.0)
+            if not isinstance(scale_x, (int, float)) or not 0.2 <= float(scale_x) <= 5.0:
+                raise ValueError("页面模板横向缩放参数无效。")
+            scale_x = float(scale_x)
+            if abs(scale_x - 1.0) > 1e-6:
+                preprocessing["scale_x"] = round(scale_x, 4)
             best_score, best_box, best_template = -1.0, None, None
             for name, threshold in zip(templates, thresholds):
                 if not isinstance(name, str) or not isinstance(threshold, (int, float)) or not 0 <= threshold <= 1:
@@ -68,7 +74,8 @@ class UITemplateRecognition(CustomRecognition):
                 if not path.is_relative_to(image_root):
                     raise ValueError("页面图像资源路径无效。")
                 prepared = prepared_template(path, grayscale=not bool(color) and not masked,
-                                             gray=None if color else gray, color=color)
+                                             gray=None if color else gray, color=color,
+                                             scale_x=scale_x)
                 template = prepared.image
                 if not template.size:
                     raise ValueError("页面图像没有可识别的亮色特征。")

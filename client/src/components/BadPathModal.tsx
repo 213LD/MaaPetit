@@ -74,7 +74,7 @@ export function BadPathModal({ show, type }: BadPathModalProps) {
           : type === 'incomplete' && isLinux
             ? t(
                 'badPath.linuxIncompleteDescription',
-                '未在程序目录找到 MaaFramework 动态库（maafw/libMaaFramework.so）。请确认已正确配置 MAAFW_LINUX_DIR 或将 Linux 版 MaaFramework 动态库放入 maafw 目录后重试。',
+                '未在程序目录找到 MaaFramework 动态库（maafw/libMaaFramework.so）。请重新下载并完整解压 Linux 发行包，或将 Linux 版 MaaFramework 动态库放入 maafw 目录后重试。',
               )
             : t(
                 'badPath.incompleteDescription',

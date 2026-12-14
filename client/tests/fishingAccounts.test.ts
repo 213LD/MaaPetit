@@ -4,6 +4,7 @@ import {
   buildFishingStatsApiPath,
   buildFishingStatsExportFilename,
   formatFishingAccountOption,
+  resolveClearAccountTarget,
   resolvePreferredAccountKey,
   sortFishingAccounts,
 } from '@/utils/fishingAccounts';
@@ -54,5 +55,34 @@ describe('fishingAccounts helpers', () => {
     expect(buildFishingStatsExportFilename('default', '2026-12-10')).toBe(
       'maapetit-fishing-stats-2026-12-10.json',
     );
+  });
+
+  it('resolves clear target only when loaded ledger matches selected account', () => {
+    const loadedA = { selected_key: 'CN:100000001', accounts };
+
+    // Account switch in flight (UI selected B while loaded data still shows A): disallow clearing.
+    expect(resolveClearAccountTarget(loadedA, 'CN:200000002')).toBeNull();
+
+    // Exact match returns the exact loaded target & label.
+    expect(resolveClearAccountTarget(loadedA, 'CN:100000001')).toEqual({
+      key: 'CN:100000001',
+      label: 'UID 100000001',
+      isScoped: true,
+    });
+
+    // Single default account is not scoped.
+    expect(
+      resolveClearAccountTarget(
+        { selected_key: 'default', accounts: [accounts[0]] },
+        'default',
+      ),
+    ).toEqual({
+      key: 'default',
+      label: '默认记录',
+      isScoped: false,
+    });
+
+    // Missing data returns null.
+    expect(resolveClearAccountTarget(null, 'CN:100000001')).toBeNull();
   });
 });

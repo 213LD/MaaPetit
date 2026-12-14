@@ -4,6 +4,7 @@ import { AlertTriangle, RefreshCw, Settings, X } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
 import { useShallow } from 'zustand/react/shallow';
 import { applyUpdateAndRestart, checkForUpdateNow, startUpdateDownload } from '@/services/silentUpdater';
+import { platformHasInstallableUpdate } from '@/services/updateService';
 import { DownloadProgressBar, InstallErrorAlert, useOpenUpdateSettings } from './UpdateInfoCard';
 import { ModalPortal } from './ui/Modal';
 
@@ -81,22 +82,27 @@ export function UpdatePanel({
 
   const errorCode = updateInfo?.errorCode;
   const knownErrorCodes = [1001, 7001, 7002, 7003, 7004, 7005, 8001, 8002, 8003, 8004, 1];
-  const attentionReason = errorCode
-    ? errorCode < 0
-      ? t('mirrorChyan.errors.negative')
-      : knownErrorCodes.includes(errorCode)
-        ? t(`mirrorChyan.errors.${errorCode}`)
-        : t('mirrorChyan.errors.unknown', {
-          code: errorCode,
-          message: updateInfo?.errorMessage || '',
-        })
-    : updateInfo?.githubError?.code === 'rate_limited'
-      ? t('mirrorChyan.githubRateLimited')
-      : updateInfo?.githubError?.code === 'unauthorized'
-        ? t('mirrorChyan.githubTokenInvalid')
-        : updateInfo?.hasUpdate && !updateInfo.downloadUrl
-          ? t('mirrorChyan.noDownloadUrl')
-          : '';
+  // Linux 无可用安装包时，8001-8004（当前系统/架构没有资源）是平台常态，不是待处理的错误。
+  const platformCanInstall = platformHasInstallableUpdate();
+  const platformNoPackage = !platformCanInstall && Boolean(errorCode && errorCode >= 8001 && errorCode <= 8004);
+  const attentionReason = platformNoPackage
+    ? ''
+    : errorCode
+      ? errorCode < 0
+        ? t('mirrorChyan.errors.negative')
+        : knownErrorCodes.includes(errorCode)
+          ? t(`mirrorChyan.errors.${errorCode}`)
+          : t('mirrorChyan.errors.unknown', {
+            code: errorCode,
+            message: updateInfo?.errorMessage || '',
+          })
+      : updateInfo?.githubError?.code === 'rate_limited'
+        ? t('mirrorChyan.githubRateLimited')
+        : updateInfo?.githubError?.code === 'unauthorized'
+          ? t('mirrorChyan.githubTokenInvalid')
+          : updateInfo?.hasUpdate && !updateInfo.downloadUrl && platformCanInstall
+            ? t('mirrorChyan.noDownloadUrl')
+            : '';
   const attention = Boolean(attentionReason);
   const hasInstallError = installStatus === 'failed' && Boolean(installError);
 

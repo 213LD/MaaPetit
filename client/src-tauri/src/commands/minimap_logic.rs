@@ -137,7 +137,7 @@ pub fn clamp_rect_to_monitors(rect: WindowRect, monitors: &[MonitorRect]) -> Win
             let ix = (x + w).min(m.x + m.width) - x.max(m.x);
             let iy = (y + h).min(m.y + m.height) - y.max(m.y);
             let area = ix.max(0.0) * iy.max(0.0);
-            if best.map_or(true, |(ba, _)| area > ba) {
+            if best.is_none_or(|(ba, _)| area > ba) {
                 best = Some((area, m));
             }
         }

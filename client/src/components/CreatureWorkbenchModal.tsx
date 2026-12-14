@@ -1,20 +1,36 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
+import { SelectDropdown } from './ui/SelectDropdown';
+import { Pin, RotateCcw, Target } from 'lucide-react';
 import { useHandbookProgress } from '@/hooks/useHandbookProgress';
+import { useIsMobile } from '@/hooks/useIsMobile';
 import { handbookName } from '@/utils/handbook';
 import {
+  creatureAreaFilters,
   creatureAreas,
   creatureById,
   creatureInArea,
   creatureKinds,
   creatures,
   creatureSets,
+  creatureStarseaScopes,
+  createDefaultCreatureFilters,
   filterCreatures,
+  getHabitatsForKind,
+  type CreatureAreaFilter,
   type CreatureFilters,
+  type CreatureMatchMode,
+  type CreatureSortMode,
 } from '@/utils/handbookCreatures';
-import { isletsForCreature } from '@/utils/handbookStarsea';
+import { getIsletCreatureIds, isletById, islets, isletsForCreature } from '@/utils/handbookStarsea';
+import {
+  buildPlanFromFilters,
+  summarizeCreaturePool,
+  type FarmingPlan,
+} from '@/utils/creaturePlanner';
 import { DialogFrame } from './ui/DialogFrame';
+import { CreaturePlannerPanel } from './handbook/CreaturePlannerPanel';
 import { HandbookItemIcon } from './handbook/HandbookItemIcon';
 import {
   HandbookCard,
@@ -34,13 +50,23 @@ import {
 
 const IDS = new Set(creatureById.keys());
 const PAGE_SIZE = 36;
+const MAX_COMPARE_PLANS = 3;
+
 const FILTER_OPTIONS = {
   progress: ['all', 'missing', 'owned'],
   season: ['any', 'spring', 'summer', 'autumn', 'winter'],
   time: ['any', 'day', 'night'],
-  weather: ['any', 'rain', 'snow'],
+  weather: ['any', 'clear', 'rain', 'snow'],
   rank: ['any', '1', '2', '3'],
 } as const;
+
+const MATCH_MODE_OPTIONS: readonly CreatureMatchMode[] = ['pool', 'exclusive'];
+const SORT_OPTIONS: readonly CreatureSortMode[] = ['default', 'missingFirst', 'rankDesc', 'priceDesc'];
+
+const SELECT_CLASS =
+  'h-8 rounded-[8px] border border-border bg-bg-elevated px-2.5 text-xs text-text-primary hover:border-border-strong transition-colors';
+
+type WorkbenchMode = 'browse' | 'planner';
 
 interface Props {
   open: boolean;
@@ -64,27 +90,50 @@ export function CreatureWorkbenchModal({
   const { t, i18n } = useTranslation();
   const language = i18n.resolvedLanguage ?? i18n.language;
   const isPage = variant === 'page';
+  const isMobile = useIsMobile();
+  const modeInHeader = isPage && !isMobile;
+  const modeGroup = useRef<HTMLDivElement>(null);
+  const pendingFocusIndex = useRef(-1);
+  // The breakpoint moves this group between parents. Capture focus before React detaches it.
+  const attachModeGroup = useCallback((group: HTMLDivElement | null) => {
+    modeGroup.current = group;
+    if (!group) return;
+    return () => {
+      const children = group.children;
+      pendingFocusIndex.current =
+        children && typeof document !== 'undefined'
+          ? Array.from(children).findIndex((button) => button === document.activeElement)
+          : -1;
+      modeGroup.current = null;
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const idx = pendingFocusIndex.current;
+    pendingFocusIndex.current = -1;
+    if (idx < 0) return;
+    const button = modeGroup.current?.children?.[idx];
+    if (button && typeof (button as { focus?: unknown }).focus === 'function') {
+      (button as HTMLElement).focus();
+    }
+  });
+  const [mode, setMode] = useState<WorkbenchMode>('browse');
   const [id, setId] = useState(initialCreatureId);
   const [layout, setLayout] = useState<HandbookLayout>('grid');
   const [page, setPage] = useState(0);
+  const [selectedIsletId, setSelectedIsletId] = useState<string>('any');
+  const [plannerArea, setPlannerArea] = useState<CreatureAreaFilter>('all');
+  const [targetIds, setTargetIds] = useState<string[]>([]);
+  const [pinnedPlans, setPinnedPlans] = useState<FarmingPlan[]>([]);
   const { owned, toggle, mark, saveFailed } = useHandbookProgress(
     'maapetit-creature-owned-v1',
     IDS,
     open,
   );
+
   const [filters, setFilters] = useState<CreatureFilters>(() => {
     const target = initialCreatureId ? creatureById.get(initialCreatureId) : undefined;
     const area = target ? creatureAreas.find((a) => creatureInArea(target, a)) : undefined;
-    return {
-      area: area ?? 'hexia',
-      kind: 'all',
-      query: '',
-      progress: 'all',
-      season: 'any',
-      time: 'any',
-      weather: 'any',
-      rank: 'any',
-    };
+    return createDefaultCreatureFilters(area ?? 'all');
   });
 
   const lastAppliedJumpSeqRef = useRef<number>(0);
@@ -102,33 +151,144 @@ export function CreatureWorkbenchModal({
       const target = creatureById.get(initialCreatureId);
       const area = target ? creatureAreas.find((a) => creatureInArea(target, a)) : undefined;
       if (area) {
-        setFilters((prev) => ({ ...prev, area }));
+        setFilters((prev) => ({
+          ...prev,
+          area: prev.area === 'all' ? 'all' : area,
+        }));
       }
     }
   }, [open, isPage, jumpSeq, initialCreatureId]);
 
   const creature = id ? creatureById.get(id) : undefined;
   const label = (value: string) => t(`handbook.labels.${value}`, { defaultValue: value });
-  const visible = useMemo(() => filterCreatures(filters, owned), [filters, owned]);
+
+  const habitatOptions = useMemo(() => getHabitatsForKind(filters.kind), [filters.kind]);
+  const isletAllowedIds = useMemo(() => {
+    if (filters.area !== 'starsea' || selectedIsletId === 'any') return undefined;
+    const islet = isletById.get(selectedIsletId);
+    return islet ? new Set(getIsletCreatureIds(islet)) : undefined;
+  }, [filters.area, selectedIsletId]);
+
+  const sortedIslets = useMemo(
+    () =>
+      [...islets].sort((a, b) =>
+        handbookName(a.names, language).localeCompare(handbookName(b.names, language), language),
+      ),
+    [language],
+  );
+
+  const visible = useMemo(
+    () => filterCreatures(filters, owned, isletAllowedIds),
+    [filters, owned, isletAllowedIds],
+  );
+  const poolSummary = useMemo(() => summarizeCreaturePool(visible, owned), [visible, owned]);
+
   const counts = useMemo(
     () =>
-      creatureAreas.map((area) => ({
+      creatureAreaFilters.map((area) => ({
         area,
-        count: filterCreatures({ ...filters, area }, owned).length,
+        count: filterCreatures(
+          {
+            ...filters,
+            area,
+            starseaScope: area === 'starsea' ? filters.starseaScope : 'any',
+          },
+          owned,
+          area === 'starsea' ? isletAllowedIds : undefined,
+        ).length,
       })),
-    [filters, owned],
+    [filters, owned, isletAllowedIds],
   );
+
+  const currentScenarioPlan = useMemo(
+    () =>
+      buildPlanFromFilters(filters, owned, {
+        isletId: filters.area === 'starsea' && selectedIsletId !== 'any' ? selectedIsletId : undefined,
+        targetIds,
+      }),
+    [filters, owned, selectedIsletId, targetIds],
+  );
+  const currentScenarioPinned = useMemo(
+    () => pinnedPlans.some((plan) => plan.id === currentScenarioPlan.id),
+    [pinnedPlans, currentScenarioPlan.id],
+  );
+
+  const hasNonDefaultFilters =
+    filters.area !== 'all' ||
+    filters.kind !== 'all' ||
+    filters.query.trim().length > 0 ||
+    filters.progress !== 'all' ||
+    filters.season !== 'any' ||
+    filters.time !== 'any' ||
+    filters.weather !== 'any' ||
+    filters.rank !== 'any' ||
+    (filters.habitat ?? 'any') !== 'any' ||
+    (filters.starseaScope ?? 'any') !== 'any' ||
+    selectedIsletId !== 'any' ||
+    (filters.matchMode ?? 'pool') !== 'pool' ||
+    (filters.sortBy ?? 'default') !== 'default';
+
   const maxPage = Math.max(0, Math.ceil(visible.length / PAGE_SIZE) - 1);
   const shownPage = Math.min(page, maxPage);
   const set = creature?.set ? creatureSets.get(creature.set) : undefined;
   const members = set ? creatures.filter((item) => item.set === set.id) : [];
   const collected = members.filter((item) => owned.has(item.id)).length;
   const encounterIslets = creature ? isletsForCreature(creature.id) : [];
+  const isCreatureTargeted = creature ? targetIds.includes(creature.id) : false;
 
   function change<K extends keyof CreatureFilters>(key: K, value: CreatureFilters[K]) {
-    setFilters((previous) => ({ ...previous, [key]: value }));
+    setFilters((previous) => {
+      const next: CreatureFilters = { ...previous, [key]: value };
+      if (key === 'kind') {
+        const allowedHabitats = getHabitatsForKind(value as CreatureFilters['kind']);
+        if (next.habitat && next.habitat !== 'any' && !allowedHabitats.includes(next.habitat)) {
+          next.habitat = 'any';
+        }
+      }
+      if (key === 'area' && value !== 'starsea') {
+        next.starseaScope = 'any';
+        setSelectedIsletId('any');
+      }
+      if (key === 'starseaScope' && value !== 'any') {
+        setSelectedIsletId('any');
+      }
+      return next;
+    });
     setPage(0);
   }
+
+  function resetAllFilters() {
+    setFilters(createDefaultCreatureFilters('all'));
+    setSelectedIsletId('any');
+    setPage(0);
+  }
+
+  function toggleTarget(creatureId: string) {
+    setTargetIds((previous) =>
+      previous.includes(creatureId)
+        ? previous.filter((entry) => entry !== creatureId)
+        : [...previous, creatureId],
+    );
+  }
+
+  function openPlannerForCreature(creatureId: string) {
+    setTargetIds((previous) => (previous.includes(creatureId) ? previous : [...previous, creatureId]));
+    setId(null);
+    setMode('planner');
+  }
+
+  function togglePinPlan(plan: FarmingPlan) {
+    setPinnedPlans((previous) => {
+      if (previous.some((entry) => entry.id === plan.id)) {
+        return previous.filter((entry) => entry.id !== plan.id);
+      }
+      if (previous.length >= MAX_COMPARE_PLANS) return previous;
+      return [...previous, plan];
+    });
+  }
+
+  const plannerBadgeCount = targetIds.length + pinnedPlans.length;
+  const areaLabel = (area: CreatureAreaFilter) => (area === 'all' ? label('allAreas') : label(area));
 
   const detailContent = creature && (
     <div key={creature.id} className="space-y-4">
@@ -151,14 +311,35 @@ export function CreatureWorkbenchModal({
             {creature.highlights.join(' · ')}
           </p>
         )}
-        <button
-          type="button"
-          onClick={() => toggle(creature.id)}
-          aria-pressed={owned.has(creature.id)}
-          className={handbookControl}
-        >
-          {t(owned.has(creature.id) ? 'handbook.labels.owned' : 'handbook.markOwned')}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => toggle(creature.id)}
+            aria-pressed={owned.has(creature.id)}
+            className="mp-btn mp-btn-sm"
+          >
+            {t(owned.has(creature.id) ? 'handbook.labels.owned' : 'handbook.markOwned')}
+          </button>
+          <button
+            type="button"
+            onClick={() => toggleTarget(creature.id)}
+            aria-pressed={isCreatureTargeted}
+            className={clsx(
+              'mp-btn mp-btn-sm',
+              isCreatureTargeted && 'border-accent! bg-[var(--mp-selected-bg)]! text-text-primary font-semibold',
+            )}
+          >
+            <Target size={14} />
+            <span>{t(isCreatureTargeted ? 'handbook.removeTarget' : 'handbook.addTarget')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openPlannerForCreature(creature.id)}
+            className="mp-btn mp-btn-sm mp-btn-primary"
+          >
+            <span>{t('handbook.planForCreature')} →</span>
+          </button>
+        </div>
       </HandbookHero>
 
       <HandbookSection title={t('handbook.conditions')}>
@@ -245,6 +426,27 @@ export function CreatureWorkbenchModal({
     </div>
   );
 
+  const modeOptions: ReadonlyArray<{ id: WorkbenchMode; label: string }> = [
+    { id: 'browse', label: t('handbook.creatureBrowseTab') },
+    {
+      id: 'planner',
+      label:
+        plannerBadgeCount > 0
+          ? `${t('handbook.creaturePlannerTab')} (${plannerBadgeCount})`
+          : t('handbook.creaturePlannerTab'),
+    },
+  ];
+
+  const modeChoice = (
+    <HandbookChoice
+      ref={attachModeGroup}
+      value={mode}
+      onChange={setMode}
+      label={t('handbook.creatures')}
+      options={modeOptions}
+    />
+  );
+
   return (
     <HandbookModal
       open={open}
@@ -259,18 +461,20 @@ export function CreatureWorkbenchModal({
           <div className="mp-rail" role="tablist" aria-label={label('area')}>
             <div className="mp-rail-scroll">
               {counts.map(({ area, count }) => {
-                const active = filters.area === area;
+                const active = mode === 'browse' ? filters.area === area : plannerArea === area;
                 return (
                   <button
                     key={area}
                     type="button"
                     role="tab"
                     aria-selected={active}
-                    onClick={() => change('area', area)}
+                    onClick={() =>
+                      mode === 'browse' ? change('area', area) : setPlannerArea(area)
+                    }
                     className={clsx('mp-rail-tab', active && 'is-active')}
                   >
                     <span>
-                      {label(area)} ({count})
+                      {mode === 'browse' ? `${areaLabel(area)} (${count})` : areaLabel(area)}
                     </span>
                   </button>
                 );
@@ -281,11 +485,14 @@ export function CreatureWorkbenchModal({
       }
       headerExtra={
         isPage ? (
-          <HandbookProgressPill
-            label="生物收集"
-            current={owned.size}
-            total={creatures.length}
-          />
+          <>
+            <HandbookProgressPill
+              label={t('handbook.creatureCollectionPill', '生物收集')}
+              current={owned.size}
+              total={creatures.length}
+            />
+            {modeInHeader && modeChoice}
+          </>
         ) : undefined
       }
     >
@@ -293,250 +500,409 @@ export function CreatureWorkbenchModal({
         detailContent
       ) : (
         <div className="flex-1 flex flex-col gap-4">
-          {/* Unified 2-row filter bar (with 标记筛选结果 visible on both grid & list) */}
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              {!isPage ? (
-                <HandbookChoice
-                  value={filters.area}
-                  onChange={(value) => change('area', value)}
-                  label={label('area')}
-                  options={counts.map(({ area, count }) => ({
-                    id: area,
-                    label: `${label(area)} (${count})`,
-                  }))}
-                />
-              ) : (
-                <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
-                  <HandbookSearch
-                    value={filters.query}
-                    onChange={(value) => change('query', value)}
-                    placeholder="搜索生物名称或图鉴套装"
+          {!modeInHeader && modeChoice}
+
+          {mode === 'planner' ? (
+            <CreaturePlannerPanel
+              language={language}
+              isPage={isPage}
+              area={plannerArea}
+              onAreaChange={setPlannerArea}
+              owned={owned}
+              targetIds={targetIds}
+              pinnedPlans={pinnedPlans}
+              onToggleTarget={toggleTarget}
+              onClearTargets={() => setTargetIds([])}
+              onToggleOwned={toggle}
+              onOpenCreature={(creatureId) => setId(creatureId)}
+              onTogglePinPlan={togglePinPlan}
+              onClearPinnedPlans={() => setPinnedPlans([])}
+              onJumpToStarsea={onJumpToStarsea}
+            />
+          ) : (
+            <>
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {!isPage ? (
+                    <HandbookChoice
+                      value={filters.area}
+                      onChange={(value) => change('area', value)}
+                      label={label('area')}
+                      options={counts.map(({ area, count }) => ({
+                        id: area,
+                        label: `${areaLabel(area)} (${count})`,
+                      }))}
+                    />
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+                      <HandbookSearch
+                        value={filters.query}
+                        onChange={(value) => change('query', value)}
+                        placeholder="搜索生物名称、套装或拼音"
+                      />
+                      <HandbookChoice
+                        value={filters.kind}
+                        onChange={(value) => change('kind', value)}
+                        label={t('handbook.category')}
+                        options={(['all', ...creatureKinds] as const).map((kind) => ({
+                          id: kind,
+                          label: label(kind),
+                        }))}
+                      />
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2 justify-end">
+                    {!isPage && (
+                      <HandbookSearch
+                        value={filters.query}
+                        onChange={(value) => change('query', value)}
+                      />
+                    )}
+                    {visible.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={!currentScenarioPinned && pinnedPlans.length >= MAX_COMPARE_PLANS}
+                        title={
+                          !currentScenarioPinned && pinnedPlans.length >= MAX_COMPARE_PLANS
+                            ? t('handbook.compareLimitHint')
+                            : undefined
+                        }
+                        onClick={() => togglePinPlan(currentScenarioPlan)}
+                        className={clsx(
+                          'mp-btn mp-btn-sm',
+                          currentScenarioPinned &&
+                            'border-accent! bg-[var(--mp-selected-bg)]! text-text-primary font-semibold',
+                        )}
+                      >
+                        <Pin size={13} />
+                        <span>
+                          {t(
+                            currentScenarioPinned
+                              ? 'handbook.pinnedToCompare'
+                              : 'handbook.pinCurrentScenario',
+                          )}
+                        </span>
+                      </button>
+                    )}
+                    {visible.length > 0 && (
+                      <button
+                        type="button"
+                        className="mp-btn mp-btn-sm"
+                        onClick={() =>
+                          mark(
+                            visible.map((item) => item.id),
+                            visible.some((item) => !owned.has(item.id)),
+                          )
+                        }
+                      >
+                        {t(
+                          visible.every((item) => owned.has(item.id))
+                            ? 'handbook.unmarkAll'
+                            : 'handbook.markAll',
+                        )}
+                      </button>
+                    )}
+                    <HandbookLayoutToggle value={layout} onChange={setLayout} />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {!isPage && (
+                    <HandbookChoice
+                      value={filters.kind}
+                      onChange={(value) => change('kind', value)}
+                      label={t('handbook.category')}
+                      options={(['all', ...creatureKinds] as const).map((kind) => ({
+                        id: kind,
+                        label: label(kind),
+                      }))}
+                    />
+                  )}
+
+                  <SelectDropdown
+                    ariaLabel={label('habitat')}
+                    value={filters.habitat ?? 'any'}
+                    onChange={(val) => change('habitat', val)}
+                    align="start"
+                    minMenuWidth={150}
+                    triggerClassName={SELECT_CLASS}
+                    options={[
+                      { value: 'any', label: `${label('habitat')}：${label('any')}` },
+                      ...habitatOptions.map((habitat) => ({ value: habitat, label: label(habitat) })),
+                    ]}
                   />
-                  <HandbookChoice
-                    value={filters.kind}
-                    onChange={(value) => change('kind', value)}
-                    label={t('handbook.category')}
-                    options={(['all', ...creatureKinds] as const).map((kind) => ({
-                      id: kind,
-                      label: label(kind),
+
+                  {filters.area === 'starsea' && (
+                    <>
+                      <SelectDropdown
+                        ariaLabel={t('handbook.starseaRegionFilter')}
+                        value={filters.starseaScope ?? 'any'}
+                        onChange={(val) => change('starseaScope', val)}
+                        align="start"
+                        minMenuWidth={150}
+                        triggerClassName={SELECT_CLASS}
+                        options={creatureStarseaScopes.map((scope) => ({
+                          value: scope,
+                          label: scope === 'any'
+                            ? `${t('handbook.starseaRegionFilter')}：${label(scope)}`
+                            : label(scope),
+                        }))}
+                      />
+                      <SelectDropdown
+                        ariaLabel={t('handbook.starseaIsletFilter')}
+                        value={selectedIsletId}
+                        onChange={(val) => {
+                          setSelectedIsletId(val);
+                          if (val !== 'any') {
+                            setFilters((previous) => ({ ...previous, starseaScope: 'any' }));
+                          }
+                          setPage(0);
+                        }}
+                        align="start"
+                        minMenuWidth={160}
+                        triggerClassName={SELECT_CLASS}
+                        options={[
+                          { value: 'any', label: t('handbook.allIslets') },
+                          ...sortedIslets.map((islet) => ({
+                            value: islet.id,
+                            label: handbookName(islet.names, language),
+                          })),
+                        ]}
+                      />
+                    </>
+                  )}
+
+                  {(Object.keys(FILTER_OPTIONS) as (keyof typeof FILTER_OPTIONS)[]).map((key) => (
+                    <SelectDropdown
+                      key={key}
+                      ariaLabel={key === 'progress' ? t('handbook.progress') : label(key)}
+                      value={filters[key]}
+                      onChange={(val) => change(key, val as CreatureFilters[typeof key])}
+                      align="start"
+                      minMenuWidth={132}
+                      triggerClassName={SELECT_CLASS}
+                      options={FILTER_OPTIONS[key].map((value) => ({
+                        value,
+                        label:
+                          key === 'progress' && value === 'all'
+                            ? `${t('handbook.progress')}：${label(value)}`
+                            : value === 'any'
+                              ? `${label(key)}：${label(value)}`
+                              : label(value),
+                      }))}
+                    />
+                  ))}
+
+                  <SelectDropdown
+                    ariaLabel={t('handbook.matchMode')}
+                    value={filters.matchMode ?? 'pool'}
+                    onChange={(val) => change('matchMode', val as CreatureMatchMode)}
+                    align="start"
+                    minMenuWidth={140}
+                    triggerClassName={SELECT_CLASS}
+                    options={MATCH_MODE_OPTIONS.map((value) => ({
+                      value,
+                      label: t(value === 'pool' ? 'handbook.matchPool' : 'handbook.matchExclusive'),
                     }))}
                   />
+
+                  <SelectDropdown
+                    ariaLabel={t('handbook.sortBy')}
+                    value={filters.sortBy ?? 'default'}
+                    onChange={(val) => change('sortBy', val as CreatureSortMode)}
+                    align="start"
+                    minMenuWidth={140}
+                    triggerClassName={SELECT_CLASS}
+                    options={SORT_OPTIONS.map((value) => ({
+                      value,
+                      label: t(
+                        value === 'default'
+                          ? 'handbook.sortDefault'
+                          : value === 'missingFirst'
+                            ? 'handbook.sortMissingFirst'
+                            : value === 'rankDesc'
+                              ? 'handbook.sortRankDesc'
+                              : 'handbook.sortPriceDesc',
+                      ),
+                    }))}
+                  />
+
+                  {hasNonDefaultFilters && (
+                    <button
+                      type="button"
+                      onClick={resetAllFilters}
+                      className="mp-btn mp-btn-sm"
+                    >
+                      <RotateCcw size={13} />
+                      <span>{t('handbook.resetFilters')}</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <p className="text-text-secondary tabular-nums">
+                    {t('handbook.poolSummary', {
+                      total: poolSummary.totalCount,
+                      missing: poolSummary.missingCount,
+                      rare: poolSummary.rareCount,
+                      avgPrice: poolSummary.avgPrice,
+                    })}
+                  </p>
+                  <p className="text-text-muted">{t('handbook.sharedPlanets')}</p>
+                </div>
+              </div>
+
+              {visible.length ? (
+                layout === 'list' ? (
+                  <div className="space-y-2">
+                    {visible.slice(shownPage * PAGE_SIZE, (shownPage + 1) * PAGE_SIZE).map((item) => (
+                      <HandbookCard
+                        key={item.id}
+                        name={handbookName(item.names, language)}
+                        icon={item.names['zh-CN']}
+                        layout="list"
+                        badge={
+                          item.where === 'hexia'
+                            ? label('onlyHexia')
+                            : item.where === 'tafa'
+                              ? label('onlyTafa')
+                              : item.rank === 3
+                                ? label('rare')
+                                : label(item.kind)
+                        }
+                        subtitle={[
+                          label(item.habitat),
+                          item.price !== null && `${item.price} 碎钱`,
+                          item.seasons.map(label).join(' · ') || label('yearRound'),
+                          item.time !== 'all' && label(item.time),
+                          item.weather !== 'all' && label(item.weather),
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                        onOpen={() => setId(item.id)}
+                        mark={{
+                          checked: owned.has(item.id),
+                          label: `${t('handbook.markOwned')} · ${handbookName(item.names, language)}`,
+                          onToggle: () => toggle(item.id),
+                        }}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <div className={handbookGrid}>
+                    {visible.slice(shownPage * PAGE_SIZE, (shownPage + 1) * PAGE_SIZE).map((item) => {
+                      const displayName = handbookName(item.names, language);
+                      const kindTone =
+                        item.kind === 'fish' ? 'accent' : item.kind === 'shore' ? 'warn' : 'ok';
+                      const rankTone =
+                        item.rank === 3 ? 'gold' : item.rank === 2 ? 'purple' : 'neutral';
+                      const rankText =
+                        item.rank === 3 ? '金色' : item.rank === 2 ? '紫色' : '普通';
+                      const whereText =
+                        item.where === 'hexia'
+                          ? '禾夏'
+                          : item.where === 'tafa'
+                            ? '塔法'
+                            : item.where.startsWith('starsea')
+                              ? '星海'
+                              : '家园';
+                      const locText = item.habitat
+                        ? `${whereText} · ${label(item.habitat)}`
+                        : whereText;
+                      const seasonPart =
+                        item.seasons.length === 0 || item.seasons.length >= 4
+                          ? label('yearRound')
+                          : item.seasons.map(label).join('');
+                      const timePart =
+                        item.weather !== 'all'
+                          ? label(item.weather)
+                          : item.time !== 'all'
+                            ? label(item.time)
+                            : '全天';
+                      const isRestricted =
+                        item.time !== 'all' || item.weather !== 'all' || item.seasons.length === 1;
+                      const footPillText = `${seasonPart} · ${timePart}`;
+
+                      return (
+                        <article key={item.id} className="mp-dex-card">
+                          <div className="mp-dex-card-top">
+                            <div className="mp-dex-thumb">
+                              <HandbookItemIcon name={item.names['zh-CN']} size={40} />
+                            </div>
+                            <div className="mp-dex-card-info">
+                              <button
+                                type="button"
+                                onClick={() => setId(item.id)}
+                                className="mp-dex-card-title text-left after:absolute after:inset-0 after:rounded-[8px]"
+                              >
+                                {displayName}
+                              </button>
+                              <div className="mp-dex-card-meta">
+                                <span className={clsx('mp-pill', kindTone)}>{label(item.kind)}</span>
+                                <span className={clsx('mp-pill', rankTone)}>{rankText}</span>
+                              </div>
+                              {item.price !== null && (
+                                <div className="mp-dex-card-meta">
+                                  <span className="font-semibold text-text-primary">
+                                    {item.price} 碎钱
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                            <div className="relative z-10">
+                              <HandbookMark
+                                checked={owned.has(item.id)}
+                                label={`${t('handbook.markOwned')} · ${displayName}`}
+                                onToggle={() => toggle(item.id)}
+                              />
+                            </div>
+                          </div>
+                          <div className="mp-dex-card-foot">
+                            <span className="truncate">{locText}</span>
+                            <span
+                              className={clsx('mp-pill shrink-0', isRestricted ? 'warn' : 'neutral')}
+                            >
+                              {footPillText}
+                            </span>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )
+              ) : (
+                <div className="flex-1 min-h-[200px] flex items-center justify-center rounded-[8px] border border-dashed border-border bg-bg-elevated text-sm text-text-secondary">
+                  {t('handbook.noResults')}
                 </div>
               )}
-              <div className="flex flex-wrap items-center gap-2 justify-end">
-                {!isPage && (
-                  <HandbookSearch
-                    value={filters.query}
-                    onChange={(value) => change('query', value)}
-                  />
-                )}
-                {visible.length > 0 && (
+
+              {maxPage > 0 && (
+                <nav
+                  aria-label={t('handbook.pagination')}
+                  className="mt-auto pt-3 border-t border-border flex flex-wrap items-center justify-center gap-3 text-sm"
+                >
                   <button
+                    className={clsx(handbookControl, 'disabled:opacity-40')}
                     type="button"
-                    className="mp-btn mp-btn-sm"
-                    onClick={() =>
-                      mark(
-                        visible.map((item) => item.id),
-                        visible.some((item) => !owned.has(item.id)),
-                      )
-                    }
+                    disabled={shownPage === 0}
+                    onClick={() => setPage(shownPage - 1)}
                   >
-                    {t(
-                      visible.every((item) => owned.has(item.id))
-                        ? 'handbook.unmarkAll'
-                        : 'handbook.markAll',
-                    )}
+                    {t('handbook.previous')}
                   </button>
-                )}
-                <HandbookLayoutToggle value={layout} onChange={setLayout} />
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              {!isPage && (
-                <HandbookChoice
-                  value={filters.kind}
-                  onChange={(value) => change('kind', value)}
-                  label={t('handbook.category')}
-                  options={(['all', ...creatureKinds] as const).map((kind) => ({
-                    id: kind,
-                    label: label(kind),
-                  }))}
-                />
-              )}
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(Object.keys(FILTER_OPTIONS) as (keyof typeof FILTER_OPTIONS)[]).map((key) => (
-                  <select
-                    key={key}
-                    aria-label={key === 'progress' ? t('handbook.progress') : label(key)}
-                    className="h-8 rounded-[8px] border border-border bg-bg-elevated px-2.5 text-xs text-text-primary hover:border-border-strong transition-colors"
-                    value={filters[key]}
-                    onChange={(event) =>
-                      change(key, event.target.value as CreatureFilters[typeof key])
-                    }
+                  <span aria-live="polite" className="tabular-nums text-xs text-text-secondary">
+                    {shownPage + 1} / {maxPage + 1}
+                  </span>
+                  <button
+                    className={clsx(handbookControl, 'disabled:opacity-40')}
+                    type="button"
+                    disabled={shownPage >= maxPage}
+                    onClick={() => setPage(shownPage + 1)}
                   >
-                    {FILTER_OPTIONS[key].map((value) => (
-                      <option key={value} value={value}>
-                        {key === 'progress' && value === 'all'
-                          ? `${t('handbook.progress')}：${label(value)}`
-                          : value === 'any'
-                            ? `${label(key)}：${label(value)}`
-                            : label(value)}
-                      </option>
-                    ))}
-                  </select>
-                ))}
-              </div>
-              <p className="text-xs text-text-muted">{t('handbook.sharedPlanets')}</p>
-            </div>
-          </div>
-
-          {visible.length ? (
-            layout === 'list' ? (
-              <div className="space-y-2">
-                {visible.slice(shownPage * PAGE_SIZE, (shownPage + 1) * PAGE_SIZE).map((item) => (
-                  <HandbookCard
-                    key={item.id}
-                    name={handbookName(item.names, language)}
-                    icon={item.names['zh-CN']}
-                    layout="list"
-                    badge={
-                      item.where === 'hexia'
-                        ? label('onlyHexia')
-                        : item.where === 'tafa'
-                          ? label('onlyTafa')
-                          : item.rank === 3
-                            ? label('rare')
-                            : label(item.kind)
-                    }
-                    subtitle={[
-                      item.price !== null && `${item.price} 碎钱`,
-                      item.seasons.map(label).join(' · ') || label('yearRound'),
-                      item.time !== 'all' && label(item.time),
-                      item.weather !== 'all' && label(item.weather),
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                    onOpen={() => setId(item.id)}
-                    mark={{
-                      checked: owned.has(item.id),
-                      label: `${t('handbook.markOwned')} · ${handbookName(item.names, language)}`,
-                      onToggle: () => toggle(item.id),
-                    }}
-                  />
-                ))}
-              </div>
-            ) : (
-              <div className={handbookGrid}>
-                {visible.slice(shownPage * PAGE_SIZE, (shownPage + 1) * PAGE_SIZE).map((item) => {
-                  const displayName = handbookName(item.names, language);
-                  const kindTone =
-                    item.kind === 'fish' ? 'accent' : item.kind === 'shore' ? 'warn' : 'ok';
-                  const rankTone =
-                    item.rank === 3 ? 'gold' : item.rank === 2 ? 'purple' : 'neutral';
-                  const rankText =
-                    item.rank === 3 ? '金色' : item.rank === 2 ? '紫色' : '普通';
-                  const whereText =
-                    item.where === 'hexia'
-                      ? '禾夏'
-                      : item.where === 'tafa'
-                        ? '塔法'
-                        : item.where.startsWith('starsea')
-                          ? '星海'
-                          : '家园';
-                  const locText = item.habitat
-                    ? `${whereText} · ${label(item.habitat)}`
-                    : whereText;
-                  const seasonPart =
-                    item.seasons.length === 0 || item.seasons.length >= 4
-                      ? label('yearRound')
-                      : item.seasons.map(label).join('');
-                  const timePart =
-                    item.weather !== 'all'
-                      ? label(item.weather)
-                      : item.time !== 'all'
-                        ? label(item.time)
-                        : '全天';
-                  const isRestricted = item.time !== 'all' || item.weather !== 'all' || item.seasons.length === 1;
-                  const footPillText = `${seasonPart} · ${timePart}`;
-
-                  return (
-                    <article key={item.id} className="mp-dex-card">
-                      <div className="mp-dex-card-top">
-                        <div className="mp-dex-thumb">
-                          <HandbookItemIcon name={item.names['zh-CN']} size={40} />
-                        </div>
-                        <div className="mp-dex-card-info">
-                          <button
-                            type="button"
-                            onClick={() => setId(item.id)}
-                            className="mp-dex-card-title text-left after:absolute after:inset-0 after:rounded-[8px]"
-                          >
-                            {displayName}
-                          </button>
-                          <div className="mp-dex-card-meta">
-                            <span className={clsx('mp-pill', kindTone)}>{label(item.kind)}</span>
-                            <span className={clsx('mp-pill', rankTone)}>{rankText}</span>
-                          </div>
-                          {item.price !== null && (
-                            <div className="mp-dex-card-meta">
-                              <span className="font-semibold text-text-primary">
-                                {item.price} 碎钱
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                        <div className="relative z-10">
-                          <HandbookMark
-                            checked={owned.has(item.id)}
-                            label={`${t('handbook.markOwned')} · ${displayName}`}
-                            onToggle={() => toggle(item.id)}
-                          />
-                        </div>
-                      </div>
-                      <div className="mp-dex-card-foot">
-                        <span className="truncate">{locText}</span>
-                        <span className={clsx('mp-pill shrink-0', isRestricted ? 'warn' : 'neutral')}>
-                          {footPillText}
-                        </span>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-            )
-          ) : (
-            <div className="flex-1 min-h-[200px] flex items-center justify-center rounded-[8px] border border-dashed border-border bg-bg-elevated text-sm text-text-secondary">
-              {t('handbook.noResults')}
-            </div>
-          )}
-
-          {maxPage > 0 && (
-            <nav
-              aria-label={t('handbook.pagination')}
-              className="mt-auto pt-3 border-t border-border flex flex-wrap items-center justify-center gap-3 text-sm"
-            >
-              <button
-                className={clsx(handbookControl, 'disabled:opacity-40')}
-                type="button"
-                disabled={shownPage === 0}
-                onClick={() => setPage(shownPage - 1)}
-              >
-                {t('handbook.previous')}
-              </button>
-              <span aria-live="polite" className="tabular-nums text-xs text-text-secondary">
-                {shownPage + 1} / {maxPage + 1}
-              </span>
-              <button
-                className={clsx(handbookControl, 'disabled:opacity-40')}
-                type="button"
-                disabled={shownPage >= maxPage}
-                onClick={() => setPage(shownPage + 1)}
-              >
-                {t('handbook.next')}
-              </button>
-            </nav>
+                    {t('handbook.next')}
+                  </button>
+                </nav>
+              )}
+            </>
           )}
         </div>
       )}

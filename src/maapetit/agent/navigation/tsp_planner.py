@@ -10,6 +10,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame, U8Array
 from .weighted_grid import (
     TERRAIN_BRIDGE, TERRAIN_BUILDING, TERRAIN_FLAT, TERRAIN_RIVER_NARROW,
     TERRAIN_TREE_TRUNK, TERRAIN_WATER_DEEP,
@@ -46,7 +47,7 @@ def _tree_goal_xy(tree: Any) -> tuple[float, float]:
     return (float(tree.x), float(tree.y))
 
 
-def _flat_zone_labels(grid: WeightedTraversableGrid) -> np.ndarray:
+def _flat_zone_labels(grid: WeightedTraversableGrid) -> Frame:
     # 将含崖/水 1 格软绕行缓冲代价的 TERRAIN_FLAT / TERRAIN_BRIDGE 仍归为同一平地连通区，避免分区碎片化。
     tc = grid.terrain_code
     is_flat_tc = (tc == TERRAIN_FLAT) | (tc == TERRAIN_BRIDGE)
@@ -55,7 +56,7 @@ def _flat_zone_labels(grid: WeightedTraversableGrid) -> np.ndarray:
     return labels
 
 
-def _sample_zone(labels: np.ndarray, grid: WeightedTraversableGrid, xy: tuple[float, float]) -> int:
+def _sample_zone(labels: Frame, grid: WeightedTraversableGrid, xy: tuple[float, float]) -> int:
     gh, gw = labels.shape
     gx, gy = grid.world_to_cell(xy[0], xy[1])
     if 0 <= gx < gw and 0 <= gy < gh and int(labels[gy, gx]) > 0:
@@ -68,7 +69,7 @@ def _sample_zone(labels: np.ndarray, grid: WeightedTraversableGrid, xy: tuple[fl
     return 0
 
 
-def _reachable_cell_mask(grid: WeightedTraversableGrid, start: tuple[int, int], blocked: set[EdgeKey]) -> np.ndarray:
+def _reachable_cell_mask(grid: WeightedTraversableGrid, start: tuple[int, int], blocked: set[EdgeKey]) -> U8Array:
     """8 邻域无切角 BFS 预筛可达格，避免对彻底隔离的树反复跑全图 A*。"""
     gh, gw = grid.shape
     vis = np.zeros((gh, gw), dtype=np.uint8)
@@ -139,7 +140,8 @@ class _PairCostCache:
 
 
 def _order_zone_nn(entry: int, members: list[int], costs: _PairCostCache, *, k: int, fast: bool) -> list[int]:
-    rem, ordered, cur = list(members), [], entry
+    rem, cur = list(members), entry
+    ordered: list[int] = []
     while rem:
         if len(rem) == 1:
             ordered.append(rem.pop())

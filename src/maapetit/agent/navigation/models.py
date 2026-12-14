@@ -86,7 +86,7 @@ class Point:
     radius: float = 3
     jump: bool = False
     action: str = ""
-    params: dict | None = None
+    params: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -97,10 +97,10 @@ class Route:
     start_radius: float
     timeout: float
     capacity: int | None
-    document: dict
+    document: dict[str, Any]
 
 
-def parse_route(value: dict, name: str | None = None) -> Route:
+def parse_route(value: dict[str, Any], name: str | None = None) -> Route:
     if value.get("schema_version") not in (2, 3):
         raise NavigationError("路线格式不支持。")
     points = tuple(

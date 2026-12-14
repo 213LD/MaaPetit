@@ -17,6 +17,9 @@ import struct
 from typing import Any
 
 import numpy as np
+from numpy.typing import NDArray
+
+from maapetit.agent.img_types import F32Array, Frame, MaskBool
 
 BTID_MAGIC = b"BTID"
 NVDB_MAGIC = b"NVDB"
@@ -161,9 +164,9 @@ class NavPolygon:
 class NavGrid:
     """导航栅格；高度为 NaN 表示该单元格没有导航网格。"""
 
-    height: np.ndarray
-    flags: np.ndarray
-    coverage: np.ndarray
+    height: F32Array
+    flags: NDArray[np.uint16]
+    coverage: F32Array
     samples: int = 1
 
     def __post_init__(self) -> None:
@@ -210,7 +213,7 @@ class BtidLayerMask:
 
     name: str
     cells: tuple[tuple[int, int], ...]
-    mask: np.ndarray
+    mask: MaskBool
 
     def __post_init__(self) -> None:
         mask = np.asarray(self.mask, dtype=np.bool_)
@@ -602,11 +605,11 @@ def parse_nvdb(
 
 
 def _points_in_polygon(
-    xs: np.ndarray,
-    ys: np.ndarray,
-    poly_x: np.ndarray,
-    poly_y: np.ndarray,
-) -> np.ndarray:
+    xs: Frame,
+    ys: Frame,
+    poly_x: Frame,
+    poly_y: Frame,
+) -> MaskBool:
     """向量化射线法；边界点按半开规则处理，足以稳定覆盖栅格中心。"""
     inside = np.zeros(xs.shape, dtype=np.bool_)
     count = len(poly_x)
@@ -744,6 +747,8 @@ def _iter_btid_paths(
 ) -> Iterable[tuple[str, Path]]:
     if isinstance(paths, Mapping):
         for name, path in paths.items():
+            if not isinstance(path, (str, Path)):
+                raise TypeError(f"Invalid BTID path for {name}")
             yield str(name), Path(path)
         return
     for path in paths:

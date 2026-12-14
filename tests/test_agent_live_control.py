@@ -307,3 +307,53 @@ def test_live_character_movement_and_map_operations() -> None:
         cl2 = sess.close_map({})
         assert cl2 == {"closed": True, "was_open": False}
         assert len(fake_rt.pressed_keys) == keys_before
+
+
+def test_summarize_player_det_uses_angle_to_cardinal8() -> None:
+    from maapetit.agent.live_control import _summarize_player_det
+    from maapetit.agent.navigation.map_player_locator import (
+        MapOrangeArrowInfo,
+        MapPlayerDetection,
+        MapPlayerLocateFrameResult,
+        MapPlayerLocateState,
+    )
+
+    orange = MapOrangeArrowInfo(
+        bbox=(620, 340, 24, 24),
+        centroid=(632.0, 352.0),
+        tip=(644.0, 352.0),
+        facing_vec=(1.0, 0.0),
+        facing_angle_deg=0.0,
+        compass_heading_deg=90.0,
+        area=180,
+        base_len=14.0,
+        height_len=18.0,
+        solidity=0.92,
+        mean_h=12.0,
+        mean_s=200.0,
+        mean_v=230.0,
+        mean_lab_a=165.0,
+        edge_sharpness=32.0,
+        is_blurred=False,
+        confidence=0.95,
+    )
+    det = MapPlayerDetection(
+        state=MapPlayerLocateState.IN_VIEW,
+        player_pos=(632.0, 352.0),
+        name_text="Tester",
+        orange_arrow=orange,
+        confidence=0.95,
+    )
+    frame_res = MapPlayerLocateFrameResult(
+        state=MapPlayerLocateState.IN_VIEW,
+        primary=det,
+        all_detections=(det,),
+        candidate_plate_count=1,
+        frame_width=1280,
+        frame_height=720,
+    )
+    summary = _summarize_player_det(frame_res)
+    assert summary["state"] == "in_view"
+    assert summary["heading_deg"] == 90.0
+    assert summary["cardinal8"] == "RIGHT"
+    assert summary["is_blurred"] is False

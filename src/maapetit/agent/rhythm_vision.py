@@ -29,12 +29,31 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 import time as wall_time
+from typing import TYPE_CHECKING, Protocol
 
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame
 from maapetit.agent.daily.runtime import RESOURCE
 from maapetit.agent.game_view import REFERENCE_SIZE, scale_vertical_roi
+
+if TYPE_CHECKING:
+    from maapetit.agent.navigation.controller import ForegroundInput
+
+
+class _WaitJob(Protocol):
+    @property
+    def succeeded(self) -> bool: ...
+
+
+class _PostHandle(Protocol):
+    def wait(self) -> _WaitJob: ...
+
+
+class _RhythmController(Protocol):
+    def post_key_down(self, key: int) -> _PostHandle: ...
+    def post_key_up(self, key: int) -> _PostHandle: ...
 
 
 # Normalized 1280x720 ROIs calibrated from full 《星布谷地》 rhythm-challenge captures.
@@ -93,7 +112,6 @@ VK_MAP: dict[str, int] = {
 @dataclass(frozen=True)
 class BannerHit:
     phase: str  # "LISTEN" | "PLAY"
-    score: float
 
 
 @dataclass(frozen=True)
@@ -120,7 +138,7 @@ class RhythmSessionResult:
     outcome: str  # "completed" | "stopped" | "window_lost"
 
 
-def _load_rgba_template(path: Path) -> tuple[np.ndarray, np.ndarray] | None:
+def _load_rgba_template(path: Path) -> tuple[Frame, Frame] | None:
     if not path.is_file():
         return None
     raw = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_UNCHANGED)
@@ -135,7 +153,7 @@ def _load_rgba_template(path: Path) -> tuple[np.ndarray, np.ndarray] | None:
     return (bgr, mask3)
 
 
-def _load_bgr_template(path: Path) -> np.ndarray | None:
+def _load_bgr_template(path: Path) -> Frame | None:
     if not path.is_file():
         return None
     raw = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_COLOR)
@@ -166,9 +184,9 @@ class RhythmVision:
         self._play_tpl = _load_rgba_template(image_root / "banner_play.png")
         self._banner_scale = 1.0
         self._scaled_banners = (self._listen_tpl, self._play_tpl)
-        self._host_tpls: dict[str, list[np.ndarray]] = {}
+        self._host_tpls: dict[str, list[Frame]] = {}
         for pose, names in self._HOST_FILES.items():
-            loaded: list[np.ndarray] = []
+            loaded: list[Frame] = []
             for name in names:
                 tpl = _load_bgr_template(image_root / name)
                 if tpl is not None:
@@ -186,12 +204,10 @@ class RhythmVision:
 
     @staticmethod
     def _match_masked_roi(
-        frame: np.ndarray,
+        frame: Frame,
         roi: tuple[int, int, int, int],
-        tpl_pair: tuple[np.ndarray, np.ndarray] | None,
+        tpl_pair: tuple[Frame, Frame],
     ) -> float:
-        if tpl_pair is None:
-            return 0.0
         rx, ry, rw, rh = roi
         if frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
             return 0.0
@@ -213,9 +229,9 @@ class RhythmVision:
 
     @staticmethod
     def _scale_banner(
-        template: tuple[np.ndarray, np.ndarray] | None, scale: float,
-    ) -> tuple[np.ndarray, np.ndarray] | None:
-        if template is None or scale == 1.0:
+        template: tuple[Frame, Frame], scale: float,
+    ) -> tuple[Frame, Frame]:
+        if scale == 1.0:
             return template
         bgr, mask = template
         h, w = bgr.shape[:2]
@@ -225,9 +241,9 @@ class RhythmVision:
             cv2.resize(mask, size, interpolation=cv2.INTER_NEAREST),
         )
 
-    def detect_banner_fast(self, frame: np.ndarray | None) -> str | None:
+    def detect_banner_fast(self, frame: Frame) -> str | None:
         """Read the phase color after session entry or before strict template matching."""
-        if frame is None or frame.ndim != 3 or frame.shape[0] < 720 or frame.shape[1] < 1280:
+        if frame.ndim != 3 or frame.shape[0] < 720 or frame.shape[1] < 1280:
             return None
         scale = self._vertical_scale()
         bx, by, bw, bh = self._banner_roi(BANNER_COLOR_ROI, scale)
@@ -243,7 +259,7 @@ class RhythmVision:
             return "LISTEN"
         return None
 
-    def detect_banner(self, frame: np.ndarray | None) -> BannerHit | None:
+    def detect_banner(self, frame: Frame) -> BannerHit | None:
         """Confirm a rhythm-challenge banner with the phase's masked template."""
         fast = self.detect_banner_fast(frame)
         if fast is None:
@@ -251,8 +267,8 @@ class RhythmVision:
         scale = self._vertical_scale()
         if scale != self._banner_scale:
             self._scaled_banners = (
-                self._scale_banner(self._listen_tpl, scale),
-                self._scale_banner(self._play_tpl, scale),
+                self._scale_banner(self._listen_tpl, scale) if self._listen_tpl is not None else None,
+                self._scale_banner(self._play_tpl, scale) if self._play_tpl is not None else None,
             )
             self._banner_scale = scale
         listen, play = self._scaled_banners
@@ -260,13 +276,15 @@ class RhythmVision:
         if fast == "PLAY":
             candidates = candidates[::-1]
         for phase, roi, template in candidates:
+            if template is None:
+                continue
             score = self._match_masked_roi(frame, self._banner_roi(roi, scale), template)
             if score >= BANNER_MATCH_THRESHOLD:
-                return BannerHit(phase, score)
+                return BannerHit(phase)
         return None
 
-    def extract_host_crop(self, frame: np.ndarray | None) -> np.ndarray | None:
-        if frame is None or frame.ndim != 3 or frame.shape[0] < 720 or frame.shape[1] < 1280:
+    def extract_host_crop(self, frame: Frame) -> Frame | None:
+        if frame.ndim != 3 or frame.shape[0] < 720 or frame.shape[1] < 1280:
             return None
         x, y, w, h = HOST_POSE_ROI
         pad = HOST_POSE_SEARCH_PAD
@@ -281,7 +299,7 @@ class RhythmVision:
             return cv2.resize(crop, (w + 2 * pad, h + 2 * pad), interpolation=cv2.INTER_LINEAR)
         return np.ascontiguousarray(crop)
 
-    def classify_host_crop_detail(self, crop: np.ndarray) -> tuple[str, float, float]:
+    def classify_host_crop_detail(self, crop: Frame) -> tuple[str, float, float]:
         """Search the padded host crop and return `(pose, best_score, margin)`."""
         best_pose = "IDLE"
         best_score = -1.0
@@ -303,11 +321,6 @@ class RhythmVision:
         if best_score < HOST_MIN_CONFIDENCE:
             return ("IDLE", best_score, 0.0)
         return (best_pose, best_score, margin)
-
-    def classify_host_crop(self, crop: np.ndarray) -> tuple[str, float]:
-        """Classify host 阿莱's pose from a 140x180 crop into `IDLE | A | W | D`."""
-        pose, score, _ = self.classify_host_crop_detail(crop)
-        return (pose, score)
 
 
 def parse_listen_notes(
@@ -566,12 +579,12 @@ def parse_listen_notes(
 
 
 def _compute_fps_invariant_motion(
-    history: deque[tuple[float, np.ndarray]],
+    history: deque[tuple[float, Frame]],
     now_t: float,
-    crop: np.ndarray,
+    crop: Frame,
 ) -> float:
     """Compute mean absdiff against the frame closest to a 33.3ms lookback."""
-    best_ref: tuple[float, np.ndarray] | None = None
+    best_ref: tuple[float, Frame] | None = None
     best_err = 999.0
     for prev_t, prev_crop in reversed(history):
         dt = now_t - prev_t
@@ -624,16 +637,16 @@ def _precision_wait(
 
 
 def run_rhythm_session(
-    adapter,
-    controller,
+    adapter: ForegroundInput,
+    controller: _RhythmController,
     vision: RhythmVision,
     *,
-    capture_frame: Callable[[], np.ndarray | None],
+    capture_frame: Callable[[], Frame | None],
     sleep_fn: Callable[[float], bool],
     is_stopped: Callable[[], bool],
     now_fn: Callable[[], float] = wall_time.monotonic,
     initial_phase: str = "LISTEN",
-    initial_frame: np.ndarray | None = None,
+    initial_frame: Frame | None = None,
     initial_ts: float | None = None,
     replay_bias: float = DEFAULT_REPLAY_BIAS,
     log_fn: Callable[[str], None] | None = None,
@@ -648,19 +661,15 @@ def run_rhythm_session(
     last_verified_banner_at = now
 
     listen_samples: list[HostSample] = []
-    crop_history: deque[tuple[float, np.ndarray]] = deque(maxlen=24)
+    crop_history: deque[tuple[float, Frame]] = deque(maxlen=24)
     pending_notes: list[RhythmNote] = []
     next_note_idx = 0
 
     rounds = 0
     notes_played = 0
     bar_durations: list[float] = []
-    has_split_key = (
-        hasattr(controller, "post_key_down")
-        and hasattr(controller, "post_key_up")
-    )
 
-    def _record_host(frame: np.ndarray, ts: float) -> None:
+    def _record_host(frame: Frame, ts: float) -> None:
         crop = vision.extract_host_crop(frame)
         if crop is None:
             return
@@ -678,22 +687,20 @@ def run_rhythm_session(
         if vk is None or is_stopped():
             return False
         if adapter.foreground():
-            if has_split_key:
-                down_job = controller.post_key_down(vk).wait()
-                if not down_job.succeeded:
-                    return False
-                try:
-                    _precision_wait(
-                        now_fn() + RHYTHM_KEY_HOLD_SEC,
-                        now_fn=now_fn,
-                        sleep_fn=sleep_fn,
-                        is_stopped=is_stopped,
-                        real_clock=real_clock,
-                    )
-                finally:
-                    controller.post_key_up(vk).wait()
-                return True
-            return bool(controller.post_click_key(vk).wait().succeeded)
+            down_job = controller.post_key_down(vk).wait()
+            if not down_job.succeeded:
+                return False
+            try:
+                _precision_wait(
+                    now_fn() + RHYTHM_KEY_HOLD_SEC,
+                    now_fn=now_fn,
+                    sleep_fn=sleep_fn,
+                    is_stopped=is_stopped,
+                    real_clock=real_clock,
+                )
+            finally:
+                controller.post_key_up(vk).wait()
+            return True
         if not adapter.capture_requires_foreground and adapter.capturable():
             return bool(adapter.click_window_key(vk, sleep_fn, seconds=RHYTHM_KEY_HOLD_SEC))
         return False

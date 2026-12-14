@@ -19,6 +19,8 @@ from typing import Any
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame, MaskBool, U8Array
+
 GRID_SCHEMA_VERSION: int = 1
 _SQRT2: float = math.sqrt(2.0)
 _MORPH_KERNEL_3 = np.ones((3, 3), dtype=np.uint8)
@@ -51,7 +53,7 @@ def _resolve_grid_paths(path: Path | str) -> tuple[Path, Path]:
 class TraversableGrid:
     """2D 可行走占用栅格（`walkable`: `uint8`, `0=blocked`, `1=walkable`, shape `(gh, gw)`）。"""
 
-    walkable: np.ndarray
+    walkable: U8Array
     resolution_px: int = 8
     pano_w: int = 0
     pano_h: int = 0
@@ -185,7 +187,7 @@ class TraversableGrid:
         )
 
 
-def _local_relative_luminance(l_chan: np.ndarray, valid: np.ndarray) -> np.ndarray:
+def _local_relative_luminance(l_chan: Frame, valid: MaskBool) -> Frame:
     """归一化卷积估算局部背景亮度比，抑制实机径向暗角并防止未填黑边拉低边缘参考亮度。"""
     h, w = l_chan.shape[:2]
     sigma = max(11.0, min(48.0, float(min(h, w)) * 0.14))
@@ -197,7 +199,7 @@ def _local_relative_luminance(l_chan: np.ndarray, valid: np.ndarray) -> np.ndarr
     return lf / np.maximum(bg, 28.0)
 
 
-def _heuristic_walkable_mask(pano_bgr: np.ndarray) -> np.ndarray:
+def _heuristic_walkable_mask(pano_bgr: Frame) -> MaskBool:
     """经典 HSV/LAB + 局部亮度归一化启发式分割《星布谷地》`M` 地图可行走像素（`bool`）。"""
     hsv = cv2.cvtColor(pano_bgr, cv2.COLOR_BGR2HSV)
     lab = cv2.cvtColor(pano_bgr, cv2.COLOR_BGR2LAB)
@@ -237,11 +239,11 @@ def _heuristic_walkable_mask(pano_bgr: np.ndarray) -> np.ndarray:
 
 
 def _downsample_walkable_conservative(
-    walk_px: np.ndarray,
+    walk_px: MaskBool,
     resolution_px: int,
     *,
     cell_walk_thresh: float = 0.80,
-) -> np.ndarray:
+) -> U8Array:
     """按 `floor(x / res)` 精确对齐块均值下采样；格内障碍占比超 20% 即保守封堵以防漏穿细墙。"""
     ph, pw = walk_px.shape[:2]
     res = max(1, int(resolution_px))
@@ -259,12 +261,12 @@ def _downsample_walkable_conservative(
 
 
 def build_traversable_grid_from_panorama(
-    pano_bgr: np.ndarray,
+    pano_bgr: Frame,
     *,
     resolution_px: int = 8,
     inflate_radius_px: int = 10,
     walkable_bounds: tuple[float, float, float, float] | None = None,
-    custom_walkable_mask: np.ndarray | None = None,
+    custom_walkable_mask: MaskBool | Frame | None = None,
     origin_px: tuple[float, float] = (0.0, 0.0),
     coord_frame: str = "north_up_pano_px",
     cell_walk_thresh: float = 0.80,
@@ -323,7 +325,7 @@ def build_traversable_grid_from_panorama(
 
 
 def _snap_to_walkable(
-    walkable: np.ndarray,
+    walkable: U8Array,
     row: int,
     col: int,
     radius: int,
@@ -352,7 +354,7 @@ def _snap_to_walkable(
     return best
 
 
-def _has_supercover_los(walkable: np.ndarray, a: tuple[int, int], b: tuple[int, int]) -> bool:
+def _has_supercover_los(walkable: U8Array, a: tuple[int, int], b: tuple[int, int]) -> bool:
     """Supercover 栅格视线检测：检查线段触碰的全部格子，对角穿角点时强制双侧邻格均可走。"""
     r0, c0 = a
     r1, c1 = b
@@ -411,7 +413,7 @@ def _has_supercover_los(walkable: np.ndarray, a: tuple[int, int], b: tuple[int, 
     return True
 
 
-def _simplify_cells_los(walkable: np.ndarray, cells: list[tuple[int, int]]) -> list[tuple[int, int]]:
+def _simplify_cells_los(walkable: U8Array, cells: list[tuple[int, int]]) -> list[tuple[int, int]]:
     """贪心 supercover 视线抽稀，消除锯齿格步且严格保证连线不穿障碍/不切拐角。"""
     n = len(cells)
     if n <= 2:
@@ -498,7 +500,7 @@ def astar_plan(
         return [grid.cell_to_px(*goal)]
 
     cw = max(0.0, float(clearance_weight))
-    penalty: np.ndarray | None = None
+    penalty: Frame | None = None
     if cw > 0.0 and not np.all(walk):
         # 附加代价严格非负，保持 Octile/Manhattan 启发式可采纳（admissible），轻微偏好宽敞中轴线。
         dist_cells = cv2.distanceTransform(walk, cv2.DIST_L2, 3)

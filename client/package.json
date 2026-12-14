@@ -1,7 +1,7 @@
 {
   "name": "maapetit-client",
   "private": true,
-  "version": "2.7.1-maapetit.23",
+  "version": "2.7.1-maapetit.26",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -36,6 +36,7 @@
     "loglevel": "^1.9.2",
     "lucide-react": "^0.562.0",
     "marked": "^17.0.1",
+    "pinyin-pro": "^3.29.5",
     "react": "^19.1.0",
     "react-colorful": "^5.6.1",
     "react-dom": "^19.1.0",

@@ -3,21 +3,14 @@ name: Tracking Issue Sync
 on:
   issues:
     types: [opened, edited, closed, reopened]
-  pull_request_target:
-    types: [opened, edited, closed, reopened]
-  issue_comment:
-    types: [created]
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       tracking_issue:
-        description: "Tracking issue number to re-sync (e.g. 218)"
-        required: true
-        type: string
-      discover_references:
-        description: "Also discover open issues/PRs referencing this tracking issue"
+        description: "Optional tracking issue number (leave empty to sync all open tracking issues)"
         required: false
-        default: true
-        type: boolean
+        type: string
 
 permissions:
   contents: read
@@ -32,27 +25,21 @@ jobs:
   sync-tracking-issue:
     name: Sync Tracking Issue Links & Checkboxes
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'issues' && (github.event.action != 'edited' || github.event.sender.type != 'Bot')) ||
-      (github.event_name == 'pull_request_target' && (github.event.action != 'edited' || github.event.sender.type != 'Bot')) ||
-      (github.event_name == 'issue_comment' &&
-        github.event.comment.user.type != 'Bot' &&
-        (contains(github.event.comment.body, '/track') ||
-         contains(github.event.comment.body, '/untrack') ||
-         contains(github.event.comment.body, '/sync-tracking')))
+      github.event_name != 'issues' ||
+      github.event.action != 'edited' ||
+      github.event.sender.type != 'Bot'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Checkout trusted sync script from default branch
+      - name: Checkout sync script
         uses: actions/checkout@v6
         with:
           ref: ${{ github.event.repository.default_branch }}
-          sparse-checkout: scripts
+          sparse-checkout: .github/scripts
           persist-credentials: false
 
-      - name: Synchronize tracking issue checklist and sub-issues
+      - name: Synchronize tracking issues
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TRACKING_ISSUE: ${{ inputs.tracking_issue }}
-          INPUT_DISCOVER_REFERENCES: ${{ inputs.discover_references }}
-        run: python3 scripts/tracking_issue_sync.py
+        run: python3 .github/scripts/tracking_issue_sync.py

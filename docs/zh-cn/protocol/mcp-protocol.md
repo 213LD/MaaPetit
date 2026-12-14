@@ -10,7 +10,7 @@
 
 - **编码与分隔**：标准输入（`stdin`）与标准输出（`stdout`）在启动时强制重配置为 `UTF-8` 与 `\n` 换行（`newline="\n"`），防止 Windows 控制台管道破坏中文字符或混入 `\r\n`。每条 JSON-RPC 2.0 消息占单行。
 - **协议版本**：`PROTOCOL_VERSION = "2025-06-18"`。
-- **通知帧处理**：不含 `"id"` 字段的客户端通知（如 `notifications/initialized`）以及空行、非法 JSON 行会被静默忽略，不产生响应帧。
+- **输入处理**：服务会忽略空行、非法 JSON 行、非对象的 JSON 值和不含 `"id"` 的通知（如 `notifications/initialized`），继续读取下一行。
 
 ### 支持的顶层方法
 
@@ -23,6 +23,8 @@
 | 其他未知方法 | 返回 JSON-RPC 标准错误 `"error": {"code": -32601, "message": "Method not found: <method>"}` |
 
 ### 错误返回语义
+
+顶层 `params` 应为对象，省略或传入 `null` 时按空对象处理。传入其他类型时，服务返回带有原请求 `id` 的 JSON-RPC 错误 `-32602`，并继续处理后续请求。
 
 `tools/call` 内部发生的参数缺失、校验失败、软件正在运行或未知工具名，均通过 MCP 工具结果层的 `"isError": true` 返回可读中文提示，而不抛出 JSON-RPC 协议层 `error`。外部 AI 可直接将 `content[0].text` 转述给用户或据此修正调用参数。
 

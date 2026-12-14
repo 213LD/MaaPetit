@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw, RotateCcw } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 
@@ -22,8 +22,17 @@ import { SwitchButton } from '@/components/FormControls';
 import { HelpTip } from '@/components/ui/HelpTip';
 import { SelectDropdown } from '@/components/ui/SelectDropdown';
 import { ExportLogsModal } from './ExportLogsModal';
+import type { DebugOverlayPosition } from '@/types/config';
 
 const RETENTION_DAY_OPTIONS = [7, 14, 30, 90] as const;
+const DEBUG_OVERLAY_POSITIONS: readonly DebugOverlayPosition[] = [
+  'top-left',
+  'top-center',
+  'top-right',
+  'bottom-left',
+  'bottom-center',
+  'bottom-right',
+];
 
 export function DebugSection() {
   const { t } = useTranslation();
@@ -32,6 +41,8 @@ export function DebugSection() {
     dataPath,
     devMode,
     setDevMode,
+    debugOverlay,
+    setDebugOverlay,
     saveDraw,
     setSaveDraw,
     tcpCompatMode,
@@ -50,6 +61,8 @@ export function DebugSection() {
       dataPath: state.dataPath,
       devMode: state.devMode,
       setDevMode: state.setDevMode,
+      debugOverlay: state.debugOverlay,
+      setDebugOverlay: state.setDebugOverlay,
       saveDraw: state.saveDraw,
       setSaveDraw: state.setSaveDraw,
       tcpCompatMode: state.tcpCompatMode,
@@ -64,7 +77,9 @@ export function DebugSection() {
       downloadSavePath: state.downloadSavePath,
     })),
   );
-  const explorationEnabled = useExplorationStore((state) => state.enabled);
+  const explorationActive = useExplorationStore(
+    (state) => state.enabled && (state.status === 'starting' || state.status === 'running' || state.status === 'stopping'),
+  );
   const [confirmClearLogs, setConfirmClearLogs] = useState(false);
   const [clearingLogs, setClearingLogs] = useState(false);
   const [confirmClearCache, setConfirmClearCache] = useState(false);
@@ -75,7 +90,7 @@ export function DebugSection() {
   const [storageUsage, setStorageUsage] = useState<StorageUsageReport | null>(null);
   const [loadingStorage, setLoadingStorage] = useState(false);
 
-  const logsInUse = instances.some((instance) => instance.isRunning) || explorationEnabled;
+  const logsInUse = instances.some((instance) => instance.isRunning) || explorationActive;
   const cacheInUse = downloadStatus === 'downloading' || installStatus === 'installing';
 
   const refreshStorageUsage = useCallback(async () => {
@@ -512,6 +527,157 @@ export function DebugSection() {
 
       {/* 开发者调试开关 */}
       <div className="mp-card">
+        {/* 独立调试信息悬浮窗（桌面端专属；仅 Windows 支持） */}
+        {isTauri() && backendOS === 'windows' && (
+          <>
+            <div className="mp-set-row">
+              <div className="mp-set-row-left">
+                <div className="mp-set-row-label">
+                  <span>{t('debug.debugOverlayTitle')}</span>
+                  <HelpTip alwaysVisible content={t('debug.debugOverlayHint')} />
+                </div>
+              </div>
+              <div className="mp-set-row-right">
+                <SwitchButton
+                  value={debugOverlay.enabled}
+                  onChange={(v) => setDebugOverlay({ enabled: v })}
+                />
+              </div>
+            </div>
+
+            {debugOverlay.enabled && (
+              <div className="px-4 py-4 border-t border-border bg-bg-canvas space-y-4 text-xs">
+                {/* 显示时机 */}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <span className="font-semibold text-text-primary">
+                    {t('debug.debugOverlayShowMode')}
+                  </span>
+                  <div className="mp-segmented">
+                    {(['always', 'whenRunning'] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setDebugOverlay({ showMode: mode })}
+                        className={`mp-segmented-item ${
+                          debugOverlay.showMode === mode ? 'is-active' : ''
+                        }`}
+                      >
+                        {mode === 'always'
+                          ? t('debug.debugOverlayShowAlways')
+                          : t('debug.debugOverlayShowWhenRunning')}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 停靠位置 */}
+                <div className="pt-3 border-t border-border space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-text-primary">
+                      {t('debug.debugOverlayPosition')}
+                    </span>
+                    {debugOverlay.position === 'custom' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDebugOverlay({
+                            position: 'top-left',
+                            customX: undefined,
+                            customY: undefined,
+                          })
+                        }
+                        className="mp-btn mp-btn-sm mp-btn-ghost inline-flex items-center gap-1"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        {t('debug.debugOverlayResetPos')}
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {DEBUG_OVERLAY_POSITIONS.map((pos) => (
+                      <button
+                        key={pos}
+                        type="button"
+                        onClick={() =>
+                          setDebugOverlay({
+                            position: pos,
+                            customX: undefined,
+                            customY: undefined,
+                          })
+                        }
+                        className={`px-2.5 py-1.5 text-xs font-medium rounded-[8px] border text-center transition-colors ${
+                          debugOverlay.position === pos
+                            ? 'bg-[var(--mp-selected-bg)] border-accent text-accent font-semibold'
+                            : 'bg-bg-elevated border-border text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+                        }`}
+                      >
+                        {t(`debug.debugOverlayPos.${pos}`)}
+                      </button>
+                    ))}
+                  </div>
+                  {debugOverlay.position === 'custom' && (
+                    <p className="text-[11px] text-text-muted">
+                      {t('debug.debugOverlayCustomPos', {
+                        x: debugOverlay.customX ?? 0,
+                        y: debugOverlay.customY ?? 0,
+                      })}
+                    </p>
+                  )}
+                </div>
+
+                {/* 背景不透明度 */}
+                <div className="pt-3 border-t border-border flex items-center justify-between gap-3">
+                  <span className="font-semibold text-text-primary">
+                    {t('debug.debugOverlayOpacity')}
+                  </span>
+                  <div className="flex items-center gap-2 w-44">
+                    <input
+                      type="range"
+                      min={35}
+                      max={100}
+                      step={1}
+                      value={debugOverlay.opacity}
+                      onChange={(e) => setDebugOverlay({ opacity: Number(e.target.value) })}
+                      className="flex-1 accent-accent"
+                    />
+                    <span className="font-mono text-text-primary w-9 text-right">
+                      {debugOverlay.opacity}%
+                    </span>
+                  </div>
+                </div>
+
+                {/* 显示 detail 详细调试日志 */}
+                <div className="pt-3 border-t border-border flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-semibold text-text-primary">
+                      {t('debug.debugOverlayShowDetail')}
+                    </span>
+                    <HelpTip alwaysVisible content={t('debug.debugOverlayShowDetailHint')} />
+                  </div>
+                  <SwitchButton
+                    value={debugOverlay.showDetailLogs}
+                    onChange={(v) => setDebugOverlay({ showDetailLogs: v })}
+                  />
+                </div>
+
+                {/* 锁定鼠标穿透 */}
+                <div className="pt-3 border-t border-border flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-semibold text-text-primary">
+                      {t('debug.debugOverlayLock')}
+                    </span>
+                    <HelpTip alwaysVisible content={t('debug.debugOverlayLockHint')} />
+                  </div>
+                  <SwitchButton
+                    value={debugOverlay.clickThroughLocked}
+                    onChange={(v) => setDebugOverlay({ clickThroughLocked: v })}
+                  />
+                </div>
+              </div>
+            )}
+          </>
+        )}
+
         <div className="mp-set-row">
           <div className="mp-set-row-left">
             <div className="mp-set-row-label">

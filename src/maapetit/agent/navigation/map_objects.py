@@ -16,6 +16,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame, MaskBool, U8Array
 from ._map_diagnostic import render_diagnostic_overlay
 from .weighted_grid import capture_building_mask, decode_building_mask, encode_building_mask
 
@@ -74,7 +75,7 @@ class BuildingObject:
     area: float
     kind: str = "building"
     confidence: float = 0.85
-    mask: np.ndarray | None = field(default=None, repr=False, compare=False)
+    mask: U8Array | None = field(default=None, repr=False, compare=False)
     polygon: tuple[tuple[float, float], ...] | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -136,10 +137,10 @@ class MapObjectDetector(Protocol):
 
     name: str
 
-    def detect(self, pano_rect_bgr: np.ndarray, *, meta: dict[str, Any] | None = None) -> MapObjectResult: ...
+    def detect(self, pano_rect_bgr: Frame, *, meta: dict[str, Any] | None = None) -> MapObjectResult: ...
 
 
-def _estimate_local_bg_lab(lab_u8: np.ndarray, canopy_px: float) -> np.ndarray:
+def _estimate_local_bg_lab(lab_u8: Frame, canopy_px: float) -> Frame:
     """降采样 1/4 后做大核中值滤波估算局部地面 LAB 背景，抗四季地色与右侧暗角。"""
     h, w = lab_u8.shape[:2]
     ds = 4 if min(h, w) >= 160 else (2 if min(h, w) >= 80 else 1)
@@ -153,7 +154,7 @@ def _estimate_local_bg_lab(lab_u8: np.ndarray, canopy_px: float) -> np.ndarray:
     return bg_small.astype(np.float32)
 
 
-def _contour_solidity(mask_u8: np.ndarray) -> float:
+def _contour_solidity(mask_u8: Frame) -> float:
     cnts, _ = cv2.findContours(mask_u8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if not cnts:
         return 0.0
@@ -162,13 +163,13 @@ def _contour_solidity(mask_u8: np.ndarray) -> float:
     return (float(cv2.contourArea(cnt)) / hull_a) if hull_a > 1.0 else 0.0
 
 
-def _fill_external_holes(mask_u8: np.ndarray) -> np.ndarray:
+def _fill_external_holes(mask_u8: Frame) -> Frame:
     """填充树冠外轮廓内部空洞，防止蓝/紫/白/鲜红果实色相跳出叶色范围被扣洞丢失。"""
     cnts, _ = cv2.findContours(mask_u8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if not cnts:
         return mask_u8
     filled = np.zeros_like(mask_u8)
-    cv2.drawContours(filled, cnts, -1, 1, thickness=cv2.FILLED)
+    cv2.drawContours(filled, cnts, -1, (1,), thickness=cv2.FILLED)
     return filled
 
 
@@ -182,8 +183,8 @@ def _unwarp_y_stretch(meta: dict[str, Any] | None) -> float:
 
 
 def _normalize_map_white_balance(
-    bgr: np.ndarray, valid_mask: np.ndarray | None = None,
-) -> tuple[np.ndarray, dict[str, Any]]:
+    bgr: Frame, valid_mask: MaskBool | None = None,
+) -> tuple[Frame, dict[str, Any]]:
     """有效区高亮低梯度像素各通道中位数白平衡；暖/冷色温偏色会击穿 HSV/LAB 硬门限（审查 §6 P0）。"""
     h, w = bgr.shape[:2]
     vb = valid_mask if (valid_mask is not None and getattr(valid_mask, "shape", None) == (h, w)) else np.ones((h, w), bool)
@@ -218,7 +219,7 @@ def _passes_building_gate(area: float, bw: int, bh: int, a_ref: float, canopy_px
 
 
 def _detect_trunk_below(
-    lab_u8: np.ndarray, bg_lab: np.ndarray, comp_mask: np.ndarray, bbox: tuple[int, int, int, int],
+    lab_u8: Frame, bg_lab: Frame, comp_mask: MaskBool, bbox: tuple[int, int, int, int],
 ) -> tuple[bool, bool, float]:
     """检测树冠正下方是否存在居中细暗树干核心，返回 `(has_trunk, is_wide_wall, trunk_dl)`。"""
     h_img, w_img = lab_u8.shape[:2]
@@ -233,7 +234,7 @@ def _detect_trunk_below(
     sub_bg = bg_lab[y0:y1, x0:x1, 0]
     not_canopy = ~comp_mask[y0:y1, x0:x1]
 
-    side_vals: list[np.ndarray] = []
+    side_vals: list[Frame] = []
     pad = max(3, int(round(bw * 0.28)))
     if x0 - pad >= 0:
         side_vals.append(lab_u8[y0:y1, x0 - pad : x0, 0].reshape(-1))
@@ -291,7 +292,7 @@ def _detect_trunk_below(
     return (has_trunk, is_wide_wall, dl_val)
 
 
-def _has_bright_roof_ridge(lab_u8: np.ndarray, comp_mask: np.ndarray, bbox: tuple[int, int, int, int]) -> bool:
+def _has_bright_roof_ridge(lab_u8: Frame, comp_mask: MaskBool, bbox: tuple[int, int, int, int]) -> bool:
     """检测绿顶坡屋顶中部的亮色横屋脊带（`L_row - L_med >= 26` 且覆盖整宽）。"""
     x, y, bw, bh = bbox
     if min(bw, bh) < 16 or max(bw, bh) / float(min(bw, bh)) < 1.28:
@@ -310,7 +311,7 @@ def _has_bright_roof_ridge(lab_u8: np.ndarray, comp_mask: np.ndarray, bbox: tupl
 
 
 def _score_fruit_spots(
-    lab_cie: np.ndarray, comp_mask: np.ndarray, bbox: tuple[int, int, int, int], canopy_px: float,
+    lab_cie: Frame, comp_mask: MaskBool, bbox: tuple[int, int, int, int], canopy_px: float,
     *, combo_thresh: float = 2.60, da_thresh: float = 1.32,
 ) -> tuple[TreeSpecies, float, float]:
     """用填洞后树冠内缩 ROI 的掩膜归一化 `DoG(a*) + 0.08 * lapL_p95` 判定果树/普通树。"""
@@ -362,7 +363,7 @@ def _score_fruit_spots(
     return ("plain", combo, da_p95)
 
 
-def _try_split_cluster(sub_mask: np.ndarray, canopy_px: float) -> list[np.ndarray]:
+def _try_split_cluster(sub_mask: MaskBool, canopy_px: float) -> list[MaskBool]:
     """用距离变换局部极大值 + 分水岭尝试切分粘连的双排/簇状树冠。"""
     dist = cv2.distanceTransform(sub_mask.astype(np.uint8), cv2.DIST_L2, 5)
     max_d = float(dist.max())
@@ -386,7 +387,7 @@ def _try_split_cluster(sub_mask: np.ndarray, canopy_px: float) -> list[np.ndarra
             seg_len = long_s / float(k_seg)
             if 0.68 * canopy_px <= seg_len <= 1.38 * canopy_px:
                 cuts = [int(round(v)) for v in np.linspace(0.0, long_s, k_seg + 1)]
-                parts_eq: list[np.ndarray] = []
+                parts_eq: list[MaskBool] = []
                 min_a = max(16, int(round(0.45 * canopy_px * canopy_px)))
                 for c0, c1 in zip(cuts[:-1], cuts[1:]):
                     pm = np.zeros_like(sub_mask, dtype=bool)
@@ -425,7 +426,7 @@ class ClassicalVoxelObjectDetector:
         self.fruit_da_thresh = float(fruit_da_thresh)
         self.enable_seasonal_foliage = bool(enable_seasonal_foliage)
 
-    def _estimate_canopy_scale(self, canopy_mask: np.ndarray, meta: dict[str, Any] | None) -> float:
+    def _estimate_canopy_scale(self, canopy_mask: Frame, meta: dict[str, Any] | None) -> float:
         md = meta or {}
         ys = _unwarp_y_stretch(meta)
         # v2 底图 (ys>=1.15) 已把 3D 俯斜压扁的树冠拉回 1:1 方正；只有 v1 压扁图 (ys<1.15) 才需要再补纵向压缩。
@@ -450,7 +451,7 @@ class ClassicalVoxelObjectDetector:
             return float(max(floor_px, max(base * 0.72, min(base * 1.32, float(np.median(sizes))))))
         return base
 
-    def detect(self, pano_rect_bgr: np.ndarray, *, meta: dict[str, Any] | None = None) -> MapObjectResult:
+    def detect(self, pano_rect_bgr: Frame, *, meta: dict[str, Any] | None = None) -> MapObjectResult:
         if pano_rect_bgr is None or getattr(pano_rect_bgr, "ndim", 0) != 3 or pano_rect_bgr.size == 0:
             return MapObjectResult(detector=self.name, meta={"reason": "empty_image"})
         h_img, w_img = pano_rect_bgr.shape[:2]
@@ -593,14 +594,14 @@ class ClassicalVoxelObjectDetector:
         trees: list[TreeObject] = []
         buildings: list[BuildingObject] = []
 
-        def _add_bldg(x: int, y: int, bw: int, bh: int, area: int, kind: str, mask_local: np.ndarray | None = None) -> None:
+        def _add_bldg(x: int, y: int, bw: int, bh: int, area: int, kind: str, mask_local: MaskBool | Frame | None = None) -> None:
             if not _passes_building_gate(area, bw, bh, a_ref, canopy_px):
                 return
             b_mask, b_poly = capture_building_mask(mask_local, x, y) if mask_local is not None else (None, None)
             buildings.append(BuildingObject(f"bldg_{len(buildings)+1:04d}", x + bw * 0.5, y + bh * 0.5, (x, y, bw, bh), float(area), kind, mask=b_mask, polygon=b_poly))
 
         def _eval_single(
-            mask_full: np.ndarray, bb: tuple[int, int, int, int], area_px: int, *, skip_trunk: bool = False,
+            mask_full: MaskBool, bb: tuple[int, int, int, int], area_px: int, *, skip_trunk: bool = False,
         ) -> bool:
             x, y, bw, bh = bb
             if ((y <= 1 or y + bh >= h_img - 1) and bh < canopy_px * 0.78) or ((x <= 1 or x + bw >= w_img - 1) and bw < canopy_px * 0.78):
@@ -736,9 +737,9 @@ class ClassicalVoxelObjectDetector:
 
     @staticmethod
     def _append_non_green_buildings(
-        buildings: list[BuildingObject], hsv: np.ndarray, dc_bg: np.ndarray,
-        valid_bool: np.ndarray, water_mask: np.ndarray, canopy_bool: np.ndarray, a_ref: float,
-        lab_u8: np.ndarray | None = None,
+        buildings: list[BuildingObject], hsv: Frame, dc_bg: Frame,
+        valid_bool: MaskBool, water_mask: MaskBool, canopy_bool: MaskBool, a_ref: float,
+        lab_u8: Frame | None = None,
     ) -> None:
         hh, ss, vv = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
         lab_l = lab_u8[:, :, 0] if lab_u8 is not None else None

@@ -1,3 +1,4 @@
+import { migrateSharedTab, migrateSpotFlow } from '@/utils/spotFishingMigration';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -7,6 +8,9 @@ const h = vi.hoisted(() => ({
     | null,
   credentialCalls: [] as Array<{ op: 'set' | 'delete'; kind: string; value?: string }>,
 }));
+
+// Use real availability rules instead of the permissive Vitest stub for migration tests.
+vi.mock('@/utils/developerTasks', () => import('../src/utils/developerTasks'));
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(async () => undefined),
@@ -194,6 +198,146 @@ describe('multi-client config sync stability (WebUI + Desktop)', () => {
     } else {
       delete (globalThis as Record<string, unknown>).localStorage;
     }
+  });
+
+  it('removes retired spot fishing without changing other tasks or switching fishing modes', () => {
+    const config = makeConfig();
+    config.instances[1].tasks.unshift({
+      id: 'old-spot', taskName: 'fishing_spot', enabled: true, expanded: false, optionValues: {},
+    });
+    useAppStore.getState().importConfig(config);
+    const tabs = useAppStore.getState().instances;
+    expect(tabs.map((tab) => tab.selectedTasks.map((task) => task.taskName))).toEqual([
+      ['daily_reward'], ['fishing_coastal'],
+    ]);
+    expect(tabs[1].selectedTasks[0].enabled).toBe(true);
+  });
+
+  const policy = { id: 'p', name: 'daily', enabled: true, weekdays: [1], times: ['08:00'] };
+  const spot = { id: 'spot', taskName: 'fishing_spot', enabled: true, optionValues: {} };
+  const close = { id: 'close', taskName: 'close_game', enabled: true, optionValues: {} };
+
+  it('persists a safe one-time migration of scheduled spot-only flows', async () => {
+    setTauriEnv(true);
+    useAppStore.setState({ projectInterface: {
+      ...TEST_INTERFACE,
+      task: [...TEST_INTERFACE.task, { name: 'close_game', entry: 'MaaPetit_CloseGame' }],
+    } });
+    const config = makeConfig();
+    const flow = config.instances[0];
+    flow.tasks = [spot, { ...flow.tasks[0], enabled: false }, close];
+    flow.schedulePolicies = [policy];
+    flow.preAction = { enabled: true, program: 'start', args: '', waitForExit: false, skipIfRunning: true, useCmd: false };
+    expect(useAppStore.getState().importConfig(config)).toEqual([flow.name]);
+    const migrated = useAppStore.getState().instances[0];
+    expect(migrated.selectedTasks.map((t) => [t.taskName, t.enabled])).toEqual([
+      ['daily_reward', false], ['close_game', false],
+    ]);
+    expect(migrated.schedulePolicies).toEqual([{ ...policy, enabled: false }]);
+    expect(migrated.preActions?.[0].enabled).toBe(false);
+    expect(flow.tasks[2].enabled).toBe(true);
+    useAppStore.getState().setConfigPersistenceReady(true);
+    await flushSaveConfigAsync();
+    expect(h.saved).toHaveLength(1);
+    const saved = h.saved[0].config as unknown as MxuConfig;
+    expect(saved.instances[0].schedulePolicies?.[0].enabled).toBe(false);
+    expect(useAppStore.getState().importConfig(saved)).toEqual([]);
+    await flushSaveConfigAsync();
+    expect(h.saved).toHaveLength(1);
+  });
+
+  it('also migrates recently closed flows and preserves mixed schedules on restore', () => {
+    const config = makeConfig();
+    config.recentlyClosed = [
+      { id: 'old', name: 'old', closedAt: 1, tasks: [spot, close], schedulePolicies: [policy] },
+      { id: 'mixed', name: 'mixed', closedAt: 2, tasks: [spot, ...config.instances[1].tasks, close], schedulePolicies: [policy] },
+    ];
+    const store = useAppStore.getState();
+    expect(store.importConfig(config)).toEqual(['old', 'mixed']);
+    const oldId = store.reopenRecentlyClosed('old');
+    const mixedId = store.reopenRecentlyClosed('mixed');
+    const tabs = useAppStore.getState().instances;
+    const old = tabs.find((tab) => tab.id === oldId)!;
+    const mixed = tabs.find((tab) => tab.id === mixedId)!;
+    expect(old.selectedTasks.some((t) => t.enabled)).toBe(false);
+    expect(old.schedulePolicies?.[0].enabled).toBe(false);
+    expect(mixed.selectedTasks.map((t) => t.taskName)).toEqual(['fishing_coastal', 'close_game']);
+    expect(mixed.schedulePolicies).toEqual([policy]);
+  });
+
+  it('leaves independent schedules unchanged when spot fishing was already unchecked', () => {
+    const config = makeConfig();
+    config.instances[0].tasks = [{ ...spot, enabled: false }, close];
+    config.instances[0].schedulePolicies = [policy];
+    useAppStore.setState({ projectInterface: {
+      ...TEST_INTERFACE,
+      task: [...TEST_INTERFACE.task, { name: 'close_game', entry: 'MaaPetit_CloseGame' }],
+    } });
+    useAppStore.getState().importConfig(config);
+    const migrated = useAppStore.getState().instances[0];
+    expect(migrated.schedulePolicies).toEqual([policy]);
+    expect(migrated.selectedTasks.map((task) => task.enabled)).toEqual([true]);
+  });
+
+  it.each([
+    { reason: 'background', constraints: {}, background: true },
+    { reason: 'controller', constraints: { controller: ['other'] }, background: false },
+    { reason: 'resource', constraints: { resource: ['other'] }, background: false },
+    { reason: 'developer', constraints: { developer_only: true }, background: false },
+  ])('pauses a migrated flow with only $reason-incompatible work', ({ constraints, background }) => {
+    const pi: ProjectInterface = {
+      ...TEST_INTERFACE,
+      task: [{ name: 'fishing_coastal', entry: 'CoastalFishing', ...constraints }],
+    };
+    const flow = {
+      tasks: [spot, ...makeConfig().instances[1].tasks, close], schedulePolicies: [policy],
+    };
+    const result = migrateSpotFlow(flow, {
+      projectInterface: pi, devMode: false,
+      globalOptionValues: { FocusLostBehavior: { type: 'select', caseName: background ? 'Background' : 'Pause' } },
+    });
+    expect(result.tasks.map((t) => [t.taskName, t.enabled])).toEqual([
+      ['fishing_coastal', true], ['close_game', false],
+    ]);
+    expect(result.schedulePolicies?.[0].enabled).toBe(false);
+  });
+
+  it('protects new and existing tabs when importing a shared spot-only queue', () => {
+    const config = makeConfig();
+    config.instances[0].schedulePolicies = [policy];
+    useAppStore.getState().importConfig(config);
+    const payload = {
+      selectedTasks: [spot, { ...close, enabledByController: { win32_ctrl: true } }],
+      preActions: [{ id: 'launch', enabled: true, program: 'start', args: '', waitForExit: false, skipIfRunning: true, useCmd: false }],
+    };
+    for (const id of [undefined, 'tab-1']) {
+      const result = migrateSharedTab(payload, useAppStore.getState(), id);
+      expect(result.migrated).toBe(true);
+      expect(result.payload.selectedTasks).toEqual([{ ...close, enabled: false }]);
+      expect(result.payload.preActions?.[0].enabled).toBe(false);
+      expect(result.schedulePolicies?.[0].enabled).toBe(id ? false : undefined);
+    }
+    expect(payload.selectedTasks[1].enabled).toBe(true);
+  });
+
+  it('keeps runnable work in shared tabs and does not touch unrelated imports', () => {
+    const tasks = makeConfig().instances[1].tasks;
+    const state = useAppStore.getState();
+    const result = migrateSharedTab({ selectedTasks: [spot, ...tasks, close] }, state);
+    expect(result.payload.selectedTasks).toEqual([...tasks, close]);
+    expect(migrateSharedTab({ selectedTasks: [close] }, state).migrated).toBe(false);
+  });
+
+  it('does not write back a migration received from another client', async () => {
+    setTauriEnv(true);
+    const config = makeConfig();
+    config.instances[0].tasks = [spot];
+    config.instances[0].schedulePolicies = [policy];
+    useAppStore.getState().setConfigPersistenceReady(true);
+    useAppStore.getState().importConfig(config, { preserveLocalState: true });
+    expect(useAppStore.getState().instances[0].schedulePolicies?.[0].enabled).toBe(false);
+    await flushSaveConfigAsync();
+    expect(h.saved).toHaveLength(0);
   });
 
   it('does not echo saveConfig when applying external config-changed via importConfig', async () => {
@@ -591,5 +735,55 @@ describe('multi-client config sync stability (WebUI + Desktop)', () => {
     expect(attempt).toBe(2);
     expect(h.saved).toHaveLength(1);
     expect((h.saved[0].config.settings as Record<string, unknown>).theme).toBe('light');
+  });
+
+  it('persists the click-through preference on its own', async () => {
+    setTauriEnv(true);
+    useAppStore.getState().importConfig(makeConfig());
+    useAppStore.getState().setConfigPersistenceReady(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    h.saved.length = 0;
+
+    // 只切穿透开关、不动任何其它设置，也必须落盘——这是持久化订阅漏项时的典型回归。
+    useAppStore.getState().setWindowPin({ clickThrough: false });
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(h.saved).toHaveLength(1);
+    expect((h.saved[0].config.settings as Record<string, unknown>).windowPinClickThrough).toBe(
+      false,
+    );
+  });
+
+  it('keeps runtime pin state when applying a hot-synced config', async () => {
+    setTauriEnv(true);
+    useAppStore.getState().importConfig(makeConfig());
+    useAppStore.getState().setConfigPersistenceReady(true);
+
+    // 桌面端正在置顶并调过透明度
+    useAppStore.getState().setWindowPin({ enabled: true, opacity: 55 });
+    const before = useAppStore.getState().windowPin;
+
+    // 局域网 WebUI / 后端热同步携带 preserveLocal，不能把正在运行的置顶状态清掉
+    useAppStore.getState().importConfig(makeConfig({ settings: { theme: 'light' } }), {
+      preserveLocalState: true,
+    });
+
+    expect(useAppStore.getState().windowPin).toEqual(before);
+    expect(useAppStore.getState().windowPin.enabled).toBe(true);
+    expect(useAppStore.getState().windowPin.opacity).toBe(55);
+  });
+
+  it('resets runtime pin state on a cold import', async () => {
+    setTauriEnv(true);
+    useAppStore.getState().setWindowPin({ enabled: true, opacity: 55 });
+
+    // 冷启动（无 preserveLocal）只恢复持久化的穿透偏好，置顶与透明度回到默认
+    useAppStore.getState().importConfig(makeConfig({ settings: { windowPinClickThrough: false } }));
+
+    const { windowPin } = useAppStore.getState();
+    expect(windowPin.enabled).toBe(false);
+    expect(windowPin.opacity).toBe(100);
+    expect(windowPin.opacityCustomized).toBe(false);
+    expect(windowPin.clickThrough).toBe(false);
   });
 });

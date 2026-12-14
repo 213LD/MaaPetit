@@ -9,6 +9,9 @@ import {
   RefreshCw,
   PackageCheck,
   Bug,
+  Info,
+  BookOpen,
+  ScrollText,
 } from 'lucide-react';
 import clsx from 'clsx';
 
@@ -21,6 +24,7 @@ import {
   cancelDownload,
   MIRRORCHYAN_ERROR_CODES,
   isDebugVersion,
+  platformHasInstallableUpdate,
 } from '@/services/updateService';
 import { createProxySettings } from '@/services/proxyService';
 import { resolveI18nText } from '@/services/contentResolver';
@@ -35,6 +39,8 @@ import {
 } from '@/services/silentUpdater';
 import { SwitchButton } from '@/components/FormControls';
 import { HelpTip } from '@/components/ui/HelpTip';
+import { ChangelogModal } from '../ChangelogModal';
+import { GithubTokenGuideDialog } from './GithubTokenGuideDialog';
 
 export function UpdateSection() {
   const { t } = useTranslation();
@@ -111,6 +117,9 @@ export function UpdateSection() {
   );
   const [mirrorsError, setMirrorsError] = useState<string | null>(null);
   const [checkFailed, setCheckFailed] = useState(false);
+  const [showChangelogModal, setShowChangelogModal] = useState(false);
+  const closeChangelogModal = useCallback(() => setShowChangelogModal(false), []);
+  const [showGithubGuide, setShowGithubGuide] = useState(false);
   const [, setDebugLog] = useState<string[]>([]);
 
   const addDebugLog = useCallback((msg: string) => {
@@ -515,6 +524,8 @@ export function UpdateSection() {
     return null;
   }
 
+  const platformCanInstall = platformHasInstallableUpdate();
+
   const statusMessage = t(updateStatusTranslationKey(installStatus, downloadStatus, updateInfo), {
     version: updateInfo?.versionName ?? '',
     percent: Math.round(downloadProgress?.progress ?? 0),
@@ -522,7 +533,26 @@ export function UpdateSection() {
 
   return (
     <section id="section-update" className="space-y-4">
-      <h2 className="text-base font-bold text-text-primary">{t('mirrorChyan.title')}</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-base font-bold text-text-primary">{t('mirrorChyan.title')}</h2>
+        <button
+          type="button"
+          data-testid="open-changelog-from-update"
+          onClick={() => setShowChangelogModal(true)}
+          className="mp-btn mp-btn-sm"
+        >
+          <ScrollText className="w-3.5 h-3.5" aria-hidden="true" />
+          {t('changelog.viewButton')}
+        </button>
+      </div>
+
+      {/* Linux 目前不发布可安装的更新包：把「检查更新」的语义说清楚，别让它看起来像能一键升级 */}
+      {!platformCanInstall && (
+        <div className="flex items-start gap-2 rounded-[8px] border border-border bg-bg-secondary px-3 py-2 text-xs leading-5 text-text-secondary">
+          <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-text-muted" aria-hidden="true" />
+          <span>{t('mirrorChyan.platformNoPackage')}</span>
+        </div>
+      )}
 
       {/* #166 强制频道自动更新状态卡 */}
       <div className="mp-card">
@@ -903,6 +933,14 @@ export function UpdateSection() {
                   <span>{t('mirrorChyan.githubToken')}</span>
                   <HelpTip alwaysVisible content={t('mirrorChyan.githubTokenHint')} />
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setShowGithubGuide(true)}
+                  className="inline-flex items-center gap-1 rounded text-xs text-accent underline underline-offset-2 hover:text-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                >
+                  <BookOpen className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{t('mirrorChyan.githubTokenGuideEntry')}</span>
+                </button>
                 {githubPatConfigured && (
                   <span className="mp-pill mp-pill-ok">
                     {githubPatLast4
@@ -1071,6 +1109,9 @@ export function UpdateSection() {
           )}
         </div>
       )}
+
+      <GithubTokenGuideDialog open={showGithubGuide} onClose={() => setShowGithubGuide(false)} />
+      {showChangelogModal && <ChangelogModal onClose={closeChangelogModal} />}
     </section>
   );
 }

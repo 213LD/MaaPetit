@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import clsx from 'clsx';
+import { SelectDropdown } from './ui/SelectDropdown';
 import {
   CalendarDays,
   ChevronLeft,
@@ -18,11 +19,27 @@ import {
   raritySortRank,
   type FishRarity,
 } from '@/utils/fishRarity';
-import { buildFishingStatsExportFilename } from '@/utils/fishingAccounts';
+import {
+  buildFishingStatsExportFilename,
+  resolveClearAccountTarget,
+  type FishingClearTarget,
+} from '@/utils/fishingAccounts';
+import {
+  calcWeightedUnitPrice,
+  estimateFishingProfit,
+  formatDough,
+  formatUnitDough,
+  loadFishingProfitSettings,
+  lookupFishPriceInfo,
+  saveFishingProfitSettings,
+  type FishingProfitSettings,
+} from '@/utils/fishingProfit';
+import { reconcileStaleRunningDays } from '@/utils/fishingSessionStatus';
 import { ConfirmDialog } from './ConfirmDialog';
+import { FishingProfitCard } from './FishingProfitCard';
 import { Segmented } from './ui/FeaturePage';
 
-export type FishingMode = 'spot' | 'coastal' | 'bazaar_bridge' | 'assist';
+export type FishingMode = 'spot' | 'coastal' | 'bazaar_bridge' | 'inland_lake' | 'assist';
 
 export interface FishingModeBucket {
   sessions: number;
@@ -204,9 +221,9 @@ export const MODE_META: Record<
   { label: string; shortLabel: string; desc: string; tone: string }
 > = {
   spot: {
-    label: '定点自动钓鱼',
-    shortLabel: '定点钓鱼',
-    desc: '原地抛竿、可选落点瞄准鱼影与红线控线',
+    label: '定点钓鱼（历史）',
+    shortLabel: '定点（历史）',
+    desc: '仅展示旧版本保存的定点钓鱼记录',
     tone: 'bg-sky-500/15 text-sky-700 dark:text-sky-300',
   },
   coastal: {
@@ -220,6 +237,12 @@ export const MODE_META: Record<
     shortLabel: '街市绕桥',
     desc: '拱桥四点位自动巡游、抢鱼回避与闭环垂钓',
     tone: 'bg-purple-500/15 text-purple-700 dark:text-purple-300',
+  },
+  inland_lake: {
+    label: '鱼塘自动钓鱼',
+    shortLabel: '鱼塘钓鱼',
+    desc: '沿白线 2D 巡逻、轻量语义分割鱼塘水体并自动靠岸抛竿垂钓',
+    tone: 'bg-teal-500/15 text-teal-700 dark:text-teal-300',
   },
   assist: {
     label: '常驻辅助自动提竿',
@@ -337,13 +360,15 @@ export function FishingReportPanel({
   onNavigateFlows,
   onNavigateAssist,
   canOpenAssist = false,
+  profitSettings: externalProfitSettings,
+  onChangeProfitSettings: externalOnChangeProfitSettings,
 }: {
   data: FishingStatsResponse | null;
   expectedAccountKey?: string;
   loading: boolean;
   error: string;
   onRefresh: () => void;
-  onClear: (accountKey: string, accountLabel?: string) => Promise<void>;
+  onClear: (target: FishingClearTarget) => Promise<void>;
   clearing: boolean;
   monthKey?: string;
   onMonthKeyChange?: (next: string) => void;
@@ -353,9 +378,14 @@ export function FishingReportPanel({
   onNavigateFlows?: () => void;
   onNavigateAssist?: () => void;
   canOpenAssist?: boolean;
+  profitSettings?: FishingProfitSettings;
+  onChangeProfitSettings?: (next: FishingProfitSettings) => void;
 }) {
   const todayKey = petitServerDayKey();
-  const daysMap = data?.stats?.days ?? {};
+  const daysMap = useMemo(
+    () => reconcileStaleRunningDays(data?.stats?.days),
+    [data?.stats?.days],
+  );
   const availableDayKeys = useMemo(() => Object.keys(daysMap).sort(), [daysMap]);
 
   const [internalMonthKey, setInternalMonthKey] = useState<string>(() => todayKey.slice(0, 7));
@@ -375,12 +405,21 @@ export function FishingReportPanel({
   const [metric, setMetric] = useState<ChartMetric>('catches');
   const [fishFilter, setFishFilter] = useState<string>('all');
   const [modeFilter, setModeFilter] = useState<ModeFilter>('all');
+  const [profitScope, setProfitScope] = useState<'day' | 'month'>('day');
   const [hoverDay, setHoverDay] = useState<string | null>(null);
-  const [pendingClearTarget, setPendingClearTarget] = useState<{
-    key: string;
-    label: string | null;
-    scoped: boolean;
-  } | null>(null);
+  const [pendingClearTarget, setPendingClearTarget] = useState<FishingClearTarget | null>(null);
+  const [localProfitSettings, setLocalProfitSettings] = useState<FishingProfitSettings>(() =>
+    loadFishingProfitSettings(),
+  );
+  const profitSettings = externalProfitSettings ?? localProfitSettings;
+  const handleChangeProfitSettings = (next: FishingProfitSettings) => {
+    if (externalOnChangeProfitSettings) {
+      externalOnChangeProfitSettings(next);
+    } else {
+      setLocalProfitSettings(next);
+      saveFishingProfitSettings(next);
+    }
+  };
 
   const monthDays = useMemo(() => monthDaysList(monthKey), [monthKey]);
   const leadingEmptyCells = useMemo(() => {
@@ -421,6 +460,12 @@ export function FishingReportPanel({
       return b[1] - a[1] || a[0].localeCompare(b[0], 'zh-CN');
     });
   }, [daysMap, knownFishRarity]);
+
+  useEffect(() => {
+    if (!loading && fishFilter !== 'all' && !availableSpecies.some(([name]) => name === fishFilter)) {
+      setFishFilter('all');
+    }
+  }, [availableSpecies, fishFilter, loading]);
 
   const monthTotals = useMemo(() => {
     let casts = 0;
@@ -488,6 +533,10 @@ export function FishingReportPanel({
   }, [daysMap, fishFilter, knownFishRarity, monthDays]);
 
   const selectedDoc = daysMap[selectedDay];
+  const hasSpotHistory = selectedDoc?.sessions?.some((session) => session.mode === 'spot') ?? false;
+  useEffect(() => {
+    if (!loading && modeFilter === 'spot' && !hasSpotHistory) setModeFilter('all');
+  }, [loading, modeFilter, hasSpotHistory]);
 
   const chartPeak = useMemo(() => {
     let maxVal = 1;
@@ -540,27 +589,131 @@ export function FishingReportPanel({
     });
   }, [fishFilter, modeFilter, selectedDoc?.sessions]);
 
+  const monthProfitEstimate = useMemo(() => {
+    const fishMap: Record<string, number> = {};
+    const radiantMap: Record<string, number> = {};
+    let unidentified = 0;
+    let durationSecs = 0;
+
+    for (const day of monthDays) {
+      const doc = daysMap[day];
+      if (!doc) continue;
+      durationSecs += doc.summary?.duration_secs ?? 0;
+      if (fishFilter === 'all') {
+        unidentified += doc.summary?.unidentified_catches ?? 0;
+        for (const [name, qty] of Object.entries(doc.fish ?? {})) {
+          if (qty > 0) fishMap[name] = (fishMap[name] ?? 0) + qty;
+        }
+        for (const [name, qty] of Object.entries(doc.radiant_fish ?? {})) {
+          if (qty > 0) radiantMap[name] = (radiantMap[name] ?? 0) + qty;
+        }
+      } else {
+        const qty = doc.fish?.[fishFilter] ?? 0;
+        if (qty > 0) fishMap[fishFilter] = (fishMap[fishFilter] ?? 0) + qty;
+        const rQty = doc.radiant_fish?.[fishFilter] ?? 0;
+        if (rQty > 0) radiantMap[fishFilter] = (radiantMap[fishFilter] ?? 0) + rQty;
+      }
+    }
+
+    return estimateFishingProfit(
+      {
+        fish: fishMap,
+        fishRarity: knownFishRarity,
+        radiantFish: radiantMap,
+        unidentifiedCatches: unidentified,
+        durationSecs: fishFilter === 'all' ? durationSecs : 0,
+      },
+      profitSettings,
+    );
+  }, [daysMap, fishFilter, knownFishRarity, monthDays, profitSettings]);
+
+  const selectedDayProfitEstimate = useMemo(() => {
+    if (modeFilter === 'all' && fishFilter === 'all') {
+      return estimateFishingProfit(
+        {
+          fish: selectedDoc?.fish,
+          fishRarity: selectedDayRarityMap,
+          radiantFish: selectedDoc?.radiant_fish,
+          unidentifiedCatches: selectedDoc?.summary?.unidentified_catches,
+          durationSecs: selectedDoc?.summary?.duration_secs,
+        },
+        profitSettings,
+      );
+    }
+
+    const fishMap: Record<string, number> = {};
+    const radiantMap: Record<string, number> = {};
+    let unidentified = 0;
+    let durationSecs = 0;
+
+    for (const session of filteredSessions) {
+      durationSecs += session.duration_secs ?? 0;
+      if (fishFilter === 'all') {
+        unidentified += session.unidentified_catches ?? 0;
+        for (const [name, qty] of Object.entries(session.fish ?? {})) {
+          if (qty > 0) fishMap[name] = (fishMap[name] ?? 0) + qty;
+        }
+        for (const [name, qty] of Object.entries(session.radiant_fish ?? {})) {
+          if (qty > 0) radiantMap[name] = (radiantMap[name] ?? 0) + qty;
+        }
+      } else {
+        const qty = session.fish?.[fishFilter] ?? 0;
+        if (qty > 0) fishMap[fishFilter] = (fishMap[fishFilter] ?? 0) + qty;
+        const rQty = session.radiant_fish?.[fishFilter] ?? 0;
+        if (rQty > 0) radiantMap[fishFilter] = (radiantMap[fishFilter] ?? 0) + rQty;
+      }
+    }
+
+    return estimateFishingProfit(
+      {
+        fish: fishMap,
+        fishRarity: selectedDayRarityMap,
+        radiantFish: radiantMap,
+        unidentifiedCatches: unidentified,
+        durationSecs: fishFilter === 'all' ? durationSecs : 0,
+      },
+      profitSettings,
+    );
+  }, [
+    filteredSessions,
+    fishFilter,
+    modeFilter,
+    profitSettings,
+    selectedDayRarityMap,
+    selectedDoc,
+  ]);
+
+  const activeProfitEstimate =
+    profitScope === 'day' ? selectedDayProfitEstimate : monthProfitEstimate;
+  const activeProfitFilterHint = useMemo(() => {
+    const parts: string[] = [];
+    if (profitScope === 'day' && modeFilter !== 'all') {
+      parts.push(`模式：${MODE_META[modeFilter].label}`);
+    }
+    if (fishFilter !== 'all') {
+      parts.push(`鱼种：${fishFilter}`);
+    }
+    return parts.length > 0 ? `已按当前筛选统计（${parts.join(' · ')}）` : undefined;
+  }, [fishFilter, modeFilter, profitScope]);
+
   const activeHoverDay = hoverDay ?? selectedDay;
   const activeHoverVal = dayMetricValue(daysMap[activeHoverDay], metric, fishFilter, knownFishRarity);
   const activeHoverRarity = dayRarityCounts(daysMap[activeHoverDay], knownFishRarity);
 
-  const currentAccountLabel = useMemo(
-    () => data?.accounts.find((acc) => acc.key === data.selected_key)?.label ?? null,
-    [data?.accounts, data?.selected_key],
+  const clearTarget = useMemo(
+    () => resolveClearAccountTarget(data, expectedAccountKey),
+    [data, expectedAccountKey],
   );
-  const isScopedAccount =
-    (data?.accounts.length ?? 0) > 1 || Boolean(data?.selected_key && data.selected_key !== 'default');
 
   const handleExportJson = () => {
-    if (!data?.stats) return;
-    if (expectedAccountKey && data.selected_key !== expectedAccountKey) return;
+    if (!data?.stats || !clearTarget) return;
     const blob = new Blob([JSON.stringify(data.stats, null, 2)], {
       type: 'application/json;charset=utf-8',
     });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = buildFishingStatsExportFilename(data.selected_key, todayKey);
+    a.download = buildFishingStatsExportFilename(clearTarget.key, todayKey);
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -578,7 +731,7 @@ export function FishingReportPanel({
   }, [monthDays, daysMap, metric, fishFilter, knownFishRarity]);
 
   return (
-    <div className="flex flex-col gap-4 min-h-0 flex-1">
+    <div className="flex flex-col gap-4 shrink-0 lg:min-h-0 lg:flex-1">
       {/* 独立嵌入模式下的控制条（桌面端统计页已上提至统一 56px 顶栏，不重复渲染） */}
       {!hideToolbar && (
         <div className="flex flex-wrap items-center gap-2 rounded-[8px] border border-border bg-bg-elevated px-4 py-3">
@@ -636,7 +789,7 @@ export function FishingReportPanel({
             <button
               type="button"
               onClick={handleExportJson}
-              disabled={!availableDayKeys.length}
+              disabled={loading || !availableDayKeys.length || !clearTarget}
               title="导出本地钓鱼统计 JSON"
               className="mp-btn mp-btn-sm"
             >
@@ -646,15 +799,9 @@ export function FishingReportPanel({
             <button
               type="button"
               onClick={() => {
-                if (!data) return;
-                if (expectedAccountKey && data.selected_key !== expectedAccountKey) return;
-                setPendingClearTarget({
-                  key: data.selected_key,
-                  label: currentAccountLabel,
-                  scoped: isScopedAccount,
-                });
+                if (clearTarget) setPendingClearTarget(clearTarget);
               }}
-              disabled={clearing || !availableDayKeys.length || (Boolean(expectedAccountKey) && data?.selected_key !== expectedAccountKey)}
+              disabled={clearing || loading || !availableDayKeys.length || !clearTarget}
               title="清空本地钓鱼统计"
               className="mp-btn mp-btn-sm mp-btn-ghost text-error"
             >
@@ -715,9 +862,9 @@ export function FishingReportPanel({
           </div>
         </div>
 
-        <div className="mp-card p-4 flex flex-col gap-2">
+        <div className="mp-card p-3 sm:p-4 flex flex-col gap-2">
           <span className="text-xs font-medium text-text-muted">本月钓鱼时长与效率</span>
-          <div className="text-2xl font-bold leading-7 tabular-nums text-text-primary">
+          <div className="text-lg sm:text-2xl font-bold leading-6 sm:leading-7 tabular-nums text-text-primary">
             {formatDuration(monthTotals.durationSecs)}
           </div>
           <div className="text-xs text-text-muted tabular-nums">
@@ -778,7 +925,7 @@ export function FishingReportPanel({
         <section className="flex-1 min-h-56 rounded-[8px] border border-dashed border-border-strong bg-bg-elevated flex flex-col items-center justify-center text-center gap-3 p-8">
           <h2 className="text-base font-bold text-text-primary">暂无钓鱼统计记录</h2>
           <p className="text-[13px] leading-5 text-text-muted max-w-[440px]">
-            开始运行定点钓鱼、海岸巡逻、街市绕桥或常驻自动提竿后，这里会自动累计每日战报、紫金与焕彩产出、以及全周期鱼种排行。
+            开始运行鱼塘钓鱼、海岸巡逻、街市绕桥或常驻自动提竿后，这里会自动累计每日战报、紫金与焕彩产出、以及全周期鱼种排行。
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
             {onNavigateFlows && (
@@ -794,14 +941,46 @@ export function FishingReportPanel({
           </div>
         </section>
       ) : (
-        /* 第八章 stats-02 / stats-02b：440px 左卡（月历|趋势切换）+ 1fr 右卡（当日渔获明细）主从一屏联动 */
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[440px_minmax(0,1fr)] flex-1 min-h-0">
+        <>
+          {/* 收益估算卡片（当日 / 本月切换） */}
+          <FishingProfitCard
+            title={
+              profitScope === 'day'
+                ? `${selectedDay} · 收益估算`
+                : `${formatMonthLabel(monthKey)} · 收益估算`
+            }
+            subtitle={activeProfitFilterHint}
+            headerAside={
+              <Segmented
+                label="收益统计周期"
+                value={profitScope}
+                onChange={setProfitScope}
+                options={
+                  [
+                    ['day', '当日'],
+                    ['month', '本月'],
+                  ] as const
+                }
+              />
+            }
+            estimate={activeProfitEstimate}
+            settings={profitSettings}
+            onChangeSettings={handleChangeProfitSettings}
+            emptyHint={
+              profitScope === 'day'
+                ? `${selectedDay} 暂无可估价的已识别鱼种，钓获并识别鱼名后将自动估算直卖与时鱼汤收益。`
+                : `${formatMonthLabel(monthKey)} 暂无可估价的已识别鱼种。`
+            }
+          />
+
+          {/* 第八章 stats-02 / stats-02b：440px 左卡（月历|趋势切换）+ 1fr 右卡（当日渔获明细）主从一屏联动 */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[440px_minmax(0,1fr)] shrink-0 lg:flex-1 lg:min-h-[420px]">
           {/* 左卡：月历 / 趋势视图 */}
-          <section className="mp-card flex flex-col min-h-0">
+          <section className="mp-card flex flex-col lg:min-h-0">
             <div className="mp-card-head">
               <div className="flex items-center gap-2 min-w-0">
                 <h2 className="mp-card-title truncate">{formatMonthLabel(monthKey)} 每日渔获</h2>
-                <span className="text-xs text-text-muted shrink-0">
+                <span className="hidden sm:inline text-xs text-text-muted shrink-0">
                   {leftView === 'calendar' ? '点日期看明细' : '点柱看明细'}
                 </span>
               </div>
@@ -860,7 +1039,7 @@ export function FishingReportPanel({
                         type="button"
                         onClick={() => setSelectedDay(day)}
                         className={clsx(
-                          'relative flex h-[52px] flex-col justify-between rounded-[4px] border p-1.5 text-left transition-all',
+                          'relative flex h-[52px] flex-col justify-between rounded-[4px] border p-1 sm:p-1.5 text-left transition-all overflow-hidden',
                           isSelected
                             ? 'border-accent bg-[var(--mp-accent-soft)] ring-1 ring-accent'
                             : hasActivity
@@ -875,26 +1054,26 @@ export function FishingReportPanel({
                             : undefined
                         }
                       >
-                        <div className="flex items-center justify-between gap-0.5">
+                        <div className="flex items-center justify-between gap-0.5 min-w-0">
                           <span
                             className={clsx(
-                              'text-xs font-semibold tabular-nums leading-none',
+                              'text-xs font-semibold tabular-nums leading-none shrink-0',
                               isToday ? 'text-accent' : 'text-text-primary',
                             )}
                           >
                             {dayNum}
                           </span>
                           {(hasGoldFish || hasPurpleFish || hasRadiantFish || hasGoldShadow) && (
-                            <span className="inline-flex items-center gap-0.5">
+                            <span className="inline-flex items-center gap-0.5 shrink-0">
                               {hasRadiantFish && (
                                 <span
-                                  className="h-1.5 w-1.5 rounded-full bg-fuchsia-500"
+                                  className="h-1 w-1 sm:h-1.5 sm:w-1.5 rounded-full bg-fuchsia-500"
                                   title={`当日焕彩个体 ${s!.radiant_catches} 条`}
                                 />
                               )}
                               {(hasGoldFish || hasGoldShadow) && (
                                 <span
-                                  className="h-1.5 w-1.5 rounded-full bg-amber-500"
+                                  className="h-1 w-1 sm:h-1.5 sm:w-1.5 rounded-full bg-amber-500"
                                   title={
                                     hasGoldFish
                                       ? `当日金色品质 ${rc.gold} 条${hasGoldShadow ? ` · 金边鱼影 ${s!.gold_catches} 条` : ''}`
@@ -904,7 +1083,7 @@ export function FishingReportPanel({
                               )}
                               {hasPurpleFish && (
                                 <span
-                                  className="h-1.5 w-1.5 rounded-full bg-purple-500"
+                                  className="h-1 w-1 sm:h-1.5 sm:w-1.5 rounded-full bg-purple-500"
                                   title={`当日紫色品质 ${rc.purple} 条`}
                                 />
                               )}
@@ -1031,21 +1210,25 @@ export function FishingReportPanel({
           <section className="mp-card flex flex-col min-h-0">
             <div className="mp-card-head flex-wrap">
               <h2 className="mp-card-title">{selectedDay} · 渔获明细</h2>
-              <div className="mp-segmented flex-wrap">
+              <div className="mp-segmented w-full sm:w-auto max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden !gap-0.5 sm:!gap-[2px]">
                 {(
                   [
                     ['all', '全部'],
                     ['coastal', '海岸巡逻'],
                     ['bazaar_bridge', '街市绕桥'],
-                    ['spot', '定点钓鱼'],
+                    ['inland_lake', '鱼塘钓鱼'],
+                    ['spot', MODE_META.spot.shortLabel],
                     ['assist', '常驻提竿'],
                   ] as const
-                ).map(([key, label]) => (
+                ).filter(([key]) => key !== 'spot' || hasSpotHistory).map(([key, label]) => (
                   <button
                     key={key}
                     type="button"
                     onClick={() => setModeFilter(key)}
-                    className={clsx('mp-seg-item', modeFilter === key && 'active')}
+                    className={clsx(
+                      'mp-seg-item flex-1 sm:flex-none !px-1.5 sm:!px-2.5',
+                      modeFilter === key && 'active',
+                    )}
                   >
                     {label}
                   </button>
@@ -1057,26 +1240,36 @@ export function FishingReportPanel({
               {/* 鱼种筛选栏 */}
               {availableSpecies.length > 0 && (
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="inline-flex items-center gap-1.5 text-xs text-text-secondary">
-                    <Filter className="h-3.5 w-3.5 text-text-muted" />
-                    <select
-                      aria-label="按鱼种筛选"
-                      value={fishFilter}
-                      onChange={(event) => {
-                        const val = event.target.value;
-                        setFishFilter(val);
-                        if (val !== 'all') setMetric('catches');
-                      }}
-                      className="max-w-52 h-8 rounded-[8px] border border-border-strong bg-bg-elevated px-2.5 text-xs text-text-primary outline-none focus:border-accent"
-                    >
-                      <option value="all">全部鱼种</option>
-                      {availableSpecies.map(([name, total]) => (
-                        <option key={name} value={name}>
-                          {formatFishSelectOption(name, total, knownFishRarity[name])}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  <SelectDropdown
+                    ariaLabel="按鱼种筛选"
+                    value={fishFilter}
+                    onChange={(val) => {
+                      setFishFilter(val);
+                      if (val !== 'all') setMetric('catches');
+                    }}
+                    align="start"
+                    minMenuWidth={200}
+                    className="min-w-[160px] max-w-60"
+                    triggerClassName="!h-8 !rounded-[8px] !border-border-strong !bg-bg-elevated !px-2.5 !text-xs !text-text-primary"
+                    triggerLeading={<Filter className="h-3.5 w-3.5 text-text-muted" />}
+                    options={[
+                      { value: 'all', label: '全部鱼种' },
+                      ...availableSpecies.map(([name, total]) => {
+                        const rarity = getFishRarity(name, knownFishRarity[name]);
+                        const dotClass =
+                          rarity === 'gold'
+                            ? 'bg-amber-400'
+                            : rarity === 'purple'
+                              ? 'bg-purple-400'
+                              : 'bg-text-muted/60';
+                        return {
+                          value: name,
+                          label: formatFishSelectOption(name, total, rarity),
+                          leading: <span className={`inline-block h-2 w-2 rounded-full ${dotClass}`} />,
+                        };
+                      }),
+                    ]}
+                  />
                   {fishFilter !== 'all' && (
                     <button
                       type="button"
@@ -1120,10 +1313,18 @@ export function FishingReportPanel({
                     {selectedDayFish.map(([name, qty]) => {
                       const active = fishFilter === name;
                       const rarity = getFishRarity(name, selectedDayRarityMap[name]);
+                      const priceInfo = lookupFishPriceInfo(name, selectedDayRarityMap[name]);
+                      const unitWeighted = priceInfo
+                        ? calcWeightedUnitPrice(priceInfo.sellPrices, profitSettings.starWeights)
+                        : null;
+                      const chipTitle = priceInfo && unitWeighted !== null
+                        ? `${name} · 加权单价约 ${formatUnitDough(unitWeighted)} 碎钱（1★${priceInfo.sellPrices[0]} / 2★${priceInfo.sellPrices[1]} / 3★${priceInfo.sellPrices[2]}）· ×${qty} 约 ${formatDough(unitWeighted * qty)} 碎钱`
+                        : undefined;
                       return (
                         <button
                           key={name}
                           type="button"
+                          title={chipTitle}
                           onClick={() => {
                             const next = active ? 'all' : name;
                             setFishFilter(next);
@@ -1178,7 +1379,7 @@ export function FishingReportPanel({
                     <p>
                       {selectedDoc?.sessions?.length
                         ? '当前筛选条件下没有匹配的钓鱼会话，请切换模式或鱼种筛选。'
-                        : `${selectedDay} 暂无钓鱼记录。运行定点钓鱼、海岸巡逻、街市绕桥或常驻自动提竿后将实时记入此处。`}
+                        : `${selectedDay} 暂无钓鱼记录。运行鱼塘钓鱼、海岸巡逻、街市绕桥或常驻自动提竿后将实时记入此处。`}
                     </p>
                   </div>
                 ) : (
@@ -1211,6 +1412,19 @@ export function FishingReportPanel({
                           return b[1] - a[1] || a[0].localeCompare(b[0], 'zh-CN');
                         });
                       const cph = calcCatchesPerHour(session.catches, session.duration_secs);
+                      const sessionProfit = estimateFishingProfit(
+                        {
+                          fish: session.fish,
+                          fishRarity: sessionRarityMap,
+                          radiantFish: session.radiant_fish,
+                          unidentifiedCatches: session.unidentified_catches,
+                          durationSecs: session.duration_secs,
+                        },
+                        profitSettings,
+                      );
+                      const sessionEndTime =
+                        session.ended_at ||
+                        (session.status !== 'running' ? session.updated_at : null);
                       return (
                         <div
                           key={session.id}
@@ -1219,7 +1433,11 @@ export function FishingReportPanel({
                           <div className="flex flex-wrap items-center gap-2 text-[13px]">
                             <span className="font-mono text-xs text-text-muted">
                               {formatTimeOnly(session.started_at)}
-                              {session.ended_at ? ` – ${formatTimeOnly(session.ended_at)}` : ' – 进行中'}
+                              {sessionEndTime
+                                ? ` – ${formatTimeOnly(sessionEndTime)}`
+                                : session.status === 'running'
+                                  ? ' – 进行中'
+                                  : ''}
                             </span>
                             <span className="mp-pill mp-pill-accent">{modeInfo.shortLabel}</span>
                             <span className="font-semibold text-text-primary">
@@ -1232,7 +1450,7 @@ export function FishingReportPanel({
                             </span>
                             {session.status === 'running' && (
                               <span className="mp-pill mp-pill-ok">
-                                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-success" />
+                                <span className="h-1.5 w-1.5 rounded-full bg-success" />
                                 进行中
                               </span>
                             )}
@@ -1253,6 +1471,17 @@ export function FishingReportPanel({
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-secondary">
                             <span>耗时 {formatDuration(session.duration_secs)}</span>
                             {cph > 0 && <span>效率 {cph} 条/时</span>}
+                            {sessionProfit.pricedCount > 0 && (
+                              <span
+                                className="font-semibold text-text-primary"
+                                title={`生鱼直卖约 ${formatDough(sessionProfit.directWeighted)} 碎钱（1★–3★ ${formatDough(sessionProfit.directMin)}~${formatDough(sessionProfit.directMax)}）；时鱼汤方案约 ${formatDough(sessionProfit.soupStrategyWeighted)} 碎钱（可煮 ${sessionProfit.soupPotCount} 锅）`}
+                              >
+                                估约 {formatDough(sessionProfit.directWeighted)} 碎钱
+                                {sessionProfit.soupNetGainWeighted > 0
+                                  ? `（煮汤 ${formatDough(sessionProfit.soupStrategyWeighted)}）`
+                                  : ''}
+                              </span>
+                            )}
                             {sessionGoldQuality > 0 && (
                               <span className="font-semibold text-[#b45309] dark:text-amber-300">
                                 金色 {sessionGoldQuality} 条
@@ -1323,18 +1552,19 @@ export function FishingReportPanel({
               </div>
 
               <p className="text-xs leading-5 text-text-muted">
-                口径说明：按《星布谷地》每日 06:00 游戏日切分，统一记录定点钓鱼、海岸巡逻、星空街市绕桥与常驻辅助自动提竿的实时渔获进度；长挂机会话随钓随存，中途手动停止或异常退出均保留已钓记录。
+                口径说明：按《星布谷地》每日 06:00 游戏日切分，统一记录鱼塘钓鱼、海岸巡逻、星空街市绕桥与常驻辅助自动提竿的实时渔获进度；长挂机会话随钓随存，中途手动停止或异常退出均保留已钓记录。
               </p>
             </div>
           </section>
-        </div>
+          </div>
+        </>
       )}
 
       <ConfirmDialog
         open={pendingClearTarget !== null}
         title="清空本地钓鱼统计"
         message={
-          pendingClearTarget?.scoped && pendingClearTarget.label
+          pendingClearTarget?.isScoped && pendingClearTarget.label
             ? `确定要清空「${pendingClearTarget.label}」的本地钓鱼统计记录吗？不会影响其他账号的记录，此操作无法撤销，建议先点击「导出」备份。`
             : '确定要清空所有本地钓鱼统计记录吗？此操作无法撤销，建议先点击「导出」备份。'
         }
@@ -1345,7 +1575,7 @@ export function FishingReportPanel({
           const target = pendingClearTarget;
           setPendingClearTarget(null);
           if (target) {
-            void onClear(target.key, target.label ?? undefined);
+            void onClear(target);
           }
         }}
         onCancel={() => setPendingClearTarget(null)}

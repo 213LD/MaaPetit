@@ -34,6 +34,7 @@
       "allow_pick": true,
       "allow_harvest": false,
       "allow_snowball": false,
+      "allow_open": false,
       "blacklist": "",
       "whitelist": ""
     }
@@ -113,6 +114,13 @@
     "custom_action": "maapetit.feature_settings",
     "custom_action_param": {
       "value": false
+    }
+  },
+  "MaaPetit_Assist_HarvestStats": {
+    "action": "Custom",
+    "custom_action": "maapetit.feature_settings",
+    "custom_action_param": {
+      "value": true
     }
   }
 }

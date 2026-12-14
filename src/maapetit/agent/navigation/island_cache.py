@@ -6,18 +6,19 @@
 """
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 import copy
 import datetime as _dt
 import os
 from pathlib import Path
 import tempfile
 import time
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame
 from maapetit.agent.daily.clock import server_day_key
 from maapetit.agent.file_io import read_json, write_json
 
@@ -155,7 +156,7 @@ def save_machine_dpp(value: float, cache_root: Path | str | None = None) -> floa
     existing = read_json(path, default=None)
     payload = dict(existing) if isinstance(existing, dict) else {}
     try:
-        old = float(payload.get("deg_per_mouse_px"))
+        old = float(payload.get("deg_per_mouse_px", 0.0))
     except (TypeError, ValueError):
         old = 0.0
     if old > 0.0 and abs(val - old) <= 0.01 * old:
@@ -191,7 +192,7 @@ def _normalize_overrides(raw: Any) -> dict[str, Any]:
     return base
 
 
-def _write_png_atomic(path: Path, img: np.ndarray) -> Path:
+def _write_png_atomic(path: Path, img: Frame) -> Path:
     """编码 PNG 并通过同目录临时文件 + fsync + Win32 退避 replace 原子落盘。"""
     ok, enc = cv2.imencode(".png", img)
     if not ok or enc is None:
@@ -218,7 +219,7 @@ def _write_png_atomic(path: Path, img: np.ndarray) -> Path:
     return path
 
 
-def _read_png(path: Path, flags: int = cv2.IMREAD_COLOR) -> np.ndarray | None:
+def _read_png(path: Path, flags: int = cv2.IMREAD_COLOR) -> Frame | None:
     if not path.is_file():
         return None
     try:
@@ -264,7 +265,7 @@ class IslandCacheStore:
             if p.is_dir() and (p / "pano_meta.json").is_file()
         )
 
-    def save_pano(self, island_id: str, pano_rect_bgr: np.ndarray) -> Path:
+    def save_pano(self, island_id: str, pano_rect_bgr: Frame) -> Path:
         out_path = _write_png_atomic(self.island_dir(island_id) / "pano_rect.png", pano_rect_bgr)
         # 超大底图（如 6144×6144）同步写出 2048px 级轻量化预览图，供悬浮小地图秒开且避免触发体积上限。
         preview_path = out_path.with_name("pano_preview.jpg")
@@ -285,10 +286,10 @@ class IslandCacheStore:
             preview_path.unlink(missing_ok=True)
         return out_path
 
-    def load_pano(self, island_id: str) -> np.ndarray | None:
+    def load_pano(self, island_id: str) -> Frame | None:
         return _read_png(self.island_dir(island_id) / "pano_rect.png", cv2.IMREAD_COLOR)
 
-    def save_center_thumb(self, island_id: str, center_bgr: np.ndarray) -> Path:
+    def save_center_thumb(self, island_id: str, center_bgr: Frame) -> Path:
         gray = cv2.cvtColor(center_bgr, cv2.COLOR_BGR2GRAY) if center_bgr.ndim == 3 else center_bgr
         h, w = gray.shape[:2]
         cw, ch = max(8, int(round(w * 0.72))), max(8, int(round(h * 0.72)))
@@ -297,7 +298,7 @@ class IslandCacheStore:
         thumb = cv2.resize(crop, (160, 96), interpolation=cv2.INTER_AREA)
         return _write_png_atomic(self.island_dir(island_id) / "center_thumb.png", thumb)
 
-    def save_diagnostic(self, island_id: str, diag_bgr: np.ndarray) -> Path:
+    def save_diagnostic(self, island_id: str, diag_bgr: Frame) -> Path:
         return _write_png_atomic(self.island_dir(island_id) / "diagnostic_map.png", diag_bgr)
 
     def save_meta(self, island_id: str, meta: dict[str, Any]) -> Path:
@@ -472,7 +473,7 @@ def _point_in_any_rect(x: float, y: float, rects: Sequence[Sequence[float]]) -> 
     return False
 
 
-_TREE_MODE_PREDICATES: dict[str, Any] = {
+_TREE_MODE_PREDICATES: dict[str, Callable[[TreeObject], bool]] = {
     "plain_only": lambda t: t.species == "plain",
     "fruit_only": lambda t: t.species == "fruit",
     "shake_only": lambda t: t.species == "fruit",
@@ -481,13 +482,24 @@ _TREE_MODE_PREDICATES: dict[str, Any] = {
 }
 
 
-def filter_cached_objects(
-    objects: Sequence[Any],
+class _CachedObject(Protocol):
+    @property
+    def id(self) -> str: ...
+
+    @property
+    def x(self) -> float: ...
+
+    @property
+    def y(self) -> float: ...
+
+
+def filter_cached_objects[T: _CachedObject](
+    objects: Sequence[T],
     *,
-    predicate: Any = None,
+    predicate: Callable[[T], bool] | None = None,
     overrides: dict[str, Any] | None = None,
     done_ids: Collection[str] = (),
-) -> list[Any]:
+) -> list[T]:
     """通用声明式地图目标过滤器：供任意寻路任务按自定义谓词、框选/黑名单覆写与已完成集合筛选目标。"""
     ov = _normalize_overrides(overrides)
     done = set(done_ids)
@@ -496,7 +508,7 @@ def filter_cached_objects(
     inc_rects = ov["include_rects"]
     exc_rects = ov["exclude_rects"]
 
-    out: list[Any] = []
+    out: list[T] = []
     for obj in objects:
         if getattr(obj, "removed", False) or obj.id in done:
             continue

@@ -67,7 +67,8 @@ export function computeDropdownPosition({
   const margin = 8;
   const offset = 4;
   const safeTop = Math.max(margin, viewportTopOffset + 4);
-  const targetWidth = Math.min(Math.max(triggerRect.width, minWidth), Math.max(120, viewportWidth - margin * 2));
+  const maxAllowedWidth = Math.max(0, viewportWidth - margin * 2);
+  const targetWidth = Math.min(Math.max(triggerRect.width, minWidth), maxAllowedWidth);
 
   let left = align === 'start' ? triggerRect.left : triggerRect.right - targetWidth;
   if (left < margin) {
@@ -242,16 +243,28 @@ export function useDropdownPosition({
       onClose();
     };
 
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+        triggerRef.current?.focus();
+      }
+    };
+
     window.addEventListener('resize', handleResize);
     window.visualViewport?.addEventListener('resize', handleResize);
     window.addEventListener('scroll', handleScroll, true);
     document.addEventListener('mousedown', handleMouseDown);
+    document.addEventListener('keydown', handleKeyDown, true);
 
     return () => {
       window.removeEventListener('resize', handleResize);
       window.visualViewport?.removeEventListener('resize', handleResize);
       window.removeEventListener('scroll', handleScroll, true);
       document.removeEventListener('mousedown', handleMouseDown);
+      document.removeEventListener('keydown', handleKeyDown, true);
     };
   }, [open, updatePosition, triggerRef, menuRef, onClose]);
 
@@ -473,7 +486,7 @@ export function SelectDropdown({
           maxHeight: position.maxHeight,
         }}
         className={clsx(
-          'mxu-overlay-surface fixed overflow-y-auto rounded-[10px] border border-border-strong bg-bg-elevated p-1 shadow-[var(--mp-shadow-popover)] outline-none animate-in fade-in zoom-in-95 duration-100',
+          'mxu-overlay-surface fixed overflow-y-auto rounded-[10px] border border-border-strong bg-bg-elevated p-1 shadow-[var(--mp-shadow-popover)] outline-none animate-in fade-in zoom-in-95 duration-100 motion-reduce:animate-none',
           portalZClass,
         )}
       >
@@ -540,7 +553,7 @@ export function SelectDropdown({
         ref={triggerRef}
         type="button"
         role="combobox"
-        aria-label={ariaLabel && triggerText ? `${ariaLabel}: ${triggerText}` : ariaLabel}
+        aria-label={ariaLabel && triggerText && ariaLabel !== triggerText ? `${ariaLabel}: ${triggerText}` : ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listboxId : undefined}

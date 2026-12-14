@@ -21,6 +21,9 @@ import math
 from typing import Any, Iterable, Mapping, Sequence
 
 import numpy as np
+from numpy.typing import NDArray
+
+from maapetit.agent.img_types import Frame
 
 __all__ = [
     "AEProjectionInfo", "PanoChart", "Sim2Measurement", "Sim2Result", "TileOverlap",
@@ -34,14 +37,14 @@ _EPS = 1e-12
 _DEFAULT_VIEWPORT = (90.0, 72.0, 1120.0, 398.0)
 
 # ---------------------------------------------------------------- Sim(2) 基础
-def sim2_matrix(theta_rad: float, scale: float, tx: float, ty: float) -> np.ndarray:
+def sim2_matrix(theta_rad: float, scale: float, tx: float, ty: float) -> Frame:
     """构造 3x3 相似变换 `[sR | t]`（图像坐标 y 向下，θ 逆时针为正）。"""
     c, s = math.cos(float(theta_rad)), math.sin(float(theta_rad))
     sc, ss = float(scale) * c, float(scale) * s
     return np.array([[sc, -ss, float(tx)], [ss, sc, float(ty)], [0.0, 0.0, 1.0]], dtype=np.float64)
 
 
-def decompose_sim2(mat: np.ndarray | Sequence[Sequence[float]]) -> tuple[float, float, float, float]:
+def decompose_sim2(mat: Frame | Sequence[Sequence[float]]) -> tuple[float, float, float, float]:
     """把 2x3/3x3 矩阵拆成 `(θ, s, tx, ty)`；对含轻微剪切的输入取最优旋转与平均尺度。"""
     m = np.asarray(mat, dtype=np.float64)
     a = m[:2, :2]
@@ -53,7 +56,7 @@ def decompose_sim2(mat: np.ndarray | Sequence[Sequence[float]]) -> tuple[float, 
     return (theta, scale, float(m[0, 2]), float(m[1, 2]))
 
 
-def project_sim2(mat: np.ndarray | Sequence[Sequence[float]]) -> np.ndarray:
+def project_sim2(mat: Frame | Sequence[Sequence[float]]) -> Frame:
     """把任意 2x3 仿射投影到最近相似变换（极分解），用于 6-DOF → Sim(2) 测量。"""
     m = np.asarray(mat, dtype=np.float64)
     a = m[:2, :2]
@@ -70,7 +73,7 @@ def project_sim2(mat: np.ndarray | Sequence[Sequence[float]]) -> np.ndarray:
     return sim2_matrix(theta, scale, float(m[0, 2]), float(m[1, 2]))
 
 
-def _as_3x3(mat: np.ndarray | Sequence[Sequence[float]]) -> np.ndarray:
+def _as_3x3(mat: Frame | Sequence[Sequence[float]]) -> Frame:
     m = np.asarray(mat, dtype=np.float64)
     if m.ndim != 2 or m.shape[0] < 2 or m.shape[1] < 3:
         raise ValueError("expected a 2x3 or 3x3 transform")
@@ -81,7 +84,7 @@ def _as_3x3(mat: np.ndarray | Sequence[Sequence[float]]) -> np.ndarray:
     return out
 
 
-def _sim2_inv(m: np.ndarray) -> np.ndarray:
+def _sim2_inv(m: Frame) -> Frame:
     m = _as_3x3(m)
     a = m[:2, :2]
     det = float(a[0, 0] * a[1, 1] - a[0, 1] * a[1, 0])
@@ -93,11 +96,11 @@ def _sim2_inv(m: np.ndarray) -> np.ndarray:
                      [0.0, 0.0, 1.0]], dtype=np.float64)
 
 
-def _params_to_matrix(p: np.ndarray) -> np.ndarray:
+def _params_to_matrix(p: Frame) -> Frame:
     return sim2_matrix(float(p[0]), math.exp(float(p[1])), float(p[2]), float(p[3]))
 
 
-def _matrices_to_params(transforms: Mapping[int, np.ndarray]) -> tuple[np.ndarray, list[int]]:
+def _matrices_to_params(transforms: Mapping[int, Frame]) -> tuple[NDArray[np.float64], list[int]]:
     nodes = sorted(int(k) for k in transforms)
     x = np.zeros((len(nodes) * 4,), dtype=np.float64)
     for idx, node in enumerate(nodes):
@@ -107,24 +110,24 @@ def _matrices_to_params(transforms: Mapping[int, np.ndarray]) -> tuple[np.ndarra
 
 
 # ---------------------------------------------------------------- 重叠关系
-def _transform_corners(m: np.ndarray, tile_w: float, tile_h: float) -> np.ndarray:
+def _transform_corners(m: Frame, tile_w: float, tile_h: float) -> Frame:
     corners = np.array([[0.0, 0.0], [tile_w, 0.0], [tile_w, tile_h], [0.0, tile_h]], dtype=np.float64)
     return corners @ m[:, :2].T + m[:, 2]
 
 
-def tile_polygon(mat: np.ndarray | Sequence[Sequence[float]], tile_w: float, tile_h: float) -> np.ndarray:
+def tile_polygon(mat: Frame | Sequence[Sequence[float]], tile_w: float, tile_h: float) -> Frame:
     """瓦片四角在 canvas 坐标下的凸多边形（顺序与角点一致）。"""
     return _transform_corners(np.asarray(mat, dtype=np.float64)[:2, :3], tile_w, tile_h)
 
 
-def _signed_area(poly: np.ndarray) -> float:
+def _signed_area(poly: Frame) -> float:
     if len(poly) < 3:
         return 0.0
     x, y = poly[:, 0], poly[:, 1]
     return 0.5 * float(np.sum(x * np.roll(y, -1) - y * np.roll(x, -1)))
 
 
-def _clip_convex_polygon(subject: np.ndarray, clip: np.ndarray) -> np.ndarray:
+def _clip_convex_polygon(subject: Frame, clip: Frame) -> Frame:
     """Sutherland–Hodgman 凸多边形裁剪（Sutherland & Hodgman 1974）。"""
     if len(subject) < 3 or len(clip) < 3:
         return np.zeros((0, 2), dtype=np.float64)
@@ -135,7 +138,7 @@ def _clip_convex_polygon(subject: np.ndarray, clip: np.ndarray) -> np.ndarray:
         edge = b - a
         inp, out = out, []
 
-        def _inside(p: np.ndarray) -> bool:
+        def _inside(p: Frame) -> bool:
             return sign * float(edge[0] * (p[1] - a[1]) - edge[1] * (p[0] - a[0])) >= -1e-9
 
         if not inp:
@@ -154,7 +157,7 @@ def _clip_convex_polygon(subject: np.ndarray, clip: np.ndarray) -> np.ndarray:
     return np.asarray(out, dtype=np.float64) if out else np.zeros((0, 2), dtype=np.float64)
 
 
-def _segment_intersect(p: np.ndarray, q: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+def _segment_intersect(p: Frame, q: Frame, a: Frame, b: Frame) -> Frame:
     d1, d2 = q - p, b - a
     den = d1[0] * d2[1] - d1[1] * d2[0]
     if abs(den) < 1e-12:
@@ -163,7 +166,7 @@ def _segment_intersect(p: np.ndarray, q: np.ndarray, a: np.ndarray, b: np.ndarra
     return p + t * d1
 
 
-def _polygon_area_centroid(poly: np.ndarray) -> tuple[float, np.ndarray]:
+def _polygon_area_centroid(poly: Frame) -> tuple[float, Frame]:
     if len(poly) < 3:
         return (0.0, np.zeros(2, dtype=np.float64))
     x, y = poly[:, 0], poly[:, 1]
@@ -190,7 +193,7 @@ class TileOverlap:
 
 
 def detect_tile_overlaps(
-    transforms: Mapping[int, np.ndarray], tile_w: float, tile_h: float, *,
+    transforms: Mapping[int, Frame], tile_w: float, tile_h: float, *,
     min_overlap_ratio: float = 0.02, min_overlap_px: float = 1024.0, max_edges: int | None = None,
 ) -> list[TileOverlap]:
     """用瓦片凸多边形相交检测重叠（比 bbox 近似更稳），按重叠面积给权重。"""
@@ -235,13 +238,13 @@ class Sim2Measurement:
     ty: float
     weight: float = 1.0
 
-    def matrix(self) -> np.ndarray:
+    def matrix(self) -> Frame:
         return sim2_matrix(self.theta_rad, math.exp(self.log_scale), self.tx, self.ty)
 
 
 @dataclass
 class Sim2Result:
-    transforms: dict[int, np.ndarray]
+    transforms: dict[int, Frame]
     params: dict[int, tuple[float, float, float, float]]  # (θ, log s, tx, ty)
     gauge: str
     root: int
@@ -258,7 +261,7 @@ class Sim2Result:
 
 
 def build_sim2_measurements(
-    transforms: Mapping[int, np.ndarray], overlaps: Sequence[TileOverlap], *, min_weight: float = 0.05
+    transforms: Mapping[int, Frame], overlaps: Sequence[TileOverlap], *, min_weight: float = 0.05
 ) -> list[Sim2Measurement]:
     """把每对重叠瓦片的相对 6-DOF 仿射投影成相对 Sim(2)，并用重叠质心锚定平移。
 
@@ -286,8 +289,8 @@ def build_sim2_measurements(
 
 
 def _measurement_residual(
-    ti: np.ndarray, tj: np.ndarray, meas: Sim2Measurement, sigmas: tuple[float, float, float]
-) -> np.ndarray:
+    ti: Frame, tj: Frame, meas: Sim2Measurement, sigmas: tuple[float, float, float]
+) -> Frame:
     m = meas.matrix()
     e = _sim2_inv(tj) @ ti @ _sim2_inv(m)
     lin = e[:2, :2]
@@ -299,8 +302,8 @@ def _measurement_residual(
 
 
 def _jacobian_block(
-    xi: np.ndarray, xj: np.ndarray, meas: Sim2Measurement, sigmas: tuple[float, float, float]
-) -> np.ndarray:
+    xi: Frame, xj: Frame, meas: Sim2Measurement, sigmas: tuple[float, float, float]
+) -> Frame:
     """对 (i, j) 各 4 个参数做中心差分，返回 4x8 归一化残差雅可比。"""
     steps = np.array([1e-5, 1e-5, 1e-2, 1e-2], dtype=np.float64)
     jac = np.zeros((4, 8), dtype=np.float64)
@@ -324,7 +327,7 @@ def _huber_cost(norm: float) -> float:
 
 
 def _measurement_stats(
-    x: np.ndarray, nodes: list[int], measurements: Sequence[Sim2Measurement],
+    x: Frame, nodes: list[int], measurements: Sequence[Sim2Measurement],
     sigmas: tuple[float, float, float],
 ) -> tuple[float, float, float, float, float]:
     rms_t, rms_r, rms_s, max_px, total = 0.0, 0.0, 0.0, 0.0, 0.0
@@ -350,7 +353,7 @@ def _measurement_stats(
 
 
 def bundle_adjust_sim2(
-    initial: Mapping[int, np.ndarray], measurements: Sequence[Sim2Measurement], *, root: int | None = None,
+    initial: Mapping[int, Frame], measurements: Sequence[Sim2Measurement], *, root: int | None = None,
     gauge: str = "root", max_iterations: int = 40, rot_sigma_deg: float = 0.25,
     scale_sigma: float = 0.004, translation_sigma_px: float = 2.0,
     tolerance: float = 1e-10, damping: float = 1e-3, gauge_weight: float = 1e6,
@@ -378,7 +381,7 @@ def bundle_adjust_sim2(
     free = np.array([k for k in range(len(x)) if k not in fixed], dtype=np.int64)
     col_of = {int(param): pos for pos, param in enumerate(free)}
 
-    def _cost(vec: np.ndarray) -> float:
+    def _cost(vec: Frame) -> float:
         cost = 0.0
         for meas in measurements:
             bi, bj = index[meas.i] * 4, index[meas.j] * 4
@@ -463,7 +466,7 @@ def bundle_adjust_sim2(
 
 
 def choose_root_tile(
-    transforms: Mapping[int, np.ndarray], tile_w: float, tile_h: float,
+    transforms: Mapping[int, Frame], tile_w: float, tile_h: float,
     center_xy: tuple[float, float] | None,
 ) -> int:
     """选最靠近岛心的瓦片作根：根固定时全局平移/尺度误差在岛心附近最小。"""
@@ -484,7 +487,7 @@ def choose_root_tile(
 
 
 def refine_tile_sim2(
-    transforms: Mapping[int, np.ndarray],
+    transforms: Mapping[int, Frame],
     *,
     tile_w: float,
     tile_h: float,
@@ -556,12 +559,13 @@ class PanoChart:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "PanoChart":
+        rx, ry, rw, rh = (float(v) for v in (data.get("viewport_roi") or _DEFAULT_VIEWPORT))
         return cls(max(200.0, float(data.get("R_px", 3450.0))), float(data.get("phi0_deg", -40.0)),
                    max(0.5, min(2.5, float(data.get("y_stretch", 1.0)))), float(data.get("cx", 640.0)),
-                   float(data.get("cy", 360.0)), tuple(float(v) for v in (data.get("viewport_roi") or _DEFAULT_VIEWPORT)),
+                   float(data.get("cy", 360.0)), (rx, ry, rw, rh),
                    str(data.get("model", "spherical_pinhole_v2")))
 
-    def pano_to_lonlat(self, x: float | np.ndarray, y: float | np.ndarray) -> tuple[Any, Any]:
+    def pano_to_lonlat(self, x: float | Frame, y: float | Frame) -> tuple[Any, Any]:
         rx, ry, _, _ = self.viewport_roi
         xa = np.asarray(x, dtype=np.float64)
         ya = np.asarray(y, dtype=np.float64)
@@ -571,7 +575,7 @@ class PanoChart:
             return (float(lon), float(lat))
         return (lon, lat)
 
-    def lonlat_to_pano(self, lon_deg: float | np.ndarray, lat_deg: float | np.ndarray) -> tuple[Any, Any]:
+    def lonlat_to_pano(self, lon_deg: float | Frame, lat_deg: float | Frame) -> tuple[Any, Any]:
         rx, ry, _, _ = self.viewport_roi
         lon = np.asarray(lon_deg, dtype=np.float64)
         lat = np.asarray(lat_deg, dtype=np.float64)
@@ -720,20 +724,21 @@ def ae_pixel_to_pano(col: float, row: float, info: AEProjectionInfo | Mapping[st
     xe = float(data["x0_east_px"]) + float(col)
     yn = float(data["y0_north_px"]) - float(row)
     lat, lon = _ae_world(data, xe, yn)
-    return _info_chart(info, chart).lonlat_to_pano(lon, lat)
+    px, py = _info_chart(info, chart).lonlat_to_pano(lon, lat)
+    return float(px), float(py)
 
 
-def _pano_border_points(w: int, h: int, samples: int = 64) -> tuple[np.ndarray, np.ndarray]:
+def _pano_border_points(w: int, h: int, samples: int = 64) -> tuple[Frame, Frame]:
     ts = np.linspace(0.0, 1.0, max(8, int(samples)))
     return (np.concatenate([ts * w, np.full_like(ts, w), (1.0 - ts) * w, np.zeros_like(ts)]),
             np.concatenate([np.zeros_like(ts), ts * h, np.full_like(ts, h), (1.0 - ts) * h]))
 
 
 def resample_pano_to_ae(
-    pano: np.ndarray, meta: Mapping[str, Any], *, center_xy: tuple[float, float] | None = None,
+    pano: Frame, meta: Mapping[str, Any], *, center_xy: tuple[float, float] | None = None,
     radius_px: float | None = None, max_side: int = 4096, max_sigma_deg: float = 60.0,
     margin_px: float = 12.0,
-) -> tuple[np.ndarray, AEProjectionInfo]:
+) -> tuple[Frame, AEProjectionInfo]:
     """把拼接 pano 重采样到以岛心为中心的方位等距图（输出 `(H, W, 3) uint8`）。"""
     if pano is None or getattr(pano, "size", 0) == 0 or pano.ndim < 2:
         raise ValueError("pano must be a non-empty 2D/3D image")
@@ -788,9 +793,9 @@ def resample_pano_to_ae(
     return (out, info)
 
 
-def cv2_remap(pano: np.ndarray, map_x: np.ndarray, map_y: np.ndarray) -> np.ndarray:
+def cv2_remap(pano: Frame, map_x: Frame, map_y: Frame) -> Frame:
     """延迟导入 OpenCV，避免仅用 Sim(2)/投影数学时也必须加载 cv2。"""
     import cv2
 
     return cv2.remap(pano, map_x, map_y, interpolation=cv2.INTER_LINEAR,
-                     borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+                     borderMode=cv2.BORDER_CONSTANT)

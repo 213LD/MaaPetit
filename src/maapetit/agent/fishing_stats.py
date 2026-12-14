@@ -1,7 +1,7 @@
 """Local 06:00-game-day fishing statistics ledger for 《星布谷地》(Petit Planet).
 
-Registration-free module safe to import from all fishing actions (`fishing.py`,
-`coastal_fishing.py`, `bazaar_bridge_fishing.py`) and resident assist
+Registration-free module safe to import from all fishing actions (`coastal_fishing.py`,
+`inland_lake_fishing.py`, `bazaar_bridge_fishing.py`) and resident assist
 (`daily/exploration.py`).
 
 Design highlights (aligned with MaaNikki's adventure report architecture):
@@ -16,25 +16,50 @@ Design highlights (aligned with MaaNikki's adventure report architecture):
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import re
+import tempfile
 import time
+from typing import TYPE_CHECKING, Any, Protocol
 from uuid import uuid4
 
 from maapetit.agent.daily.clock import server_day_key, server_now
 from maapetit.agent.file_io import read_json, write_json
 from maapetit.agent.fish_rarity import RARE_TIERS, resolve_fish_rarity
+from maapetit.agent.img_types import Frame
 from maapetit.paths import app_root
+
+if TYPE_CHECKING:
+    from maapetit.agent.daily.runtime import OCRHit
+
+
+class _UidOcrRuntime(Protocol):
+    def ocr(
+        self,
+        *,
+        roi: Sequence[int],
+        frame: Frame | None = None,
+    ) -> Sequence[OCRHit]: ...
+    def capture(self) -> Frame: ...
 
 ROOT = app_root()
 SCHEMA_VERSION = 1
 MAX_DAYS = 400
 MAX_SESSIONS_PER_DAY = 200
-VALID_MODES = ("spot", "coastal", "bazaar_bridge", "assist")
+VALID_MODES = ("spot", "coastal", "bazaar_bridge", "inland_lake", "assist")
+# One-time cleanup for v0.2.6-beta.1 issue #268 (`FishingSessionTracker.sync()`
+# shadowing `new_catches` with total `catches`).
+POLLUTED_NEW_CATCHES_MIGRATION_ID = "cleanup_v026_beta1_new_catches"
+# v0.2.6-beta.1 was tagged at 2026-12-10T15:46:00Z and fixed in v0.2.6-beta.2 at
+# 2026-12-11T15:35:50Z (commit 58e7745). Keep a ~24h buffer after beta.2 for
+# delayed upgraders while bounding rule 2 so post-window sessions are never hit.
+POLLUTED_NEW_CATCHES_WINDOW_START_EPOCH = datetime(2026, 12, 10, 15, 0, 0, tzinfo=timezone.utc).timestamp()
+POLLUTED_NEW_CATCHES_WINDOW_END_EPOCH = datetime(2026, 12, 12, 16, 0, 0, tzinfo=timezone.utc).timestamp()
+POLLUTED_NEW_CATCHES_HIGH_COUNT_THRESHOLD = 10
 # Bottom-right HUD UID strip (verified on 16:9 / 16:10 / ultrawide captures: "UID: 123456789").
 UID_OCR_REF_SIZE = (1280, 720)
 UID_OCR_REF_BOX = (240, 40)
@@ -70,21 +95,25 @@ def compute_uid_ocr_roi(frame_shape: tuple[int, ...]) -> tuple[int, int, int, in
 
 def extract_uid_from_texts(texts: Iterable[str]) -> str | None:
     """Extract a player UID string from bottom-right HUD OCR texts, requiring an explicit `UID` prefix."""
-    lines = [t.strip() for t in texts if isinstance(t, str) and t.strip()]
+    lines = [t.strip() for t in texts if t.strip()]
     if not lines:
         return None
     for line in lines:
         match = _UID_LABEL_RE.search(line)
         if match:
-            return match.group(1)
+            start, end = match.span(1)
+            return line[start:end]
     joined = "".join("".join(lines).split())
     match = _UID_LABEL_RE.search(joined)
-    return match.group(1) if match else None
+    if match:
+        start, end = match.span(1)
+        return joined[start:end]
+    return None
 
 
 def detect_account_key(
-    runtime,
-    frame=None,
+    runtime: _UidOcrRuntime,
+    frame: Frame | None = None,
     *,
     min_score: float = UID_OCR_MIN_SCORE,
 ) -> str | None:
@@ -92,33 +121,21 @@ def detect_account_key(
 
     Never raises and never logs the raw UID to preserve telemetry/diagnostic privacy boundaries.
     """
-    ocr_fn = getattr(runtime, "ocr", None)
-    if not callable(ocr_fn):
-        return None
     try:
-        img = frame
-        if img is None:
-            capture_fn = getattr(runtime, "capture", None)
-            if callable(capture_fn):
-                img = capture_fn()
-        if img is None or getattr(img, "ndim", 0) != 3:
+        img = runtime.capture() if frame is None else frame
+        if img.ndim != 3:
             return None
         h, w = img.shape[:2]
         if h < 40 or w < 120:
             return None
         roi = compute_uid_ocr_roi((h, w))
-        hits = ocr_fn(roi=roi, frame=img) or ()
+        hits = runtime.ocr(roi=roi, frame=img)
         ordered: list[tuple[int, str]] = []
         for hit in hits:
-            text = getattr(hit, "text", None)
-            if not isinstance(text, str) or not text.strip():
+            text = hit.text.strip()
+            if not text or float(hit.score) < min_score:
                 continue
-            score = float(getattr(hit, "score", 1.0) or 0.0)
-            if score < min_score:
-                continue
-            box = getattr(hit, "box", None)
-            bx = int(box[0]) if isinstance(box, (tuple, list)) and len(box) == 4 else 0
-            ordered.append((bx, text.strip()))
+            ordered.append((int(hit.box[0]), text))
         if not ordered:
             return None
         ordered.sort(key=lambda item: item[0])
@@ -141,6 +158,135 @@ def stats_path(root: Path | None = None, account_key: str = "default") -> Path:
     if normalized.startswith("CN:"):
         return base / "CN" / f"{normalized[3:]}.json"
     return base / "default.json"
+
+
+def list_known_account_uids(root: Path | None = None) -> tuple[str, ...]:
+    """Return known numeric UIDs discovered across local fishing and harvest stats ledgers.
+
+    Drops any UID that is a strict prefix of a longer UID already on disk so earlier
+    truncated files cannot poison prefix repair.
+    """
+    fishing_dir = stats_dir(root)
+    raw_uids: set[str] = set()
+    for folder in (
+        fishing_dir / "CN",
+        fishing_dir.parent / "harvest_stats" / "CN",
+    ):
+        if not folder.is_dir():
+            continue
+        try:
+            for item in folder.glob("*.json"):
+                uid = item.stem.strip()
+                if 6 <= len(uid) <= 32 and uid.isascii() and uid.isdigit():
+                    raw_uids.add(uid)
+        except OSError:
+            continue
+    canonical = sorted(
+        uid
+        for uid in raw_uids
+        if not any(other != uid and other.startswith(uid) for other in raw_uids)
+    )
+    return tuple(canonical)
+
+
+class ResidentAccountResolver:
+    """Stabilize bottom-right HUD UID OCR against right-edge digit truncation.
+
+    In 16:10 or bright terrain scenes, PaddleOCR can clip the trailing 1-3 digits of
+    the translucent `UID:` watermark (e.g. `102337275` -> `102337` or `10233727`)
+    while still reporting >=0.99 confidence. This resolver:
+    1. Repairs a truncated prefix when it uniquely matches a longer local UID on disk.
+    2. Never downgrades an already-confirmed UID to a shorter prefix of itself.
+    3. Requires consecutive confirmation before switching away from a confirmed UID
+       or accepting an unseen <9-digit UID as a brand-new account.
+    """
+
+    MIN_DIRECT_BIND_DIGITS = 9
+    SWITCH_CONFIRM_COUNT = 2
+    SHORT_UID_CONFIRM_COUNT = 3
+
+    def __init__(self, *, root: Path | None = None) -> None:
+        self.root = root
+        self.confirmed_key: str | None = None
+        self._pending_key: str | None = None
+        self._pending_hits: int = 0
+
+    @staticmethod
+    def _uid_digits(account_key: str | None) -> str | None:
+        norm = normalize_account_key(account_key)
+        if norm.startswith("CN:"):
+            return norm[3:]
+        return None
+
+    @staticmethod
+    def _repair_with_known_uids(digits: str, known: tuple[str, ...]) -> str | None:
+        if not known or digits in known:
+            return digits
+        super_matches = [k for k in known if len(k) > len(digits) and k.startswith(digits)]
+        if len(super_matches) == 1:
+            return super_matches[0]
+        if len(super_matches) > 1:
+            return None
+        return digits
+
+    def resolve(self, raw_detected_key: str | None) -> str | None:
+        raw_digits = self._uid_digits(raw_detected_key)
+        if raw_digits is None:
+            return self.confirmed_key
+
+        known = list_known_account_uids(self.root)
+        repaired = self._repair_with_known_uids(raw_digits, known)
+        if repaired is None:
+            return self.confirmed_key
+        digits = repaired
+        candidate_key = f"CN:{digits}"
+
+        cur_digits = self._uid_digits(self.confirmed_key)
+        if cur_digits is not None:
+            if digits == cur_digits or cur_digits.startswith(digits):
+                self._pending_key = None
+                self._pending_hits = 0
+                return self.confirmed_key
+            if digits.startswith(cur_digits) and (
+                len(cur_digits) < self.MIN_DIRECT_BIND_DIGITS or digits in known
+            ):
+                self.confirmed_key = candidate_key
+                self._pending_key = None
+                self._pending_hits = 0
+                return self.confirmed_key
+            if self._pending_key == candidate_key:
+                self._pending_hits += 1
+            else:
+                self._pending_key = candidate_key
+                self._pending_hits = 1
+            required = (
+                self.SWITCH_CONFIRM_COUNT
+                if len(digits) >= self.MIN_DIRECT_BIND_DIGITS
+                else self.SHORT_UID_CONFIRM_COUNT
+            )
+            if self._pending_hits >= required:
+                self.confirmed_key = candidate_key
+                self._pending_key = None
+                self._pending_hits = 0
+            return self.confirmed_key
+
+        if digits in known or len(digits) >= self.MIN_DIRECT_BIND_DIGITS:
+            self.confirmed_key = candidate_key
+            self._pending_key = None
+            self._pending_hits = 0
+            return self.confirmed_key
+
+        if self._pending_key == candidate_key:
+            self._pending_hits += 1
+        else:
+            self._pending_key = candidate_key
+            self._pending_hits = 1
+        if self._pending_hits >= self.SHORT_UID_CONFIRM_COUNT:
+            self.confirmed_key = candidate_key
+            self._pending_key = None
+            self._pending_hits = 0
+            return self.confirmed_key
+        return None
 
 
 @contextmanager
@@ -171,18 +317,19 @@ def _stats_lock(root: Path | None = None):
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def _blank_ledger(account_key: str = "default") -> dict:
+def _blank_ledger(account_key: str = "default") -> dict[str, Any]:
     return {
         "schema_version": SCHEMA_VERSION,
         "scope": "fishing_stats",
         "account_key": account_key,
         "updated_at": None,
+        "migrations": [POLLUTED_NEW_CATCHES_MIGRATION_ID],
         "totals": _empty_totals(),
         "days": {},
     }
 
 
-def _empty_mode_bucket() -> dict:
+def _empty_mode_bucket() -> dict[str, Any]:
     return {
         "sessions": 0,
         "completed": 0,
@@ -202,7 +349,7 @@ def _empty_mode_bucket() -> dict:
     }
 
 
-def _empty_totals() -> dict:
+def _empty_totals() -> dict[str, Any]:
     return {
         "first_recorded_at": None,
         "active_days": 0,
@@ -278,10 +425,10 @@ def _merge_rare_fish_map(
     return rarity_map, purple_named, gold_named
 
 
-def _sanitize_meta(meta: dict | None) -> dict:
-    if not isinstance(meta, dict):
+def _sanitize_meta(meta: Mapping[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(meta, Mapping):
         return {}
-    cleaned: dict = {}
+    cleaned: dict[str, Any] = {}
     for k, v in list(meta.items())[:24]:
         ks = str(k or "").strip()[:40]
         if not ks or v is None:
@@ -291,9 +438,9 @@ def _sanitize_meta(meta: dict | None) -> dict:
     return cleaned
 
 
-def _sanitize_hourly(hourly: dict | None) -> dict[str, dict[str, int]]:
+def _sanitize_hourly(hourly: Mapping[str, Any] | None) -> dict[str, dict[str, int]]:
     cleaned: dict[str, dict[str, int]] = {}
-    if not isinstance(hourly, dict):
+    if not isinstance(hourly, Mapping):
         return cleaned
     for raw_hour, raw_bucket in hourly.items():
         if not isinstance(raw_bucket, dict):
@@ -324,8 +471,8 @@ def _sanitize_hourly(hourly: dict | None) -> dict[str, dict[str, int]]:
     return cleaned
 
 
-def _sanitize_last_catch(last_catch: dict | None) -> dict | None:
-    if not isinstance(last_catch, dict):
+def _sanitize_last_catch(last_catch: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(last_catch, Mapping):
         return None
     caught_at = str(last_catch.get("time") or "").strip()[:40]
     if not caught_at:
@@ -348,7 +495,7 @@ def _sanitize_last_catch(last_catch: dict | None) -> dict | None:
     }
 
 
-def _recompute_day(day_doc: dict) -> dict:
+def _recompute_day(day_doc: dict[str, Any]) -> dict[str, Any]:
     sessions = day_doc.get("sessions")
     if not isinstance(sessions, list):
         sessions = []
@@ -359,8 +506,8 @@ def _recompute_day(day_doc: dict) -> dict:
     merged_fish_rarity: dict[str, str] = {}
     merged_radiant_fish: dict[str, int] = {}
     merged_hourly: dict[str, dict[str, int]] = {}
-    latest_catch: dict | None = None
-    by_mode: dict[str, dict] = {}
+    latest_catch: dict[str, Any] | None = None
+    by_mode: dict[str, dict[str, Any]] = {}
     total_casts = 0
     total_catches = 0
     total_gold = 0
@@ -508,10 +655,10 @@ def _recompute_day(day_doc: dict) -> dict:
     return res
 
 
-def _recompute_totals(days: dict[str, dict]) -> dict:
+def _recompute_totals(days: dict[str, dict[str, Any]]) -> dict[str, Any]:
     totals = _empty_totals()
-    fish_stats: dict[str, dict] = {}
-    by_mode: dict[str, dict] = {}
+    fish_stats: dict[str, dict[str, Any]] = {}
+    by_mode: dict[str, dict[str, Any]] = {}
     active_days = 0
     first_at: str | None = None
     best_cph = 0.0
@@ -622,6 +769,573 @@ def _recompute_totals(days: dict[str, dict]) -> dict:
     return totals
 
 
+def _parse_iso_epoch(value: object) -> float | None:
+    """Parse an ISO-8601 timestamp into POSIX seconds for timezone-safe ordering."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.astimezone()
+    return dt.timestamp()
+
+
+def _timestamp_sort_key(value: object) -> tuple[int, float, str]:
+    text = value.strip() if isinstance(value, str) else ""
+    if not text:
+        return (1, float("inf"), "")
+    epoch = _parse_iso_epoch(text)
+    if epoch is not None:
+        return (0, epoch, text)
+    return (0, float("inf"), text)
+
+
+def _session_freshness_key(entry: dict[str, object]) -> tuple[float, str]:
+    for field in ("updated_at", "ended_at", "started_at"):
+        val = entry.get(field)
+        if isinstance(val, str) and val.strip():
+            epoch = _parse_iso_epoch(val)
+            return (epoch if epoch is not None else float("-inf"), val.strip())
+    return (float("-inf"), "")
+
+
+def _session_order_key(
+    day_key: str,
+    idx: int,
+    entry: Mapping[Any, Any],
+) -> tuple[int, float, str, int]:
+    """Chronological ordering key for selecting the newest session across all days."""
+    for field in ("started_at", "updated_at", "ended_at"):
+        val = entry.get(field)
+        if isinstance(val, str) and val.strip():
+            epoch = _parse_iso_epoch(val)
+            if epoch is not None:
+                return (1, epoch, day_key, idx)
+    return (0, 0.0, day_key, idx)
+
+
+def _mark_session_interrupted(entry: dict[Any, Any]) -> None:
+    entry["status"] = "interrupted"
+    ended_at = entry.get("ended_at")
+    if not isinstance(ended_at, str) or not ended_at.strip():
+        for field in ("updated_at", "started_at"):
+            val = entry.get(field)
+            if isinstance(val, str) and val.strip():
+                entry["ended_at"] = val.strip()
+                break
+
+
+def _reconcile_running_sessions(
+    days: dict[str, dict[str, Any]],
+    *,
+    active_session_key: tuple[str, str] | None = None,
+) -> set[str]:
+    """Ensure at most one active `running` session exists across all ledger days.
+
+    When `active_session_key` (`(day_key, session_id)`) is provided for an active
+    `running` upsert, every other `running` session across all days is converted
+    to `interrupted`. Otherwise (finished upsert or ledger merge), any `running`
+    session that is not the single chronologically newest session in the ledger
+    is converted to `interrupted`.
+
+    Returns the set of `day_key`s whose session list was mutated.
+    """
+    candidates: list[tuple[str, int, dict[Any, Any]]] = []
+    for raw_day_key in sorted(days.keys()):
+        day_doc = days.get(raw_day_key)
+        if not isinstance(day_doc, dict):
+            continue
+        sessions = day_doc.get("sessions")
+        if not isinstance(sessions, list):
+            continue
+        for idx, entry in enumerate(sessions):
+            if isinstance(entry, dict):
+                candidates.append((raw_day_key, idx, entry))
+
+    if not candidates:
+        return set()
+
+    newest_day_key, newest_idx, _ = max(
+        candidates,
+        key=lambda item: _session_order_key(item[0], item[1], item[2]),
+    )
+
+    touched_days: set[str] = set()
+    for cur_day_key, idx, entry in candidates:
+        if str(entry.get("status") or "") != "running":
+            continue
+        if active_session_key is not None:
+            cur_sid = str(entry.get("session_id") or "")
+            if (cur_day_key, cur_sid) == active_session_key:
+                continue
+        elif (cur_day_key, idx) == (newest_day_key, newest_idx):
+            continue
+        _mark_session_interrupted(entry)
+        touched_days.add(cur_day_key)
+    return touched_days
+
+
+def _ledger_session_count(doc: object) -> int:
+    if not isinstance(doc, dict) or doc.get("schema_version") != SCHEMA_VERSION:
+        return 0
+    days = doc.get("days")
+    if not isinstance(days, dict):
+        return 0
+    count = 0
+    for day_doc in days.values():
+        if not isinstance(day_doc, dict):
+            continue
+        sessions = day_doc.get("sessions")
+        if isinstance(sessions, list):
+            count += sum(1 for entry in sessions if isinstance(entry, dict))
+    return count
+
+
+def _ledger_earliest_timestamp(doc: dict[str, object]) -> tuple[int, float, str]:
+    best: tuple[int, float, str] = (1, float("inf"), "")
+    days = doc.get("days")
+    if isinstance(days, dict):
+        for day_doc in days.values():
+            if not isinstance(day_doc, dict):
+                continue
+            sessions = day_doc.get("sessions")
+            if not isinstance(sessions, list):
+                continue
+            for entry in sessions:
+                if not isinstance(entry, dict):
+                    continue
+                for field in ("started_at", "updated_at", "ended_at"):
+                    cand = _timestamp_sort_key(entry.get(field))
+                    if cand[0] == 0:
+                        if cand < best:
+                            best = cand
+                        break
+    if best[0] == 0:
+        return best
+    totals = doc.get("totals")
+    if isinstance(totals, dict):
+        cand = _timestamp_sort_key(totals.get("first_recorded_at"))
+        if cand[0] == 0:
+            return cand
+    return _timestamp_sort_key(doc.get("updated_at"))
+
+
+def _has_legacy_default_marker(doc: object) -> bool:
+    if not isinstance(doc, dict):
+        return False
+    sources = doc.get("legacy_sources")
+    return isinstance(sources, list) and "default" in sources
+
+
+def _has_migration_marker(doc: object, migration_id: str) -> bool:
+    if not isinstance(doc, dict):
+        return False
+    migrations = doc.get("migrations")
+    return isinstance(migrations, list) and migration_id in migrations
+
+
+def _add_migration_marker(doc: dict[str, Any], migration_id: str) -> None:
+    raw = doc.get("migrations")
+    migrations = [str(m) for m in raw if isinstance(m, str) and m.strip()] if isinstance(raw, list) else []
+    if migration_id not in migrations:
+        migrations.append(migration_id)
+    doc["migrations"] = migrations
+
+
+def _session_timestamp_epoch(entry: Mapping[str, Any]) -> float | None:
+    for field in ("updated_at", "ended_at", "started_at"):
+        epoch = _parse_iso_epoch(entry.get(field))
+        if epoch is not None:
+            return epoch
+    return None
+
+
+def is_polluted_new_catches_session(entry: Mapping[str, Any]) -> bool:
+    """Return True if a session entry matches the v0.2.6-beta.1 #268 `new_catches` bug signature.
+
+    Strict anti-false-positive predicate:
+    1. Must have `catches > 0` and `new_catches == catches` (exact #268 signature).
+    2. And either:
+       - Rule 1 (mathematical impossibility): `fish` is non-empty and
+         `new_catches > len(fish) + max(0, catches - sum(fish.values()))`
+         (even accounting for OCR-missed catches, duplicate named species make it
+         impossible for every catch to be a brand-new encyclopedia entry); OR
+       - Rule 2 (high-count pollution in the v0.2.6-beta.1 bug window):
+         `unidentified > 0` (when `fish` already accounts for all catches with
+         distinct species, Rule 1 proved the session valid and Rule 2 must never
+         override it), `catches >= 10`, and the session timestamp falls within
+         `[2026-12-10T15:00:00Z, 2026-12-12T16:00:00Z]`.
+    """
+    if not isinstance(entry, Mapping):
+        return False
+    try:
+        catches = int(entry.get("catches") or 0)
+        new_catches = int(entry.get("new_catches") or 0)
+    except (TypeError, ValueError):
+        return False
+    if catches <= 0 or new_catches != catches:
+        return False
+
+    fish_map = _sanitize_fish_map(entry.get("fish"))
+    unidentified = max(0, catches - sum(fish_map.values()))
+    if fish_map:
+        max_possible_new = len(fish_map) + unidentified
+        if new_catches > max_possible_new:
+            return True
+
+    if unidentified > 0 and catches >= POLLUTED_NEW_CATCHES_HIGH_COUNT_THRESHOLD:
+        epoch = _session_timestamp_epoch(entry)
+        if (
+            epoch is not None
+            and POLLUTED_NEW_CATCHES_WINDOW_START_EPOCH <= epoch <= POLLUTED_NEW_CATCHES_WINDOW_END_EPOCH
+        ):
+            return True
+
+    return False
+
+
+def _next_backup_archive_path(path: Path, suffix: str, now_dt: datetime) -> Path:
+    stamp = now_dt.strftime("%Y%m%d-%H%M%S")
+    candidate = path.parent / f"{path.stem}.{suffix}-{stamp}.json"
+    if not candidate.exists():
+        return candidate
+    for idx in range(1, 1000):
+        alt = path.parent / f"{path.stem}.{suffix}-{stamp}-{idx}.json"
+        if not alt.exists():
+            return alt
+    return path.parent / f"{path.stem}.{suffix}-{stamp}-{uuid4().hex[:8]}.json"
+
+
+def _backup_ledger_file(path: Path, suffix: str, now_dt: datetime) -> Path:
+    archive_path = _next_backup_archive_path(path, suffix, now_dt)
+    raw_bytes = path.read_bytes()
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, filename = tempfile.mkstemp(
+        prefix=archive_path.name + ".",
+        suffix=".tmp",
+        dir=archive_path.parent,
+    )
+    temporary = Path(filename)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(raw_bytes)
+            stream.flush()
+            os.fsync(stream.fileno())
+        for attempt in range(5):
+            try:
+                temporary.replace(archive_path)
+                break
+            except PermissionError as error:
+                if (
+                    os.name != "nt"
+                    or getattr(error, "winerror", None) not in {5, 32, 33}
+                    or attempt == 4
+                ):
+                    raise
+                time.sleep(0.05 * (2 ** attempt))
+    finally:
+        temporary.unlink(missing_ok=True)
+    return archive_path
+
+
+def _clean_polluted_new_catches_in_doc(doc: dict[str, Any]) -> int:
+    """Clean #268-polluted `new_catches` in-place on a ledger dict; returns cleaned session count."""
+    if not isinstance(doc, dict) or doc.get("schema_version") != SCHEMA_VERSION:
+        return 0
+    if _has_migration_marker(doc, POLLUTED_NEW_CATCHES_MIGRATION_ID):
+        return 0
+    days = doc.get("days")
+    if not isinstance(days, dict):
+        return 0
+
+    cleaned = 0
+    dirty_days: list[str] = []
+    for day_key, day_doc in days.items():
+        if not isinstance(day_doc, dict):
+            continue
+        sessions = day_doc.get("sessions")
+        if not isinstance(sessions, list):
+            continue
+        day_dirty = False
+        for entry in sessions:
+            if isinstance(entry, dict) and is_polluted_new_catches_session(entry):
+                entry["new_catches"] = 0
+                cleaned += 1
+                day_dirty = True
+        if day_dirty:
+            dirty_days.append(day_key)
+
+    if cleaned > 0:
+        for day_key in dirty_days:
+            days[day_key] = _recompute_day(days[day_key])
+        doc["totals"] = _recompute_totals(days)
+        _add_migration_marker(doc, POLLUTED_NEW_CATCHES_MIGRATION_ID)
+    return cleaned
+
+
+def _cleanup_polluted_new_catches_file_locked(
+    path: Path,
+    *,
+    now_dt: datetime | None = None,
+) -> int:
+    """Backup and clean #268-polluted `new_catches` in one ledger file once.
+
+    Caller MUST hold `_stats_lock(root)`.
+    """
+    if not path.is_file():
+        return 0
+    doc = read_json(path, default=None)
+    if not isinstance(doc, dict) or doc.get("schema_version") != SCHEMA_VERSION:
+        return 0
+    if _has_migration_marker(doc, POLLUTED_NEW_CATCHES_MIGRATION_ID):
+        return 0
+    cleaned = _clean_polluted_new_catches_in_doc(doc)
+    if cleaned <= 0:
+        return 0
+    ts = now_dt if now_dt is not None else datetime.now().astimezone()
+    _backup_ledger_file(path, "new-catches-backup", ts)
+    write_json(path, doc)
+    return cleaned
+
+
+def cleanup_polluted_new_catches_ledger(
+    account_key: str = "default",
+    *,
+    root: Path | None = None,
+) -> int:
+    """Safely clean legacy v0.2.6-beta.1 polluted `new_catches` once with pre-mutation backup."""
+    if os.environ.get("PI_MAAPETIT_FISHING_STATS") == "0":
+        return 0
+    path = stats_path(root, account_key)
+    if not path.is_file():
+        return 0
+    with _stats_lock(root):
+        return _cleanup_polluted_new_catches_file_locked(path)
+
+
+def cleanup_all_polluted_new_catches_ledgers(*, root: Path | None = None) -> dict[str, int]:
+    """Run the one-time backup-safe `#268` cleanup across all local fishing stats ledgers."""
+    if os.environ.get("PI_MAAPETIT_FISHING_STATS") == "0":
+        return {}
+    base = stats_dir(root)
+    results: dict[str, int] = {}
+    with _stats_lock(root):
+        default_path = base / "default.json"
+        if default_path.is_file():
+            cleaned = _cleanup_polluted_new_catches_file_locked(default_path)
+            if cleaned > 0:
+                results["default"] = cleaned
+        cn_dir = base / "CN"
+        if cn_dir.is_dir():
+            for cn_path in sorted(cn_dir.glob("*.json")):
+                cn_key = normalize_account_key(f"CN:{cn_path.stem}")
+                if not cn_key.startswith("CN:"):
+                    continue
+                cleaned = _cleanup_polluted_new_catches_file_locked(cn_path)
+                if cleaned > 0:
+                    results[cn_key] = cleaned
+    return results
+
+
+def _next_legacy_archive_path(base: Path, now_dt: datetime) -> Path:
+    stamp = now_dt.strftime("%Y%m%d-%H%M%S")
+    candidate = base / f"default.migrated-{stamp}.json"
+    if not candidate.exists():
+        return candidate
+    for idx in range(1, 1000):
+        alt = base / f"default.migrated-{stamp}-{idx}.json"
+        if not alt.exists():
+            return alt
+    return base / f"default.migrated-{stamp}-{uuid4().hex[:8]}.json"
+
+
+def _merge_ledger_docs(
+    target_doc: dict[str, object] | None,
+    legacy_doc: dict[str, object],
+    target_account_key: str,
+    now_iso: str,
+) -> dict[str, object]:
+    """Merge legacy `default.json` sessions into `target_doc` without double-counting totals."""
+    merged_doc: dict[str, object] = {}
+    if isinstance(target_doc, dict) and target_doc.get("schema_version") == SCHEMA_VERSION:
+        merged_doc.update(target_doc)
+    else:
+        merged_doc.update(_blank_ledger(target_account_key))
+
+    merged_doc["schema_version"] = SCHEMA_VERSION
+    merged_doc["scope"] = "fishing_stats"
+    merged_doc["account_key"] = target_account_key
+
+    # Collect sessions per day deduplicated by `(day_key, session_id)`.
+    # Process legacy first, then target so target wins ties and fresher timestamps always win.
+    by_day: dict[str, dict[str, dict[str, object]]] = {}
+    fallback_idx = 0
+    for source_doc in (legacy_doc, merged_doc):
+        raw_days = source_doc.get("days")
+        if not isinstance(raw_days, dict):
+            continue
+        for raw_day_key, day_doc in raw_days.items():
+            day_key = str(raw_day_key or "").strip()
+            if not day_key or not isinstance(day_doc, dict):
+                continue
+            sessions = day_doc.get("sessions")
+            if not isinstance(sessions, list):
+                continue
+            day_bucket = by_day.setdefault(day_key, {})
+            for entry in sessions:
+                if not isinstance(entry, dict):
+                    continue
+                copied = dict(entry)
+                sid = str(copied.get("session_id") or "").strip()
+                if not sid:
+                    fallback_idx += 1
+                    sid = f"__legacy_{fallback_idx}"
+                existing = day_bucket.get(sid)
+                if existing is None or _session_freshness_key(copied) >= _session_freshness_key(existing):
+                    day_bucket[sid] = copied
+
+    rebuilt_days: dict[str, dict[str, Any]] = {}
+    for day_key in sorted(by_day.keys()):
+        day_sessions = sorted(
+            by_day[day_key].values(),
+            key=lambda e: (
+                _timestamp_sort_key(e.get("started_at")),
+                _timestamp_sort_key(e.get("updated_at")),
+                str(e.get("session_id") or ""),
+            ),
+        )
+        if day_sessions:
+            rebuilt_days[day_key] = {"sessions": day_sessions}
+
+    _reconcile_running_sessions(rebuilt_days)
+    for day_key in list(rebuilt_days.keys()):
+        rebuilt_days[day_key] = _recompute_day(rebuilt_days[day_key])
+
+    if len(rebuilt_days) > MAX_DAYS:
+        for old_day in sorted(rebuilt_days.keys())[:-MAX_DAYS]:
+            del rebuilt_days[old_day]
+
+    merged_doc["days"] = rebuilt_days
+    merged_doc["totals"] = _recompute_totals(rebuilt_days)
+
+    raw_sources = merged_doc.get("legacy_sources")
+    legacy_sources = [str(s) for s in raw_sources if isinstance(s, str) and s.strip()] if isinstance(raw_sources, list) else []
+    if "default" not in legacy_sources:
+        legacy_sources.append("default")
+    merged_doc["legacy_sources"] = legacy_sources
+    merged_doc["migrated_at"] = now_iso
+    _add_migration_marker(merged_doc, POLLUTED_NEW_CATCHES_MIGRATION_ID)
+
+    best_updated = now_iso
+    best_updated_epoch = _parse_iso_epoch(now_iso) or float("-inf")
+    for cand in (merged_doc.get("updated_at"), legacy_doc.get("updated_at")):
+        if isinstance(cand, str) and cand.strip():
+            cand_epoch = _parse_iso_epoch(cand)
+            if cand_epoch is not None and cand_epoch > best_updated_epoch:
+                best_updated = cand.strip()
+                best_updated_epoch = cand_epoch
+    merged_doc["updated_at"] = best_updated
+    return merged_doc
+
+
+def _migrate_legacy_default_locked(
+    root: Path | None,
+    account_key: str,
+    now_iso: str,
+) -> bool:
+    """Auto-merge legacy `default.json` once into the first recognized UID ledger.
+
+    Caller MUST hold `_stats_lock(root)`.
+    """
+    target_key = normalize_account_key(account_key)
+    if not target_key.startswith("CN:"):
+        return False
+
+    base = stats_dir(root)
+    legacy_path = base / "default.json"
+    if not legacy_path.is_file():
+        return False
+
+    # One-shot guard: if legacy `default.json` was already archived before, never auto-merge again.
+    if any(base.glob("default.migrated-*.json")):
+        return False
+
+    legacy_doc = read_json(legacy_path, default=None)
+    if _ledger_session_count(legacy_doc) <= 0:
+        return False
+    assert isinstance(legacy_doc, dict)
+
+    cn_dir = base / "CN"
+    existing_cn: list[tuple[tuple[int, float, str], float, str, Path, dict[str, object]]] = []
+    if cn_dir.is_dir():
+        for cn_path in sorted(cn_dir.glob("*.json")):
+            cn_key = normalize_account_key(f"CN:{cn_path.stem}")
+            if not cn_key.startswith("CN:"):
+                continue
+            cn_doc = read_json(cn_path, default=None)
+            if _has_legacy_default_marker(cn_doc):
+                return False
+            if _ledger_session_count(cn_doc) > 0 and isinstance(cn_doc, dict):
+                try:
+                    mtime = cn_path.stat().st_mtime
+                except OSError:
+                    mtime = float("inf")
+                existing_cn.append((_ledger_earliest_timestamp(cn_doc), mtime, cn_key, cn_path, cn_doc))
+
+    if not existing_cn:
+        dest_key = target_key
+        dest_path = stats_path(root, target_key)
+        dest_doc = read_json(dest_path, default=None)
+    else:
+        earliest_ts, _mtime, dest_key, dest_path, dest_doc = min(
+            existing_cn,
+            key=lambda item: (item[0], item[1], item[2]),
+        )
+        legacy_ts = _ledger_earliest_timestamp(legacy_doc)
+        # Only auto-merge genuine pre-UID legacy history; do not misattribute a newer post-UID OCR miss.
+        if legacy_ts[0] == 0 and earliest_ts[0] == 0 and legacy_ts > earliest_ts:
+            return False
+
+    if dest_path.is_file():
+        _cleanup_polluted_new_catches_file_locked(dest_path)
+        dest_doc = read_json(dest_path, default=None)
+    _clean_polluted_new_catches_in_doc(legacy_doc)
+    merged_doc = _merge_ledger_docs(dest_doc, legacy_doc, dest_key, now_iso)
+    write_json(dest_path, merged_doc)
+    archive_path = _next_legacy_archive_path(base, datetime.now().astimezone())
+    os.replace(legacy_path, archive_path)
+    return True
+
+
+def migrate_legacy_default_ledger(account_key: str, *, root: Path | None = None) -> bool:
+    """Safely migrate legacy `default.json` once into the first recognized UID ledger."""
+    if os.environ.get("PI_MAAPETIT_FISHING_STATS") == "0":
+        return False
+    normalized = normalize_account_key(account_key)
+    if not normalized.startswith("CN:"):
+        return False
+    if not (stats_dir(root) / "default.json").is_file():
+        return False
+    now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+    with _stats_lock(root):
+        return _migrate_legacy_default_locked(root, normalized, now_iso)
+
+
+def try_migrate_legacy_default_ledger(account_key: str, *, root: Path | None = None) -> bool:
+    """Best-effort wrapper for automatic legacy ledger migration that never interrupts fishing."""
+    try:
+        return migrate_legacy_default_ledger(account_key, root=root)
+    except Exception:
+        return False
+
+
 def upsert_fishing_session(
     *,
     session_id: str,
@@ -647,8 +1361,8 @@ def upsert_fishing_session(
     fish_rarity: dict[str, str] | None = None,
     radiant_fish: dict[str, int] | Counter[str] | None = None,
     hourly: dict[str, dict[str, int]] | None = None,
-    last_catch: dict | None = None,
-    meta: dict | None = None,
+    last_catch: Mapping[str, Any] | None = None,
+    meta: Mapping[str, Any] | None = None,
     ended_at: str | None = None,
     root: Path | None = None,
     account_key: str = "default",
@@ -664,7 +1378,7 @@ def upsert_fishing_session(
     radiant_fish_map = _sanitize_fish_map(radiant_fish)
     merged_rarity, named_purple, named_gold_rarity = _merge_rare_fish_map(fish_map, fish_rarity)
     safe_catches = max(0, int(catches or 0))
-    entry: dict = {
+    entry: dict[str, Any] = {
         "id": f"{day_key}-{session_id}",
         "session_id": str(session_id),
         "mode": str(mode if mode in VALID_MODES else "spot"),
@@ -704,10 +1418,14 @@ def upsert_fishing_session(
         entry["meta"] = clean_meta
 
     with _stats_lock(root):
+        if normalized_account_key.startswith("CN:"):
+            _migrate_legacy_default_locked(root, normalized_account_key, now_iso)
+        _cleanup_polluted_new_catches_file_locked(path)
         doc = read_json(path, default=None)
         if not isinstance(doc, dict) or doc.get("schema_version") != SCHEMA_VERSION:
             doc = _blank_ledger(normalized_account_key)
         doc["account_key"] = normalized_account_key
+        _add_migration_marker(doc, POLLUTED_NEW_CATCHES_MIGRATION_ID)
         days = doc.get("days")
         if not isinstance(days, dict):
             days = {}
@@ -726,7 +1444,14 @@ def upsert_fishing_session(
         if not replaced:
             sessions.append(entry)
         day_doc["sessions"] = sessions
-        days[day_key] = _recompute_day(day_doc)
+        days[day_key] = day_doc
+        active_key = (day_key, str(session_id)) if entry["status"] == "running" else None
+        touched_days = _reconcile_running_sessions(days, active_session_key=active_key)
+        touched_days.add(day_key)
+        for touched_day in touched_days:
+            target_day_doc = days.get(touched_day)
+            if isinstance(target_day_doc, dict):
+                days[touched_day] = _recompute_day(target_day_doc)
         if len(days) > MAX_DAYS:
             for old_day in sorted(days.keys())[:-MAX_DAYS]:
                 del days[old_day]
@@ -752,7 +1477,7 @@ class FishingSessionTracker:
         mode: str,
         *,
         record_harvest: bool = True,
-        meta: dict | None = None,
+        meta: Mapping[str, Any] | None = None,
         root: Path | None = None,
         min_flush_interval_s: float = 2.0,
         clock: Callable[[], float] | None = None,
@@ -760,9 +1485,10 @@ class FishingSessionTracker:
     ) -> None:
         self.mode = mode if mode in VALID_MODES else "spot"
         self.record_harvest = bool(record_harvest)
-        self.meta: dict = dict(meta or {})
+        self.meta: dict[str, Any] = dict(meta or {})
         self.root = root
         self.account_key = normalize_account_key(account_key)
+        self._account_resolver = ResidentAccountResolver(root=root)
         self.min_flush_interval_s = max(0.0, float(min_flush_interval_s))
         # Active running-time clock: callers inside a task session pass
         # `task_control.active_clock()` so pauses are excluded from duration.
@@ -796,7 +1522,7 @@ class FishingSessionTracker:
         self.radiant_fish: Counter[str] = Counter()
         self._hourly_catches: Counter[str] = Counter()
         self._hourly_active_secs: dict[str, float] = {}
-        self.last_catch: dict | None = None
+        self.last_catch: dict[str, Any] | None = None
 
     def _now_dt(self) -> datetime:
         return server_now()
@@ -877,12 +1603,18 @@ class FishingSessionTracker:
         if normalized == "default" or self.account_key != "default" or self._flushed_once:
             return False
         self.account_key = normalized
+        try_migrate_legacy_default_ledger(normalized, root=self.root)
         return True
 
-    def try_detect_account(self, runtime, frame=None) -> str:
+    def try_detect_account(
+        self,
+        runtime: _UidOcrRuntime,
+        frame: Frame | None = None,
+    ) -> str:
         """Best-effort UID detection from bottom-right HUD before the first flush."""
         if self.account_key == "default" and not self._flushed_once:
-            detected = detect_account_key(runtime, frame=frame)
+            raw_detected = detect_account_key(runtime, frame=frame)
+            detected = self._account_resolver.resolve(raw_detected)
             if detected:
                 self.bind_account_key(detected)
         return self.account_key
@@ -916,18 +1648,12 @@ class FishingSessionTracker:
         casts: int | None = None,
         catches: int | None = None,
         gold_catches: int | None = None,
-        purple_catches: int | None = None,
-        gold_rarity_catches: int | None = None,
-        radiant_catches: int | None = None,
         new_catches: int | None = None,
         eats: int | None = None,
         escaped: int | None = None,
         timeouts: int | None = None,
-        red_pauses: int | None = None,
         fish: Counter[str] | dict[str, int] | None = None,
-        fish_rarity: dict[str, str] | None = None,
-        radiant_fish: Counter[str] | dict[str, int] | None = None,
-        meta: dict | None = None,
+        meta: Mapping[str, Any] | None = None,
     ) -> None:
         if casts is not None:
             self.casts = max(0, int(casts))
@@ -940,12 +1666,6 @@ class FishingSessionTracker:
                 self._hourly_catches[f"{cur_dt.hour:02d}"] += delta_catches
         if gold_catches is not None:
             self.gold_catches = max(0, int(gold_catches))
-        if purple_catches is not None:
-            self.purple_catches = max(0, int(purple_catches))
-        if gold_rarity_catches is not None:
-            self.gold_rarity_catches = max(0, int(gold_rarity_catches))
-        if radiant_catches is not None:
-            self.radiant_catches = max(0, int(radiant_catches))
         if new_catches is not None:
             self.new_catches = max(0, int(new_catches))
         if eats is not None:
@@ -954,22 +1674,14 @@ class FishingSessionTracker:
             self.escaped = max(0, int(escaped))
         if timeouts is not None:
             self.timeouts = max(0, int(timeouts))
-        if red_pauses is not None:
-            self.red_pauses = max(0, int(red_pauses))
         if fish is not None:
             self.fish = Counter({str(k): int(v) for k, v in fish.items() if int(v) > 0})
-        if fish_rarity:
-            for k, v in _sanitize_fish_rarity(fish_rarity).items():
-                if v == "gold" or k not in self.fish_rarity:
-                    self.fish_rarity[k] = v
-        if radiant_fish is not None:
-            self.radiant_fish = Counter({str(k): int(v) for k, v in radiant_fish.items() if int(v) > 0})
         if meta:
             self.meta.update(meta)
 
     def record_catch(
         self,
-        fish_name: str | None = None,
+        fish_name: str | None,
         *,
         is_gold: bool = False,
         rarity: str | None = None,
@@ -978,9 +1690,8 @@ class FishingSessionTracker:
         red_pauses: int = 0,
         casts: int | None = None,
         eats: int | None = None,
-        escaped: int | None = None,
         timeouts: int | None = None,
-        meta: dict | None = None,
+        meta: Mapping[str, Any] | None = None,
     ) -> None:
         cur_dt = self._advance_hourly_time()
         self.catches += 1
@@ -996,7 +1707,7 @@ class FishingSessionTracker:
         if fish_name:
             self.fish[fish_name] += 1
         resolved_rarity = self.note_catch_rarity(fish_name, rarity)
-        self.sync(casts=casts, eats=eats, escaped=escaped, timeouts=timeouts, meta=meta)
+        self.sync(casts=casts, eats=eats, timeouts=timeouts, meta=meta)
         self.note_last_catch(
             fish_name,
             rarity=resolved_rarity,
@@ -1005,6 +1716,30 @@ class FishingSessionTracker:
             caught_at=cur_dt,
         )
         self.flush(force=True)
+
+    def upgrade_recent_catch(
+        self,
+        fish_name: str | None,
+        *,
+        is_radiant: bool = False,
+        is_new: bool = False,
+    ) -> bool:
+        """Annotate a just-recorded toast catch when its radiant/new dialogue arrives."""
+        if not is_radiant and not is_new:
+            return False
+        clean_name = str(fish_name or "").strip()[:24]
+        changed = False
+        if is_radiant:
+            self.note_catch_radiant(clean_name or None)
+            if self.last_catch is not None and (not clean_name or self.last_catch.get("name") == clean_name):
+                self.last_catch["radiant"] = True
+            changed = True
+        if is_new:
+            self.new_catches += 1
+            changed = True
+        if changed:
+            self.flush(force=True)
+        return changed
 
     def flush(self, *, force: bool = False, status: str = "running", stop_reason: str = "", ended_at: str | None = None) -> bool:
         if self.casts <= 0 and self.catches <= 0 and not self._flushed_once:
@@ -1056,16 +1791,11 @@ class FishingSessionTracker:
         casts: int | None = None,
         catches: int | None = None,
         gold_catches: int | None = None,
-        purple_catches: int | None = None,
-        gold_rarity_catches: int | None = None,
-        radiant_catches: int | None = None,
         eats: int | None = None,
         escaped: int | None = None,
         timeouts: int | None = None,
         fish: Counter[str] | dict[str, int] | None = None,
-        fish_rarity: dict[str, str] | None = None,
-        radiant_fish: Counter[str] | dict[str, int] | None = None,
-        meta: dict | None = None,
+        meta: Mapping[str, Any] | None = None,
     ) -> bool:
         if self._finished:
             return False
@@ -1074,24 +1804,11 @@ class FishingSessionTracker:
             casts=casts,
             catches=catches,
             gold_catches=gold_catches,
-            purple_catches=purple_catches,
-            gold_rarity_catches=gold_rarity_catches,
-            radiant_catches=radiant_catches,
             eats=eats,
             escaped=escaped,
             timeouts=timeouts,
             fish=fish,
-            fish_rarity=fish_rarity,
-            radiant_fish=radiant_fish,
             meta=meta,
         )
         ended_iso = datetime.now().astimezone().isoformat(timespec="seconds")
         return self.flush(force=True, status=status, stop_reason=stop_reason, ended_at=ended_iso)
-
-
-def try_bind_tracker_account(tracker, runtime, frame=None) -> str:
-    """Safely detect and bind UID on `tracker` while tolerating lightweight test stubs."""
-    fn = getattr(tracker, "try_detect_account", None)
-    if callable(fn):
-        return fn(runtime, frame=frame)
-    return str(getattr(tracker, "account_key", "default") or "default")

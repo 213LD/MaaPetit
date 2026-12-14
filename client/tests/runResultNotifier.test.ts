@@ -12,7 +12,7 @@ const h = vi.hoisted(() => ({
   manualStop: false,
   scheduleMark: null as null | { policyName: string; slotLabel: string; at: number },
   dispatch: vi.fn(async (..._args: unknown[]) => {}),
-  fishingSummary: vi.fn(async (..._args: unknown[]) => null as string | null),
+  fishingSummary: vi.fn(async (..._args: unknown[]) => null as { catches: number; rareFish: [] } | null),
 }));
 
 vi.mock('@/i18n', async () => {
@@ -96,7 +96,8 @@ vi.mock('@/utils/sendExternalNotification', () => ({
 }));
 
 vi.mock('@/utils/fishingSummary', () => ({
-  buildFishingSummary: h.fishingSummary,
+  loadFishingAggregate: h.fishingSummary,
+  formatFishingSummary: (summary: { catches: number }) => '渔获：' + summary.catches + ' 条',
 }));
 
 import { useAppStore } from '@/stores/appStore';
@@ -143,7 +144,7 @@ function buildInstance(overrides: Partial<Instance> = {}): Instance {
 }
 
 function setNotification(
-  delivery: Partial<{ enable: boolean; sendWhenComplete: boolean; sendWhenError: boolean }> = {},
+  delivery: Partial<ExternalNotificationSettings['delivery']> = {},
 ): void {
   useAppStore.setState({
     externalNotification: {
@@ -220,6 +221,7 @@ function startNotifier(): void {
 }
 
 beforeEach(() => {
+  vi.setSystemTime(new Date(2026, 11, 12, 12));
   h.callback = null;
   h.stopRequests.clear();
   h.manualStop = false;
@@ -257,11 +259,11 @@ describe('结算前回调归属与冲突', () => {
 
     expect(h.dispatch).toHaveBeenCalledTimes(1);
     const { title, content } = firstReport();
-    expect(title).toBe('MaaPetit：1 个任务结果待确认');
+    expect(title).toBe('12-12：主账号，1个任务结果待确认。');
     expect(content).toContain('状态冲突，结果待确认：一条龙');
-    expect(content).toContain('完成 0 个');
+    expect(content).toContain('已确认成功 0 项');
     expect(content).not.toContain('任务已完成');
-    expect(content).not.toContain('未完成：');
+    expect(content).not.toContain('失败：');
   });
 
   it('只有成功证据时按完成清单结算', async () => {
@@ -278,10 +280,10 @@ describe('结算前回调归属与冲突', () => {
 
     expect(h.dispatch).toHaveBeenCalledTimes(1);
     const { title, content } = firstReport();
-    expect(title).toBe('MaaPetit：任务已完成');
-    expect(content).toContain('完成 1 个：一条龙');
-    expect(content).not.toContain('状态冲突');
-    expect(content).not.toContain('未完成：');
+    expect(title).toBe('12-12：主账号，运行结束，未记录失败。');
+    expect(content).toContain('已完成：一条龙');
+    expect(content).not.toContain('状态冲突，结果待确认');
+    expect(content).not.toContain('失败：');
   });
 
   it('同一终态的重复回调只计一次，也不重复回放', async () => {
@@ -298,9 +300,9 @@ describe('结算前回调归属与冲突', () => {
     await flush();
 
     const { title, content } = firstReport();
-    expect(title).toBe('MaaPetit：任务已完成');
-    expect(content).toContain('完成 1 个：一条龙');
-    expect(content).not.toContain('状态冲突');
+    expect(title).toBe('12-12：主账号，运行结束，未记录失败。');
+    expect(content).toContain('已完成：一条龙');
+    expect(content).not.toContain('状态冲突，结果待确认');
   });
 
   it('映射建立后成功与失败直接并存为冲突', async () => {
@@ -317,17 +319,19 @@ describe('结算前回调归属与冲突', () => {
     await flush();
 
     const { title, content } = firstReport();
-    expect(title).toBe('MaaPetit：1 个任务结果待确认');
+    expect(title).toBe('12-12：主账号，1个任务结果待确认。');
     expect(content).toContain('状态冲突，结果待确认：一条龙');
   });
 
-  it('停止后宽限期内映射就绪：整组回放并发送', async () => {
+  it('停止后跨午夜回放映射，仍以停止日发送', async () => {
+    vi.setSystemTime(new Date(2026, 11, 12, 23, 59, 59, 900));
     setNotification();
     setTaskNames({ 101: '一条龙' });
     startNotifier();
     startInstances();
     fire(FAILED, 101);
     stopInstances();
+    vi.setSystemTime(new Date(2026, 11, 13, 0, 0, 0, 100));
     await flush();
     expect(h.dispatch).not.toHaveBeenCalled();
 
@@ -336,8 +340,8 @@ describe('结算前回调归属与冲突', () => {
 
     expect(h.dispatch).toHaveBeenCalledTimes(1);
     const { title, content } = firstReport();
-    expect(title).toBe('MaaPetit：1 个任务未完成');
-    expect(content).toContain('未完成：一条龙');
+    expect(title).toBe('12-12：主账号，1个任务未完成。');
+    expect(content).toContain('失败：一条龙');
   });
 
   it('无可归属结果时，停止与宽限期结束都不发送', async () => {
@@ -389,7 +393,7 @@ describe('发送开关与停止边界', () => {
     await flush();
 
     expect(h.dispatch).toHaveBeenCalledTimes(1);
-    expect(firstReport().title).toBe('MaaPetit：任务已完成');
+    expect(firstReport().title).toBe('12-12：主账号，运行结束，未记录失败。');
   });
 
   it('仅开启「有任务失败时」：只有成功时不发送', async () => {
@@ -413,7 +417,7 @@ describe('发送开关与停止边界', () => {
     await flush();
 
     expect(h.dispatch).toHaveBeenCalledTimes(1);
-    expect(firstReport().title).toBe('MaaPetit：1 个任务未完成');
+    expect(firstReport().title).toBe('12-12：主账号，1个任务未完成。');
   });
 
   it('两个随任务结果发送的开关都关闭时不发送', async () => {
@@ -507,8 +511,8 @@ describe('多实例、迟到事件与新轮', () => {
     await flush();
 
     expect(h.dispatch).toHaveBeenCalledTimes(2);
-    expect(firstReport().title).toBe('MaaPetit：任务已完成');
-    expect(String(h.dispatch.mock.calls[1][1])).toBe('MaaPetit：1 个任务未完成');
+    expect(firstReport().title).toBe('12-12：主账号，运行结束，未记录失败。');
+    expect(String(h.dispatch.mock.calls[1][1])).toBe('12-12：主账号，1个任务未完成。');
   });
 });
 
@@ -553,19 +557,35 @@ describe('待回放缓存的 TTL 与容量', () => {
 
     expect(h.dispatch).toHaveBeenCalledTimes(1);
     const { content } = firstReport();
-    expect(content).toContain('完成 200 个');
+    expect(content).toContain('已确认成功 200 项');
     // 最旧的事件（任务1000）被淘汰，其余整组回放。
     expect(content).not.toContain('任务1000');
     expect(content).toContain('任务1001');
-    expect(content).toContain('任务1200');
+    expect(content).toContain('另有 190 项成功');
+    expect(content).not.toContain('任务1200');
   });
 });
 
 describe('通知正文的自定义字段与失败原因', () => {
+  it('简洁模式启用钓鱼统计时仍读取渔获数据', async () => {
+    setNotification({ detailLevel: 'compact', includeFishingStats: true });
+    h.fishingSummary.mockResolvedValue({ catches: 3, rareFish: [] });
+    startNotifier();
+    startInstances();
+    mapTasks({ 101: FIRST_TASK_SELECTED_ID });
+    fire(SUCCEEDED, 101);
+    stopInstances();
+    await flush();
+
+    expect(h.fishingSummary).toHaveBeenCalledTimes(1);
+    expect(firstReport().content).toContain('渔获：3 条');
+    expect(firstReport().content).not.toContain('配置：');
+  });
+
   it('定时来源、实例名、任务名做单行化与敏感信息清理，并附渔获小结', async () => {
     setNotification();
     h.scheduleMark = { policyName: '每日\n伪造策略', slotLabel: '08:00', at: Date.now() };
-    h.fishingSummary.mockResolvedValue('渔获：3 条');
+    h.fishingSummary.mockResolvedValue({ catches: 3, rareFish: [] });
     setTaskNames({ 101: '一条龙\nBearer abcdefgh12345678' });
     startNotifier();
     startInstances([buildInstance({ name: '主账号\n伪造行 token=secret123456' })]);
@@ -578,7 +598,7 @@ describe('通知正文的自定义字段与失败原因', () => {
     const { content } = firstReport();
     expect(content).toContain('配置：主账号 伪造行 token=***');
     expect(content).not.toContain('secret123456');
-    expect(content).toContain('由定时策略「每日 伪造策略」触发（08:00）');
+    expect(content).toContain('来源：定时策略「每日 伪造策略」（08:00）');
     expect(content).toContain('一条龙 Bearer ***');
     expect(content).not.toContain('abcdefgh12345678');
     expect(content).toContain('渔获：3 条');
@@ -607,10 +627,200 @@ describe('通知正文的自定义字段与失败原因', () => {
 
     expect(h.dispatch).toHaveBeenCalledTimes(1);
     const { title, content } = firstReport();
-    expect(title).toBe('MaaPetit：2 个任务未完成');
-    expect(content).toContain('未完成：一条龙（一条龙执行中断：请确认游戏窗口处于可识别状态');
-    expect(content).toContain('未完成：手动任务（具体原因请查看本地运行日志。）');
+    expect(title).toBe('12-12：主账号，2个任务未完成。');
+    expect(content).toContain('失败：一条龙（一条龙执行中断：请确认游戏窗口处于可识别状态');
+    expect(content).toContain('失败：手动任务（具体原因请查看本地运行日志。）');
     expect(content).not.toContain('raw secret');
     expect(content).not.toContain('raw error');
+  });
+});
+
+describe('自定义通知', () => {
+  it.each(['desktop', 'web'])('手动停止独立发送，无需终态回调 (%s)', async (source) => {
+    setNotification({ sendWhenStopped: true, sendWhenComplete: false, sendWhenError: false });
+    startNotifier();
+    startInstances();
+    if (source === 'desktop') h.manualStop = true;
+    else h.stopRequests.add(INSTANCE_ID);
+    stopInstances();
+    await flush();
+    expect(h.dispatch).toHaveBeenCalledTimes(1);
+    expect(firstReport().title).toBe('12-12：主账号 · 任务已手动停止');
+    expect(h.dispatch.mock.calls[0][4]).toMatchObject({ report: { status: 'stopped' } });
+  });
+
+  it('读取渔获时关闭 QQ，仍向原 Webhook 发送一次，新增渠道不接收旧报告', async () => {
+    setNotification();
+    const qq = { id: 'qq', type: 'qqBot', appId: 'demo', appSecret: 'sample-secret', userOpenid: 'demo' } as const;
+    useAppStore.getState().addExternalNotificationConfig(qq);
+    startNotifier();
+    startInstances();
+    mapTasks({ 101: FIRST_TASK_SELECTED_ID });
+    fire(SUCCEEDED, 101);
+
+    let finish!: () => void;
+    const reading = new Promise<void>((started) => {
+      h.fishingSummary.mockImplementationOnce(() => new Promise((resolve) => {
+        finish = () => resolve(null);
+        started();
+      }));
+    });
+    stopInstances();
+    await reading;
+    useAppStore.getState().updateExternalNotificationConfig(qq.id, { ...qq, enabled: false });
+    useAppStore.getState().addExternalNotificationConfig({ ...qq, id: 'new' });
+    finish();
+    await flush();
+    expect(h.dispatch).toHaveBeenCalledTimes(1);
+    expect(h.dispatch.mock.calls[0][0]).toEqual([CONFIG]);
+  });
+
+  it.each([true, false])('读取渔获时重启，丢弃旧轮结算（手动停止 %s）', async (manual) => {
+    setNotification({ sendWhenStopped: true });
+    startNotifier();
+    startInstances();
+    mapTasks({ 101: FIRST_TASK_SELECTED_ID });
+    fire(SUCCEEDED, 101);
+    h.manualStop = manual;
+    let finish!: () => void;
+    h.fishingSummary.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve(null);
+    }));
+    stopInstances();
+    await flush();
+    expect(h.fishingSummary).toHaveBeenCalledTimes(1);
+    startInstances();
+    finish();
+    await flush();
+    expect(h.dispatch).not.toHaveBeenCalled();
+    mapTasks({ 102: FIRST_TASK_SELECTED_ID });
+    fire(SUCCEEDED, 102);
+    stopInstances();
+    await flush();
+    expect(h.dispatch).toHaveBeenCalledTimes(1);
+    expect(firstReport().title).toContain('运行结束');
+  });
+
+  function startFishing(minutes: string, enabled = true, taskName = 'fishing_coastal') {
+    setNotification();
+    startNotifier();
+    startInstances([buildInstance({ selectedTasks: [buildSelectedTask(FIRST_TASK_SELECTED_ID, {
+      taskName,
+      optionValues: {
+        CoastalFishing_IntervalNotify: { type: 'switch', value: enabled },
+        CoastalFishing_IntervalMinutes: { type: 'input', values: { minutes } },
+      },
+    })] })]);
+  }
+
+  function startPondFishing(minutes: string, enabled = true, taskName = 'fishing_inland_lake') {
+    setNotification();
+    startNotifier();
+    startInstances([buildInstance({ selectedTasks: [buildSelectedTask(FIRST_TASK_SELECTED_ID, {
+      taskName,
+      optionValues: {
+        InlandLakeFishing_IntervalNotify: { type: 'switch', value: enabled },
+        InlandLakeFishing_IntervalMinutes: { type: 'input', values: { minutes } },
+      },
+    })] })]);
+  }
+
+  function status(value: 'running' | 'pending' | 'succeeded' | 'failed') {
+    useAppStore.setState({ instanceTaskRunStatus: { [INSTANCE_ID]: { [FIRST_TASK_SELECTED_ID]: value } } });
+  }
+
+  it('读取渔获期间不重复请求，任务结束后丢弃迟到的进度', async () => {
+    vi.useFakeTimers();
+    startFishing('1');
+    let finish!: () => void;
+    h.fishingSummary.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve(null);
+    }));
+    status('running');
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(h.fishingSummary).toHaveBeenCalledTimes(1);
+    expect(h.fishingSummary).toHaveBeenCalledWith(expect.any(Number), expect.any(Number), 'coastal_progress');
+    status('succeeded');
+    finish();
+    await flushFake();
+    expect(h.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('仅在海岸巡逻实际运行期间计时，切换任务后立即停止', async () => {
+    vi.useFakeTimers();
+    startFishing('2');
+    status('pending');
+    await vi.advanceTimersByTimeAsync(180_000);
+    status('running');
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(h.dispatch).not.toHaveBeenCalled();
+    status('running');
+    await vi.advanceTimersByTimeAsync(120_001);
+    expect(h.dispatch).toHaveBeenCalledTimes(2);
+    expect(firstReport().title).toBe('12-12：主账号 · 海岸巡逻钓鱼中');
+    expect(firstReport().content).not.toContain('无法确认本轮所有任务');
+    expect(h.dispatch.mock.calls[0][4]).toMatchObject({ report: { status: 'progress' } });
+    status('succeeded');
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(h.dispatch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['1', false, 'fishing_coastal'],
+    ['0', true, 'fishing_coastal'],
+    ['1.5', true, 'fishing_coastal'],
+    ['1', true, 'fishing'],
+  ] as const)('关闭、非法间隔或非巡逻任务不发送 %s %s %s', async (minutes, enabled, name) => {
+    vi.useFakeTimers();
+    startFishing(minutes, enabled, name);
+    status('running');
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(h.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('仅在鱼塘自动钓鱼实际运行期间计时，失败或停止后立即停止并丢弃迟到进度', async () => {
+    vi.useFakeTimers();
+    startPondFishing('2');
+    status('pending');
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(h.dispatch).not.toHaveBeenCalled();
+
+    status('running');
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(h.dispatch).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.fishingSummary).toHaveBeenCalledWith(expect.any(Number), expect.any(Number), 'inland_lake_progress');
+    expect(h.dispatch).toHaveBeenCalledTimes(1);
+    expect(firstReport().title).toBe('12-12：主账号 · 鱼塘自动钓鱼中');
+    expect(firstReport().content).not.toContain('无法确认本轮所有任务');
+    expect(h.dispatch.mock.calls[0][4]).toMatchObject({
+      report: { status: 'progress', progressMode: 'inland_lake' },
+    });
+
+    // In-flight progress report resolves after failure -> must be discarded
+    let finish!: () => void;
+    h.fishingSummary.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve(null);
+    }));
+    await vi.advanceTimersByTimeAsync(120_000);
+    status('failed');
+    finish();
+    await flushFake();
+    expect(h.dispatch).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(h.dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['1', false],
+    ['0', true],
+    ['1.5', true],
+  ] as const)('鱼塘自动钓鱼关闭或非法间隔不发送 %s %s', async (minutes, enabled) => {
+    vi.useFakeTimers();
+    startPondFishing(minutes, enabled);
+    status('running');
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(h.dispatch).not.toHaveBeenCalled();
   });
 });

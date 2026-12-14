@@ -19,9 +19,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
+from numpy.typing import NDArray
+
+from maapetit.agent.img_types import F32Array, Frame, MaskBool
 
 # --------------------------------------------------------------------------------------
 # 常数（实测 / 用户实机确认 / 推导；数据见 .build/pathfind/ALGO_REPORT.md §1.3 §8）
@@ -77,7 +80,7 @@ class JumpTable:
 class HeightTerrain:
     """高程场 + 跳边表；`height` 与栅格同形，NaN 表示高度未知（不阻塞，保持旧行为）。"""
 
-    height: np.ndarray
+    height: F32Array
     cell_meters: float
     jumps: JumpTable | None = None
 
@@ -89,9 +92,9 @@ class HeightTerrain:
     def jump_pairs(self) -> set[tuple[int, int]]:
         return set(self.jumps.edges) if self.jumps is not None else set()
 
-    def npz_arrays(self) -> dict[str, np.ndarray]:
+    def npz_arrays(self) -> dict[str, Frame]:
         """把高程场与跳边表摊平成 npz 字段（随机栅格一起持久化，重启零重算）。"""
-        out: dict[str, np.ndarray] = {
+        out: dict[str, Frame] = {
             "terrain_height": self.height.astype(np.float32),
             "terrain_cell_m": np.asarray([self.cell_meters], dtype=np.float32),
         }
@@ -129,7 +132,7 @@ class HeightTerrain:
         return cls(height, cell_m, table)
 
 
-def _shift(arr: np.ndarray, dy: int, dx: int, fill: Any) -> np.ndarray:
+def _shift[T: np.generic](arr: NDArray[T], dy: int, dx: int, fill: float) -> NDArray[T]:
     """`out[y, x] = arr[y + dy, x + dx]`，越界填 `fill`（不用 `roll`，避免环绕假边）。"""
     out = np.full_like(arr, fill)
     gh, gw = arr.shape
@@ -139,7 +142,7 @@ def _shift(arr: np.ndarray, dy: int, dx: int, fill: Any) -> np.ndarray:
     return out
 
 
-def _step_components(walk: np.ndarray, height: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _step_components(walk: MaskBool, height: F32Array) -> tuple[NDArray[np.int32], NDArray[np.int32]]:
     """按 `|Δh| <= 0.33` 断边的连通域：端点仍在同一"可走层"里才算安全。"""
     gh, gw = walk.shape
     lab = np.full(gh * gw, -1, dtype=np.int32)
@@ -170,17 +173,17 @@ def _step_components(walk: np.ndarray, height: np.ndarray) -> tuple[np.ndarray, 
 class WorldJumpEdges:
     """world grid（0.6 m）索引空间的有向跳边；映射到目标栅格后再算代价。"""
 
-    u: np.ndarray
-    v: np.ndarray
-    kind: np.ndarray
-    dh: np.ndarray
+    u: NDArray[np.int32]
+    v: NDArray[np.int32]
+    kind: NDArray[np.int8]
+    dh: F32Array
 
     def __len__(self) -> int:
         return int(self.u.size)
 
 
 def build_jump_edges(
-    height: np.ndarray, walkable: np.ndarray, *, min_walk_nb: int = LANDING_MIN_WALK_NB,
+    height: F32Array, walkable: MaskBool, *, min_walk_nb: int = LANDING_MIN_WALK_NB,
     min_comp: int = LANDING_MIN_COMP,
 ) -> WorldJumpEdges:
     """在 world grid 上生成跳边：上跳 1 层 / 跳下 2 层 / 跨缝（起跳点与落点都必须安全）。
@@ -197,13 +200,13 @@ def build_jump_edges(
     lab, sizes = _step_components(walk, h)
     safe = walk & (nb_ok >= int(min_walk_nb)) & (sizes[np.where(lab >= 0, lab, 0)] >= int(min_comp))
 
-    def _collect(mask: np.ndarray, dy: int, dx: int, kind: int, dh: np.ndarray) -> tuple[np.ndarray, ...]:
+    def _collect(mask: MaskBool, dy: int, dx: int, kind: int, dh: F32Array) -> tuple[Frame, ...]:
         ys, xs = np.nonzero(mask)
         u = ys * gw + xs
         return (u.astype(np.int32), (u + dy * gw + dx).astype(np.int32),
                 np.full(u.size, kind, dtype=np.int8), dh[ys, xs].astype(np.float32))
 
-    parts: list[tuple[np.ndarray, ...]] = []
+    parts: list[tuple[Frame, ...]] = []
     for dy, dx, _s in _NEIGHBORS_8:
         dh = _shift(h, dy, dx, np.nan) - h
         ends = _shift(safe, dy, dx, False)          # 起点安全由 safe 提供，落点用平移后的 safe
@@ -237,7 +240,7 @@ def jump_cost_units(kind: int, dh: float, horiz_m: float, cell_meters: float) ->
     return sec / sec_per_unit
 
 
-def resample_height(height: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+def resample_height(height: Frame, shape: tuple[int, int]) -> F32Array:
     """把 world grid 高度最近邻重采样到目标栅格（同尺寸时逐格一致，不做插值）。"""
     h = np.asarray(height, dtype=np.float32)
     gh, gw = int(shape[0]), int(shape[1])
@@ -249,8 +252,8 @@ def resample_height(height: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
 
 
 def _snap_dst(
-    rows: np.ndarray, cols: np.ndarray, dst_walk: np.ndarray, dst_h: np.ndarray, radius: int = 2,
-) -> np.ndarray:
+    rows: NDArray[np.int64], cols: NDArray[np.int64], dst_walk: MaskBool, dst_h: F32Array, radius: int = 2,
+) -> NDArray[np.int64]:
     """world 格落点若在目标栅格不可走，就近吸附到同高程级的可走格；失败返回 -1。"""
     gh, gw = dst_walk.shape
     out = np.full(rows.size, -1, dtype=np.int64)
@@ -277,7 +280,7 @@ def _snap_dst(
 
 def remap_jump_edges(
     edges: WorldJumpEdges, src_shape: tuple[int, int], dst_shape: tuple[int, int],
-    dst_walkable: np.ndarray, dst_height: np.ndarray, cell_meters: float,
+    dst_walkable: MaskBool, dst_height: F32Array, cell_meters: float,
 ) -> JumpTable:
     """把 world 索引的跳边映射到目标栅格，并在目标栅格度量下重算代价。"""
     src_h, src_w = int(src_shape[0]), int(src_shape[1])
@@ -306,7 +309,7 @@ def remap_jump_edges(
                      frozenset(pairs), kinds)
 
 
-def load_or_build_jump_edges(cache_path: Path | str | None, key: str, builder: Any) -> WorldJumpEdges:
+def load_or_build_jump_edges(cache_path: Path | str | None, key: str, builder: Callable[[], WorldJumpEdges]) -> WorldJumpEdges:
     """按 `key`（navmesh 路径 + mtime + size + 栅格参数）读写 npz，避免每次重建图都重算。"""
     if cache_path is not None:
         try:
@@ -331,7 +334,7 @@ def load_or_build_jump_edges(cache_path: Path | str | None, key: str, builder: A
     return edges
 
 
-def height_cover(height: np.ndarray, walkable: np.ndarray) -> float:
+def height_cover(height: Frame, walkable: MaskBool) -> float:
     """可走格中高度有限的占比；用于"高度场不可用就退回 2D"的判据。"""
     walk = np.asarray(walkable, dtype=bool)
     if not walk.any():
@@ -340,8 +343,8 @@ def height_cover(height: np.ndarray, walkable: np.ndarray) -> float:
 
 
 def build_grid_terrain(
-    nav_height: np.ndarray, *, walkable: np.ndarray, grid_shape: tuple[int, int], cell_meters: float,
-    nav_walkable: np.ndarray | None = None, min_cover: float = MIN_HEIGHT_COVER,
+    nav_height: Frame, *, walkable: MaskBool, grid_shape: tuple[int, int], cell_meters: float,
+    nav_walkable: MaskBool | None = None, min_cover: float = MIN_HEIGHT_COVER,
     cache_path: Path | str | None = None, cache_key: str = "",
 ) -> HeightTerrain | None:
     """构建目标栅格的高程场 + 跳边表；高度不可用（NaN 过多 / 尺度非法）时返回 None 由调用方退化。"""
@@ -360,7 +363,7 @@ def build_grid_terrain(
         cache_path, cache_key or f"{h.shape}:{dst_shape}:{cell_meters:.6f}",
         lambda: build_jump_edges(h, src_walk),
     )
-    jumps = remap_jump_edges(edges, h.shape, dst_shape, walk, height, float(cell_meters))
+    jumps = remap_jump_edges(edges, (h.shape[0], h.shape[1]), dst_shape, walk, height, float(cell_meters))
     return HeightTerrain(height, round(float(cell_meters), 6), jumps)
 
 

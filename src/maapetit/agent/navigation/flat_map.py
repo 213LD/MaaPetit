@@ -22,6 +22,8 @@ from typing import Any, Callable, Iterable, Sequence
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame
+
 _DEFAULT_CHUNK_SIZE = 16
 _DEFAULT_CELL_METERS = 0.6
 _MIN_GRID_PITCH_PX = 8.0
@@ -178,7 +180,7 @@ class ChunkGrid:
         return (self.cells_x * px, self.cells_y * px)
 
 
-def _prominent_peaks(profile: np.ndarray, min_dist: int, min_strength: float = 0.12) -> list[tuple[float, float]]:
+def _prominent_peaks(profile: Frame, min_dist: int, min_strength: float = 0.12) -> list[tuple[float, float]]:
     """等权平滑后按强度降序抑制取峰，再用抛物线插值精化亚像素位置。"""
     n = int(profile.size)
     if n < 3:
@@ -208,7 +210,7 @@ def _prominent_peaks(profile: np.ndarray, min_dist: int, min_strength: float = 0
 
 
 def _fit_axis_lattice(
-    profile: np.ndarray,
+    profile: Frame,
     period_min: float,
     period_max: float,
 ) -> tuple[dict[int, tuple[float, float]], float, float] | None:
@@ -257,7 +259,7 @@ def materialize_lattice_lines(
 
 
 def _detect_axis_lines(
-    profile: np.ndarray,
+    profile: Frame,
     period_min: float,
     period_max: float,
     margin_extend: float | tuple[float, float] = 0.45,
@@ -302,7 +304,7 @@ def _detect_axis_lines(
 
 
 def detect_chunk_grid(
-    bgr: np.ndarray,
+    bgr: Frame,
     *,
     period_min: float | None = None,
     period_max: float = _MAX_CHUNK_PERIOD_PX,
@@ -348,7 +350,7 @@ def detect_chunk_grid(
         return None
 
 
-def _piecewise_axis_map(lines: Sequence[float], chunk_px: int) -> np.ndarray:
+def _piecewise_axis_map(lines: Sequence[float], chunk_px: int) -> Frame:
     chunks = len(lines) - 1
     out_len = chunks * chunk_px
     idx = np.clip(np.arange(out_len, dtype=np.int32) // chunk_px, 0, chunks - 1)
@@ -358,12 +360,12 @@ def _piecewise_axis_map(lines: Sequence[float], chunk_px: int) -> np.ndarray:
 
 
 def rectify_to_square_chunks(
-    bgr: np.ndarray,
+    bgr: Frame,
     grid: ChunkGrid,
     *,
     cell_px: int = 32,
-    valid_mask: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
+    valid_mask: Frame | None = None,
+) -> tuple[Frame, Frame]:
     """按 BPP `MapChunkGridDetector.RectifyToSquareChunks` 将每个 chunk 分段线性拉正成正方形。"""
     if bgr is None or bgr.size == 0:
         raise ValueError("empty image")
@@ -387,7 +389,7 @@ def rectify_to_square_chunks(
     )
     remapped_valid = cv2.remap(
         base_valid, map_x, map_y, interpolation=cv2.INTER_NEAREST,
-        borderMode=cv2.BORDER_CONSTANT, borderValue=0,
+        borderMode=cv2.BORDER_CONSTANT,
     )
     in_bounds = (
         (map_x >= 0.0) & (map_x <= w - 1)
@@ -427,7 +429,7 @@ def rectify_to_square_chunks(
 class FlatMapBundle:
     """一份可导航的平面 M 图：矫正图 + 区块网格 + 元数据。"""
 
-    image: np.ndarray
+    image: Frame
     grid: ChunkGrid | None = None
     cell_meters: float = _DEFAULT_CELL_METERS
     registration: dict[str, Any] = field(default_factory=dict)
@@ -528,11 +530,11 @@ class FlatMapBundle:
 
 
 def stitch_flat_frames(
-    frames: Sequence[np.ndarray],
+    frames: Sequence[Frame],
     offsets: Sequence[tuple[float, float]],
     *,
     background: int = 0,
-) -> np.ndarray:
+) -> Frame:
     """按已知左上角偏移把若干帧贴到同一画布；用于扫描器/离线瓦片重放。"""
     if len(frames) != len(offsets) or not frames:
         raise ValueError("frames and offsets must be non-empty and equal length")
@@ -555,8 +557,8 @@ def stitch_flat_frames(
 
 
 def estimate_translation(
-    prev: np.ndarray,
-    curr: np.ndarray,
+    prev: Frame,
+    curr: Frame,
     *,
     search_px: int = 220,
     min_score: float = 0.25,
@@ -591,8 +593,8 @@ def estimate_translation(
 
 
 def scan_flat_map(
-    capture: Callable[[], np.ndarray | None],
-    pan: Callable[[int, int], np.ndarray | None],
+    capture: Callable[[], Frame | None],
+    pan: Callable[[int, int], Frame | None],
     *,
     cols: int = 3,
     rows: int = 3,
@@ -600,7 +602,7 @@ def scan_flat_map(
     step_y: int = 320,
     max_tiles: int = 64,
     settle: Callable[[], None] | None = None,
-) -> np.ndarray:
+) -> Frame:
     """按固定步长蛇形平移抓取 M 图并拼接（A 的采集内核）。
 
     这是最小闭环：每次平移后用重叠区匹配修正实际位移，再累积到画布。真实
@@ -610,7 +612,7 @@ def scan_flat_map(
     first = capture()
     if first is None or first.size == 0:
         raise RuntimeError("initial M-map frame is empty")
-    frames: list[np.ndarray] = [first]
+    frames: list[Frame] = [first]
     positions: list[tuple[float, float]] = [(0.0, 0.0)]
     pos = (0.0, 0.0)
     for r in range(max(1, int(rows))):

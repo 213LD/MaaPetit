@@ -39,6 +39,11 @@ const StarseaWorkbenchModal = lazy(() =>
     default: m.StarseaWorkbenchModal,
   })),
 );
+const PhotoAlbumPage = lazy(() =>
+  import('@/components/PhotoAlbumPage').then((m) => ({
+    default: m.PhotoAlbumPage,
+  })),
+);
 
 export interface DesktopAppShellProps {
   backgroundImageDataUrl?: string;
@@ -52,7 +57,7 @@ export interface DesktopAppShellProps {
   toaster: ReactNode;
 }
 
-type WorkbenchKey = 'crop' | 'flower' | 'cooking' | 'neighbor' | 'creature' | 'starsea';
+type WorkbenchKey = 'crop' | 'flower' | 'cooking' | 'neighbor' | 'creature' | 'starsea' | 'album';
 
 export function DesktopAppShell({
   backgroundImageDataUrl,
@@ -119,6 +124,7 @@ export function DesktopAppShell({
       neighbor: currentPage === 'neighbor',
       creature: currentPage === 'creature',
       starsea: currentPage === 'starsea',
+      album: currentPage === 'album',
     }),
   );
 
@@ -129,7 +135,8 @@ export function DesktopAppShell({
       currentPage === 'cooking' ||
       currentPage === 'neighbor' ||
       currentPage === 'creature' ||
-      currentPage === 'starsea'
+      currentPage === 'starsea' ||
+      currentPage === 'album'
     ) {
       setVisitedWorkbenches((prev) =>
         prev[currentPage] ? prev : { ...prev, [currentPage]: true },
@@ -179,6 +186,7 @@ export function DesktopAppShell({
       case 'neighbor':
       case 'creature':
       case 'starsea':
+      case 'album':
         return null;
       case 'assist':
         return isTauri() ? (
@@ -207,11 +215,12 @@ export function DesktopAppShell({
 
   return (
     <div
-      className={`h-full w-full flex flex-col overflow-hidden bg-bg-canvas relative ${backgroundImageDataUrl ? 'has-background-image' : ''}`}
+      className={`h-[100dvh] md:h-full w-full flex flex-col overflow-x-auto overflow-y-hidden md:overflow-hidden bg-bg-canvas relative ${backgroundImageDataUrl ? 'has-background-image' : ''}`}
     >
-      <BackgroundOverlay imageDataUrl={backgroundImageDataUrl} opacity={backgroundOpacity} />
+      <div className="min-w-[375px] md:min-w-0 w-full flex-1 min-h-0 flex flex-col relative">
+        <BackgroundOverlay imageDataUrl={backgroundImageDataUrl} opacity={backgroundOpacity} />
 
-      <ConnectionLostOverlay />
+        <ConnectionLostOverlay />
 
       {/* TitleBar stays at z-[200] so window controls remain reachable above dialogs */}
       <div className="relative z-[200] shrink-0">
@@ -389,6 +398,9 @@ export function DesktopAppShell({
                   />
                 )}
               </Suspense>
+              <Suspense fallback={currentPage === 'album' ? loadingFallback : null}>
+                {visitedWorkbenches.album && <PhotoAlbumPage open={currentPage === 'album'} />}
+              </Suspense>
             </main>
           </div>
 
@@ -402,6 +414,7 @@ export function DesktopAppShell({
       <div className="relative z-[148]">{globalModals}</div>
 
       {toaster}
+      </div>
     </div>
   );
 }

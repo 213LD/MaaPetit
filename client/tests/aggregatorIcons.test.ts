@@ -57,18 +57,24 @@ describe('four-stage controlled item matching', () => {
     first[0].label = 'mutated'; expect(resolveAggregatorItemIcons('wanted', '原木、原木、水稻')[0].label).toBe('原木');
   });
 });
-describe('compact card/list visual and error fallback', () => {
+describe('large card/list visual and error fallback', () => {
   const icons = resolveAggregatorItemIcons('shop', '小麦、水稻、辣椒、原木、石英、碎木');
   it('uses one, two, three/four and overflow layouts with accessible lazy images', () => {
     for (const count of [1, 2, 3, 4, 6]) {
       state.failed = new Set();
       const html = renderToStaticMarkup(createElement(AggregatorItemVisual, { icons: icons.slice(0, count) }));
       expect(html).toContain('loading="lazy"'); expect(html).toContain('decoding="async"'); expect(html).toContain('referrerPolicy="no-referrer"');
-      expect(html).toContain('w-[72px]');
+      expect(html).toContain('w-28 h-28');
       expect(html.match(/<img/g)).toHaveLength(count > 4 ? 3 : count);
       if (count === 6) expect(html).toContain('+3');
       if (count === 3) expect(html).toContain('col-span-2 justify-self-center');
     }
+    const listHtml = renderToStaticMarkup(createElement(AggregatorItemVisual, { icons: icons.slice(0, 1), variant: 'list' }));
+    expect(listHtml).toContain('w-[72px] h-[72px] p-1.5');
+    expect(listHtml).toContain('w-14 h-14');
+    const listTwoHtml = renderToStaticMarkup(createElement(AggregatorItemVisual, { icons: icons.slice(0, 2), variant: 'list' }));
+    expect(listTwoHtml).toContain('w-[72px] h-[72px] p-1');
+    expect(listTwoHtml).toContain('w-7 h-7');
     expect(getItemVisualLayout(icons, 'list').shown).toHaveLength(3);
     expect(getItemVisualLayout(icons, 'list').remaining).toBe(3);
   });

@@ -13,8 +13,11 @@ import {
   handleUpdateIndicatorAction,
   updateIndicatorState,
 } from '@/components/TopBarUpdateIndicator';
+import { isWin32Instance } from '@/utils/idleRelease';
 import { isTauri } from '@/utils/paths';
+import { useIsMobile } from '@/hooks/useIsMobile';
 import { useShell } from './ShellContext';
+import { WindowPinControl } from './WindowPinControl';
 
 const LazyUpdatePanel = lazy(async () => {
   const module = await import('@/components/UpdatePanel');
@@ -23,6 +26,7 @@ const LazyUpdatePanel = lazy(async () => {
 
 export function StatusBar() {
   const { t } = useTranslation();
+  const isMobile = useIsMobile();
   const { connectAnchorRef, connectPopoverOpen, toggleConnectPopover, navigateRootPage } =
     useShell();
   const updateLinkRef = useRef<HTMLButtonElement>(null);
@@ -34,6 +38,9 @@ export function StatusBar() {
     instances,
     instanceConnectionStatus,
     explorationSettings,
+    releaseWindowWhenIdle,
+    projectInterface,
+    selectedController,
     hotkeys,
     updateInfo,
     downloadStatus,
@@ -47,6 +54,9 @@ export function StatusBar() {
       instances: state.instances,
       instanceConnectionStatus: state.instanceConnectionStatus,
       explorationSettings: state.explorationSettings,
+      releaseWindowWhenIdle: state.releaseWindowWhenIdle,
+      projectInterface: state.projectInterface,
+      selectedController: state.selectedController,
       hotkeys: state.hotkeys,
       updateInfo: state.updateInfo,
       downloadStatus: state.downloadStatus,
@@ -57,7 +67,7 @@ export function StatusBar() {
     })),
   );
 
-  const { enabled: assistEnabled } = useExplorationStore();
+  const { enabled: assistEnabled, status: assistStatus } = useExplorationStore();
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
@@ -69,8 +79,21 @@ export function StatusBar() {
     [instances, activeInstanceId],
   );
   const connectionStatus = activeInstanceId ? instanceConnectionStatus[activeInstanceId] : undefined;
-  const isConnected = connectionStatus === 'Connected';
-  const isConnecting = connectionStatus === 'Connecting';
+  // 优先级：已连接 > 连接中 > 空闲 > 未连接。
+  // 常驻辅助用自己的连接，它在运行时游戏窗口其实是连着的，启动时也算连接中；
+  // 开着「空闲时断开游戏窗口」时没连接是正常的，开始任务时会自动连接，显示为空闲。
+  const connectionState: 'connected' | 'connecting' | 'idle' | 'disconnected' =
+    connectionStatus === 'Connected' || assistStatus === 'running'
+      ? 'connected'
+      : connectionStatus === 'Connecting' || assistStatus === 'starting'
+        ? 'connecting'
+        : releaseWindowWhenIdle &&
+            isWin32Instance(
+              projectInterface,
+              activeInstanceId ? selectedController[activeInstanceId] : undefined,
+            )
+          ? 'idle'
+          : 'disconnected';
 
   const deviceLabel = useMemo(() => {
     const saved = activeInstance?.savedDevice;
@@ -114,6 +137,31 @@ export function StatusBar() {
         })
       : '';
 
+  const withDevice = (label: string) => (deviceLabel ? `${label} · ${deviceLabel}` : label);
+  const connectionPill = {
+    connected: {
+      className: clsx('mp-conn-pill-ok', connectPopoverOpen && 'open'),
+      dotClassName: 'bg-success',
+      label: withDevice(t('controller.connected')),
+    },
+    connecting: {
+      className: 'mp-conn-pill-connecting',
+      dotClassName: 'bg-accent animate-pulse',
+      label: t('controller.connecting'),
+    },
+    idle: {
+      className: 'mp-conn-pill-idle',
+      dotClassName: 'bg-text-muted',
+      label: withDevice(t('controller.idleStandby')),
+    },
+    disconnected: {
+      className: 'mp-conn-pill-warn',
+      dotClassName: 'bg-warning',
+      label: t('controller.disconnected'),
+    },
+  }[connectionState];
+  const connectionTitle = connectionState === 'idle' ? t('controller.idleStandbyHint') : undefined;
+
   const handleUpdateClick = () => {
     if (updateState === 'hidden') return;
     handleUpdateIndicatorAction(
@@ -126,6 +174,46 @@ export function StatusBar() {
     );
   };
 
+  if (isMobile) {
+    return (
+      <footer className="min-h-10 shrink-0 bg-bg-chrome border-t border-border-chrome px-3 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] flex items-center justify-between gap-2 text-xs text-text-secondary select-none">
+        <button
+          id="connection-panel"
+          ref={connectAnchorRef}
+          type="button"
+          data-connect-trigger="true"
+          onClick={(e) => toggleConnectPopover(e.currentTarget)}
+          aria-expanded={connectPopoverOpen}
+          className={clsx(
+            'mp-conn-pill min-w-0 max-w-[calc(100%-48px)] !h-7',
+            connectionPill.className,
+          )}
+          title={connectionTitle}
+        >
+          <span
+            className={clsx('w-[7px] h-[7px] rounded-full shrink-0', connectionPill.dotClassName)}
+          />
+          <span className="truncate">{connectionPill.label}</span>
+          {connectPopoverOpen ? (
+            <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-75" aria-hidden="true" />
+          ) : (
+            <ChevronUp className="w-3.5 h-3.5 shrink-0 opacity-75" aria-hidden="true" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setTheme(isDark ? 'light' : 'dark')}
+          aria-label={isDark ? t('settings.themeLight', '浅色模式') : t('settings.themeDark', '深色模式')}
+          title={isDark ? t('settings.themeLight', '浅色模式') : t('settings.themeDark', '深色模式')}
+          className="w-7 h-7 rounded-[6px] border border-border-strong bg-bg-elevated inline-flex items-center justify-center text-text-secondary hover:bg-bg-hover hover:text-text-primary transition-colors shrink-0"
+        >
+          {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+        </button>
+      </footer>
+    );
+  }
+
   return (
     <footer className="h-8 shrink-0 bg-bg-chrome border-t border-border-chrome flex items-stretch text-xs text-text-secondary select-none">
       {/* Left 180px block flush-aligned with DesktopSidebar seam (Option B: x=12px pill edge, x=20px dot aligned to nav icons) */}
@@ -137,30 +225,13 @@ export function StatusBar() {
           data-connect-trigger="true"
           onClick={(e) => toggleConnectPopover(e.currentTarget)}
           aria-expanded={connectPopoverOpen}
-          className={clsx(
-            'mp-conn-pill min-w-0',
-            isConnected
-              ? clsx('mp-conn-pill-ok', connectPopoverOpen && 'open')
-              : isConnecting
-                ? 'mp-conn-pill-connecting'
-                : 'mp-conn-pill-warn',
-          )}
+          className={clsx('mp-conn-pill min-w-0', connectionPill.className)}
+          title={connectionTitle}
         >
           <span
-            className={clsx(
-              'w-[7px] h-[7px] rounded-full shrink-0',
-              isConnected ? 'bg-success' : isConnecting ? 'bg-accent animate-pulse' : 'bg-warning',
-            )}
+            className={clsx('w-[7px] h-[7px] rounded-full shrink-0', connectionPill.dotClassName)}
           />
-          <span className="truncate">
-            {isConnected
-              ? deviceLabel
-                ? `${t('controller.connected')} · ${deviceLabel}`
-                : t('controller.connected')
-              : isConnecting
-                ? t('controller.connecting')
-                : t('controller.disconnected')}
-          </span>
+          <span className="truncate">{connectionPill.label}</span>
           {connectPopoverOpen ? (
             <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-75" aria-hidden="true" />
           ) : (
@@ -237,6 +308,8 @@ export function StatusBar() {
           </span>
 
           <span className="w-px h-3 bg-border-strong shrink-0" aria-hidden="true" />
+
+          {tauriRuntime && <WindowPinControl />}
 
           <button
             type="button"

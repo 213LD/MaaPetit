@@ -10,7 +10,7 @@ deck retained in frame as a stable geometric reference:
    railings, and stair risers (`H in [112, 123]`, `R >= 48`), completely disjoint from
    both the canal water and the plaza stone tiles.
 3. `analyze_bazaar_bridge`: Extracts closed-loop visual-servoing landmarks — bridge edge
-   anchors (`bridge_left_x` / `bridge_right_x` / `bridge_cx`), yaw tilt, crossing state,
+   anchors (`bridge_left_x` / `bridge_right_x`), water ratios, top-edge bridge coverage,
    and stone curb distance (`curb_water_y`) — enabling drift-free H-shaped 4-spot patrol.
 4. `detect_bazaar_canal_fish`: Detects 3D canal fish meshes via their teal hue shift
    (`water_h_med - H >= 1.4`) and luminance drop (`peak_dv >= 24`) relative to the
@@ -26,6 +26,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame
 from maapetit.agent.coastal_ai import get_fish_detector
 from maapetit.agent.coastal_vision import FishShadow, PLAYER_SCREEN_CENTER
 from maapetit.agent.daily.runtime import RESOURCE
@@ -44,9 +45,9 @@ BAZAAR_CAST_RX = 345.0
 BAZAAR_CAST_RY = 248.0
 
 
-def measure_far_wall_bottom_y(bgr: np.ndarray, water_mask: np.ndarray | None = None) -> float | None:
+def measure_far_wall_bottom_y(bgr: Frame, water_mask: Frame) -> float | None:
     """Measure the bottom Y of the bright cobalt far underwater wall along the canal top."""
-    water = segment_bazaar_canal(bgr) if water_mask is None else water_mask
+    water = water_mask
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     hh = hsv[:, :, 0]
     vv = hsv[:, :, 2]
@@ -79,24 +80,13 @@ class BazaarBridgeState:
     bridge_visible: bool
     bridge_left_x: int | None
     bridge_right_x: int | None
-    bridge_cx: float | None
-    bridge_top_y: int | None
-    bridge_bottom_y: int | None
-    bridge_area: int
-    bridge_bottom_only: bool
-    bridge_heading_deg: float  # >0: turn camera right (+dx); <0: turn camera left (-dx)
     water_left_ratio: float
     water_right_ratio: float
-    side_water_left: float
-    side_water_right: float
     curb_water_y: float | None
-    on_bridge: bool
     top_edge_bridge_px: int = 0
-    top_edge_bridge_cx: float | None = None
-    pose_yaw_deg: float = 0.0  # full-course yaw error (>0: turn camera right; <0: turn left)
 
 
-def build_bazaar_hud_mask(h: int, w: int) -> np.ndarray:
+def build_bazaar_hud_mask(h: int, w: int) -> Frame:
     """Mask static HUD corners in 1280x720 Galactic Bazaar without clipping canal fish."""
     hud = np.zeros((h, w), dtype=np.uint8)
     hud[:92, :] = 255
@@ -109,7 +99,7 @@ def build_bazaar_hud_mask(h: int, w: int) -> np.ndarray:
     return hud
 
 
-def segment_bazaar_canal(bgr: np.ndarray) -> np.ndarray:
+def segment_bazaar_canal(bgr: Frame) -> Frame:
     """Return binary uint8 mask (0/255) of Galactic Bazaar canal water."""
     h, w = bgr.shape[:2]
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
@@ -150,7 +140,7 @@ def segment_bazaar_canal(bgr: np.ndarray) -> np.ndarray:
     return water
 
 
-def segment_bazaar_bridge(bgr: np.ndarray) -> np.ndarray:
+def segment_bazaar_bridge(bgr: Frame) -> Frame:
     """Return binary uint8 mask (0/255) of the arched purple-blue Bazaar bridge deck & railings."""
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     hh = hsv[:, :, 0]
@@ -191,22 +181,20 @@ def segment_bazaar_bridge(bgr: np.ndarray) -> np.ndarray:
 
 
 def analyze_bazaar_bridge(
-    bgr: np.ndarray,
+    bgr: Frame,
     *,
-    water_mask: np.ndarray | None = None,
-    bridge_mask: np.ndarray | None = None,
+    water_mask: Frame | None = None,
+    bridge_mask: Frame | None = None,
 ) -> BazaarBridgeState:
-    """Compute bridge reference bounds, curb distance, and crossing state."""
+    """Compute bridge reference bounds, water ratios, and curb distance."""
     water = segment_bazaar_canal(bgr) if water_mask is None else water_mask
     bridge = segment_bazaar_bridge(bgr) if bridge_mask is None else bridge_mask
 
-    h, w = bgr.shape[:2]
+    _, w = bgr.shape[:2]
     mid_x = w // 2
     w_top = water[90:430, :]
     water_left = float(np.mean(w_top[:, :mid_x] > 0))
     water_right = float(np.mean(w_top[:, mid_x:] > 0))
-    side_water_left = float(np.mean(water[220:640, :280] > 0))
-    side_water_right = float(np.mean(water[220:640, w - 280 :] > 0))
 
     # Measure stone curb distance directly ahead of player (bottom edge of canal water at x in [520, 760]).
     center_w_ys: list[int] = []
@@ -230,66 +218,30 @@ def analyze_bazaar_bridge(
         & (top_bgr[:, :, 2] >= 48)
     )
     top_edge_bridge_px = int(np.count_nonzero(top_mask))
-    if top_edge_bridge_px >= 1200:
-        _, txs = np.nonzero(top_mask)
-        top_edge_bridge_cx: float | None = 180.0 + float(np.mean(txs))
-    else:
-        top_edge_bridge_cx = None
 
     # Find the primary bridge component touching the upper/mid viewport (y < 460).
     num, labels, stats, _ = cv2.connectedComponentsWithStats(bridge)
     upper_lbl = -1
     upper_area = 0
-    bottom_area = 0
     for lbl in range(1, num):
-        x, y, bw, bh, area = stats[lbl]
-        if y < 440 and area >= 10000:
-            if area > upper_area:
-                upper_area = int(area)
-                upper_lbl = lbl
-        elif y >= 450 and area >= 4000:
-            bottom_area += int(area)
+        _, y, _, _, area = stats[lbl]
+        if y < 440 and area >= 10000 and area > upper_area:
+            upper_area = int(area)
+            upper_lbl = lbl
 
     if upper_lbl < 0:
-        # Check raw bottom-band purple bridge railings directly (for bridge-exit detection as in Img 6).
-        hsv = cv2.cvtColor(bgr[480:, 200 : w - 200], cv2.COLOR_BGR2HSV)
-        bot_purple = (
-            (hsv[:, :, 0] >= 112)
-            & (hsv[:, :, 0] <= 123)
-            & (hsv[:, :, 1] >= 68)
-            & (hsv[:, :, 1] <= 208)
-            & (hsv[:, :, 2] >= 142)
-            & (bgr[480:, 200 : w - 200, 2] >= 48)
-        )
-        bot_px = int(np.count_nonzero(bot_purple))
-        bridge_bottom_only = (
-            (bot_px >= 4500 or bottom_area >= 4500)
-            and water_left < 0.04
-            and water_right < 0.04
-            and min(side_water_left, side_water_right) < 0.05
-        )
         return BazaarBridgeState(
             bridge_visible=False,
             bridge_left_x=None,
             bridge_right_x=None,
-            bridge_cx=None,
-            bridge_top_y=None,
-            bridge_bottom_y=None,
-            bridge_area=0,
-            bridge_bottom_only=bridge_bottom_only,
-            bridge_heading_deg=0.0,
             water_left_ratio=water_left,
             water_right_ratio=water_right,
-            side_water_left=side_water_left,
-            side_water_right=side_water_right,
             curb_water_y=curb_water_y,
-            on_bridge=False,
             top_edge_bridge_px=top_edge_bridge_px,
-            top_edge_bridge_cx=top_edge_bridge_cx,
         )
 
     main = (labels == upper_lbl).astype(np.uint8) * 255
-    x0, y0, bw, bh, area = stats[upper_lbl]
+    x0, y0, bw, bh, _ = stats[upper_lbl]
     x1, y1 = int(x0 + bw), int(y0 + bh)
 
     # Measure clean railing left/right edges across the main deck band (y in [130, 420])
@@ -304,120 +256,22 @@ def analyze_bazaar_bridge(
 
     bridge_left_x = int(np.percentile(row_lefts, 15)) if row_lefts else int(x0)
     bridge_right_x = int(np.percentile(row_rights, 85)) if row_rights else x1
-    if row_lefts and row_rights:
-        bridge_cx = float(np.median([0.5 * (l + r) for l, r in zip(row_lefts, row_rights)]))
-    else:
-        bridge_cx = 0.5 * (x0 + x1)
-
-    on_bridge = (
-        int(area) >= 115000
-        and y1 >= 520
-        and side_water_left >= 0.20
-        and side_water_right >= 0.20
-    )
-
-    # Compute uninvertable signed heading error in degrees (>0: turn camera RIGHT; <0: turn LEFT).
-    # 1. On the bridge deck: independent left/right rail slopes.
-    # 2. Unclipped bridge entrance (x0 > 25 and x1 < w - 25): horizontal bottom stair contour.
-    # 3. Corner spots (bridge clipped on left or right edge): straight far canal wall + near curb.
-    heading_deg = 0.0
-    pose_yaw_deg = 0.0
-    unclipped_bridge = int(x0) > 25 and x1 < w - 25
-
-    if on_bridge:
-        ly, lx, ry, rx = [], [], [], []
-        for yy in range(160, min(y1 - 20, 580), 12):
-            xs = np.nonzero(main[yy, :])[0]
-            if xs.size >= 80:
-                if 35 < int(xs[0]) < 900:
-                    ly.append(float(yy))
-                    lx.append(float(xs[0]))
-                if 380 < int(xs[-1]) < w - 35:
-                    ry.append(float(yy))
-                    rx.append(float(xs[-1]))
-        slopes: list[float] = []
-        if len(ly) >= 6:
-            slopes.append(float(np.polyfit(ly, lx, 1)[0]))
-        if len(ry) >= 6:
-            slopes.append(float(np.polyfit(ry, rx, 1)[0]))
-        if slopes:
-            heading_deg = float(np.degrees(np.arctan(-float(np.mean(slopes)))))
-            pose_yaw_deg = heading_deg
-    elif int(bw) >= 220:
-        col_xs: list[float] = []
-        col_ys: list[float] = []
-        x_start = max(20, int(x0 + 0.15 * bw))
-        x_end = min(w - 20, int(x0 + 0.85 * bw))
-        for xx in range(x_start, x_end, 12):
-            ys = np.nonzero(main[int(y0) : min(h, y1 + 5), xx])[0]
-            if ys.size >= 15:
-                col_xs.append(float(xx))
-                col_ys.append(float(int(y0) + int(ys[-1])))
-        if len(col_xs) >= 6:
-            m_slope = float(np.polyfit(col_xs, col_ys, 1)[0])
-            heading_deg = float(np.degrees(np.arctan(m_slope)))
-
-        if unclipped_bridge:
-            pose_yaw_deg = heading_deg
-        else:
-            # At corner spots where the bridge is clipped against the left/right border,
-            # measure the straight far underwater canal wall + near curb line so yaw stays
-            # square along the bank throughout lateral strafing and corner fishing.
-            hsv_full = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-            hh_f, vv_f = hsv_full[:, :, 0], hsv_full[:, :, 2]
-            wxs, wys = [], []
-            for xx in range(120, w - 120, 20):
-                col = (water[75:240, xx] > 0) & (hh_f[75:240, xx] >= 104) & (vv_f[75:240, xx] >= 162)
-                ys = np.nonzero(col)[0]
-                if ys.size >= 10:
-                    wxs.append(float(xx))
-                    wys.append(float(75 + int(ys[-1])))
-            yaw_samples: list[float] = []
-            if len(wxs) >= 6:
-                yaw_samples.append(float(np.degrees(np.arctan(np.polyfit(wxs, wys, 1)[0]))))
-
-            cxs, cys = [], []
-            cx_lo, cx_hi = (240, 740) if int(x0) > w // 3 else (540, 1040)
-            for xx in range(cx_lo, cx_hi, 20):
-                wys_c = np.nonzero(water[120:480, xx])[0]
-                if wys_c.size >= 25:
-                    cxs.append(float(xx))
-                    cys.append(float(120 + int(wys_c[-1])))
-            if len(cxs) >= 6:
-                yaw_samples.append(float(np.degrees(np.arctan(np.polyfit(cxs, cys, 1)[0]))))
-
-            if yaw_samples:
-                pose_yaw_deg = float(np.mean(yaw_samples))
-            else:
-                pose_yaw_deg = heading_deg
 
     return BazaarBridgeState(
         bridge_visible=True,
         bridge_left_x=bridge_left_x,
         bridge_right_x=bridge_right_x,
-        bridge_cx=bridge_cx,
-        bridge_top_y=int(y0),
-        bridge_bottom_y=y1,
-        bridge_area=int(area),
-        bridge_bottom_only=False,
-        bridge_heading_deg=heading_deg,
         water_left_ratio=water_left,
         water_right_ratio=water_right,
-        side_water_left=side_water_left,
-        side_water_right=side_water_right,
         curb_water_y=curb_water_y,
-        on_bridge=on_bridge,
         top_edge_bridge_px=top_edge_bridge_px,
-        top_edge_bridge_cx=top_edge_bridge_cx,
-        pose_yaw_deg=pose_yaw_deg,
     )
 
 
 def detect_bazaar_canal_fish(
-    bgr: np.ndarray,
+    bgr: Frame,
     *,
-    water_mask: np.ndarray | None = None,
-    bridge_mask: np.ndarray | None = None,
+    water_mask: Frame | None = None,
     active_side: str | None = None,
     player_xy: tuple[float, float] = PLAYER_SCREEN_CENTER,
     use_ai: bool = True,
@@ -436,7 +290,7 @@ def detect_bazaar_canal_fish(
     """
     h, w = bgr.shape[:2]
     water = segment_bazaar_canal(bgr) if water_mask is None else water_mask
-    bridge = segment_bazaar_bridge(bgr) if bridge_mask is None else bridge_mask
+    bridge = segment_bazaar_bridge(bgr)
 
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     h_u8 = hsv[:, :, 0]
@@ -483,7 +337,7 @@ def detect_bazaar_canal_fish(
     # Exclude player head/body and fixed own-nickname strip directly above the player's hat
     # (keep y >= 332 open outside the head circle so near-curb fish beside the player stay visible).
     px_i, py_i = int(round(player_xy[0])), int(round(player_xy[1]))
-    cv2.circle(search_u8, (px_i, py_i), 56, 0, -1)
+    cv2.circle(search_u8, (px_i, py_i), 56, (0,), -1)
     search_u8[max(0, py_i - 128) : max(0, py_i - 90), max(0, px_i - 72) : min(w, px_i + 72)] = 0
     search_u8[520:, :] = 0
 
@@ -725,15 +579,14 @@ def detect_bazaar_canal_fish(
     return candidates
 
 
-def is_bazaar_canal_water(bgr: np.ndarray, water_mask: np.ndarray | None = None) -> bool:
+def is_bazaar_canal_water(bgr: Frame, water_mask: Frame) -> bool:
     """Return True when the frame shows Galactic Bazaar's artificial royal-blue pool/canal.
 
     Distinguishes Galactic Bazaar's saturated royal-blue pools (H_med >= 99.5, S_med >= 230,
     R_med <= 10 — where real fish shift teal and lamppost/wall shadows shift deep indigo)
     from natural coastal ocean water (H_med <= 98.5 — where real fish shift indigo).
     """
-    water = segment_bazaar_canal(bgr) if water_mask is None else water_mask
-    wpx = water > 0
+    wpx = water_mask > 0
     if float(np.mean(wpx)) < 0.12:
         return False
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
@@ -743,7 +596,7 @@ def is_bazaar_canal_water(bgr: np.ndarray, water_mask: np.ndarray | None = None)
     return h_med >= 99.5 and s_med >= 230.0 and r_med <= 10.0
 
 
-def bazaar_scene_motion(prev: np.ndarray | None, curr: np.ndarray) -> float:
+def bazaar_scene_motion(prev: Frame | None, curr: Frame) -> float:
     """Measure static plaza/bridge ground translation between consecutive frames."""
     if prev is None or prev.shape != curr.shape:
         return 99.0
@@ -760,9 +613,9 @@ def bazaar_scene_motion(prev: np.ndarray | None, curr: np.ndarray) -> float:
 
 
 def detect_bazaar_bobber(
-    bgr: np.ndarray,
+    bgr: Frame,
     *,
-    water_mask: np.ndarray | None = None,
+    water_mask: Frame,
 ) -> tuple[float, float] | None:
     """Locate the floating coral-red fishing bobber on the royal-blue Bazaar canal.
 
@@ -772,7 +625,7 @@ def detect_bazaar_bobber(
     and cleanly ignores yellow player nicknames (`R ~ G`) and gold fish rims (`G > R`).
     """
     h, w = bgr.shape[:2]
-    water = segment_bazaar_canal(bgr) if water_mask is None else water_mask
+    water = water_mask
     hud = build_bazaar_hud_mask(h, w)
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     b = bgr[:, :, 0].astype(np.float32)
@@ -834,27 +687,25 @@ class BazaarOtherCastHit:
 class BazaarOtherCastCache:
     """Static canal/bridge mask cache reused across frames on a locked aiming camera."""
 
-    water: np.ndarray
-    dist_water: np.ndarray
-    base_valid_u8: np.ndarray
+    water: Frame
+    dist_water: Frame
+    base_valid_u8: Frame
     min_reach_y: float
 
 
 def build_bazaar_other_cast_cache(
-    bgr: np.ndarray,
+    bgr: Frame,
     *,
-    water_mask: np.ndarray | None = None,
-    bridge_mask: np.ndarray | None = None,
-    active_side: str | None = None,
+    active_side: str,
     player_xy: tuple[float, float] = PLAYER_SCREEN_CENTER,
     aiming: bool = False,
 ) -> BazaarOtherCastCache | None:
     """Precompute static canal, bridge, and active-side masks for fast other-cast checks."""
     h, w = bgr.shape[:2]
-    water = segment_bazaar_canal(bgr) if water_mask is None else water_mask
+    water = segment_bazaar_canal(bgr)
     if int(np.count_nonzero(water)) < 12000:
         return None
-    bridge = segment_bazaar_bridge(bgr) if bridge_mask is None else bridge_mask
+    bridge = segment_bazaar_bridge(bgr)
     hud = build_bazaar_hud_mask(h, w)
     dist_water = cv2.distanceTransform(water, cv2.DIST_L2, 5)
     if int(np.count_nonzero(bridge)) > 0:
@@ -867,9 +718,9 @@ def build_bazaar_other_cast_cache(
     # Exclude our own character, raised rod, and overhead nameplate strip at screen center.
     px_i, py_i = int(round(player_xy[0])), int(round(player_xy[1]))
     if aiming:
-        cv2.ellipse(valid_u8, (px_i, py_i + 8), (82, 108), 0.0, 0.0, 360.0, 0, -1)
+        cv2.ellipse(valid_u8, (px_i, py_i + 8), (82, 108), 0.0, 0.0, 360.0, (0,), -1)
     else:
-        cv2.circle(valid_u8, (px_i, py_i), 62, 0, -1)
+        cv2.circle(valid_u8, (px_i, py_i), 62, (0,), -1)
     valid_u8[max(0, py_i - 135) : max(0, py_i - 80), max(0, px_i - 82) : min(w, px_i + 82)] = 0
     valid_u8[520:, :] = 0
 
@@ -892,11 +743,9 @@ def build_bazaar_other_cast_cache(
 
 
 def detect_bazaar_other_player_cast(
-    bgr: np.ndarray,
+    bgr: Frame,
     *,
-    active_side: str | None = None,
-    water_mask: np.ndarray | None = None,
-    bridge_mask: np.ndarray | None = None,
+    active_side: str,
     player_xy: tuple[float, float] = PLAYER_SCREEN_CENTER,
     exclude_reticle_xy: tuple[float, float] | None = None,
     allow_line_check: bool = True,
@@ -917,8 +766,6 @@ def detect_bazaar_other_player_cast(
     if ctx is None:
         ctx = build_bazaar_other_cast_cache(
             bgr,
-            water_mask=water_mask,
-            bridge_mask=bridge_mask,
             active_side=active_side,
             player_xy=player_xy,
             aiming=exclude_reticle_xy is not None,
@@ -986,8 +833,8 @@ def detect_bazaar_other_player_cast(
         line_valid_u8 = ctx.base_valid_u8.copy()
         rx_i, ry_i = int(round(exclude_reticle_xy[0])), int(round(exclude_reticle_xy[1]))
         px_i, py_i = int(round(player_xy[0])), int(round(player_xy[1]))
-        cv2.ellipse(line_valid_u8, (rx_i, ry_i), (112, 88), 0.0, 0.0, 360.0, 0, -1)
-        cv2.line(line_valid_u8, (px_i, max(0, py_i - 35)), (rx_i, ry_i), 0, thickness=76)
+        cv2.ellipse(line_valid_u8, (rx_i, ry_i), (112, 88), 0.0, 0.0, 360.0, (0,), -1)
+        cv2.line(line_valid_u8, (px_i, max(0, py_i - 35)), (rx_i, ry_i), (0,), thickness=76)
         line_valid = line_valid_u8 > 0
     else:
         line_valid = bob_valid
@@ -1064,7 +911,6 @@ class BazaarPose:
     yaw_deg: float
     inliers: int
     keyframe: str
-    scale: float = 1.0
 
 
 def wrap_angle_deg(angle_deg: float) -> float:
@@ -1091,10 +937,10 @@ class BazaarBridgeLocalizer:
 
     def __init__(self, atlas_path: Path = RESOURCE / "data" / "bazaar_bridge_atlas.npz"):
         self._atlas_path = atlas_path
-        self._h_ipm: np.ndarray | None = None
+        self._h_ipm: Frame | None = None
         self._p_be: tuple[float, float] = (402.7, 323.5)
-        self._keyframes: list[tuple[str, tuple[float, float, float], np.ndarray, np.ndarray]] = []
-        self._sift = cv2.SIFT_create(nfeatures=750, contrastThreshold=0.025, edgeThreshold=12)
+        self._keyframes: list[tuple[str, tuple[float, float, float], Frame, Frame]] = []
+        self._sift = cv2.SIFT.create(nfeatures=750, contrastThreshold=0.025, edgeThreshold=12)
         self._clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
         self._bf = cv2.BFMatcher(cv2.NORM_L2)
         self._load_atlas()
@@ -1119,8 +965,7 @@ class BazaarBridgeLocalizer:
     def ready(self) -> bool:
         return self._h_ipm is not None and bool(self._keyframes)
 
-    def _extract_bev_features(self, bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray | None]:
-        assert self._h_ipm is not None
+    def _extract_bev_features(self, bgr: Frame, h_ipm: Frame) -> tuple[Frame, Frame | None]:
         im = bgr if (bgr.shape[1] == 1280 and bgr.shape[0] == 720) else cv2.resize(bgr, (1280, 720))
         mask = np.full((720, 1280), 255, dtype=np.uint8)
         mask[:92, :180] = 0
@@ -1128,7 +973,7 @@ class BazaarBridgeLocalizer:
         mask[:92, 830:] = 0
         mask[610:, :220] = 0
         mask[515:, 955:] = 0
-        cv2.circle(mask, (640, 410), 84, 0, -1)
+        cv2.circle(mask, (640, 410), 84, (0,), -1)
         hsv = cv2.cvtColor(im, cv2.COLOR_BGR2HSV)
         water = (
             (hsv[:, :, 0] >= 92)
@@ -1137,21 +982,21 @@ class BazaarBridgeLocalizer:
             & (im[:, :, 2] <= 25)
         )
         mask[water] = 0
-        bev = cv2.warpPerspective(im, self._h_ipm, (800, 600), flags=cv2.INTER_LINEAR)
-        m_bev = cv2.warpPerspective(mask, self._h_ipm, (800, 600), flags=cv2.INTER_NEAREST)
+        bev = cv2.warpPerspective(im, h_ipm, (800, 600), flags=cv2.INTER_LINEAR)
+        m_bev = cv2.warpPerspective(mask, h_ipm, (800, 600), flags=cv2.INTER_NEAREST)
         m_bev = cv2.erode(m_bev, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
         gray = self._clahe.apply(cv2.cvtColor(bev, cv2.COLOR_BGR2GRAY))
         kps, desc = self._sift.detectAndCompute(gray, m_bev)
         if not kps or desc is None:
             return (np.zeros((0, 2), dtype=np.float32), None)
-        pts = np.float32([k.pt for k in kps])
+        pts = np.asarray([k.pt for k in kps], dtype=np.float32)
         return (pts, np.asarray(desc, dtype=np.float32))
 
     def _match_keyframe(
         self,
-        qpts: np.ndarray,
-        qdesc: np.ndarray,
-        kf: tuple[str, tuple[float, float, float], np.ndarray, np.ndarray],
+        qpts: Frame,
+        qdesc: Frame,
+        kf: tuple[str, tuple[float, float, float], Frame, Frame],
         *,
         min_inliers: int,
     ) -> BazaarPose | None:
@@ -1193,19 +1038,20 @@ class BazaarBridgeLocalizer:
         # Sanity bound within the Bazaar bridge plaza neighborhood.
         if abs(wx) > 950.0 or abs(wy) > 950.0:
             return None
-        return BazaarPose(x=wx, y=wy, yaw_deg=wyaw, inliers=n_in, keyframe=name, scale=sc)
+        return BazaarPose(x=wx, y=wy, yaw_deg=wyaw, inliers=n_in, keyframe=name)
 
     def estimate_pose(
         self,
-        bgr: np.ndarray,
+        bgr: Frame,
         *,
         hint_xy: tuple[float, float] | None = None,
         min_inliers: int = 10,
     ) -> BazaarPose | None:
         """Estimate exact player world pose `(x, y, yaw_deg)` in unified bridge coordinates."""
-        if not self.ready:
+        h_ipm = self._h_ipm
+        if h_ipm is None or not self._keyframes:
             return None
-        qpts, qdesc = self._extract_bev_features(bgr)
+        qpts, qdesc = self._extract_bev_features(bgr, h_ipm)
         if qdesc is None or len(qpts) < min_inliers:
             return None
 

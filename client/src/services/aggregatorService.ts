@@ -1,10 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
 import { apiGet, apiPost } from '@/utils/backendApi';
 import { isTauri } from '@/utils/paths';
-import type { AggregatorCacheStatus, AggregatorEndpoint, AggregatorFetchRequest, AggregatorFetchResponse, AggregatorItem, AggregatorIdentity, AggregatorMutateRequest, AggregatorMutateResponse } from '@/types/aggregator';
+import { matchesPinyinQuery } from '@/utils/pinyinSearch';
+import type { AggregatorCacheStatus, AggregatorEndpoint, AggregatorFetchRequest, AggregatorFetchResponse, AggregatorItem, AggregatorIdentity, AggregatorIdentityProfile, AggregatorIdentityStore, AggregatorMutateRequest, AggregatorMutateResponse, ShopItemCatalogData, ShopItemCatalogEntry } from '@/types/aggregator';
 
 const paths: Record<AggregatorEndpoint, string> = {
   shop_items: '/shop/shop/items', shop_hot: '/shop/shop/items/hot',
+  shop_item_catalog: '/shop/item-catalog/search',
   vegetable_preset: '/admin/vegetable-preset/public', vegetable_prices: '/tickets',
   vegetable_export: '/tickets/vegetable-prices/export', wanted_offers: '/shop/wanted/items',
   featured_flowers: '/featured-flowers', consignment_items: '/shop/consignment/items', wanted_items: '/shop/wanted/items',
@@ -16,13 +18,19 @@ export function normalizeAggregatorRequest(r: AggregatorFetchRequest) {
   if (!Object.prototype.hasOwnProperty.call(paths, r.endpoint)) throw new Error('Unknown aggregator endpoint');
   const e = r.endpoint;
   const page = clamp(r.page, 1, 1000);
-  const limit = clamp(r.limit, e === 'shop_hot' ? 10 : ['vegetable_prices', 'featured_flowers'].includes(e) ? 30 : 24, e === 'shop_hot' ? 20 : 50);
+  const limit = clamp(r.limit, e === 'shop_hot' ? 10 : e === 'shop_item_catalog' ? 8 : ['vegetable_prices', 'featured_flowers'].includes(e) ? 30 : 24, e === 'shop_hot' || e === 'shop_item_catalog' ? 20 : 50);
   const habitat = e === 'shop_items' && r.habitat === true;
   const query: Record<string, string> = {};
-  if (!['vegetable_preset', 'shop_hot', 'vegetable_export', 'wanted_offers'].includes(e)) {
+  if (!['vegetable_preset', 'shop_hot', 'shop_item_catalog', 'vegetable_export', 'wanted_offers'].includes(e)) {
     query.page = String(habitat ? 1 : page); query.limit = String(habitat ? 50 : limit);
   }
   if (!habitat && ['shop_items', 'wanted_items', 'consignment_items'].includes(e) && text(r.search, 64)) query.search = text(r.search, 64);
+  if (e === 'shop_item_catalog') {
+    const keyword = text(r.search, 64);
+    if (!keyword) throw new Error('Search keyword required');
+    query.q = keyword;
+    query.limit = String(limit);
+  }
   if (e === 'consignment_items' && text(r.cursor, 128)) query.cursor = text(r.cursor, 128);
   if (e === 'featured_flowers' && text(r.flower, 32)) query.flower = text(r.flower, 32);
   if (habitat) query.habitat = '1';
@@ -33,7 +41,7 @@ export function normalizeAggregatorRequest(r: AggregatorFetchRequest) {
     if (text(r.crop, 32)) query.crop = text(r.crop, 32);
   }
   const sorted = Object.fromEntries(Object.entries(query).sort(([a], [b]) => a.localeCompare(b)));
-  const ttl = e === 'wanted_offers' ? 0 : e === 'vegetable_export' ? 30_000 : e === 'vegetable_preset' ? 900_000 : e === 'shop_hot' ? 600_000 : habitat ? 300_000 : e === 'shop_items' ? 120_000 : e === 'vegetable_prices' ? 90_000 : 180_000;
+  const ttl = e === 'wanted_offers' ? 0 : e === 'vegetable_export' ? 30_000 : e === 'vegetable_preset' ? 900_000 : e === 'shop_hot' ? 600_000 : e === 'shop_item_catalog' ? 300_000 : habitat ? 300_000 : e === 'shop_items' ? 120_000 : e === 'vegetable_prices' ? 90_000 : 180_000;
   if (e === 'wanted_offers') {
     validateAggregatorId(r.id ?? '');
     if (!r.ownerToken || r.ownerToken.length > 512) throw new Error('Owner token required');
@@ -117,7 +125,7 @@ export function filterAggregatorWindowItems(endpoint: AggregatorEndpoint, data: 
 function present(r: AggregatorFetchResponse, n: ReturnType<typeof normalizeAggregatorRequest>): AggregatorFetchResponse {
   const data = r.data as Record<string, unknown>;
   if (!n.habitat || !Array.isArray(data?.items)) return r;
-  const items = data.items.filter(item => !n.search || ['item_name', 'author_name', 'star_code', 'author_uid', 'catalog_category', 'notes'].some(key => String((item as Record<string, unknown>)?.[key] ?? '').toLocaleLowerCase().includes(n.search)));
+  const items = data.items.filter(item => !n.search || matchesPinyinQuery(n.search, ...['item_name', 'author_name', 'star_code', 'author_uid', 'catalog_category', 'notes'].map(key => String((item as Record<string, unknown>)?.[key] ?? ''))));
   const total = items.length;
   return { ...r, data: { ...data, items: items.slice((n.page - 1) * n.limit, n.page * n.limit), pagination: { page: n.page, limit: n.limit, total, totalPages: Math.ceil(total / n.limit) } } };
 }
@@ -141,7 +149,19 @@ export function createAggregatorDevClient(fetcher: typeof fetch = (...args) => f
     for (const [key, value] of cache) if (value.windowKey !== aggregatorWindowKey(value.endpoint, clock())) cache.delete(key);
   };
   const status = (): AggregatorCacheStatus => { purge(); return { memoryEntries: cache.size, diskEntries: 0, inFlightRequests: flights.size, backoffUntil: backoffUntil > clock() ? backoffUntil : null, totalUpstreamRequests: requests, totalCacheHits: hits, totalNotModifiedHits: notModified }; };
-  const touch = (key: string, value: AggregatorFetchResponse) => { cache.delete(key); cache.set(key, value); while (cache.size > 120) cache.delete(cache.keys().next().value!); };
+  const touch = (key: string, value: AggregatorFetchResponse) => {
+    cache.delete(key);
+    cache.set(key, value);
+    if (value.endpoint === 'shop_item_catalog') {
+      const catalogKeys = [...cache.entries()]
+        .filter(([, entry]) => entry.endpoint === 'shop_item_catalog')
+        .map(([k]) => k);
+      while (catalogKeys.length > 32) {
+        cache.delete(catalogKeys.shift()!);
+      }
+    }
+    while (cache.size > 120) cache.delete(cache.keys().next().value!);
+  };
   const stale = (old: AggregatorFetchResponse | undefined, error: unknown, upstreamStatus: number | null): AggregatorFetchResponse => {
     if (!old || old.windowKey !== aggregatorWindowKey(old.endpoint, clock())) throw error;
     return { ...old, source: 'stale_fallback', stale: true, degradedReason: error instanceof Error ? error.message : String(error), upstreamStatus };
@@ -194,7 +214,9 @@ export function createAggregatorDevClient(fetcher: typeof fetch = (...args) => f
               const seconds = Number(resp.headers.get('Retry-After'));
               const date = Date.parse(resp.headers.get('Retry-After') ?? '');
               const retry = Number.isFinite(seconds) ? Math.max(0, seconds * 1000) : Number.isFinite(date) ? Math.max(0, date - clock()) : 0;
-              backoffUntil = clock() + Math.max(retry, 15_000 * 2 ** Math.min(failures++, 3));
+              if (resp.status === 429 || n.endpoint !== 'shop_item_catalog') {
+                backoffUntil = clock() + Math.max(retry, 15_000 * 2 ** Math.min(failures++, 3));
+              }
               throw new Error(`Aggregator upstream unavailable (${resp.status})`);
             }
             const timestamp = clock();
@@ -215,7 +237,9 @@ export function createAggregatorDevClient(fetcher: typeof fetch = (...args) => f
             if (n.ttl && generation === startedGeneration && (endpointGenerations.get(n.endpoint) ?? 0) === startedEndpointGeneration) touch(n.key, result);
             return result;
           } catch (error) {
-            if (backoffUntil <= clock()) backoffUntil = clock() + 15_000 * 2 ** Math.min(failures++, 3);
+            if (backoffUntil <= clock() && (statusCode === 429 || n.endpoint !== 'shop_item_catalog')) {
+              backoffUntil = clock() + 15_000 * 2 ** Math.min(failures++, 3);
+            }
             return stale(old, error, statusCode);
           }
         })();
@@ -278,6 +302,64 @@ export async function aggregatorMutate<T = unknown>(request: AggregatorMutateReq
     }
   }
   return apiPost('/aggregator/mutate', request);
+}
+
+/** Search canonical shop item names from the upstream catalog. */
+export async function searchShopItemCatalog(keyword: string, limit = 8): Promise<ShopItemCatalogEntry[]> {
+  const q = keyword.trim();
+  if (!q) return [];
+  const response = await aggregatorFetch<ShopItemCatalogData>({
+    endpoint: 'shop_item_catalog',
+    search: q,
+    limit,
+  });
+  const items = response.data?.items;
+  if (!Array.isArray(items)) return [];
+  return items.filter(
+    (entry): entry is ShopItemCatalogEntry =>
+      Boolean(entry && typeof entry === 'object' && typeof entry.itemName === 'string' && entry.itemName.trim().length > 0),
+  );
+}
+
+export interface ShopOcrCaptureResult {
+  itemName: string | null;
+  rawTexts: string[];
+}
+
+const SHOP_OCR_HOTKEY_STORAGE_KEY = 'maapetit.aggregator.shopOcrHotkey';
+export const DEFAULT_SHOP_OCR_HOTKEY = 'F8';
+
+export function getShopOcrHotkey(): string {
+  try {
+    const raw = localStorage.getItem(SHOP_OCR_HOTKEY_STORAGE_KEY)?.trim();
+    return raw && raw.length <= 32 ? raw : DEFAULT_SHOP_OCR_HOTKEY;
+  } catch {
+    return DEFAULT_SHOP_OCR_HOTKEY;
+  }
+}
+
+export function setShopOcrHotkey(hotkey: string): string {
+  const normalized = hotkey.trim() || DEFAULT_SHOP_OCR_HOTKEY;
+  try {
+    localStorage.setItem(SHOP_OCR_HOTKEY_STORAGE_KEY, normalized);
+  } catch {
+    // Ignore storage quota / disabled storage errors.
+  }
+  return normalized;
+}
+
+/** Capture the running Petit Planet window and OCR the focused shop item name. */
+export async function captureShopItemFromGame(): Promise<ShopOcrCaptureResult> {
+  if (!isTauri()) {
+    throw new Error('Desktop client required');
+  }
+  return invoke<ShopOcrCaptureResult>('aggregator_capture_shop_item');
+}
+
+/** Release any temporary Win32 capture controller and OCR session held for shop capture. */
+export async function releaseShopOcrSession(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke<void>('aggregator_release_shop_ocr');
 }
 
 export const normalizeStarCode = (value: string) => value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
@@ -395,18 +477,156 @@ export function getAggregatorClientToken(): string {
   transientClientToken ??= typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(24)), byte => byte.toString(16).padStart(2, '0')).join('');
   writeLocal('clientToken', transientClientToken); return transientClientToken;
 }
-export function getAggregatorIdentity(): AggregatorIdentity {
-  const raw = readLocal<unknown>('identity', {});
-  if (!raw || typeof raw !== 'object') return { starCode: '', authorName: '', authorUid: '' };
-  const v = raw as Record<string, unknown>;
-  return { starCode: typeof v.starCode === 'string' ? normalizeStarCode(v.starCode) : '', authorName: typeof v.authorName === 'string' ? Array.from(v.authorName).slice(0, 15).join('') : '', authorUid: typeof v.authorUid === 'string' && isValidGameUid(v.authorUid) ? v.authorUid : '' };
+const MAX_IDENTITY_PROFILES = 20;
+const MAX_IDENTITY_LABEL_LEN = 20;
+const SAFE_PROFILE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const EMPTY_IDENTITY: AggregatorIdentity = { starCode: '', authorName: '', authorUid: '' };
+
+function hasAnyIdentityField(identity: AggregatorIdentity): boolean {
+  return Boolean(identity.starCode || identity.authorName || identity.authorUid);
 }
+
+function sanitizeLegacyIdentity(raw: unknown): AggregatorIdentity {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...EMPTY_IDENTITY };
+  const v = raw as Record<string, unknown>;
+  const starCode = typeof v.starCode === 'string' ? normalizeStarCode(v.starCode) : '';
+  return {
+    starCode: isValidStarCode(starCode) ? starCode : '',
+    authorName: typeof v.authorName === 'string' ? Array.from(v.authorName.trim()).slice(0, 15).join('') : '',
+    authorUid: typeof v.authorUid === 'string' && isValidGameUid(v.authorUid.trim()) ? v.authorUid.trim() : '',
+  };
+}
+
+function sanitizeStoredProfile(raw: unknown, fallbackIndex: number): AggregatorIdentityProfile | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const v = raw as Record<string, unknown>;
+  const id = typeof v.id === 'string' && SAFE_PROFILE_ID_RE.test(v.id) ? v.id : `id-${fallbackIndex + 1}`;
+  const label = typeof v.label === 'string' ? Array.from(v.label.trim()).slice(0, MAX_IDENTITY_LABEL_LEN).join('') : '';
+  const identity = sanitizeLegacyIdentity(v);
+  if (!label && !hasAnyIdentityField(identity)) return null;
+  return { id, label, ...identity };
+}
+
+export function createAggregatorIdentityProfileId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `id-${crypto.randomUUID().slice(0, 8)}`;
+  }
+  return `id-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export function formatAggregatorIdentityLabel(
+  profile: Pick<AggregatorIdentityProfile, 'label' | 'starCode' | 'authorName' | 'authorUid'>,
+  fallback: string,
+): string {
+  const label = profile.label.trim();
+  const name = profile.authorName.trim();
+  const code = normalizeStarCode(profile.starCode);
+  const uid = profile.authorUid.trim();
+  const main = label || name || code || (uid ? `UID ${uid}` : '') || fallback;
+  const details: string[] = [];
+  if (name && name !== main) details.push(name);
+  if (code && code !== main) details.push(code);
+  else if (!code && uid && `UID ${uid}` !== main) details.push(`UID ${uid}`);
+  return details.length ? `${main} (${details.join(' · ')})` : main;
+}
+
+/** 读取本机保存的聚合站多身份配置；尚未迁移时自动兼容旧版单身份。 */
+export function getAggregatorIdentityStore(): AggregatorIdentityStore {
+  const stored = readLocal<unknown>('identities', null);
+  if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
+    const rec = stored as Record<string, unknown>;
+    const rawList = Array.isArray(rec.profiles) ? rec.profiles.slice(0, MAX_IDENTITY_PROFILES) : [];
+    const profiles: AggregatorIdentityProfile[] = [];
+    const seenIds = new Set<string>();
+    for (let i = 0; i < rawList.length; i++) {
+      const profile = sanitizeStoredProfile(rawList[i], i);
+      if (!profile || seenIds.has(profile.id)) continue;
+      seenIds.add(profile.id);
+      profiles.push(profile);
+    }
+    const rawDefault = typeof rec.defaultId === 'string' ? rec.defaultId : null;
+    const defaultId = rawDefault && seenIds.has(rawDefault) ? rawDefault : (profiles[0]?.id ?? null);
+    return { profiles, defaultId };
+  }
+
+  const legacy = sanitizeLegacyIdentity(readLocal<unknown>('identity', {}));
+  if (!hasAnyIdentityField(legacy)) {
+    return { profiles: [], defaultId: null };
+  }
+  return {
+    profiles: [{ id: 'default', label: '', ...legacy }],
+    defaultId: 'default',
+  };
+}
+
+/** 保存聚合站多身份配置，并同步将默认身份回写到旧键 `identity` 保持兼容。 */
+export function saveAggregatorIdentityStore(store: AggregatorIdentityStore): AggregatorIdentityStore {
+  if (!store || !Array.isArray(store.profiles) || store.profiles.length > MAX_IDENTITY_PROFILES) {
+    throw new Error('Invalid identity');
+  }
+  const profiles: AggregatorIdentityProfile[] = [];
+  const seenIds = new Set<string>();
+  for (let i = 0; i < store.profiles.length; i++) {
+    const item = store.profiles[i];
+    const starCode = normalizeStarCode(item.starCode ?? '');
+    const authorName = (item.authorName ?? '').trim();
+    const authorUid = (item.authorUid ?? '').trim();
+    const label = (item.label ?? '').trim();
+    if (!label && !starCode && !authorName && !authorUid) continue;
+    if (
+      (starCode && !isValidStarCode(starCode)) ||
+      !isValidGameUid(authorUid) ||
+      Array.from(authorName).length > 15 ||
+      Array.from(label).length > MAX_IDENTITY_LABEL_LEN
+    ) {
+      throw new Error('Invalid identity');
+    }
+    const rawId = typeof item.id === 'string' && SAFE_PROFILE_ID_RE.test(item.id) ? item.id : `id-${i + 1}`;
+    const id = seenIds.has(rawId) ? `${rawId}-${i + 1}` : rawId;
+    seenIds.add(id);
+    profiles.push({ id, label, starCode, authorName, authorUid });
+  }
+  const defaultId = store.defaultId && seenIds.has(store.defaultId) ? store.defaultId : (profiles[0]?.id ?? null);
+  const normalizedStore: AggregatorIdentityStore = { profiles, defaultId };
+  writeLocal('identities', normalizedStore);
+  const defaultProfile = profiles.find(p => p.id === defaultId);
+  writeLocal(
+    'identity',
+    defaultProfile
+      ? { starCode: defaultProfile.starCode, authorName: defaultProfile.authorName, authorUid: defaultProfile.authorUid }
+      : { ...EMPTY_IDENTITY },
+  );
+  return normalizedStore;
+}
+
+export function getAggregatorIdentity(): AggregatorIdentity {
+  const { profiles, defaultId } = getAggregatorIdentityStore();
+  const active = profiles.find(p => p.id === defaultId) ?? profiles[0];
+  return active
+    ? { starCode: active.starCode, authorName: active.authorName, authorUid: active.authorUid }
+    : { ...EMPTY_IDENTITY };
+}
+
 export function setAggregatorIdentity(identity: AggregatorIdentity): AggregatorIdentity {
   const normalized = { starCode: normalizeStarCode(identity.starCode), authorName: identity.authorName.trim(), authorUid: identity.authorUid.trim() };
   if (normalized.starCode && !isValidStarCode(normalized.starCode) || !isValidGameUid(normalized.authorUid) || Array.from(normalized.authorName).length > 15) throw new Error('Invalid identity');
+  const existing = readLocal<unknown>('identities', null);
+  if (existing && typeof existing === 'object' && !Array.isArray(existing)) {
+    const store = getAggregatorIdentityStore();
+    const targetId = store.defaultId ?? store.profiles[0]?.id ?? null;
+    if (targetId) {
+      const nextProfiles = store.profiles.map(p => p.id === targetId ? { ...p, ...normalized } : p);
+      saveAggregatorIdentityStore({ profiles: nextProfiles, defaultId: targetId });
+    } else if (hasAnyIdentityField(normalized)) {
+      saveAggregatorIdentityStore({ profiles: [{ id: 'default', label: '', ...normalized }], defaultId: 'default' });
+    } else {
+      saveAggregatorIdentityStore({ profiles: [], defaultId: null });
+    }
+    return normalized;
+  }
   writeLocal('identity', normalized); return normalized;
 }
-type OwnerChannel = Exclude<AggregatorEndpoint, 'shop_hot' | 'vegetable_preset' | 'vegetable_export' | 'wanted_offers'>;
+type OwnerChannel = Exclude<AggregatorEndpoint, 'shop_hot' | 'shop_item_catalog' | 'vegetable_preset' | 'vegetable_export' | 'wanted_offers'>;
 /** Periodic channels discard previous-window ownership as soon as read or written. */
 export function getAggregatorOwnerTokens(endpoint: OwnerChannel, now = Date.now()): Record<string, string> {
   const stored = readLocal<{ windowKey?: string; tokens?: Record<string, unknown> } | null>(`owners.${endpoint}`, null);

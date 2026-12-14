@@ -3,7 +3,7 @@
 覆盖三份数据之间的一致性：
 - resource/data/material_prices.json（材料价格目录）
 - resource/data/cooking_ingredients.json（49 个槽位标签的做菜可用食材表）
-- client/src/utils/cuisineRecipes.ts 内嵌的菜谱槽位定义（accepts / quality）
+- resource/data/cuisine_recipes.json 中的共享菜谱槽位定义（accepts / quality）
 以及作物价格与 cropPlantingData.ts 的交叉核对。
 """
 
@@ -23,12 +23,7 @@ def _read_json(path: Path):
 
 
 def _load_recipes() -> list[dict]:
-    """从 cuisineRecipes.ts 中截取 CUISINE_RECIPES 的 JSON 数组并解析。"""
-    src = (ROOT / "client/src/utils/cuisineRecipes.ts").read_text(encoding="utf-8")
-    marker = "export const CUISINE_RECIPES: ReadonlyArray<CuisineRecipe> = "
-    start = src.index(marker) + len(marker)
-    end = src.index(";\n\nfunction isZhLocale")
-    return json.loads(src[start:end])
+    return _read_json(ROOT / "resource/data/cuisine_recipes.json")
 
 
 class CuisineDataTests(unittest.TestCase):

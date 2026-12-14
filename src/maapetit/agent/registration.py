@@ -1,3 +1,6 @@
+from __future__ import annotations
+
+from collections.abc import Callable, Generator
 from functools import wraps
 from copy import copy
 from contextlib import contextmanager
@@ -5,6 +8,8 @@ from contextvars import ContextVar
 from threading import Event
 import time
 import traceback
+from typing import TYPE_CHECKING, Any, TypeVar
+from maapetit.agent.debug_hud import debug_hud_scope, finish_scope as finish_debug_hud
 from maapetit.agent.performance import action_profile
 from maapetit.agent.message_log import message_scope
 from maapetit.agent.navigation.models import GameWindowClosed, NavigationError
@@ -12,6 +17,17 @@ from maapetit.agent.task_control import TaskStopped, task_session
 from maapetit.agent.telemetry import emit_env_profile_once, emit_event, telemetry_scope
 
 from maa.agent.agent_server import AgentServer
+from maa.custom_action import CustomAction
+from maa.custom_recognition import CustomRecognition
+
+if TYPE_CHECKING:
+    from maa.context import Context
+    from maa.define import Rect
+    from maa.resource import Resource
+    import numpy as np
+
+_ActionT = TypeVar("_ActionT", bound=CustomAction)
+_RecognitionT = TypeVar("_RecognitionT", bound=CustomRecognition)
 
 
 _LOCAL_REGISTRATION = ContextVar("local_action_registration", default=False)
@@ -30,9 +46,9 @@ _TELEMETRY_SILENT_ACTIONS = frozenset(
 
 
 @contextmanager
-def local_registration(resource):
+def local_registration(resource: Resource) -> Generator[dict[str, Any], None, None]:
     """Reuse guarded handlers in the startup coordinator's local Maa session."""
-    handlers = {}
+    handlers: dict[str, Any] = {}
     token = _LOCAL_REGISTRATION.set(True)
     try:
         yield handlers
@@ -64,17 +80,25 @@ def local_registration(resource):
         _LOCAL_REGISTRATION.reset(token)
 
 
-def agent_action(name, *, stop_on_failure=False):
-    def register(cls):
+def agent_action(
+    name: str,
+    *,
+    stop_on_failure: bool = False,
+) -> Callable[[type[_ActionT]], type[_ActionT]]:
+    def register(cls: type[_ActionT]) -> type[_ActionT]:
         run = cls.run
 
         @wraps(run)
-        def guarded(self, context, argv):
+        def guarded(
+            self: CustomAction,
+            context: Context,
+            argv: CustomAction.RunArg,
+        ) -> CustomAction.RunResult | bool:
             task_id = getattr(getattr(argv, "task_detail", None), "task_id", 0)
             succeeded = False
             outcome = "failed"
             started_at = time.monotonic()
-            with action_profile(argv.node_name) as profile, message_scope(argv.node_name), telemetry_scope() as t_metrics:
+            with action_profile(argv.node_name) as profile, message_scope(argv.node_name), debug_hud_scope(name, argv.node_name), telemetry_scope() as t_metrics:
                 try:
                     with task_session(context, task_id) as session:
                         saved = session.evidence.saved if session else 0
@@ -129,12 +153,13 @@ def agent_action(name, *, stop_on_failure=False):
                         pass
                     return False
                 finally:
+                    finish_debug_hud(outcome)
                     if name not in _TELEMETRY_SILENT_ACTIONS:
                         try:
                             duration_s = round(max(0.0, time.monotonic() - started_at), 1)
                             summary_data = {
                                 "action": str(name),
-                                "node": str(getattr(argv, "node_name", "") or ""),
+                                "node": str(argv.node_name or ""),
                                 "outcome": outcome,
                                 "duration_s": duration_s,
                                 "early_stop": bool(outcome == "stopped" and duration_s <= 60.0),
@@ -157,20 +182,24 @@ def agent_action(name, *, stop_on_failure=False):
                         except Exception:
                             traceback.print_exc()
 
-        cls.run = guarded
+        setattr(cls, "run", guarded)
         _ACTION_TYPES[name] = cls
-        if _LOCAL_REGISTRATION.get():
-            return cls
-        return AgentServer.custom_action(name)(cls)
+        if not _LOCAL_REGISTRATION.get():
+            AgentServer.custom_action(name)(cls)
+        return cls
     return register
 
 
-def agent_recognition(name):
-    def register(cls):
+def agent_recognition(name: str) -> Callable[[type[_RecognitionT]], type[_RecognitionT]]:
+    def register(cls: type[_RecognitionT]) -> type[_RecognitionT]:
         analyze = cls.analyze
 
         @wraps(analyze)
-        def guarded(self, context, argv):
+        def guarded(
+            self: CustomRecognition,
+            context: Context,
+            argv: CustomRecognition.AnalyzeArg,
+        ) -> CustomRecognition.AnalyzeResult | Rect | list[int] | np.ndarray[Any, Any] | tuple[int, int, int, int] | None:
             task_id = getattr(getattr(argv, "task_detail", None), "task_id", 0)
             try:
                 with task_session(context, task_id) as session:
@@ -219,9 +248,9 @@ def agent_recognition(name):
                 traceback.print_exc()
                 return None
 
-        cls.analyze = guarded
+        setattr(cls, "analyze", guarded)
         _RECOGNITION_TYPES[name] = cls
-        if _LOCAL_REGISTRATION.get():
-            return cls
-        return AgentServer.custom_recognition(name)(cls)
+        if not _LOCAL_REGISTRATION.get():
+            AgentServer.custom_recognition(name)(cls)
+        return cls
     return register

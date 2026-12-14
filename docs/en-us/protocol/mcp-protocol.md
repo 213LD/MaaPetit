@@ -7,7 +7,8 @@
 
 ## Transport & Protocol Metadata
 
-- **Transport**: Line-delimited JSON-RPC 2.0 over `stdin` and `stdout` (`UTF-8` encoding, `\n` line endings). Blank lines, malformed JSON lines, and JSON-RPC notifications (messages without an `"id"` field) are ignored without output.
+- **Transport**: Line-delimited JSON-RPC 2.0 over `stdin` and `stdout` (`UTF-8` encoding, `\n` line endings). The server skips blank lines, malformed JSON, non-object JSON values, and notifications without an `"id"` field.
+- **Request parameters**: Top-level `params` must be an object. The server treats missing or `null` parameters as an empty object. For other types, it returns JSON-RPC error `-32602` with the original request ID and continues reading requests.
 - **Protocol version**: `PROTOCOL_VERSION = "2025-06-18"`
 - **Server info**: `{"name": "maapetit", "version": "<interface.json version>"}`
 - **Capabilities**: `{"tools": {}}`

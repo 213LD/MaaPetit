@@ -8,6 +8,7 @@ import struct
 import cv2
 import numpy as np
 
+from maapetit.agent.action.coastal_route_test import run_coastal_route_test
 from maapetit.agent.action.minimap_goto import run_minimap_goto
 from maapetit.agent.file_io import write_json
 from maapetit.agent.navigation.flat_map import ChunkGrid, rectify_to_square_chunks
@@ -77,6 +78,26 @@ def test_detector_32px_ignores_green_chunk_grid_lines() -> None:
     det = ClassicalVoxelObjectDetector()
     res = det.detect(img, meta={"tile_px": 32.0, "flat_rectified": True})
     assert len(res.buildings) == 0
+
+
+def test_navigation_only_auto_selects_a_unique_cached_island(tmp_path: Path) -> None:
+    runtime = SimpleNamespace(log=lambda *_: None)
+    store = IslandCacheStore(tmp_path / "cache" / "islands")
+
+    def check(expected: str, selected: str = "", explicit: str = "") -> None:
+        goto = run_minimap_goto(runtime, island_id=explicit, target_x=50, target_y=60, cache_root=store.root)
+        coast = run_coastal_route_test(runtime, island_id=explicit, export_only=True, cache_root=store.root)
+        for result in (goto, coast):
+            assert not result.succeeded
+            assert result.reason == expected
+            assert result.island_id == selected
+
+    check("no_island_cache")
+    store.save_meta("island_b", {})
+    check("incomplete_cache", "island_b")
+    store.save_meta("island_a", {})
+    check("ambiguous_island_cache")
+    check("incomplete_cache", "island_b", explicit="island_b")
 
 
 def test_minimap_goto_plans_logs_and_arrives(tmp_path: Path, monkeypatch) -> None:

@@ -16,8 +16,8 @@ import { isTauri } from '@/utils/paths';
 import { focusWindow } from '@/utils/windowUtils';
 import { startGlobalCallbackListener, waitForCtrlResult, waitForResResult, waitForTaskResult } from '@/components/connection/callbackCache';
 import { maaService } from './maaService';
+import { syncDisplayProfile } from './displayProfileService';
 import { dailyWindowReserved, reserveDailyWindow } from './explorationService';
-import { fishingBusy } from './fishingService';
 import { stopInstanceTasks } from './taskStopService';
 import type { Recording, RouteDocument } from './routeDocument';
 
@@ -92,7 +92,7 @@ async function run(status: Status, label: string, entry: string, params: Record<
     if (!isTauri()) throw new Error(`请在桌面客户端${label}。`);
     const state = useAppStore.getState();
     const busy = `请等待当前任务结束后再${label}。`;
-    if (fishingBusy() || dailyWindowReserved() || state.instances.some((instance) => instance.isRunning)) throw new Error(busy);
+    if (dailyWindowReserved() || state.instances.some((instance) => instance.isRunning)) throw new Error(busy);
     const pi = state.projectInterface;
     const activeInstance = state.instances.find((item) => item.id === state.activeInstanceId);
     const preferredName = state.activeInstanceId
@@ -126,6 +126,7 @@ async function run(status: Status, label: string, entry: string, params: Record<
     const ctrlId = await maaService.connectController(INSTANCE_ID, connection.config);
     state.registerCtrlIdName(INSTANCE_ID, ctrlId, connection.deviceName, connection.targetType);
     if (await waitForCtrlResult(ctrlId) !== 'succeeded') throw new Error('连接游戏窗口失败。');
+    await syncDisplayProfile(INSTANCE_ID);
     check();
     const resources = await maaService.loadResource(INSTANCE_ID, computeResourcePaths(resource, controller, state.basePath));
     const loaded = await Promise.all(resources.map((value) => waitForResResult(value, 60000)));

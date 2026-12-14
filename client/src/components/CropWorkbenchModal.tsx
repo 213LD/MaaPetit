@@ -1,5 +1,6 @@
 import { useModalFocusTrap } from './ui/Modal';
 import { DialogFrame } from './ui/DialogFrame';
+import { MobileNavTrigger } from './shell/MobileNavTrigger';
 import { CropHandbookDetail } from './handbook/CropHandbookDetail';
 import { HandbookBack, HandbookCard, HandbookChoice, HandbookLayoutToggle, HandbookMark, HandbookProgressPill, HandbookSearch,
   handbookControl, handbookGrid, handbookSelected, type HandbookLayout, type ProgressFilter } from './handbook/HandbookUI';
@@ -11,6 +12,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useSaveWorkbenchProgress } from '@/hooks/useSaveWorkbenchProgress';
 import clsx from 'clsx';
+import { SelectDropdown } from './ui/SelectDropdown';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -354,40 +356,48 @@ export function CropWorkbenchModal({
         </p>
       )}
       {isPage ? (
-        <header className="mp-page-header">
-          <div className="mp-page-header-left">
-            {backBanner}
-            <div role="tablist" aria-label={t('cropWorkbench.title')} className="mp-rail">
-              <div className="mp-rail-scroll">
-                {cropTabs.map((item) => {
-                  const active = tab === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => {
-                        setDetailSeed(null);
-                        setTab(item.id);
-                      }}
-                      className={clsx('mp-rail-tab', active && 'is-active')}
-                    >
-                      <span>{item.label}</span>
-                    </button>
-                  );
-                })}
+        <>
+          <header className="mp-page-header">
+            <div className="mp-page-header-left">
+              <MobileNavTrigger />
+              {backBanner && <span className="hidden md:inline-flex shrink-0">{backBanner}</span>}
+              <div role="tablist" aria-label={t('cropWorkbench.title')} className="mp-rail min-w-0">
+                <div className="mp-rail-scroll">
+                  {cropTabs.map((item) => {
+                    const active = tab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => {
+                          setDetailSeed(null);
+                          setTab(item.id);
+                        }}
+                        className={clsx('mp-rail-tab', active && 'is-active')}
+                      >
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
-          </div>
-          <div className="mp-page-header-right">
-            <HandbookProgressPill
-              label="果实图鉴"
-              current={ownedFruits.size}
-              total={totalFruitsCount}
-            />
-          </div>
-        </header>
+            <div className="mp-page-header-right">
+              <HandbookProgressPill
+                label={t('handbook.fruitIndexPill', '果实图鉴')}
+                current={ownedFruits.size}
+                total={totalFruitsCount}
+              />
+            </div>
+          </header>
+          {backBanner && (
+            <div className="md:hidden shrink-0 h-[34px] px-3 border-b border-[var(--mp-selected-border)] bg-[var(--mp-accent-soft)] flex items-center">
+              {backBanner}
+            </div>
+          )}
+        </>
       ) : (
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border bg-bg-secondary px-6 py-4">
           <div className="flex items-center gap-3.5 min-w-0">
@@ -1064,7 +1074,21 @@ export function CropWorkbenchModal({
                                       ? selectedCrop.name.slice(0, 2)
                                       : label === 'B'
                                         ? t('cropWorkbench.otherCropShort')
-                                        : label}
+                                        : label === '丰硕'
+                                          ? t('cropWorkbench.cellGiant', '丰硕')
+                                          : label === '奇异'
+                                            ? t('cropWorkbench.cellAlien', '奇异')
+                                            : label === '留空'
+                                              ? t('cropWorkbench.cellEmpty', '留空')
+                                              : label === '待冲'
+                                                ? t('cropWorkbench.cellPending', '待冲')
+                                                : label === '王'
+                                                  ? t('cropWorkbench.cellKingShort', '王')
+                                                  : label === '丰'
+                                                    ? t('cropWorkbench.cellGiantShort', '丰')
+                                                    : label === '奇'
+                                                      ? t('cropWorkbench.cellAlienShort', '奇')
+                                                      : label}
                                 </div>
                               );
                             })}
@@ -1098,19 +1122,21 @@ export function CropWorkbenchModal({
                     <span className="font-semibold text-text-primary">
                       {t('cropWorkbench.plantingLevelLabel')}
                     </span>
-                    <select
-                      value={plantingLevel}
-                      onChange={(e) =>
-                        setMeta((prev) => ({ ...prev, plantingLevel: Number(e.target.value) }))
+                    <SelectDropdown
+                      ariaLabel={t('cropWorkbench.plantingLevelLabel')}
+                      value={String(plantingLevel)}
+                      onChange={(val) =>
+                        setMeta((prev) => ({ ...prev, plantingLevel: Number(val) }))
                       }
-                      className="rounded-lg border border-border bg-bg-secondary px-2.5 py-1.5 text-xs font-semibold text-text-primary"
-                    >
-                      {PLANTING_LEVELS.map((lv) => (
-                        <option key={lv.level} value={lv.level}>
-                          Lv.{lv.level} ({t('cropWorkbench.maxBagsCap', { bags: lv.maxFertilizerBags })})
-                        </option>
-                      ))}
-                    </select>
+                      align="start"
+                      minMenuWidth={180}
+                      className="min-w-[152px]"
+                      triggerClassName="!h-8 !rounded-lg !border-border !bg-bg-secondary !px-2.5 !text-xs !font-semibold !text-text-primary"
+                      options={PLANTING_LEVELS.map((lv) => ({
+                        value: String(lv.level),
+                        label: `Lv.${lv.level} (${t('cropWorkbench.maxBagsCap', { bags: lv.maxFertilizerBags })})`,
+                      }))}
+                    />
                   </div>
 
                   <div className="flex items-center gap-1.5">
@@ -1139,23 +1165,25 @@ export function CropWorkbenchModal({
                   <span className="font-semibold text-text-secondary">
                     {t('cropWorkbench.targetTierLabel')}
                   </span>
-                  <select
-                    value={effectiveTargetBags}
-                    onChange={(e) => setTargetBags(Number(e.target.value))}
-                    className="rounded-lg border border-border bg-bg-secondary px-2.5 py-1.5 text-xs font-semibold text-text-primary tabular-nums"
-                  >
-                    {fertilizerTiers
+                  <SelectDropdown
+                    ariaLabel={t('cropWorkbench.targetTierLabel')}
+                    value={String(effectiveTargetBags)}
+                    onChange={(val) => setTargetBags(Number(val))}
+                    align="end"
+                    minMenuWidth={210}
+                    className="min-w-[180px]"
+                    triggerClassName="!h-8 !rounded-lg !border-border !bg-bg-secondary !px-2.5 !text-xs !font-semibold !text-text-primary tabular-nums"
+                    options={fertilizerTiers
                       .filter((tr) => tr.bags >= 10)
-                      .map((tr) => (
-                        <option key={tr.bags} value={tr.bags}>
-                          {t('cropWorkbench.tierOption', {
-                            bags: tr.bags,
-                            score: tr.scoreBar,
-                            time: formatDuration(tr.minutes, isZh),
-                          })}
-                        </option>
-                      ))}
-                  </select>
+                      .map((tr) => ({
+                        value: String(tr.bags),
+                        label: t('cropWorkbench.tierOption', {
+                          bags: tr.bags,
+                          score: tr.scoreBar,
+                          time: formatDuration(tr.minutes, isZh),
+                        }),
+                      }))}
+                  />
                 </div>
               </div>
 
@@ -1407,6 +1435,9 @@ export function CropWorkbenchModal({
                         {t('cropWorkbench.recommendedCombosTitle', { bags: effectiveTargetBags })}
                       </h3>
                     </div>
+                    <p className="text-xs leading-relaxed text-text-secondary">
+                      {t('cropWorkbench.recommendationSafetyNote')}
+                    </p>
 
                     <div className="space-y-2.5">
                       {recommendedCombos.map((combo) => (

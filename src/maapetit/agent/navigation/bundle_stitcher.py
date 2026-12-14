@@ -14,11 +14,12 @@
 """
 from __future__ import annotations
 
-from typing import Sequence
+from typing import Sequence, TypedDict, overload
 
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame, MaskBool
 from .seam_compositor import composite_rows, median
 
 MIN_SCORE_CAP = 0.48
@@ -30,7 +31,7 @@ RESIDUAL_REJECT = 7.0
 INCREMENT_MIN_SAMPLES = 24
 
 
-def _fit_line(pts: Sequence[tuple[float, float]], keep: np.ndarray) -> tuple[float, float]:
+def _fit_line(pts: Sequence[tuple[float, float]], keep: MaskBool) -> tuple[float, float]:
     xs = np.asarray([p[0] for p in pts], dtype=np.float64)[keep]
     ys = np.asarray([p[1] for p in pts], dtype=np.float64)[keep]
     if xs.size == 0:
@@ -48,7 +49,7 @@ def _fit_line(pts: Sequence[tuple[float, float]], keep: np.ndarray) -> tuple[flo
     return (float(slope), float(intercept))
 
 
-def _green_line_mask(image: np.ndarray, diff_thresh: float, gb: float, gr: float) -> np.ndarray:
+def _green_line_mask(image: Frame, diff_thresh: float, gb: float, gr: float) -> Frame:
     """绿色网格线掩膜：`G + 0.45R - 1.45B` 去低频后仍明显偏绿。"""
     img = image.astype(np.float32)
     b, g, r = img[:, :, 0], img[:, :, 1], img[:, :, 2]
@@ -59,8 +60,8 @@ def _green_line_mask(image: np.ndarray, diff_thresh: float, gb: float, gr: float
 
 
 def estimate_grid_projection(
-    tiles: Sequence[np.ndarray],
-    tile_valid_mask: np.ndarray | None = None,
+    tiles: Sequence[Frame],
+    tile_valid_mask: Frame | None = None,
 ) -> tuple[float, float]:
     """用 HoughLinesP 检测纵向网格线，三轮 IRLS 拟合消失点斜率，返回 `(cx, k)`。"""
     h, w = tiles[0].shape[:2]
@@ -124,10 +125,18 @@ def estimate_grid_projection(
     return (-intercept / slope, slope)
 
 
+@overload
+def rectify_tiles(tiles: Sequence[Frame], tile_valid_mask: None = None) -> tuple[list[Frame], float]: ...
+
+
+@overload
+def rectify_tiles(tiles: Sequence[Frame], tile_valid_mask: Frame) -> tuple[list[Frame], float, Frame | None]: ...
+
+
 def rectify_tiles(
-    tiles: Sequence[np.ndarray],
-    tile_valid_mask: np.ndarray | None = None,
-) -> tuple[list[np.ndarray], float] | tuple[list[np.ndarray], float, np.ndarray | None]:
+    tiles: Sequence[Frame],
+    tile_valid_mask: Frame | None = None,
+) -> tuple[list[Frame], float] | tuple[list[Frame], float, Frame | None]:
     """对所有瓦片做统一消失点逆映射，消除上窄下宽的透视收缩。"""
     h, w = tiles[0].shape[:2]
     use_vm = tile_valid_mask if (tile_valid_mask is not None and tile_valid_mask.shape[:2] == (h, w)) else None
@@ -156,14 +165,14 @@ def rectify_tiles(
     out = [cv2.remap(t, map_x, map_y, interpolation=cv2.INTER_CUBIC) for t in tiles]
     if tile_valid_mask is not None:
         out_vm = (
-            cv2.remap(use_vm, map_x, map_y, interpolation=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+            cv2.remap(use_vm, map_x, map_y, interpolation=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT)
             if use_vm is not None else None
         )
         return out, k, out_vm
     return out, k
 
 
-def extract_features(image: np.ndarray) -> np.ndarray:
+def extract_features(image: Frame) -> Frame:
     """`0.6G + 0.6R - 0.2B` 减去 σ=11 高斯模糊，提取光照无关高频特征。"""
     img = image.astype(np.float32)
     signal = 0.60 * img[:, :, 1] + 0.60 * img[:, :, 2] - 0.20 * img[:, :, 0]
@@ -182,12 +191,12 @@ def _unique_linspace(start: int, stop: int, num: int) -> list[int]:
 
 
 def match_overlap(
-    previous: np.ndarray,
-    current: np.ndarray,
+    previous: Frame,
+    current: Frame,
     bounds: tuple[int, int, int, int],
     scale: int = 1,
     prefer_consistent_patches: bool = False,
-    valid_mask: np.ndarray | None = None,
+    valid_mask: Frame | None = None,
 ) -> tuple[float, float, float]:
     """9 补丁纹理加权投票模板匹配 + 抛物线亚像素精化，返回 `(dx, dy, score)`。"""
     min_x, max_x, min_y, max_y = bounds
@@ -209,7 +218,7 @@ def match_overlap(
     ys = _unique_linspace(y1, y2 - patch_h, 3)
     xs = _unique_linspace(x1, x2 - patch_w, 3)
 
-    votes: list[np.ndarray] = []
+    votes: list[Frame] = []
     strengths: list[float] = []
     for y in ys:
         for x in xs:
@@ -301,7 +310,7 @@ def infer_camera_increment(matches: Sequence[tuple[float, float, float]]) -> flo
 def solve_positions(
     count: int,
     edges: Sequence[tuple[int, int, float, float, float]],
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[Frame, Frame]:
     """5 轮 IRLS 加权最小二乘求全局瓦片坐标；瓦片 0 锚定在 `(0, 0)`。"""
     m = len(edges)
     positions = np.zeros((count, 2), dtype=np.float64)
@@ -339,7 +348,7 @@ def solve_positions(
     return positions, residuals
 
 
-def largest_valid_rect(valid_mask: np.ndarray) -> tuple[int, int, int, int]:
+def largest_valid_rect(valid_mask: Frame) -> tuple[int, int, int, int]:
     """单调栈求全有效最大内接矩形，返回 `(x1, y1, x2, y2)`。"""
     h, w = valid_mask.shape[:2]
     heights = np.zeros(w, dtype=np.int32)
@@ -365,7 +374,7 @@ def largest_valid_rect(valid_mask: np.ndarray) -> tuple[int, int, int, int]:
     return best
 
 
-def _is_pure_ocean_tile(image: np.ndarray) -> bool:
+def _is_pure_ocean_tile(image: Frame) -> bool:
     h, w = image.shape[:2]
     top_h = (h * 3) // 4
     b = image[:, :, 0].astype(np.int16)
@@ -375,7 +384,7 @@ def _is_pure_ocean_tile(image: np.ndarray) -> bool:
     return blue_top >= 0.85 and green_all < 0.015
 
 
-def _is_top_half_ocean_tile(image: np.ndarray) -> bool:
+def _is_top_half_ocean_tile(image: Frame) -> bool:
     h, w = image.shape[:2]
     half_h = h // 2
     b = image[:half_h, :, 0].astype(np.int16)
@@ -383,12 +392,33 @@ def _is_top_half_ocean_tile(image: np.ndarray) -> bool:
     return float(np.count_nonzero(b > g + 12)) / max(1, half_h * w) >= 0.85
 
 
+class StitchSummary(TypedDict):
+    tile_count: int
+    raw_tile_count: int
+    edge_count: int
+    median_residual_px: float
+    projection_slope: float
+    tile_w: int
+    tile_h: int
+    crop_box: list[int]
+    global_dx: float
+    global_dy: float
+    camera_increment_px: float | None
+    excluded_ocean_fringe_tiles: list[int]
+    row_ids: list[list[int]]
+    origins: list[list[int]]
+    verified_tiles: int
+    stitch_warning: str
+    horizontal_score_p50: float
+    vertical_score_p50: float
+
+
 def stitch_serpentine_rows(
-    rows: Sequence[Sequence[np.ndarray]],
+    rows: Sequence[Sequence[Frame]],
     phase_response_min: float = 0.55,
     expected_step: tuple[float, float] | None = None,
-    tile_valid_mask: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray, dict]:
+    tile_valid_mask: Frame | None = None,
+) -> tuple[Frame, Frame, StitchSummary]:
     """严格对齐 BPP `MapBundleStitcher.StitchSerpentineRows` 的蛇形行式拼接。
 
     `expected_step` 保留仅为调用签名兼容，不再人为收窄搜索窗（原项目固定用 `0.42*w` / `0.57*h`）。
@@ -396,7 +426,7 @@ def stitch_serpentine_rows(
     """
     _ = expected_step
     row_ids: list[list[int]] = []
-    originals: list[np.ndarray] = []
+    originals: list[Frame] = []
     for row in rows:
         if not row:
             raise ValueError("Map scan contains an empty row.")
@@ -410,15 +440,15 @@ def stitch_serpentine_rows(
     if any(t.shape != first_shape for t in originals):
         raise ValueError("Game viewport size changed while capturing the map.")
 
-    rect_vm: np.ndarray | None = None
+    rect_vm: Frame | None = None
     if tile_valid_mask is not None:
         images, projection, rect_vm = rectify_tiles(originals, tile_valid_mask=tile_valid_mask)
     else:
         images, projection = rectify_tiles(originals)
     features = [extract_features(im) for im in images]
     half = [cv2.pyrDown(f.astype(np.float32)) for f in features]
-    vm_full: np.ndarray | None = None
-    vm_half: np.ndarray | None = None
+    vm_full: Frame | None = None
+    vm_half: Frame | None = None
     if rect_vm is not None:
         # 侵蚀 13px 避开 extract_features (σ=11) 在 HUD 边缘产生的高斯振铃。
         vm_full = cv2.erode((rect_vm > 0).astype(np.uint8) * 255, np.ones((25, 25), np.uint8))
@@ -621,7 +651,7 @@ def stitch_serpentine_rows(
 
     horizontal = [abs(e[2]) for e, l in zip(edges, links) if l == "horizontal"]
     vertical = [abs(e[3]) for e, l in zip(edges, links) if l == "turn"]
-    summary = {
+    summary: StitchSummary = {
         "tile_count": active,
         "raw_tile_count": sum(len(r) for r in rows),
         "edge_count": len(edges),

@@ -12,6 +12,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame
 from .flat_map import (
     ChunkGrid, FlatMapBundle, _MAX_CHUNK_PERIOD_PX, _fit_axis_lattice,
     materialize_lattice_lines, rectify_to_square_chunks,
@@ -59,11 +60,11 @@ def select_cache_set(
 
 
 def align_chunk_grid_to_world(
-    bgr: np.ndarray,
+    bgr: Frame,
     base_grid: ChunkGrid,
     world: GameCacheWorld,
     *,
-    valid_mask: np.ndarray | None = None,
+    valid_mask: Frame | None = None,
 ) -> tuple[ChunkGrid, tuple[int, int], float]:
     """把 M 图实测 16×16 区块晶格与完整 `GameCacheWorld`（含北部扩建区块）做逐区块锁定 + 逐格（0.6 m）核验。
 
@@ -146,7 +147,7 @@ def align_chunk_grid_to_world(
     gt_land = beach | ((((nav_cov >= 0.35) & np.isfinite(nav_h) & (nav_h >= -0.05)) | ev) & (~coast))
     pad_gt = np.ones((world.grid.height + 2, world.grid.width + 2), dtype=np.uint8)
     pad_gt[1:-1, 1:-1] = (~gt_land).astype(np.uint8)
-    cv2.floodFill(pad_gt, np.zeros((world.grid.height + 4, world.grid.width + 4), dtype=np.uint8), (0, 0), 2)
+    cv2.floodFill(pad_gt, np.zeros((world.grid.height + 4, world.grid.width + 4), dtype=np.uint8), (0, 0), (2,))
     gt_island = pad_gt[1:-1, 1:-1] != 2
     coast_edge = cv2.morphologyEx(gt_island.astype(np.uint8), cv2.MORPH_GRADIENT, np.ones((3, 3), dtype=np.uint8)) > 0
     gt_struct = coast_edge.copy()
@@ -243,8 +244,9 @@ def attach_game_cache(
     world = chosen.to_world_grid(grid=grid, samples=1)
     expected_x = world.grid.width // _WORLD_CHUNK_SIZE
     expected_y = world.grid.height // _WORLD_CHUNK_SIZE
-    got_x = bundle.grid.chunks_x if bundle.grid is not None else 0
-    got_y = bundle.grid.chunks_y if bundle.grid is not None else 0
+    if bundle.grid is None:
+        raise ValueError("平面图缺少区块网格，无法附加游戏缓存。")
+    got_x, got_y = bundle.grid.chunks_x, bundle.grid.chunks_y
     if (got_x, got_y) != (expected_x, expected_y):
         raise ValueError(
             f"平面图区块 {got_x}×{got_y} 与缓存世界栅格 {expected_x}×{expected_y} 不一致；"
@@ -362,7 +364,7 @@ def grid_count_y(grid: WorldGrid) -> int:
     return int(grid.height // _WORLD_CHUNK_SIZE)
 
 
-def _draw_grid(image: np.ndarray, xs: tuple[float, ...], ys: tuple[float, ...]) -> None:
+def _draw_grid(image: Frame, xs: tuple[float, ...], ys: tuple[float, ...]) -> None:
     h, w = image.shape[:2]
     for x in xs:
         cv2.line(image, (int(round(x)), 0), (int(round(x)), h - 1), (0, 210, 0), 1)

@@ -1,6 +1,6 @@
 # 文档编写规范
 
-MaaPetit 的 `docs/` 目录同时服务于四处消费端：GitHub 仓库网页阅读、随便携运行包分发的本地离线文档、`ai/mcp_server.py` 的 `read_manual` 工具查询，以及官方网站（`https://maapetit.com`）的多页静态文档站。
+MaaPetit 的 `docs/` 目录同时服务于四处消费端：GitHub 仓库网页阅读、随便携运行包分发的本地离线文档、`src/maapetit/mcp.py` 的 `read_manual` 工具查询，以及官方网站（`https://maapetit.com`）的多页静态文档站。
 
 为确保同一套 Markdown 源文件在四处都能零报错渲染且不存在死链，编写或更新文档时须遵守以下规范。
 
@@ -37,7 +37,7 @@ docs/
 
 ## `docs/nav.json` 维护方法
 
-`docs/nav.json` 是多页文档站的单一导航真值表，同时供官网 `build.mjs` 和主仓 `ai/mcp_server.py` 读取：
+`docs/nav.json` 是多页文档站的单一导航真值表，同时供官网 `build.mjs` 和主仓 `src/maapetit/mcp.py` 读取：
 
 ```json
 {
@@ -89,7 +89,7 @@ docs/
 
 ## 截图规范（`docs/images/`）
 
-1. **共享目录与命名**：所有截图统一存放在 `docs/images/`，采用全小写英文加连字符的 `.png` 文件名（如 `overview-light.png`、`fishing-coastal.png`、`cooking-workbench.png`）。中英文文档通过相对路径（如 `../../images/xxx.png` 或 `../../../images/xxx.png`）引用同一张图，不按语种重复拷贝图片。
+1. **共享目录与命名**：所有截图统一存放在 `docs/images/`，采用全小写英文加连字符的 `.png` 文件名（如 `overview-light.png`、`fishing-coastal.png`、`cooking-workbench.png`）。中英文文档通过相对路径（如 `../../images/xxx.png` 或 `../../../images/xxx.png`）引用同一张图，不按语种重复拷贝图片。同一个功能页的插图达到 5 张以上时，在 `docs/images/<功能名>/` 下建子目录集中存放，文件名可省去功能名前缀（如 `docs/images/tree-chopping/legend.png`）。例外：图内直接写有文字的示意图（图例、路线铺法、错误示例等）必须按语种各出一版，中文不加后缀、英文加 `-en` 后缀（如 `tree-chopping/legend.png` 与 `tree-chopping/legend-en.png`），因为同一张带中文标注的图无法直接给英文读者使用。
 2. **隐私脱敏**：凡包含游戏客户端画面的截图，入库前必须彻底裁掉或涂黑遮挡右下角玩家 UID 以及聊天框/头顶的个人昵称。
 3. **亮暗主题适配**：官网会自动把图片包裹为支持点击放大灯箱的图框，并对非暗色总览图标记 `data-light-capture`，在暗色主题下配合护眼柔光开关降低刺眼眩光。截图应保持原始清晰比例，不加多余的外部阴影边框或花哨涂鸦箭头。
 
@@ -118,4 +118,4 @@ uv run --frozen pytest tests/test_docs_and_mcp.py -v
 - `docs/nav.json` JSON 结构合法，所有登记的 `file` 在 `docs/zh-cn/` 与 `docs/en-us/` 下均存在，且双语目录内不存在未登记或单侧缺失的孤儿 `.md` 文件。
 - 扫描 `README.md`、`README.en.md`、`ai/README.md` 与 `docs/**/*.md`（排除代码块与行内代码内的示例）中的全部相对链接与图片路径，确认目标文件真实存在，且带 `#anchor` 的标题锚点按 GitHub slug 规则可精确命中。
 - `docs/zh-cn/**/*.md` 与 `docs/en-us/**/*.md` 全部采用 **UTF-8 无 BOM** 编码，且不含会被官网转义的原始 HTML 块标签（文档编辑约定保存为纯 LF `\n` 换行，不在 `.gitattributes` 强制全局 `*.md` 换行转换，以免重写 `CHANGELOG.md` 等既有文件）。
-- `ai/mcp_server.py` 的 `read_manual` 工具能够正确列出多文件手册目录并按 `slug`、页面标题或二级章节标题检索正文。
+- `src/maapetit/mcp.py` 的 `read_manual` 工具能够正确列出多文件手册目录并按 `slug`、页面标题或二级章节标题检索正文。

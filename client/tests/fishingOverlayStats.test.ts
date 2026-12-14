@@ -179,4 +179,61 @@ describe('fishingOverlayStats', () => {
     expect(vm.hourlySlots[1].catches).toBe(30);
     expect(vm.lastCatch?.name).toBe('沙丁鱼');
   });
+
+  it('treats an older unclosed running session as interrupted once a newer session exists', () => {
+    const now = new Date('2026-12-10T14:00:00+08:00');
+    const mock: FishingStatsResponse = {
+      selected_key: 'default',
+      accounts: [],
+      stats: {
+        schema_version: 1,
+        scope: 'fishing_stats',
+        account_key: 'default',
+        days: {
+          '2026-12-10': {
+            summary: { sessions: 2, casts: 40, catches: 38, duration_secs: 1800 },
+            fish: { 沙丁鱼: 38 },
+            sessions: [
+              {
+                id: 's-crash',
+                session_id: 's-crash',
+                mode: 'spot',
+                started_at: '2026-12-10T09:00:00+08:00',
+                updated_at: '2026-12-10T09:15:00+08:00',
+                ended_at: null,
+                duration_secs: 900,
+                status: 'running',
+                casts: 20,
+                catches: 18,
+                gold_catches: 0,
+                new_catches: 0,
+                eats: 0,
+                escaped: 2,
+                timeouts: 0,
+              },
+              {
+                id: 's-done',
+                session_id: 's-done',
+                mode: 'coastal',
+                started_at: '2026-12-10T11:00:00+08:00',
+                ended_at: '2026-12-10T11:15:00+08:00',
+                duration_secs: 900,
+                status: 'completed',
+                casts: 20,
+                catches: 20,
+                gold_catches: 0,
+                new_catches: 0,
+                eats: 0,
+                escaped: 0,
+                timeouts: 0,
+              },
+            ],
+          },
+        },
+      },
+    };
+
+    const vm = buildFishingOverlayViewModel(mock, now);
+    expect(vm.isLiveSession).toBe(false);
+  });
 });

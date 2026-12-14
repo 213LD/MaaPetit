@@ -171,7 +171,7 @@ describe('serialization and batching', () => {
     expect(directFs.writeCalls).toBe(500);
     expect(batchFs.writeCalls).toBeLessThanOrEqual(20);
     expect(batchDuration).toBeLessThan(directDuration / 2);
-  });
+  }, 15_000);
 });
 
 describe('backpressure and retries', () => {

@@ -1,0 +1,2096 @@
+from __future__ import annotations
+
+import contextlib
+import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+from maapetit.agent.action import inland_lake_fishing as ilf
+from maapetit.agent.action.inland_lake_fishing import (
+    InlandLakeFishingAction,
+    run_inland_lake_fishing,
+)
+from maapetit.agent.coastal_ai import FishDetection
+from maapetit.agent.coastal_vision import (
+    COASTAL_CAST_STRATEGY_SPECS,
+    DEFAULT_COASTAL_CAST_STRATEGY,
+    AimResult,
+    CastReticle,
+    CoastalAdaptiveTracker,
+    FishShadow,
+    aim_and_cast_reticle,
+)
+from maapetit.agent.daily.runtime import FULL_ROI, OCRHit
+from maapetit.agent.fishing_shared import CastCaught, CastEscaped, StaminaReady
+from maapetit.agent.fishing_stats import VALID_MODES, FishingSessionTracker
+from maapetit.agent.fishing_stop import parse_fishing_stop_policy
+from maapetit.agent.fishing_vision import (
+    BLOCKING_MODAL_ROI,
+    BLOCKING_PROMPT_ROI,
+    radiant_screenshot_dir,
+)
+from maapetit.agent.inland_ai import InlandSegResult, extract_soil_sandwich_white_line
+from maapetit.agent.inland_fishing_vision import (
+    detect_inland_bobber,
+    detect_inland_fish_shadows,
+    filter_castable_inland_fishes,
+    infer_cancel_hint,
+    inland_cancel_cooldown_s,
+    is_fish_separated_by_land_barrier,
+    is_ready_to_cast_inland,
+    shift_skip_zones,
+)
+from maapetit.agent.navigation.line_contour import (
+    LineContour2DPlan,
+    plan_white_line_contour_2d,
+    should_white_line_sprint,
+    white_line_steer_step,
+)
+from maapetit.agent.tree_chopping_vision import PLAYER_TILE_CENTER_XY
+
+from .test_tree_chopping import _VirtualTileWorld
+
+ROOT = Path(__file__).resolve().parents[1]
+OX, OY = PLAYER_TILE_CENTER_XY
+
+
+class _DummyFishingVision:
+    bite_ready = True
+    tool_tab_ready = False
+    rod_action_ready = False
+
+    def is_tool_visible(self, _frame, _runtime=None, **_kw) -> bool:
+        return True
+
+    def is_fishing_rod_equipped(self, _frame, _runtime=None) -> bool:
+        return True
+
+
+class _DummyCoastalVision:
+    reticle_ready = True
+
+
+class _DummyFoodVision:
+    ready = False
+
+
+class _DummyDialogueDetector:
+    def detect(self, _frame):
+        return None
+
+
+class _DummyNetworkGuard:
+    def check_and_recover(self, _runtime, frame, **_kwargs):
+        from maapetit.agent.network_recovery import NetworkOk
+
+        return NetworkOk(frame=frame)
+
+
+class _FakeFishAI:
+    def __init__(self, detections: list[FishDetection]) -> None:
+        self.detections = detections
+        self.calls: list[dict[str, object]] = []
+
+    def detect(self, bgr, **kwargs) -> list[FishDetection]:
+        self.calls.append({"shape": bgr.shape, **kwargs})
+        hud = kwargs.get("hud_mask")
+        out: list[FishDetection] = []
+        for det in self.detections:
+            ix, iy = int(round(det.cx)), int(round(det.cy))
+            if hud is not None and hud[iy, ix] > 0:
+                continue
+            out.append(det)
+        return out
+
+
+class InlandFishingVisionTests(unittest.TestCase):
+    def test_detect_inland_fish_runs_without_ocean_mask_and_excludes_player_and_line(self) -> None:
+        world = _VirtualTileWorld(
+            {(0, y): "path" for y in range(0, -6, -1)},
+            start_xy=(0.0, -2.0),
+            axe_equipped=True,
+            route_style="line",
+        )
+        frame = world.capture()
+        fake_ai = _FakeFishAI(
+            [
+                # Real lake fish on the left side -> kept.
+                FishDetection(cx=340.0, cy=320.0, box=(310, 300, 60, 40), area_px=1320, confidence=0.72, is_gold=False, dist_to_player=316.2),
+                # False positive right on the player's body -> masked out.
+                FishDetection(cx=640.0, cy=410.0, box=(620, 390, 40, 40), area_px=880, confidence=0.80, is_gold=False, dist_to_player=10.0),
+                # False positive right on the white line ahead -> masked out.
+                FishDetection(cx=float(OX), cy=220.0, box=(OX - 15, 205, 30, 30), area_px=495, confidence=0.65, is_gold=False, dist_to_player=200.0),
+            ]
+        )
+        with patch("maapetit.agent.inland_fishing_vision.get_fish_detector", return_value=fake_ai):
+            found = detect_inland_fish_shadows(frame, use_inland_seg=False)
+
+        self.assertEqual(len(fake_ai.calls), 1)
+        self.assertIsNone(fake_ai.calls[0]["water_mask"])
+        self.assertEqual([(round(f.cx), round(f.cy)) for f in found], [(340, 320)])
+
+        # Also verify white aiming reticle / fishing line pixels INSIDE water_mask are NOT masked as route line,
+        # and warm olive sunset water automatically triggers the daylight-normalized dual pass.
+        sunset_frame = np.full((720, 1280, 3), (35, 67, 64), dtype=np.uint8)
+        import cv2
+        cv2.circle(sunset_frame, (860, 360), 28, (245, 245, 245), 3)  # bright white reticle ring on water
+        wm = np.zeros((720, 1280), dtype=np.uint8)
+        wm[150:650, 700:1200] = 255
+        dual_calls: list[float] = []
+
+        class _SunsetFishAI:
+            def detect(self, bgr, **kwargs):
+                mean_b = float(bgr[300:420, 800:920, 0].mean())
+                dual_calls.append(mean_b)
+                hud = kwargs.get("hud_mask")
+                # Verify reticle center in water is NOT masked out!
+                assert hud is None or hud[360, 860] == 0
+                # Simulate sunset fish only being detected on the daylight-normalized pass (higher blue channel).
+                if mean_b > 80.0:
+                    return [
+                        FishDetection(
+                            cx=860.0, cy=360.0, box=(835, 340, 50, 40), area_px=1000,
+                            confidence=0.88, is_gold=False, dist_to_player=228.0,
+                        )
+                    ]
+                return []
+
+        with patch("maapetit.agent.inland_fishing_vision.get_fish_detector", return_value=_SunsetFishAI()):
+            sunset_found = detect_inland_fish_shadows(sunset_frame, water_mask=wm)
+        self.assertEqual(len(dual_calls), 2)
+        self.assertGreater(dual_calls[1], dual_calls[0] + 40.0)
+        self.assertEqual([(round(f.cx), round(f.cy)) for f in sunset_found], [(860, 360)])
+
+    def test_land_barrier_detects_grass_bridge_and_wide_peninsula_but_allows_adjacent_pond(self) -> None:
+        # 1. Adjacent pond right next to player on the right (x >= 710): reachable!
+        adj_mask = np.zeros((720, 1280), dtype=np.uint8)
+        adj_mask[180:600, 710:1220] = 255
+        adj_fish = FishShadow(
+            cx=920.0, cy=420.0, area_px=900, peak_contrast=75.0,
+            box=(890, 400, 60, 40), dist_to_player=280.0, is_gold=False, source="ai_fish",
+        )
+        self.assertFalse(is_fish_separated_by_land_barrier(adj_fish, adj_mask))
+        self.assertTrue(is_ready_to_cast_inland(adj_fish, water_mask=adj_mask))
+
+        # 2. Grass land bridge separating south pond (y=360..600) and north pond (y=120..260).
+        bridge_mask = np.zeros((720, 1280), dtype=np.uint8)
+        bridge_mask[360:600, 710:1200] = 255
+        bridge_mask[120:260, 710:1200] = 255
+        north_fish = FishShadow(
+            cx=900.0, cy=210.0, area_px=900, peak_contrast=75.0,
+            box=(870, 190, 60, 40), dist_to_player=354.0, is_gold=False, source="ai_fish",
+        )
+        self.assertTrue(is_fish_separated_by_land_barrier(north_fish, bridge_mask))
+        self.assertFalse(is_ready_to_cast_inland(north_fish, water_mask=bridge_mask))
+
+        # 3. Wide grass peninsula (> 180px of solid land before water ahead-right).
+        peninsula_mask = np.zeros((720, 1280), dtype=np.uint8)
+        peninsula_mask[80:230, 720:1200] = 255
+        self.assertTrue(is_fish_separated_by_land_barrier(north_fish, peninsula_mask))
+        self.assertFalse(is_ready_to_cast_inland(north_fish, water_mask=peninsula_mask))
+
+    def test_aim_unhides_reticle_upward_when_occluded_by_grass_edge(self) -> None:
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        world = _VirtualTileWorld({}, start_xy=(0.0, 0.0), axe_equipped=True, route_style="line")
+        moves: list[tuple[int, int]] = []
+        calls = [0]
+
+        def _fake_move(_ctrl, dx: int, dy: int = 0, **_kw) -> bool:
+            moves.append((int(dx), int(dy)))
+            return True
+
+        def _fake_detect(_coastal, _rt, _img, **_kw):
+            calls[0] += 1
+            # Hidden beneath grass lip until first upward nudge pulls it into view!
+            if not any(dy < 0 for _, dy in moves):
+                return None
+            return CastReticle(
+                cx=820, cy=360, state="hit", score=0.95, coverage=0.95, transitions=0, inner_bright=0.85,
+            )
+
+        target = FishShadow(
+            cx=820.0, cy=360.0, area_px=900, peak_contrast=75.0,
+            box=(790, 340, 60, 40), dist_to_player=190.0, is_gold=False, source="ai_fish",
+        )
+        with (
+            patch.object(world, "capture", return_value=frame),
+            patch("maapetit.agent.navigation.controller.relative_camera", side_effect=_fake_move),
+            patch("maapetit.agent.coastal_vision.detect_runtime_reticle", side_effect=_fake_detect),
+            patch("maapetit.agent.fishing_vision.set_left_hold"),
+        ):
+            res = aim_and_cast_reticle(
+                world,
+                world,
+                _DummyCoastalVision(),
+                _DummyFishingVision(),
+                mode="strict",
+                initial_target=target,
+                ocean_side="right",
+                fish_detector=lambda _f: [target],
+                unhide_upward_on_miss=True,
+            )
+
+        self.assertEqual(res.status, "hit_cast")
+        self.assertTrue(any(dx == 0 and dy < 0 for dx, dy in moves))
+
+    def test_aim_direct_first_move_works_for_straight_ahead_inland_target(self) -> None:
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        target = FishShadow(
+            cx=640.0, cy=180.0, area_px=900, peak_contrast=75.0,
+            box=(610, 160, 60, 40), dist_to_player=240.0, is_gold=False, source="ai_fish",
+        )
+        ocean_side, cancel_dir = infer_cancel_hint(target)
+        self.assertEqual((ocean_side, cancel_dir), (None, "down"))
+
+        for enabled in (True, False):
+            with self.subTest(direct_first_move=enabled):
+                world = _VirtualTileWorld({}, start_xy=(0.0, 0.0), axe_equipped=True, route_style="line")
+                tracker = CoastalAdaptiveTracker()
+                tracker.record_reticle_gain(4.0, 4.0)
+                moves: list[tuple[int, int]] = []
+                rings = iter([
+                    CastReticle("miss", 640, 500, 0.9, 0.4, 8, 50),
+                    CastReticle("hit", 640, 180, 0.95, 0.97, 0, 195),
+                ])
+
+                def _fake_move(_ctrl, dx: int, dy: int = 0, **_kw) -> bool:
+                    moves.append((int(dx), int(dy)))
+                    return True
+
+                with (
+                    patch.object(world, "capture", return_value=frame),
+                    patch("maapetit.agent.navigation.controller.relative_camera", side_effect=_fake_move),
+                    patch(
+                        "maapetit.agent.coastal_vision.detect_runtime_reticle",
+                        side_effect=lambda *_a, **_kw: next(rings),
+                    ),
+                    patch("maapetit.agent.fishing_vision.set_left_hold"),
+                ):
+                    res = aim_and_cast_reticle(
+                        world,
+                        world,
+                        _DummyCoastalVision(),
+                        _DummyFishingVision(),
+                        mode="strict",
+                        initial_target=target,
+                        ocean_side=ocean_side,
+                        cancel_direction=cancel_dir,
+                        tracker=tracker,
+                        fish_detector=lambda _f: [target],
+                        direct_first_move=enabled,
+                        unhide_upward_on_miss=True,
+                    )
+
+                self.assertEqual(res.status, "hit_cast")
+                total_dy = sum(dy for _, dy in moves)
+                if enabled:
+                    self.assertLessEqual(total_dy, -900)
+                    self.assertTrue(any("瞄准[首段直达]" in msg for msg in world.logs))
+                else:
+                    self.assertGreaterEqual(total_dy, -320)
+                    self.assertFalse(any("瞄准[首段直达]" in msg for msg in world.logs))
+
+    def test_filter_castable_quality_skip_zones_and_cancel_hint(self) -> None:
+        normal_left = FishShadow(cx=350.0, cy=340.0, area_px=900, peak_contrast=62.0, box=(320, 320, 60, 40), dist_to_player=300.0, is_gold=False, source="ai_fish")
+        gold_right = FishShadow(cx=900.0, cy=300.0, area_px=1000, peak_contrast=74.0, box=(870, 280, 60, 40), dist_to_player=286.0, is_gold=True, source="ai_gold")
+        far_ahead = FishShadow(cx=640.0, cy=140.0, area_px=800, peak_contrast=55.0, box=(620, 125, 40, 30), dist_to_player=280.0, is_gold=False, source="ai_fish")
+        too_far = FishShadow(cx=90.0, cy=300.0, area_px=800, peak_contrast=60.0, box=(70, 280, 40, 40), dist_to_player=564.0, is_gold=False, source="ai_fish")
+
+        self.assertEqual(
+            [f.is_gold for f in filter_castable_inland_fishes([normal_left, gold_right, too_far], target_quality="gold_priority")],
+            [True, False],
+        )
+        self.assertEqual(
+            len(filter_castable_inland_fishes([normal_left, gold_right], target_quality="gold_only")),
+            1,
+        )
+        self.assertEqual(
+            len(filter_castable_inland_fishes([normal_left], skip_zones=[(355.0, 345.0, 100.0)], now=50.0)),
+            0,
+        )
+        self.assertTrue(is_ready_to_cast_inland(normal_left))
+        self.assertFalse(is_ready_to_cast_inland(far_ahead))
+        # Asymmetric vertical band: high-up sunken pond fish (y=215) stays rejected, while
+        # lower-half fish (y=659, dist=463) are reachable via downward camera pan!
+        sunken_high = FishShadow(cx=840.0, cy=215.0, area_px=900, peak_contrast=70.0, box=(810, 195, 60, 40), dist_to_player=286.0, is_gold=False, source="ai_fish")
+        lower_reachable = FishShadow(cx=1036.0, cy=710.0, area_px=1200, peak_contrast=68.0, box=(980, 650, 112, 70), dist_to_player=491.0, is_gold=False, source="ai_fish")
+        lower_too_far = FishShadow(cx=1110.0, cy=700.0, area_px=1200, peak_contrast=68.0, box=(1060, 650, 100, 70), dist_to_player=547.0, is_gold=False, source="ai_fish")
+        self.assertFalse(is_ready_to_cast_inland(sunken_high))
+        self.assertTrue(is_ready_to_cast_inland(lower_reachable))
+        self.assertFalse(is_ready_to_cast_inland(lower_too_far))
+        self.assertEqual(infer_cancel_hint(normal_left), ("left", None))
+        self.assertEqual(infer_cancel_hint(gold_right), ("right", None))
+        self.assertEqual(infer_cancel_hint(far_ahead), (None, "down"))
+        self.assertGreaterEqual(inland_cancel_cooldown_s("out_of_range"), 2.0)
+        self.assertGreaterEqual(inland_cancel_cooldown_s("no_reticle"), 1.0)
+
+        shifted = shift_skip_zones([(350.0, 300.0, 100.0), (200.0, 200.0, 10.0)], shift_dx=10.0, shift_dy=80.0, now=50.0)
+        self.assertEqual(shifted, [(360.0, 380.0, 100.0)])
+
+    def test_sprint_and_steering_rules_for_white_line_contour(self) -> None:
+        straight = LineContour2DPlan(
+            found=True, at_dead_end=False, bearing_deg=3.0, preview_bearing_deg=5.0,
+            dist_to_line_px=12.0, reach_px=310.0, rear_px=1200, mask_px=12000,
+        )
+        bending = LineContour2DPlan(
+            found=True, at_dead_end=False, bearing_deg=24.0, preview_bearing_deg=36.0,
+            dist_to_line_px=20.0, reach_px=320.0, rear_px=1200, mask_px=12000,
+        )
+        near_end = LineContour2DPlan(
+            found=True, at_dead_end=False, bearing_deg=2.0, preview_bearing_deg=2.0,
+            dist_to_line_px=10.0, reach_px=150.0, rear_px=1200, mask_px=12000,
+        )
+        self.assertTrue(should_white_line_sprint(walking=True, plan=straight, straight_ticks=4))
+        self.assertFalse(should_white_line_sprint(walking=True, plan=straight, straight_ticks=4, has_fish_candidate=True))
+        self.assertFalse(should_white_line_sprint(walking=True, plan=bending, straight_ticks=4))
+        self.assertFalse(should_white_line_sprint(walking=True, plan=near_end, straight_ticks=4))
+        self.assertEqual(white_line_steer_step(2.0, 0.0), (False, 0))
+        need_pivot, dx = white_line_steer_step(75.0, 20.0)
+        self.assertTrue(need_pivot)
+        self.assertGreater(dx, 200)
+
+    def test_soil_sandwich_white_line_extracts_zbend_and_rejects_black_and_water(self) -> None:
+        # Pure black frame must emit zero pixels.
+        blk = np.zeros((720, 1280, 3), dtype=np.uint8)
+        self.assertEqual(int(np.count_nonzero(extract_soil_sandwich_white_line(blk))), 0)
+
+        # Synthetic 90-degree Z-bend brown soil road on green grass with a bright white line in the middle,
+        # plus an adjacent water pond containing a bright white aiming circle that must be ignored.
+        frame = np.full((720, 1280, 3), (45, 130, 55), dtype=np.uint8)  # green grass (BGR)
+        water = np.zeros((720, 1280), dtype=np.uint8)
+        water[180:600, 740:1200] = 255
+        frame[water > 0] = (120, 115, 65)  # pond water
+        import cv2
+
+        # Bright reticle over water (must NOT be labeled as white line!)
+        cv2.circle(frame, (920, 360), 32, (240, 245, 245), 3)
+
+        # L/Z-bend tilled brown soil corridor + 18px white center line on the left side of the pond
+        pts = np.array([(340, 680), (340, 480), (490, 480), (490, 220), (340, 220), (340, 80)], dtype=np.int32)
+        cv2.polylines(frame, [pts], False, (35, 80, 145), 76)  # warm brown tilled soil (BGR)
+        cv2.polylines(frame, [pts], False, (225, 232, 238), 16)  # white route ribbon
+
+        wl = extract_soil_sandwich_white_line(frame, water_mask=water)
+        self.assertGreater(int(np.count_nonzero(wl)), 5000)
+        # Both vertical and horizontal corner segments must be recovered
+        self.assertGreater(int(np.count_nonzero(wl[465:495, 380:460])), 200)
+        self.assertGreater(int(np.count_nonzero(wl[205:235, 380:460])), 200)
+        # Zero leakage into water/reticle
+        self.assertEqual(int(np.count_nonzero(wl[water > 0])), 0)
+
+    def test_preferred_side_sign_prevents_horizontal_zbend_oscillation(self) -> None:
+        # Symmetric horizontal line passing across the player's feet (split by player sprite mask into
+        # left & right arms) where the left arm is slightly closer to the forward anchor point.
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        line_mask = np.zeros((720, 1280), dtype=np.uint8)
+        # Left arm slightly higher/closer to (640, 426), right arm slightly lower/further
+        line_mask[395:415, 220:565] = 255
+        line_mask[415:435, 725:1060] = 255
+        neutral = plan_white_line_contour_2d(frame, line_mask=line_mask, preferred_side_sign=0)
+        locked_right = plan_white_line_contour_2d(frame, line_mask=line_mask, preferred_side_sign=1)
+        locked_left = plan_white_line_contour_2d(frame, line_mask=line_mask, preferred_side_sign=-1)
+        self.assertTrue(neutral.found)
+        self.assertTrue(locked_right.found)
+        self.assertTrue(locked_left.found)
+        self.assertLess(neutral.bearing_deg, -45.0)
+        self.assertGreater(locked_right.bearing_deg, 45.0)
+        self.assertLess(locked_left.bearing_deg, -45.0)
+
+
+class InlandLakeFishingLoopTests(unittest.TestCase):
+    def test_eat_releases_walk_and_ignores_lingering_zero_only_briefly(self) -> None:
+        from ._fishing_fakes import FakeForegroundInput, FakeRuntime, make_blank_frame
+
+        frame = make_blank_frame()
+        patrol = ilf._ContinuousLinePatrol()
+        patrol.walking = True
+        counters = ilf._SessionCounters()
+        runtime = FakeRuntime()
+        adapter = FakeForegroundInput()
+        with (
+            patch.object(ilf, "ensure_stamina", return_value=StaminaReady(frame, released=True)) as check,
+            patch.object(ilf, "task_time") as clock,
+        ):
+            for now, calls in ((1.0, 1), (2.0, 1), (6.1, 2)):
+                clock.monotonic.return_value = now
+                status, _ = ilf._guard_patrol_frame(
+                    runtime, adapter, patrol, frame, f_vision=_DummyFishingVision(), fd_vision=_DummyFoodVision(),
+                    detector=_DummyDialogueDetector(), net_guard=_DummyNetworkGuard(), counters=counters,
+                    skip_zones=[], auto_eat=True,
+                )
+                self.assertEqual(status, "ok")
+                self.assertFalse(patrol.walking)
+                self.assertEqual(check.call_count, calls)
+        self.assertEqual(counters.eats, 0)
+
+    def _run_world(
+        self,
+        world: _VirtualTileWorld,
+        *,
+        params: dict[str, object],
+        fish_detector_fn,
+        aim_side_effect,
+        reel_side_effect=None,
+    ):
+        def _rot_cam(_ctrl, dx: int, dy: int = 0, **_kw):
+            del dy
+            if dx != 0:
+                world.camera_yaw_deg += float(dx) / 17.2
+            return True
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tracker = FishingSessionTracker("inland_lake", record_harvest=True, root=Path(tmpdir), min_flush_interval_s=999.0)
+            stack = contextlib.ExitStack()
+            with stack:
+                stack.enter_context(patch("maapetit.agent.navigation.controller.relative_camera", side_effect=_rot_cam))
+                stack.enter_context(patch("maapetit.agent.action.inland_lake_fishing.relative_camera", side_effect=_rot_cam))
+                stack.enter_context(patch("maapetit.agent.action.inland_lake_fishing.ensure_fishing_rod_equipped", return_value=True))
+                stack.enter_context(patch("maapetit.agent.action.inland_lake_fishing.aim_and_cast_reticle", side_effect=aim_side_effect))
+                if reel_side_effect is not None:
+                    stack.enter_context(
+                        patch("maapetit.agent.action.inland_lake_fishing.finish_cast_and_reel", side_effect=reel_side_effect)
+                    )
+                return run_inland_lake_fishing(
+                    world,
+                    world,
+                    dict(params),
+                    fishing_vision=_DummyFishingVision(),
+                    coastal_vision=_DummyCoastalVision(),
+                    food_vision=_DummyFoodVision(),
+                    dialogue_detector=_DummyDialogueDetector(),
+                    network_guard=_DummyNetworkGuard(),
+                    fish_detector_fn=fish_detector_fn,
+                    stats_tracker=tracker,
+                )
+
+    def test_follows_l_shaped_white_line_fishes_both_legs_and_stops_at_end(self) -> None:
+        cells = {
+            **{(0, y): "path" for y in range(0, -6, -1)},
+            **{(x, -5): "path" for x in range(1, 5)},
+        }
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        caught_spots: set[str] = set()
+        aim_calls: list[dict[str, object]] = []
+
+        def _detect_fish(_frame) -> list[FishShadow]:
+            # Spawn one fish on leg 1 (left side) around y=-2..-3, and one on leg 2 (right side) around x=2..3.
+            if "leg1" not in caught_spots and -2.5 <= world.wx <= 0.8 and -3.6 <= world.wy <= -1.4:
+                return [
+                    FishShadow(
+                        cx=360.0, cy=360.0, area_px=950, peak_contrast=72.0,
+                        box=(330, 340, 60, 40), dist_to_player=286.0, is_gold=False, source="ai_fish",
+                    )
+                ]
+            if "leg2" not in caught_spots and world.wx >= 1.5 and -5.8 <= world.wy <= -2.5:
+                return [
+                    FishShadow(
+                        cx=910.0, cy=350.0, area_px=1100, peak_contrast=81.0,
+                        box=(880, 330, 60, 40), dist_to_player=279.0, is_gold=True, source="ai_gold",
+                    )
+                ]
+            return []
+
+        def _fake_aim(_rt, _ad, _cv, _fv, **kwargs) -> AimResult:
+            aim_calls.append(kwargs)
+            return AimResult("hit_cast", world.capture(), drop_xy=(int(kwargs["initial_target"].cx), int(kwargs["initial_target"].cy)))
+
+        def _fake_reel(*_args, **_kwargs):
+            if "leg1" not in caught_spots and world.wx < 1.0:
+                caught_spots.add("leg1")
+                return CastCaught(name="鲤鱼", rarity="blue")
+            caught_spots.add("leg2")
+            return CastCaught(name="锦鲤", rarity="gold", is_new=True)
+
+        result = self._run_world(
+            world,
+            params={"route_end_mode": "stop", "max_grid_steps": 80, "no_catch_stop_minutes": 0},
+            fish_detector_fn=_detect_fish,
+            aim_side_effect=_fake_aim,
+            reel_side_effect=_fake_reel,
+        )
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(result.stop_reason, "到达路线终点")
+        self.assertEqual(result.catches, 2)
+        self.assertEqual(result.casts, 2)
+        self.assertEqual(caught_spots, {"leg1", "leg2"})
+        # First fish was on the left -> cancel hint ocean_side="left"; second on the right -> "right".
+        self.assertEqual(aim_calls[0]["ocean_side"], "left")
+        self.assertEqual(aim_calls[1]["ocean_side"], "right")
+
+    def test_cast_strategy_option_forwards_direct_first_move_and_logs(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -5, -1)}
+        for raw_strategy, expected_direct, expected_label in (
+            (None, True, "甩狙"),
+            ("flick_cast", True, "甩狙"),
+            ("center_recheck", False, "落点复核微调"),
+        ):
+            with self.subTest(cast_strategy=raw_strategy):
+                world = _VirtualTileWorld(
+                    cells,
+                    start_xy=(0.0, 0.0),
+                    axe_equipped=True,
+                    enable_camera_yaw=True,
+                    camera_yaw_deg=0.0,
+                    route_style="line",
+                )
+                aim_calls: list[dict[str, object]] = []
+                caught = [False]
+
+                def _detect_fish(_frame) -> list[FishShadow]:
+                    if caught[0]:
+                        return []
+                    if -2.5 <= world.wy <= -0.8:
+                        return [
+                            FishShadow(
+                                cx=360.0, cy=360.0, area_px=950, peak_contrast=72.0,
+                                box=(330, 340, 60, 40), dist_to_player=286.0, is_gold=False, source="ai_fish",
+                            )
+                        ]
+                    return []
+
+                def _fake_aim(_rt, _ad, _cv, _fv, **kwargs) -> AimResult:
+                    aim_calls.append(kwargs)
+                    return AimResult(
+                        "hit_cast",
+                        world.capture(),
+                        drop_xy=(int(kwargs["initial_target"].cx), int(kwargs["initial_target"].cy)),
+                    )
+
+                def _fake_reel(*_args, **_kwargs):
+                    caught[0] = True
+                    return CastCaught(name="鲤鱼", rarity="blue")
+
+                params: dict[str, object] = {
+                    "route_end_mode": "stop",
+                    "max_grid_steps": 40,
+                    "no_catch_stop_minutes": 0,
+                    "approach_shore": False,
+                }
+                if raw_strategy is not None:
+                    params["cast_strategy"] = raw_strategy
+
+                result = self._run_world(
+                    world,
+                    params=params,
+                    fish_detector_fn=_detect_fish,
+                    aim_side_effect=_fake_aim,
+                    reel_side_effect=_fake_reel,
+                )
+                self.assertTrue(result.succeeded)
+                self.assertEqual(len(aim_calls), 1)
+                self.assertEqual(aim_calls[0]["direct_first_move"], expected_direct)
+                self.assertTrue(aim_calls[0]["verify_fish_before_release"])
+                self.assertFalse(aim_calls[0]["predictive_lead"])
+                self.assertTrue(any(f"抛竿策略：{expected_label}" in msg for msg in world.logs))
+
+    def test_auto_radiant_screenshot_option_forwards_directory_uid_mask_and_invalid_dir(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -5, -1)}
+
+        def _run_case(
+            extra_params: dict[str, object],
+            *,
+            bad_dir_error: bool = False,
+        ) -> tuple[list[dict[str, object]], list[str]]:
+            world = _VirtualTileWorld(
+                cells,
+                start_xy=(0.0, 0.0),
+                axe_equipped=True,
+                enable_camera_yaw=True,
+                camera_yaw_deg=0.0,
+                route_style="line",
+            )
+            reel_calls: list[dict[str, object]] = []
+            caught = [False]
+
+            def _detect_fish(_frame) -> list[FishShadow]:
+                if caught[0]:
+                    return []
+                if -2.5 <= world.wy <= -0.8:
+                    return [
+                        FishShadow(
+                            cx=360.0, cy=360.0, area_px=950, peak_contrast=72.0,
+                            box=(330, 340, 60, 40), dist_to_player=286.0, is_gold=False, source="ai_fish",
+                        )
+                    ]
+                return []
+
+            def _fake_reel(*_args, **kwargs):
+                reel_calls.append(kwargs)
+                caught[0] = True
+                return CastCaught(name="鲤鱼" if kwargs["record_harvest"] else None, rarity="blue", is_radiant=True)
+
+            params: dict[str, object] = {
+                "route_end_mode": "stop",
+                "max_grid_steps": 40,
+                "no_catch_stop_minutes": 0,
+                "approach_shore": False,
+                **extra_params,
+            }
+            ctx = (
+                patch.object(ilf, "radiant_screenshot_dir", side_effect=ValueError("bad path"))
+                if bad_dir_error
+                else contextlib.nullcontext()
+            )
+            with ctx:
+                res = self._run_world(
+                    world,
+                    params=params,
+                    fish_detector_fn=_detect_fish,
+                    aim_side_effect=lambda *_a, **_kw: AimResult("hit_cast", world.capture(), drop_xy=(360, 360)),
+                    reel_side_effect=_fake_reel,
+                )
+            self.assertTrue(res.succeeded)
+            self.assertEqual(res.catches, 1)
+            return reel_calls, world.logs
+
+        # 1. Disabled by default: screenshot_dir is None, UID mask defaults to True.
+        calls, _ = _run_case({})
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(calls[0]["screenshot_dir"])
+        self.assertTrue(calls[0]["mask_screenshot_uid"])
+
+        # 2. Enabled with blank path: resolves to default radiant screenshot dir.
+        calls, _ = _run_case({"auto_radiant_screenshot": True, "radiant_screenshot_dir": "  "})
+        self.assertEqual(calls[0]["screenshot_dir"], radiant_screenshot_dir(""))
+        self.assertTrue(calls[0]["mask_screenshot_uid"])
+
+        # 3. Enabled with custom path, UID mask off, and harvest recording off.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            custom_dir = Path(tmpdir) / "pond_radiant"
+            calls, _ = _run_case({
+                "auto_radiant_screenshot": True,
+                "radiant_screenshot_dir": str(custom_dir),
+                "radiant_screenshot_mask_uid": False,
+                "record_harvest": False,
+            })
+            self.assertEqual(calls[0]["screenshot_dir"], custom_dir)
+            self.assertFalse(calls[0]["mask_screenshot_uid"])
+            self.assertFalse(calls[0]["record_harvest"])
+
+        # 4. Invalid directory logs warning and keeps fishing without screenshots.
+        calls, logs = _run_case({"auto_radiant_screenshot": True, "radiant_screenshot_dir": "bad"}, bad_dir_error=True)
+        self.assertIsNone(calls[0]["screenshot_dir"])
+        self.assertTrue(any("焕彩截图目录无效，本次不保存截图" in msg for msg in logs))
+
+    def test_dead_end_turnaround_mode_rotates_180_and_catches_on_return_pass(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -5, -1)}
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, -1.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        turned_180 = False
+
+        def _detect_fish(_frame) -> list[FishShadow]:
+            nonlocal turned_180
+            if abs((world.camera_yaw_deg % 360.0) - 180.0) < 25.0:
+                turned_180 = True
+            # Only spawn a fish AFTER the character has turned 180° at the dead end and started walking back!
+            if turned_180 and -3.5 <= world.wy <= -1.0:
+                return [
+                    FishShadow(
+                        cx=380.0, cy=360.0, area_px=900, peak_contrast=68.0,
+                        box=(350, 340, 60, 40), dist_to_player=266.0, is_gold=False, source="ai_fish",
+                    )
+                ]
+            return []
+
+        def _fake_aim(_rt, _ad, _cv, _fv, **kwargs) -> AimResult:
+            return AimResult("hit_cast", world.capture(), drop_xy=(380, 360))
+
+        def _fake_reel(*_args, **_kwargs):
+            return CastCaught(name="鲈鱼")
+
+        result = self._run_world(
+            world,
+            params={"route_end_mode": "turnaround", "max_catches": 1, "max_grid_steps": 80, "no_catch_stop_minutes": 0},
+            fish_detector_fn=_detect_fish,
+            aim_side_effect=_fake_aim,
+            reel_side_effect=_fake_reel,
+        )
+
+        self.assertTrue(result.succeeded)
+        self.assertTrue(turned_180)
+        self.assertEqual(result.catches, 1)
+
+    def test_cancelled_false_positive_is_skipped_and_walk_continues_to_end(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -5, -1)}
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        aim_count = 0
+
+        def _detect_static_rock(_frame) -> list[FishShadow]:
+            # A rock at world (x=+2.2, y=-2.0) projects onto screen based on player's wy.
+            screen_y = float(OY) + (-2.0 - world.wy) * 75.0
+            if 120.0 <= screen_y <= 600.0:
+                return [
+                    FishShadow(
+                        cx=860.0, cy=screen_y, area_px=800, peak_contrast=52.0,
+                        box=(835, int(screen_y) - 20, 50, 40),
+                        dist_to_player=((860.0 - 640.0) ** 2 + (screen_y - 420.0) ** 2) ** 0.5,
+                        is_gold=False, source="ai_fish",
+                    )
+                ]
+            return []
+
+        def _cancel_aim(_rt, _ad, _cv, _fv, **_kwargs) -> AimResult:
+            nonlocal aim_count
+            aim_count += 1
+            return AimResult("cancelled", world.capture(), cancel_reason="on_target_miss")
+
+        result = self._run_world(
+            world,
+            params={"route_end_mode": "stop", "max_grid_steps": 50, "no_catch_stop_minutes": 0},
+            fish_detector_fn=_detect_static_rock,
+            aim_side_effect=_cancel_aim,
+        )
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(result.stop_reason, "到达路线终点")
+        self.assertEqual(result.catches, 0)
+        # Skip zone shifts with walking so the static rock is attempted only once, not on every step!
+        self.assertEqual(aim_count, 1)
+
+    def test_staircase_diagonal_white_line_glides_smoothly_to_end(self) -> None:
+        # 3-step diagonal shoreline staircase matching the real lakeside layout.
+        cells = {
+            (0, 0): "path",
+            (0, -1): "path",
+            (1, -1): "path",
+            (1, -2): "path",
+            (2, -2): "path",
+            (2, -3): "path",
+            (3, -3): "path",
+            (3, -4): "path",
+        }
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        first_plan = plan_white_line_contour_2d(world.capture())
+        self.assertTrue(first_plan.found)
+        self.assertGreater(first_plan.bearing_deg, 10.0)
+        self.assertLess(first_plan.bearing_deg, 65.0)
+
+        result = self._run_world(
+            world,
+            params={"route_end_mode": "stop", "max_grid_steps": 60, "no_catch_stop_minutes": 0},
+            fish_detector_fn=lambda _f: [],
+            aim_side_effect=lambda *_a, **_kw: AimResult("cancelled", None),
+        )
+        self.assertTrue(result.succeeded)
+        self.assertEqual(result.stop_reason, "到达路线终点")
+        self.assertGreaterEqual(world.wx, 2.0)
+        self.assertLessEqual(world.wy, -2.5)
+
+    def test_nearby_school_chaining_catches_two_fish_without_resuming_walk(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -6, -1)}
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        remaining_school = [
+            FishShadow(cx=380.0, cy=330.0, area_px=900, peak_contrast=75.0, box=(350, 310, 60, 40), dist_to_player=275.0, is_gold=False, source="ai_fish"),
+            FishShadow(cx=430.0, cy=300.0, area_px=920, peak_contrast=78.0, box=(400, 280, 60, 40), dist_to_player=242.0, is_gold=True, source="ai_gold"),
+        ]
+        wy_at_casts: list[float] = []
+
+        def _detect_school(_frame) -> list[FishShadow]:
+            if world.wy <= -0.8 and remaining_school:
+                return list(remaining_school)
+            return []
+
+        def _fake_aim(_rt, _ad, _cv, _fv, **kwargs) -> AimResult:
+            wy_at_casts.append(world.wy)
+            t = kwargs["initial_target"]
+            return AimResult("hit_cast", world.capture(), drop_xy=(int(t.cx), int(t.cy)))
+
+        def _fake_reel(*_args, **_kwargs):
+            remaining_school.pop(0)
+            return CastCaught(name="鲫鱼")
+
+        result = self._run_world(
+            world,
+            params={"route_end_mode": "stop", "max_catches": 2, "max_grid_steps": 50, "no_catch_stop_minutes": 0},
+            fish_detector_fn=_detect_school,
+            aim_side_effect=_fake_aim,
+            reel_side_effect=_fake_reel,
+        )
+        self.assertTrue(result.succeeded)
+        self.assertEqual(result.catches, 2)
+        self.assertEqual(len(wy_at_casts), 2)
+        # Both catches happened at the exact same spot via school chaining!
+        self.assertAlmostEqual(wy_at_casts[0], wy_at_casts[1], places=3)
+
+    def test_approach_shore_airwall_stops_on_stall_and_returns_to_white_line(self) -> None:
+        # 1. Verify air-wall stall stops immediately after 1 pulse when frame stops shifting.
+        cells = {(0, y): "path" for y in range(0, -6, -1)}
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, -2.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        static_frame = world.capture()
+        fish = FishShadow(
+            cx=340.0, cy=360.0, area_px=900, peak_contrast=74.0,
+            box=(310, 340, 60, 40), dist_to_player=316.0, is_gold=False, source="ai_fish",
+        )
+        with patch.object(world, "capture", return_value=static_frame):
+            res = ilf._approach_shore_airwall(
+                world,
+                world,
+                fish,
+                static_frame,
+                detect_fish=lambda _f: [fish],
+                plan_line_fn=plan_white_line_contour_2d,
+                target_quality="all",
+                skip_zones=[],
+            )
+        self.assertTrue(res.hit_airwall)
+        self.assertEqual(res.moved_pulses, 0)
+        self.assertEqual(res.keys, ("left",))
+        self.assertIsNotNone(res.target)
+
+        # 2. Verify free shore step moves left off the white line and `_return_to_white_line` steps back.
+        world2 = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, -2.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        res2 = ilf._approach_shore_airwall(
+            world2,
+            world2,
+            fish,
+            world2.capture(),
+            detect_fish=lambda _f: [fish],
+            plan_line_fn=plan_white_line_contour_2d,
+            target_quality="all",
+            skip_zones=[],
+        )
+        self.assertGreater(res2.moved_pulses, 0)
+        self.assertLess(world2.wx, -0.3)
+        ilf._return_to_white_line(
+            world2,
+            world2,
+            res2,
+            plan_line_fn=plan_white_line_contour_2d,
+            skip_zones=[],
+        )
+        self.assertGreater(world2.wx, -0.5)
+
+        # 3. Verify a single turn-in-place zero-shift pulse (pulse 0) does NOT falsely abort shore approach.
+        world3 = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, -2.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        pulse_shifts = iter([(0.0, 0.0), (55.0, 0.0), (0.0, 0.0), (0.0, 0.0)])
+        with patch.object(ilf, "_measure_ground_shift_px", side_effect=lambda _a, _b: next(pulse_shifts, (0.0, 0.0))):
+            res3 = ilf._approach_shore_airwall(
+                world3,
+                world3,
+                fish,
+                world3.capture(),
+                detect_fish=lambda _f: [fish],
+                plan_line_fn=plan_white_line_contour_2d,
+                target_quality="all",
+                skip_zones=[],
+            )
+        self.assertTrue(res3.hit_airwall)
+        self.assertEqual(res3.moved_pulses, 1)
+        self.assertGreaterEqual(abs(res3.cum_dx), 50.0)
+
+    def test_grazed_cast_escape_checker_triggers_fast_and_recasts_once(self) -> None:
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        drop_xy = (850, 400)
+
+        # 1. Fish visibly grazed and swimming away (144px -> 150px -> 157px) triggers fast escape (~3.3s).
+        drifting_seq = iter([
+            [FishShadow(cx=992.0, cy=425.0, area_px=900, peak_contrast=75.0, box=(950, 400, 80, 50), dist_to_player=352.0, is_gold=False, source="ai_fish")],
+            [FishShadow(cx=980.0, cy=475.0, area_px=900, peak_contrast=75.0, box=(940, 450, 80, 50), dist_to_player=340.0, is_gold=False, source="ai_fish")],
+            [FishShadow(cx=955.0, cy=517.0, area_px=900, peak_contrast=75.0, box=(915, 492, 80, 50), dist_to_player=329.0, is_gold=False, source="ai_fish")],
+        ])
+        chk, _ = ilf._make_inland_escape_checker(lambda _f: next(drifting_seq), drop_xy)
+        self.assertFalse(chk(frame, 102.7, 100.0))
+        self.assertFalse(chk(frame, 103.1, 100.0))
+        self.assertTrue(chk(frame, 103.5, 100.0))
+
+        # 2. Fish actively swimming closer toward bobber (155px -> 130px -> 105px) must NOT falsely escape.
+        approaching_seq = iter([
+            [FishShadow(cx=1005.0, cy=400.0, area_px=900, peak_contrast=75.0, box=(965, 375, 80, 50), dist_to_player=365.0, is_gold=False, source="ai_fish")],
+            [FishShadow(cx=980.0, cy=400.0, area_px=900, peak_contrast=75.0, box=(940, 375, 80, 50), dist_to_player=340.0, is_gold=False, source="ai_fish")],
+            [FishShadow(cx=955.0, cy=400.0, area_px=900, peak_contrast=75.0, box=(915, 375, 80, 50), dist_to_player=315.0, is_gold=False, source="ai_fish")],
+        ])
+        chk2, _ = ilf._make_inland_escape_checker(lambda _f: next(approaching_seq), drop_xy)
+        self.assertFalse(chk2(frame, 102.7, 100.0))
+        self.assertFalse(chk2(frame, 103.1, 100.0))
+        self.assertFalse(chk2(frame, 103.5, 100.0))
+
+        # 3. Empty detection frame respects extended grace period (11.5s + 5 streaks) so biting fish aren't yanked early,
+        #    and skips empty retraction completely if water segmentation collapsed.
+        chk3, _ = ilf._make_inland_escape_checker(lambda _f: [], drop_xy)
+        self.assertFalse(chk3(frame, 105.5, 100.0))
+        self.assertFalse(chk3(frame, 110.0, 100.0))
+        self.assertFalse(chk3(frame, 111.6, 100.0))
+        self.assertFalse(chk3(frame, 112.0, 100.0))
+        self.assertFalse(chk3(frame, 112.4, 100.0))
+        self.assertFalse(chk3(frame, 112.8, 100.0))
+        self.assertTrue(chk3(frame, 113.2, 100.0))
+
+        collapsed_seg = InlandSegResult(
+            white_line_mask=np.zeros((720, 1280), dtype=np.uint8),
+            water_mask=np.zeros((720, 1280), dtype=np.uint8),
+            white_line_px=0,
+            water_px=3000,
+        )
+        chk_col, _ = ilf._make_inland_escape_checker(
+            lambda _f: [],
+            drop_xy,
+            segment_frame=lambda _f: collapsed_seg,
+            detect_fish_with_water=lambda _f, _w: [],
+        )
+        for t in (112.0, 112.5, 113.0, 113.5, 114.0, 114.5):
+            self.assertFalse(chk_col(frame, t, 100.0))
+
+        # 4. Bogus drifted drop_xy on top of a far fish is overridden by the real floating bobber in water_mask,
+        #    while a pinkish sleeve cuff sitting on the shore edge (water only on one side) is rejected.
+        bobber_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        bobber_frame[180:600, 620:1150] = (90, 120, 50)  # green pond water
+        wm = np.zeros((720, 1280), dtype=np.uint8)
+        wm[180:600, 620:1150] = 255
+        import cv2
+        # Sleeve cuff on left bank edge (x=622, water only on right side) -> rejected!
+        sleeve_only = bobber_frame.copy()
+        cv2.circle(sleeve_only, (622, 360), 14, (225, 225, 225), 2)
+        cv2.circle(sleeve_only, (622, 360), 7, (50, 75, 195), -1)
+        self.assertIsNone(detect_inland_bobber(sleeve_only, wm))
+        # Draw white water ripple + red bobber cap surrounded by water at (748, 332) -> detected!
+        cv2.circle(bobber_frame, (748, 332), 14, (225, 225, 225), 2)
+        cv2.circle(bobber_frame, (748, 332), 7, (50, 75, 195), -1)
+        self.assertIsNotNone(detect_inland_bobber(bobber_frame, wm))
+        self.assertIsNone(detect_inland_bobber(frame, wm))
+
+        fake_seg = InlandSegResult(
+            white_line_mask=np.zeros((720, 1280), dtype=np.uint8),
+            water_mask=wm,
+            white_line_px=0,
+            water_px=int(np.count_nonzero(wm)),
+        )
+        far_fish = [FishShadow(cx=1118.0, cy=427.0, area_px=2000, peak_contrast=87.0, box=(1075, 406, 86, 43), dist_to_player=480.0, is_gold=False, source="ai_fish")]
+        chk_bob, _ = ilf._make_inland_escape_checker(
+            lambda _f: far_fish,
+            (1115, 425),  # bogus false-positive drop_xy right on top of the far fish!
+            segment_frame=lambda _f: fake_seg,
+            detect_fish_with_water=lambda _f, _w: far_fish,
+        )
+        # Check 1 records pending bobber (still on drop_xy); Check 2 confirms static bobber -> switches to (748, 332);
+        # Checks 2, 3, 4 see far_fish 382px away from real bobber -> triggers escape!
+        self.assertFalse(chk_bob(bobber_frame, 102.7, 100.0))
+        self.assertFalse(chk_bob(bobber_frame, 103.1, 100.0))
+        self.assertFalse(chk_bob(bobber_frame, 103.5, 100.0))
+        self.assertTrue(chk_bob(bobber_frame, 103.9, 100.0))
+
+        # 5. Stale fish lingering at 90px away retracts after ESCAPE_STALE_CHECK_AFTER_S (7.5s).
+        lingering = [FishShadow(cx=940.0, cy=400.0, area_px=900, peak_contrast=75.0, box=(910, 380, 60, 40), dist_to_player=300.0, is_gold=False, source="ai_fish")]
+        chk_stale, _ = ilf._make_inland_escape_checker(lambda _f: lingering, drop_xy)
+        self.assertFalse(chk_stale(frame, 103.0, 100.0))
+        self.assertFalse(chk_stale(frame, 107.6, 100.0))
+        self.assertFalse(chk_stale(frame, 108.0, 100.0))
+        self.assertTrue(chk_stale(frame, 108.4, 100.0))
+
+        # 6. End-to-end: CastEscaped triggers an immediate recast and catches on the 2nd cast.
+        cells = {(0, y): "path" for y in range(0, -5, -1)}
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        cast_count = [0]
+        caught_once = [False]
+
+        def _detect(_f) -> list[FishShadow]:
+            if caught_once[0]:
+                return []
+            if -2.5 <= world.wy <= -0.8:
+                # Fish swam ~120px away after grazed cast but remains inside recast search radius.
+                cx = 920.0 if cast_count[0] == 0 else 960.0
+                cy = 360.0 if cast_count[0] == 0 else 440.0
+                return [
+                    FishShadow(
+                        cx=cx, cy=cy, area_px=950, peak_contrast=74.0,
+                        box=(int(cx - 30), int(cy - 20), 60, 40), dist_to_player=300.0, is_gold=False, source="ai_fish",
+                    )
+                ]
+            return []
+
+        def _fake_reel(*_a, **_kw):
+            cast_count[0] += 1
+            if cast_count[0] == 1:
+                return CastEscaped(frame=None)
+            caught_once[0] = True
+            return CastCaught(name="青鱼", rarity="green")
+
+        res = self._run_world(
+            world,
+            params={"route_end_mode": "stop", "max_grid_steps": 50, "approach_shore": False},
+            fish_detector_fn=_detect,
+            aim_side_effect=lambda *_a, **_kw: AimResult("hit_cast", world.capture(), drop_xy=(850, 400)),
+            reel_side_effect=_fake_reel,
+        )
+        self.assertTrue(res.succeeded)
+        self.assertEqual(res.casts, 2)
+        self.assertEqual(res.catches, 1)
+
+    def test_no_start_line_stops_cleanly(self) -> None:
+        world = _VirtualTileWorld({}, start_xy=(0.0, 0.0), axe_equipped=True, route_style="line")
+        result = self._run_world(
+            world,
+            params={"route_end_mode": "stop"},
+            fish_detector_fn=lambda _f: [],
+            aim_side_effect=lambda *_a, **_kw: AimResult("cancelled", None),
+        )
+        self.assertFalse(result.succeeded)
+        self.assertEqual(result.stop_reason, "no_start_line")
+
+    def test_task_pipeline_and_action_wiring(self) -> None:
+        fishing_cfg = json.loads((ROOT / "tasks" / "Fishing.json").read_text(encoding="utf-8"))
+        zh_i18n = json.loads((ROOT / "resource" / "i18n" / "zh_cn.json").read_text(encoding="utf-8"))
+        en_i18n = json.loads((ROOT / "resource" / "i18n" / "en_us.json").read_text(encoding="utf-8"))
+        tasks_by_name = {t["name"]: t for t in fishing_cfg["task"]}
+        self.assertIn("fishing_inland_lake", tasks_by_name)
+        self.assertEqual(tasks_by_name["fishing_inland_lake"]["entry"], "MaaPetit_InlandLakeFishing")
+        self.assertIn("InlandLakeFishing_CastStrategy", tasks_by_name["fishing_inland_lake"]["option"])
+        self.assertIn("InlandLakeFishing_IntervalNotify", tasks_by_name["fishing_inland_lake"]["option"])
+        self.assertIn("InlandLakeFishing_EnableSprint", tasks_by_name["fishing_inland_lake"]["option"])
+        self.assertIn("InlandLakeFishing_SunHours", tasks_by_name["fishing_inland_lake"]["option"])
+        self.assertIn("InlandLakeFishing_AutoRadiantScreenshot", tasks_by_name["fishing_inland_lake"]["option"])
+
+        notify_opt = fishing_cfg["option"]["InlandLakeFishing_IntervalNotify"]
+        self.assertEqual(notify_opt["type"], "switch")
+        self.assertEqual(notify_opt["default_case"], "No")
+        notify_cases = {c["name"]: c for c in notify_opt["cases"]}
+        self.assertEqual(notify_cases["Yes"]["option"], ["InlandLakeFishing_IntervalMinutes"])
+        minutes_opt = fishing_cfg["option"]["InlandLakeFishing_IntervalMinutes"]
+        self.assertEqual(minutes_opt["type"], "input")
+        self.assertEqual(minutes_opt["inputs"][0]["name"], "minutes")
+        self.assertEqual(minutes_opt["inputs"][0]["default"], "30")
+        self.assertEqual(minutes_opt["inputs"][0]["verify"], "^[1-9][0-9]{0,3}$")
+        for ref in (
+            notify_opt["label"],
+            notify_opt["description"],
+            minutes_opt["label"],
+            minutes_opt["inputs"][0]["label"],
+            minutes_opt["inputs"][0]["pattern_msg"],
+        ):
+            self.assertTrue(ref.startswith("$"))
+            key = ref[1:]
+            self.assertIn(key, zh_i18n)
+            self.assertIn(key, en_i18n)
+
+        sprint_opt = fishing_cfg["option"]["InlandLakeFishing_EnableSprint"]
+        self.assertEqual(sprint_opt["type"], "switch")
+        self.assertEqual(sprint_opt["default_case"], "Yes")
+        sprint_cases = {c["name"]: c for c in sprint_opt["cases"]}
+        self.assertIs(
+            sprint_cases["Yes"]["pipeline_override"]["MaaPetit_InlandLakeFishing"]["custom_action_param"]["enable_sprint"],
+            True,
+        )
+        self.assertIs(
+            sprint_cases["No"]["pipeline_override"]["MaaPetit_InlandLakeFishing"]["custom_action_param"]["enable_sprint"],
+            False,
+        )
+        for ref in (sprint_opt["label"], sprint_opt["description"]):
+            self.assertTrue(ref.startswith("$"))
+            key = ref[1:]
+            self.assertIn(key, zh_i18n)
+            self.assertIn(key, en_i18n)
+
+        shot_opt = fishing_cfg["option"]["InlandLakeFishing_AutoRadiantScreenshot"]
+        self.assertEqual(shot_opt["type"], "switch")
+        self.assertEqual(shot_opt["default_case"], "No")
+        shot_cases = {c["name"]: c for c in shot_opt["cases"]}
+        self.assertEqual(
+            shot_cases["Yes"]["option"],
+            ["InlandLakeFishing_RadiantScreenshotDir", "InlandLakeFishing_RadiantScreenshotMaskUid"],
+        )
+        self.assertIs(
+            shot_cases["Yes"]["pipeline_override"]["MaaPetit_InlandLakeFishing"]["custom_action_param"]["auto_radiant_screenshot"],
+            True,
+        )
+        self.assertIs(
+            shot_cases["No"]["pipeline_override"]["MaaPetit_InlandLakeFishing"]["custom_action_param"]["auto_radiant_screenshot"],
+            False,
+        )
+
+        dir_opt = fishing_cfg["option"]["InlandLakeFishing_RadiantScreenshotDir"]
+        self.assertEqual(dir_opt["type"], "input")
+        self.assertEqual(dir_opt["inputs"][0]["input_type"], "directory")
+        self.assertEqual(dir_opt["inputs"][0]["placeholder"], "config/fishing_screenshots")
+        self.assertEqual(
+            dir_opt["pipeline_override"]["MaaPetit_InlandLakeFishing"]["custom_action_param"]["radiant_screenshot_dir"],
+            "{directory}",
+        )
+
+        mask_opt = fishing_cfg["option"]["InlandLakeFishing_RadiantScreenshotMaskUid"]
+        self.assertEqual(mask_opt["type"], "switch")
+        self.assertEqual(mask_opt["default_case"], "Yes")
+        mask_cases = {c["name"]: c for c in mask_opt["cases"]}
+        self.assertIs(
+            mask_cases["Yes"]["pipeline_override"]["MaaPetit_InlandLakeFishing"]["custom_action_param"]["radiant_screenshot_mask_uid"],
+            True,
+        )
+        self.assertIs(
+            mask_cases["No"]["pipeline_override"]["MaaPetit_InlandLakeFishing"]["custom_action_param"]["radiant_screenshot_mask_uid"],
+            False,
+        )
+
+        for opt in (shot_opt, dir_opt, mask_opt):
+            for ref in (opt["label"], opt["description"]):
+                self.assertTrue(ref.startswith("$"))
+                key = ref[1:]
+                self.assertIn(key, zh_i18n)
+                self.assertIn(key, en_i18n)
+
+        cast_opt = fishing_cfg["option"]["InlandLakeFishing_CastStrategy"]
+        self.assertEqual(cast_opt["type"], "select")
+        self.assertEqual(cast_opt["default_case"], DEFAULT_COASTAL_CAST_STRATEGY)
+        case_names: list[str] = []
+        i18n_refs = [cast_opt["label"], cast_opt["description"]]
+        for case in cast_opt["cases"]:
+            name = case["name"]
+            case_names.append(name)
+            self.assertIn(name, COASTAL_CAST_STRATEGY_SPECS)
+            override = case["pipeline_override"]["MaaPetit_InlandLakeFishing"]["custom_action_param"]
+            self.assertEqual(override["cast_strategy"], name)
+            i18n_refs.append(case["label"])
+        self.assertEqual(case_names, list(COASTAL_CAST_STRATEGY_SPECS))
+        for ref in i18n_refs:
+            self.assertTrue(ref.startswith("$"))
+            key = ref[1:]
+            self.assertIn(key, zh_i18n)
+            self.assertIn(key, en_i18n)
+
+        common_pipe = json.loads((ROOT / "resource" / "pipeline" / "common.json").read_text(encoding="utf-8"))
+        self.assertIn("MaaPetit_InlandLakeFishing", common_pipe)
+        param = common_pipe["MaaPetit_InlandLakeFishing"]["custom_action_param"]
+        self.assertEqual(common_pipe["MaaPetit_InlandLakeFishing"]["custom_action"], "maapetit.inland_lake_fishing")
+        self.assertEqual(param["cast_strategy"], DEFAULT_COASTAL_CAST_STRATEGY)
+        self.assertIs(param["enable_sprint"], True)
+        self.assertEqual((param["sunrise"], param["sunset"]), ("07:00", "16:00"))
+
+        main_src = (ROOT / "src" / "maapetit" / "agent" / "main.py").read_text(encoding="utf-8")
+        self.assertIn("import maapetit.agent.action.inland_lake_fishing", main_src)
+        self.assertTrue(issubclass(InlandLakeFishingAction, object))
+        self.assertEqual(ilf._normalize_route_end_mode("stop"), "stop")
+        self.assertEqual(ilf._normalize_route_end_mode("anything_else"), "turnaround")
+        self.assertIn("inland_lake", VALID_MODES)
+        stop_pol = parse_fishing_stop_policy({"max_catches": 12}, mode="inland_lake")
+        self.assertEqual(stop_pol.mode, "inland_lake")
+        self.assertEqual(stop_pol.effective_target_catches, 12)
+
+    def test_patrol_step_respects_enable_sprint_flag(self) -> None:
+        straight_plan = LineContour2DPlan(
+            found=True,
+            at_dead_end=False,
+            bearing_deg=2.0,
+            preview_bearing_deg=4.0,
+            dist_to_line_px=10.0,
+            reach_px=320.0,
+            rear_px=1200,
+            mask_px=12000,
+        )
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        runtime = SimpleNamespace(stopped=False, controller=None, log=lambda *a, **kw: None, sleep=lambda *a, **kw: None)
+        adapter = SimpleNamespace(
+            bindings=SimpleNamespace(get=lambda _name: SimpleNamespace(kind="key")),
+            check=lambda: None,
+            _down=lambda _b: None,
+            wait=lambda _s, restore=False: None,
+        )
+
+        def _collect_sprint_wants(enable_sprint: bool) -> list[bool]:
+            patrol = ilf._ContinuousLinePatrol(plan_fn=lambda _img: straight_plan)
+            wants: list[bool] = []
+
+            def _fake_sync(_rt, _ad, _fr, _now, *, want: bool) -> bool:
+                wants.append(want)
+                patrol.currently_sprinting = want
+                return False
+
+            patrol.sync_sprint = _fake_sync  # type: ignore[method-assign]
+            for tick in range(5):
+                status, _ = patrol.step(
+                    runtime,
+                    adapter,
+                    frame,
+                    straight_plan,
+                    now=float(tick),
+                    align_camera=False,
+                    loop_at_end=True,
+                    has_fish_candidate=False,
+                    enable_sprint=enable_sprint,
+                )
+                self.assertEqual(status, "moved")
+            return wants
+
+        self.assertEqual(_collect_sprint_wants(False), [False, False, False, False, False])
+        self.assertTrue(any(_collect_sprint_wants(True)))
+
+
+class _PopupVisionStub:
+    """Configurable HUD vision stub supporting opaque and blurred-rod-occluded modal frames."""
+
+    bite_ready = True
+    tool_tab_ready = True
+    rod_action_ready = True
+
+    def __init__(
+        self,
+        *,
+        idle_frames: set[int] | None = None,
+        blurred_frames: set[int] | None = None,
+    ) -> None:
+        self._idle_ids: set[int] = set() if idle_frames is None else set(idle_frames)
+        self._blurred_ids: set[int] = set() if blurred_frames is None else set(blurred_frames)
+
+    def is_tool_visible(self, frame, _runtime=None, **_kw) -> bool:
+        fid = id(frame)
+        return fid in self._idle_ids or fid in self._blurred_ids
+
+    def is_fishing_rod_equipped(self, frame, _runtime=None) -> bool:
+        return id(frame) in self._idle_ids
+
+    def is_fishing_rod_active(self, _frame, _runtime=None) -> bool:
+        return False
+
+
+class _PopupReplayRuntime:
+    """Minimal replay runtime driving real `dismiss_fishing_blocking_popup` & `recover_unknown_fishing_overlay`."""
+
+    stopped = False
+    capture_vertical_scale = 1.0
+    controller = None
+
+    def __init__(self, frame_fn, ocr_fn, on_click=None) -> None:
+        self._frame_fn = frame_fn
+        self._ocr_fn = ocr_fn
+        self._on_click = on_click
+        self.clicks: list[tuple[int, int, bool]] = []
+        self.keys: list[object] = []
+        self.logs: list[str] = []
+        self.diagnostics: list[tuple[str, str]] = []
+        self.sleeps: list[float] = []
+
+    def capture(self):
+        return self._frame_fn()
+
+    def ocr(self, *, roi, frame):
+        return self._ocr_fn(roi=roi, frame=frame)
+
+    def find_text(self, *_a, **_kw):
+        return None
+
+    def click(self, x: int, y: int, *, post_delay: float = 0.0, hold_alt: bool = False) -> bool:
+        del post_delay
+        self.clicks.append((int(x), int(y), bool(hold_alt)))
+        if self._on_click is not None:
+            self._on_click(int(x), int(y), bool(hold_alt))
+        return True
+
+    def press_key(self, key, *, post_delay: float = 0.0) -> None:
+        del post_delay
+        self.keys.append(key)
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(float(seconds))
+
+    def log(self, message: str, **_kwargs) -> None:
+        self.logs.append(message)
+
+    def diagnostic(self, event: str, detail: str = "") -> None:
+        self.diagnostics.append((event, detail))
+
+
+class _PopupAdapterStub:
+    def __init__(self) -> None:
+        self.bindings = SimpleNamespace(get=lambda _name: SimpleNamespace(kind="key", code=0x57))
+        self.released = 0
+
+    def foreground(self) -> bool:
+        return True
+
+    def check(self) -> None:
+        return None
+
+    def _down(self, _b) -> None:
+        return None
+
+    def _up(self, _b) -> None:
+        self.released += 1
+
+    def release_key(self, _code: int) -> None:
+        self.released += 1
+
+    def release_mouse(self, _code: int) -> None:
+        self.released += 1
+
+    def wait(self, _s: float, restore: bool = False) -> None:
+        del restore
+
+    def release(self) -> None:
+        self.released += 1
+
+
+class InlandLakeBlockingPopupTests(unittest.TestCase):
+    def _make_patrol(self, pitch_calls: list[int]) -> ilf._ContinuousLinePatrol:
+        patrol = ilf._ContinuousLinePatrol(
+            plan_fn=lambda _img: LineContour2DPlan(
+                found=True,
+                at_dead_end=False,
+                bearing_deg=0.0,
+                preview_bearing_deg=0.0,
+                dist_to_line_px=0.0,
+                reach_px=300.0,
+                rear_px=800,
+                mask_px=8000,
+            ),
+            camera_move_fn=lambda *_a, **_kw: True,
+        )
+        patrol.walking = True
+        patrol.missing_ticks = 5
+
+        def _fake_restore(_rt, _ad) -> None:
+            pitch_calls.append(1)
+
+        patrol.restore_pitch_quick = _fake_restore  # type: ignore[method-assign]
+        patrol.sync_sprint = lambda *_a, **_kw: False  # type: ignore[method-assign]
+        return patrol
+
+    def test_patrol_guard_dismisses_monthly_and_season_cards_with_defer_flag(self) -> None:
+        card_frame = np.full((720, 1280, 3), 24, dtype=np.uint8)
+        reward_frame = np.full((720, 1280, 3), 48, dtype=np.uint8)
+        idle_frame = np.full((720, 1280, 3), 120, dtype=np.uint8)
+        stage = ["card"]
+
+        card_modal = [
+            OCRHit("种星月卡每日福利", (360, 220, 210, 30)),
+            OCRHit("季卡每日赠礼", (690, 220, 180, 30)),
+        ]
+        card_prompt = [OCRHit("点击任意处领取奖励", (520, 620, 220, 30))]
+        reward_modal = [OCRHit("获得物品", (550, 180, 160, 35))]
+        reward_prompt = [OCRHit("点击屏幕继续", (555, 640, 170, 32))]
+
+        def _ocr(*, roi, frame):
+            if frame is card_frame:
+                return {
+                    BLOCKING_MODAL_ROI: card_modal,
+                    BLOCKING_PROMPT_ROI: card_prompt,
+                    FULL_ROI: card_modal + card_prompt,
+                }.get(roi, [])
+            if frame is reward_frame:
+                return {
+                    BLOCKING_MODAL_ROI: reward_modal,
+                    BLOCKING_PROMPT_ROI: reward_prompt,
+                    FULL_ROI: reward_modal + reward_prompt,
+                }.get(roi, [])
+            return []
+
+        def _on_click(_x: int, _y: int, _hold_alt: bool) -> None:
+            if stage[0] == "card":
+                stage[0] = "reward"
+            elif stage[0] == "reward":
+                stage[0] = "idle"
+
+        def _capture():
+            return {"card": card_frame, "reward": reward_frame, "idle": idle_frame}[stage[0]]
+
+        rt = _PopupReplayRuntime(_capture, _ocr, on_click=_on_click)
+        adapter = _PopupAdapterStub()
+        pitch_calls: list[int] = []
+        patrol = self._make_patrol(pitch_calls)
+        vision = _PopupVisionStub(idle_frames={id(idle_frame)})
+        counters = ilf._SessionCounters()
+        popup_state = ilf._PatrolPopupState()
+
+        status, out_frame = ilf._guard_patrol_frame(
+            rt,  # type: ignore[arg-type]
+            adapter,  # type: ignore[arg-type]
+            patrol,
+            card_frame,
+            f_vision=vision,  # type: ignore[arg-type]
+            fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+            detector=_DummyDialogueDetector(),  # type: ignore[arg-type]
+            net_guard=_DummyNetworkGuard(),  # type: ignore[arg-type]
+            counters=counters,
+            skip_zones=[],
+            auto_eat=False,
+            popup_state=popup_state,
+        )
+
+        self.assertEqual(status, "continue")
+        self.assertIs(out_frame, idle_frame)
+        self.assertFalse(patrol.walking)
+        self.assertEqual(patrol.missing_ticks, 0)
+        self.assertEqual(len(pitch_calls), 1)
+        # First click targets the verified claim prompt center (630, 635), second clears the reward screen.
+        self.assertEqual(rt.clicks[0], (630, 635, False))
+        self.assertEqual(len(rt.clicks), 2)
+
+    def test_patrol_guard_recovers_stacked_guide_over_monthly_card_via_unknown_overlay(self) -> None:
+        stacked_frame = np.full((720, 1280, 3), 24, dtype=np.uint8)
+        card_frame = np.full((720, 1280, 3), 40, dtype=np.uint8)
+        idle_frame = np.full((720, 1280, 3), 120, dtype=np.uint8)
+        stage = ["stacked"]
+
+        title = OCRHit("种星月卡每日福利", (460, 220, 210, 30))
+        claim = OCRHit("点击空白处领取奖励", (520, 620, 220, 30))
+        skip_btn = OCRHit("跳过", (1110, 642, 48, 25))
+
+        def _ocr(*, roi, frame):
+            if frame is stacked_frame:
+                return {
+                    BLOCKING_MODAL_ROI: [title],
+                    BLOCKING_PROMPT_ROI: [claim],
+                    FULL_ROI: [title, claim, skip_btn],
+                }.get(roi, [])
+            if frame is card_frame:
+                return {
+                    BLOCKING_MODAL_ROI: [title],
+                    BLOCKING_PROMPT_ROI: [claim],
+                    FULL_ROI: [title, claim],
+                }.get(roi, [])
+            return []
+
+        def _on_click(x: int, y: int, hold_alt: bool) -> None:
+            if stage[0] == "stacked" and (x, y) == (1134, 654) and hold_alt:
+                stage[0] = "card"
+            elif stage[0] == "card" and hold_alt:
+                stage[0] = "idle"
+
+        def _capture():
+            return {"stacked": stacked_frame, "card": card_frame, "idle": idle_frame}[stage[0]]
+
+        force_ocr_calls: list[bool] = []
+
+        class _TrackingNetGuard:
+            def check_and_recover(self, _rt, frame, **kwargs):
+                from maapetit.agent.network_recovery import NetworkOk
+
+                if kwargs.get("force_ocr"):
+                    force_ocr_calls.append(True)
+                return NetworkOk(frame=frame)
+
+        rt = _PopupReplayRuntime(_capture, _ocr, on_click=_on_click)
+        adapter = _PopupAdapterStub()
+        pitch_calls: list[int] = []
+        patrol = self._make_patrol(pitch_calls)
+        vision = _PopupVisionStub(idle_frames={id(idle_frame)})
+        counters = ilf._SessionCounters()
+        popup_state = ilf._PatrolPopupState()
+
+        # Ticks 1..11 defer stacked guide cleanly without walking/losing line or clicking monthly card early.
+        for tick in range(1, 12):
+            status, _ = ilf._guard_patrol_frame(
+                rt,  # type: ignore[arg-type]
+                adapter,  # type: ignore[arg-type]
+                patrol,
+                stacked_frame,
+                f_vision=vision,  # type: ignore[arg-type]
+                fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+                detector=_DummyDialogueDetector(),  # type: ignore[arg-type]
+                net_guard=_TrackingNetGuard(),  # type: ignore[arg-type]
+                counters=counters,
+                skip_zones=[],
+                auto_eat=False,
+                popup_state=popup_state,
+            )
+            self.assertEqual(status, "continue")
+            self.assertEqual(popup_state.hidden_hud_miss_streak, tick)
+            self.assertEqual(rt.clicks, [])
+
+        # Tick 12 escalates to force-OCR network check + recover_unknown_fishing_overlay: skips guide then claims card.
+        status, out_frame = ilf._guard_patrol_frame(
+            rt,  # type: ignore[arg-type]
+            adapter,  # type: ignore[arg-type]
+            patrol,
+            stacked_frame,
+            f_vision=vision,  # type: ignore[arg-type]
+            fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+            detector=_DummyDialogueDetector(),  # type: ignore[arg-type]
+            net_guard=_TrackingNetGuard(),  # type: ignore[arg-type]
+            counters=counters,
+            skip_zones=[],
+            auto_eat=False,
+            popup_state=popup_state,
+        )
+        self.assertEqual(status, "continue")
+        self.assertIs(out_frame, idle_frame)
+        self.assertEqual(force_ocr_calls, [True])
+        self.assertEqual(rt.diagnostics, [("inland_hidden_hud_stuck", "主界面工具栏持续被未知界面遮挡")])
+        self.assertEqual(rt.clicks, [(1134, 654, True), (640, 675, True)])
+        self.assertEqual(popup_state.hidden_hud_miss_streak, 0)
+        self.assertEqual(patrol.missing_ticks, 0)
+        self.assertEqual(len(pitch_calls), 1)
+
+    def test_patrol_guard_detects_translucent_blurred_monthly_card_and_stacked_guide(self) -> None:
+        # Case A: Translucent monthly/season card where Tab remains visible (`is_idle_hud=True`)
+        # while the crisp rod icon disappears (`is_fishing_rod_equipped=False`).
+        blur_card = np.full((720, 1280, 3), 36, dtype=np.uint8)
+        idle_frame = np.full((720, 1280, 3), 120, dtype=np.uint8)
+        stage = ["blur"]
+        title = OCRHit("季卡每日赠礼", (490, 220, 180, 30))
+        claim = OCRHit("点击空白处领取奖励", (520, 620, 220, 30))
+
+        def _ocr_a(*, roi, frame):
+            if frame is blur_card:
+                return {
+                    BLOCKING_MODAL_ROI: [title],
+                    BLOCKING_PROMPT_ROI: [claim],
+                    FULL_ROI: [title, claim],
+                }.get(roi, [])
+            return []
+
+        rt_a = _PopupReplayRuntime(
+            lambda: blur_card if stage[0] == "blur" else idle_frame,
+            _ocr_a,
+            on_click=lambda *_a: stage.__setitem__(0, "idle"),
+        )
+        pitch_a: list[int] = []
+        patrol_a = self._make_patrol(pitch_a)
+        vision_a = _PopupVisionStub(idle_frames={id(idle_frame)}, blurred_frames={id(blur_card)})
+        state_a = ilf._PatrolPopupState()
+        for expected_streak in (1, 2, 3):
+            st, _ = ilf._guard_patrol_frame(
+                rt_a,  # type: ignore[arg-type]
+                _PopupAdapterStub(),  # type: ignore[arg-type]
+                patrol_a,
+                blur_card,
+                f_vision=vision_a,  # type: ignore[arg-type]
+                fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+                detector=_DummyDialogueDetector(),  # type: ignore[arg-type]
+                net_guard=_DummyNetworkGuard(),  # type: ignore[arg-type]
+                counters=ilf._SessionCounters(),
+                skip_zones=[],
+                auto_eat=False,
+                popup_state=state_a,
+            )
+            self.assertEqual(st, "ok")
+            self.assertEqual(state_a.blurred_rod_occluded_streak, expected_streak)
+            self.assertEqual(rt_a.clicks, [])
+
+        # 4th consecutive blurred-occluded frame triggers dismissal and restores pitch.
+        st, out = ilf._guard_patrol_frame(
+            rt_a,  # type: ignore[arg-type]
+            _PopupAdapterStub(),  # type: ignore[arg-type]
+            patrol_a,
+            blur_card,
+            f_vision=vision_a,  # type: ignore[arg-type]
+            fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+            detector=_DummyDialogueDetector(),  # type: ignore[arg-type]
+            net_guard=_DummyNetworkGuard(),  # type: ignore[arg-type]
+            counters=ilf._SessionCounters(),
+            skip_zones=[],
+            auto_eat=False,
+            popup_state=state_a,
+        )
+        self.assertEqual(st, "continue")
+        self.assertIs(out, idle_frame)
+        self.assertEqual(rt_a.clicks, [(630, 635, False)])
+        self.assertEqual(state_a.blurred_rod_occluded_streak, 0)
+        self.assertEqual(len(pitch_a), 1)
+
+        # Case B: Translucent monthly card WITH stacked Skip guide escalates to full-screen recovery.
+        blur_stacked = np.full((720, 1280, 3), 38, dtype=np.uint8)
+        skip_btn = OCRHit("跳过", (1110, 642, 48, 25))
+        stage_b = ["stacked"]
+
+        def _ocr_b(*, roi, frame):
+            if frame is blur_stacked:
+                return {
+                    BLOCKING_MODAL_ROI: [title],
+                    BLOCKING_PROMPT_ROI: [claim],
+                    FULL_ROI: [title, claim, skip_btn],
+                }.get(roi, [])
+            if frame is blur_card:
+                return {
+                    BLOCKING_MODAL_ROI: [title],
+                    BLOCKING_PROMPT_ROI: [claim],
+                    FULL_ROI: [title, claim],
+                }.get(roi, [])
+            return []
+
+        def _on_click_b(x: int, y: int, hold_alt: bool) -> None:
+            if stage_b[0] == "stacked" and (x, y) == (1134, 654) and hold_alt:
+                stage_b[0] = "card"
+            elif stage_b[0] == "card" and hold_alt:
+                stage_b[0] = "idle"
+
+        rt_b = _PopupReplayRuntime(
+            lambda: {"stacked": blur_stacked, "card": blur_card, "idle": idle_frame}[stage_b[0]],
+            _ocr_b,
+            on_click=_on_click_b,
+        )
+        vision_b = _PopupVisionStub(
+            idle_frames={id(idle_frame)},
+            blurred_frames={id(blur_stacked), id(blur_card)},
+        )
+        state_b = ilf._PatrolPopupState(blurred_rod_occluded_streak=3)
+        st_b, out_b = ilf._guard_patrol_frame(
+            rt_b,  # type: ignore[arg-type]
+            _PopupAdapterStub(),  # type: ignore[arg-type]
+            self._make_patrol([]),
+            blur_stacked,
+            f_vision=vision_b,  # type: ignore[arg-type]
+            fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+            detector=_DummyDialogueDetector(),  # type: ignore[arg-type]
+            net_guard=_DummyNetworkGuard(),  # type: ignore[arg-type]
+            counters=ilf._SessionCounters(),
+            skip_zones=[],
+            auto_eat=False,
+            popup_state=state_b,
+        )
+        self.assertEqual(st_b, "continue")
+        self.assertIs(out_b, idle_frame)
+        self.assertEqual(rt_b.clicks, [(1134, 654, True), (640, 675, True)])
+
+        # Case C: No modal text (e.g. player simply unequipped rod) never clicks and never aborts.
+        rt_c = _PopupReplayRuntime(lambda: blur_card, lambda **_: [])
+        state_c = ilf._PatrolPopupState(blurred_rod_occluded_streak=3)
+        st_c, _ = ilf._guard_patrol_frame(
+            rt_c,  # type: ignore[arg-type]
+            _PopupAdapterStub(),  # type: ignore[arg-type]
+            self._make_patrol([]),
+            blur_card,
+            f_vision=vision_a,  # type: ignore[arg-type]
+            fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+            detector=_DummyDialogueDetector(),  # type: ignore[arg-type]
+            net_guard=_DummyNetworkGuard(),  # type: ignore[arg-type]
+            counters=ilf._SessionCounters(),
+            skip_zones=[],
+            auto_eat=False,
+            popup_state=state_c,
+        )
+        self.assertEqual(st_c, "ok")
+        self.assertEqual(rt_c.clicks, [])
+        self.assertGreater(state_c.next_blurred_recovery_at, 0.0)
+
+    def test_patrol_guard_dialogue_false_positive_escalates_to_daily_card_dismissal(self) -> None:
+        card_frame = np.full((720, 1280, 3), 24, dtype=np.uint8)
+        idle_frame = np.full((720, 1280, 3), 120, dtype=np.uint8)
+        cleared_flag = [False]
+        title = OCRHit("种星月卡每日福利", (460, 220, 210, 30))
+        claim = OCRHit("点击任意处领取奖励", (520, 620, 220, 30))
+
+        class _WarmModalDetector:
+            def detect(self, frame):
+                if frame is card_frame:
+                    return SimpleNamespace(kind="dialogue")
+                return None
+
+        rt = _PopupReplayRuntime(
+            lambda: idle_frame if cleared_flag[0] else card_frame,
+            lambda *, roi, frame: (
+                {
+                    BLOCKING_MODAL_ROI: [title],
+                    BLOCKING_PROMPT_ROI: [claim],
+                    FULL_ROI: [title, claim],
+                }.get(roi, [])
+                if frame is card_frame
+                else []
+            ),
+            on_click=lambda *_a: cleared_flag.__setitem__(0, True),
+        )
+        pitch_calls: list[int] = []
+        patrol = self._make_patrol(pitch_calls)
+        vision = _PopupVisionStub(idle_frames={id(idle_frame)})
+        state = ilf._PatrolPopupState()
+
+        # First 2 ticks press skip; 3rd tick escalates to blocking-popup dismissal and claims the card.
+        for expected_skips in (1, 2):
+            st, _ = ilf._guard_patrol_frame(
+                rt,  # type: ignore[arg-type]
+                _PopupAdapterStub(),  # type: ignore[arg-type]
+                patrol,
+                card_frame,
+                f_vision=vision,  # type: ignore[arg-type]
+                fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+                detector=_WarmModalDetector(),  # type: ignore[arg-type]
+                net_guard=_DummyNetworkGuard(),  # type: ignore[arg-type]
+                counters=ilf._SessionCounters(),
+                skip_zones=[],
+                auto_eat=False,
+                popup_state=state,
+            )
+            self.assertEqual(st, "continue")
+            self.assertEqual(len(rt.keys), expected_skips)
+            self.assertEqual(rt.clicks, [])
+
+        st, out = ilf._guard_patrol_frame(
+            rt,  # type: ignore[arg-type]
+            _PopupAdapterStub(),  # type: ignore[arg-type]
+            patrol,
+            card_frame,
+            f_vision=vision,  # type: ignore[arg-type]
+            fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+            detector=_WarmModalDetector(),  # type: ignore[arg-type]
+            net_guard=_DummyNetworkGuard(),  # type: ignore[arg-type]
+            counters=ilf._SessionCounters(),
+            skip_zones=[],
+            auto_eat=False,
+            popup_state=state,
+        )
+        self.assertEqual(st, "continue")
+        self.assertIs(out, idle_frame)
+        self.assertEqual(len(rt.keys), 2)
+        self.assertEqual(rt.clicks, [(630, 635, False)])
+        self.assertEqual(state.consecutive_skip_ticks, 0)
+        self.assertEqual(len(pitch_calls), 1)
+
+    def test_unrecoverable_unsafe_overlay_stops_cleanly_as_overlay_blocked(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -4, -1)}
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        blocked_frame = np.full((720, 1280, 3), 20, dtype=np.uint8)
+        capture_idx = [0]
+        world_capture = world.capture
+        clicks: list[tuple[int, int, bool]] = []
+
+        def _capture():
+            capture_idx[0] += 1
+            # Let startup see the clean white line, then show an unsafe payment overlay during patrol.
+            if capture_idx[0] <= 2:
+                return world_capture()
+            return blocked_frame
+
+        def _ocr(*, roi, frame):
+            del roi
+            if frame is blocked_frame:
+                return [
+                    OCRHit("种星月卡每日福利", (460, 220, 210, 30)),
+                    OCRHit("立即续费", (560, 560, 160, 36)),
+                    OCRHit("支付", (560, 620, 120, 36)),
+                ]
+            return []
+
+        world.capture = _capture  # type: ignore[method-assign]
+        world.ocr = _ocr  # type: ignore[attr-defined]
+        world.click = lambda x, y, **kw: (clicks.append((int(x), int(y), bool(kw.get("hold_alt", False)))), True)[1]  # type: ignore[attr-defined]
+        world.sleep = lambda _s: None  # type: ignore[method-assign]
+
+        class _LiveVision:
+            bite_ready = True
+            tool_tab_ready = True
+            rod_action_ready = True
+
+            def is_tool_visible(self, frame, *_a, **_kw) -> bool:
+                return frame is not blocked_frame
+
+            def is_fishing_rod_equipped(self, frame, *_a, **_kw) -> bool:
+                return frame is not blocked_frame
+
+            def is_fishing_rod_active(self, _frame, *_a, **_kw) -> bool:
+                return False
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tracker = FishingSessionTracker("inland_lake", record_harvest=True, root=Path(tmpdir), min_flush_interval_s=999.0)
+            with (
+                patch("maapetit.agent.navigation.controller.relative_camera", return_value=True),
+                patch("maapetit.agent.action.inland_lake_fishing.relative_camera", return_value=True),
+                patch("maapetit.agent.action.inland_lake_fishing.ensure_fishing_rod_equipped", return_value=True),
+            ):
+                res = run_inland_lake_fishing(
+                    world,  # type: ignore[arg-type]
+                    world,  # type: ignore[arg-type]
+                    {"route_end_mode": "stop", "max_grid_steps": 30, "no_catch_stop_minutes": 0},
+                    fishing_vision=_LiveVision(),  # type: ignore[arg-type]
+                    coastal_vision=_DummyCoastalVision(),  # type: ignore[arg-type]
+                    food_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+                    dialogue_detector=_DummyDialogueDetector(),  # type: ignore[arg-type]
+                    network_guard=_DummyNetworkGuard(),  # type: ignore[arg-type]
+                    fish_detector_fn=lambda _f: [],
+                    stats_tracker=tracker,
+                )
+
+            self.assertFalse(res.succeeded)
+            self.assertEqual(res.stop_reason, "overlay_blocked")
+            self.assertEqual(clicks, [])
+            self.assertTrue(any("页面被阻挡,无法继续运行" in msg for msg in world.logs))
+
+    def test_run_inland_lake_fishing_clears_startup_season_card_before_line_scan(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -4, -1)}
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        card_frame = np.full((720, 1280, 3), 24, dtype=np.uint8)
+        card_active = [True]
+        world_capture = world.capture
+        clicks: list[tuple[int, int, bool]] = []
+        equip_calls = [0]
+
+        def _capture():
+            return card_frame if card_active[0] else world_capture()
+
+        def _ocr(*, roi, frame):
+            if frame is not card_frame:
+                return []
+            title = OCRHit("季卡每日赠礼", (490, 220, 180, 30))
+            claim = OCRHit("点击任意处领取奖励", (520, 620, 220, 30))
+            return {
+                BLOCKING_MODAL_ROI: [title],
+                BLOCKING_PROMPT_ROI: [claim],
+                FULL_ROI: [title, claim],
+            }.get(roi, [])
+
+        def _click(x: int, y: int, *, post_delay: float = 0.0, hold_alt: bool = False) -> bool:
+            del post_delay
+            clicks.append((int(x), int(y), bool(hold_alt)))
+            card_active[0] = False
+            return True
+
+        def _equip(*_a, **_kw) -> bool:
+            equip_calls[0] += 1
+            return not card_active[0]
+
+        world.capture = _capture  # type: ignore[method-assign]
+        world.ocr = _ocr  # type: ignore[attr-defined]
+        world.click = _click  # type: ignore[attr-defined]
+        world.sleep = lambda _s: None  # type: ignore[method-assign]
+
+        class _StartupVision:
+            bite_ready = True
+            tool_tab_ready = True
+            rod_action_ready = True
+
+            def is_tool_visible(self, frame, *_a, **_kw) -> bool:
+                return frame is not card_frame
+
+            def is_fishing_rod_equipped(self, frame, *_a, **_kw) -> bool:
+                return frame is not card_frame
+
+            def is_fishing_rod_active(self, _frame, *_a, **_kw) -> bool:
+                return False
+
+        def _rot_cam(_ctrl, dx: int, dy: int = 0, **_kw):
+            del dy
+            if dx != 0:
+                world.camera_yaw_deg += float(dx) / 17.2
+            return True
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tracker = FishingSessionTracker("inland_lake", record_harvest=True, root=Path(tmpdir), min_flush_interval_s=999.0)
+            with (
+                patch("maapetit.agent.navigation.controller.relative_camera", side_effect=_rot_cam),
+                patch("maapetit.agent.action.inland_lake_fishing.relative_camera", side_effect=_rot_cam),
+                patch("maapetit.agent.action.inland_lake_fishing.ensure_fishing_rod_equipped", side_effect=_equip),
+            ):
+                res = run_inland_lake_fishing(
+                    world,  # type: ignore[arg-type]
+                    world,  # type: ignore[arg-type]
+                    {"route_end_mode": "stop", "max_grid_steps": 40, "no_catch_stop_minutes": 0},
+                    fishing_vision=_StartupVision(),  # type: ignore[arg-type]
+                    coastal_vision=_DummyCoastalVision(),  # type: ignore[arg-type]
+                    food_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+                    dialogue_detector=_DummyDialogueDetector(),  # type: ignore[arg-type]
+                    network_guard=_DummyNetworkGuard(),  # type: ignore[arg-type]
+                    fish_detector_fn=lambda _f: [],
+                    stats_tracker=tracker,
+                )
+
+        self.assertTrue(res.succeeded)
+        self.assertEqual(res.stop_reason, "到达路线终点")
+        self.assertEqual(equip_calls[0], 2)
+        self.assertEqual(clicks, [(630, 635, False)])
+
+    def test_startup_rod_equip_failure_on_unobstructed_hud_skips_blurred_ocr(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -3, -1)}
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        ocr_calls = [0]
+        sleeps: list[float] = []
+
+        def _ocr(*_a, **_kw):
+            ocr_calls[0] += 1
+            return []
+
+        world.ocr = _ocr  # type: ignore[attr-defined]
+        world.sleep = lambda s: sleeps.append(float(s))  # type: ignore[method-assign]
+
+        class _AxeEquippedVision:
+            bite_ready = True
+            tool_tab_ready = True
+            rod_action_ready = True
+
+            def is_tool_visible(self, _frame, *_a, **_kw) -> bool:
+                return True
+
+            def is_fishing_rod_equipped(self, _frame, *_a, **_kw) -> bool:
+                return False
+
+            def is_fishing_rod_active(self, _frame, *_a, **_kw) -> bool:
+                return False
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tracker = FishingSessionTracker("inland_lake", record_harvest=True, root=Path(tmpdir), min_flush_interval_s=999.0)
+            with patch("maapetit.agent.action.inland_lake_fishing.ensure_fishing_rod_equipped", return_value=False):
+                res = run_inland_lake_fishing(
+                    world,  # type: ignore[arg-type]
+                    world,  # type: ignore[arg-type]
+                    {"route_end_mode": "stop", "max_grid_steps": 20, "no_catch_stop_minutes": 0},
+                    fishing_vision=_AxeEquippedVision(),  # type: ignore[arg-type]
+                    coastal_vision=_DummyCoastalVision(),  # type: ignore[arg-type]
+                    food_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+                    dialogue_detector=_DummyDialogueDetector(),  # type: ignore[arg-type]
+                    network_guard=_DummyNetworkGuard(),  # type: ignore[arg-type]
+                    fish_detector_fn=lambda _f: [],
+                    stats_tracker=tracker,
+                )
+
+        self.assertFalse(res.succeeded)
+        self.assertEqual(res.stop_reason, "rod_equip_failed")
+        self.assertEqual(ocr_calls[0], 0)
+        self.assertEqual(sleeps, [])
+
+    def test_patrol_guard_dialogue_false_positive_throttles_ocr_and_converges_to_overlay_blocked(self) -> None:
+        risky_frame = np.full((720, 1280, 3), 24, dtype=np.uint8)
+        idle_frame = np.full((720, 1280, 3), 120, dtype=np.uint8)
+        risky_hits = [
+            OCRHit("种星月卡每日福利", (460, 220, 210, 30)),
+            OCRHit("立即续费", (560, 560, 160, 36)),
+            OCRHit("支付", (560, 620, 120, 36)),
+        ]
+        dismiss_ticks: list[int] = []
+        force_ocr_calls: list[bool] = []
+
+        class _StickyWarmDetector:
+            def detect(self, frame):
+                return SimpleNamespace(kind="dialogue") if frame is risky_frame else None
+
+        class _TrackingNetGuard:
+            def check_and_recover(self, _rt, frame, **kwargs):
+                from maapetit.agent.network_recovery import NetworkOk
+
+                if kwargs.get("force_ocr"):
+                    force_ocr_calls.append(True)
+                return NetworkOk(frame=frame)
+
+        rt = _PopupReplayRuntime(
+            lambda: risky_frame,
+            lambda *, roi, frame: risky_hits if frame is risky_frame else [],
+        )
+        patrol = self._make_patrol([])
+        vision = _PopupVisionStub(idle_frames={id(idle_frame)})
+        counters = ilf._SessionCounters()
+        state = ilf._PatrolPopupState()
+
+        orig_dismiss = ilf.dismiss_fishing_blocking_popup
+
+        def _spy_dismiss(runtime, frame=None, **kwargs):
+            dismiss_ticks.append(state.consecutive_skip_ticks)
+            return orig_dismiss(runtime, frame, **kwargs)
+
+        with patch.object(ilf, "dismiss_fishing_blocking_popup", side_effect=_spy_dismiss):
+            for tick in range(1, 12):
+                st, _ = ilf._guard_patrol_frame(
+                    rt,  # type: ignore[arg-type]
+                    _PopupAdapterStub(),  # type: ignore[arg-type]
+                    patrol,
+                    risky_frame,
+                    f_vision=vision,  # type: ignore[arg-type]
+                    fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+                    detector=_StickyWarmDetector(),  # type: ignore[arg-type]
+                    net_guard=_TrackingNetGuard(),  # type: ignore[arg-type]
+                    counters=counters,
+                    skip_zones=[],
+                    auto_eat=False,
+                    popup_state=state,
+                )
+                self.assertEqual(st, "continue")
+                self.assertEqual(rt.clicks, [])
+                self.assertEqual(len(rt.keys), tick)
+
+            # 12th consecutive tick converges to `overlay_blocked` instead of looping `skip` forever.
+            st, _ = ilf._guard_patrol_frame(
+                rt,  # type: ignore[arg-type]
+                _PopupAdapterStub(),  # type: ignore[arg-type]
+                patrol,
+                risky_frame,
+                f_vision=vision,  # type: ignore[arg-type]
+                fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+                detector=_StickyWarmDetector(),  # type: ignore[arg-type]
+                net_guard=_TrackingNetGuard(),  # type: ignore[arg-type]
+                counters=counters,
+                skip_zones=[],
+                auto_eat=False,
+                popup_state=state,
+            )
+
+        self.assertEqual(st, "overlay_blocked")
+        self.assertEqual(dismiss_ticks, [3, 6, 9, 12])
+        self.assertEqual(force_ocr_calls, [True])
+        self.assertEqual(rt.clicks, [])
+        self.assertEqual(counters.stop_reason, "页面被阻挡,无法继续运行")
+        self.assertEqual(counters.telemetry_stop_reason, "overlay_blocked")
+        self.assertEqual(rt.diagnostics, [("inland_hidden_hud_stuck", "主界面工具栏持续被未知界面遮挡")])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -14,6 +14,7 @@ import zlib
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import F32Array, Frame, MaskBool
 from maapetit.agent.navigation.flat_map import FlatMapBundle
 from maapetit.agent.navigation.island_cache import (
     IslandCacheStore, default_calibration, default_overrides,
@@ -41,7 +42,7 @@ def resolve_flat_map_dir(store: IslandCacheStore, raw: str | Path | None) -> Pat
     return store.root / "flat_map"
 
 
-def _compute_island_interior_mask(layers: dict[str, Any], nav_cov: np.ndarray, nav_h: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _compute_island_interior_mask(layers: dict[str, Any], nav_cov: F32Array, nav_h: F32Array) -> tuple[MaskBool, MaskBool]:
     """区分岛屿陆地内包络 `inland_mask` 与外部连通海洋/大型水系 `water_body_mask`。
 
     防止码头边海面夕阳阴影（`nav_cov=0` 的海面）被当成 3D 建筑孔洞，也防止陆地内部家具/悬崖微缝
@@ -59,7 +60,7 @@ def _compute_island_interior_mask(layers: dict[str, Any], nav_cov: np.ndarray, n
     # 从四边外海 floodFill 标记外部连通海洋，被陆地围合的内部建筑/障碍孔洞保留在 inland_mask 内。
     pad = np.ones((gh + 2, gw + 2), dtype=np.uint8)
     pad[1:-1, 1:-1] = (~solid_land).astype(np.uint8)
-    cv2.floodFill(pad, np.zeros((gh + 4, gw + 4), dtype=np.uint8), (0, 0), 2)
+    cv2.floodFill(pad, np.zeros((gh + 4, gw + 4), dtype=np.uint8), (0, 0), (2,))
     ext_ocean = pad[1:-1, 1:-1] == 2
 
     # 内陆水体 = 钓鱼池塘层 + 面积 >= 18 格且非干地层的河道/水湾无网格区（排除家具/树隙等零星 1~6 格碰撞洞）。
@@ -79,7 +80,7 @@ def _compute_island_interior_mask(layers: dict[str, Any], nav_cov: np.ndarray, n
     return inland, water_body
 
 
-def _encode_mask_runs(mask: np.ndarray) -> list[int]:
+def _encode_mask_runs(mask: MaskBool) -> list[int]:
     """将二维布尔掩膜压缩为一维游程 `[start_idx, length, ...]`，便于无损存入 `grid.meta` JSON。"""
     flat = np.asarray(mask, dtype=bool).reshape(-1)
     if not np.any(flat):
@@ -94,7 +95,7 @@ def _encode_mask_runs(mask: np.ndarray) -> list[int]:
     return runs
 
 
-def decode_mask_runs(runs: Any, shape: tuple[int, int]) -> np.ndarray:
+def decode_mask_runs(runs: Any, shape: tuple[int, int]) -> MaskBool:
     """从 `grid.meta` 的一维游程列表还原二维布尔掩膜。"""
     gh, gw = int(shape[0]), int(shape[1])
     total = gh * gw
@@ -112,8 +113,8 @@ def decode_mask_runs(runs: Any, shape: tuple[int, int]) -> np.ndarray:
 
 
 def compute_coastal_dock_mask(
-    layers: dict[str, Any], nav_cov: np.ndarray, nav_h: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
+    layers: dict[str, Any], nav_cov: F32Array, nav_h: F32Array,
+) -> tuple[MaskBool, MaskBool]:
     """从 BTID + NVDB 提取外伸海面架空码头/栈桥掩膜 `dock_mask` 与陆地层外侧海区 `ext_outside_dry`。
 
     判据（实测对齐 `2_10000040` 南部机场码头 310 格与 `2_10000031` 西/南双栈桥）：
@@ -132,7 +133,7 @@ def compute_coastal_dock_mask(
     dry_closed = cv2.morphologyEx(dry_btid.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((7, 7), dtype=np.uint8)) > 0
     pad = np.ones((gh + 2, gw + 2), dtype=np.uint8)
     pad[1:-1, 1:-1] = (~dry_closed).astype(np.uint8)
-    cv2.floodFill(pad, np.zeros((gh + 4, gw + 4), dtype=np.uint8), (0, 0), 2)
+    cv2.floodFill(pad, np.zeros((gh + 4, gw + 4), dtype=np.uint8), (0, 0), (2,))
     ext_outside_dry = pad[1:-1, 1:-1] == 2
 
     sea_m = layers["SeaCatchingArea"].mask if "SeaCatchingArea" in layers else np.zeros((gh, gw), dtype=bool)
@@ -363,7 +364,7 @@ def attach_terrain_from_meta(runtime: Any, grid: Any, meta: dict[str, Any] | Non
     return attach_terrain(runtime, grid, world, cell_m, nav_path=chosen.nav_path, fuse_exact_cells=exact)
 
 
-def run_flat_map_import(
+def run_flat_map_import[T](
     runtime: Any,
     *,
     store: IslandCacheStore,
@@ -374,11 +375,11 @@ def run_flat_map_import(
     export_diagnostic: bool = True,
     refresh_approach: Callable[[Any, Any], Any],
     save_artifacts: Callable[..., str],
-    result_cls: Callable[..., Any],
+    result_cls: Callable[..., T],
     detect_objects: bool = True,
     nav_world: Any = None,
     nav_path: Path | str | None = None,
-) -> Any:
+) -> T:
     """把 BPP 的 `live_stitched_square.png` 平面图导入为本地底图（A 的离线入口）。
 
     不重新跑 M 图采集，直接复用扫描产物里的 16×16 网格；同时把
@@ -447,13 +448,13 @@ def run_flat_map_import(
     )
 
 
-def try_flat_map_source(
+def try_flat_map_source[T](
     runtime: Any, *, store: IslandCacheStore, detector: MapObjectDetector,
     map_source: str, flat_map_dir: str | Path | None, resolution_px: int,
     export_diagnostic: bool, refresh_approach: Callable[[Any, Any], Any],
-    save_artifacts: Callable[..., str], result_cls: Callable[..., Any],
+    save_artifacts: Callable[..., str], result_cls: Callable[..., T],
     game_cache_root: str | Path | None = None,
-) -> Any | None:
+) -> T | None:
     """`map_source=flat*` 时读取平面图；非平面源返回 None 交给主流程。"""
     source = str(map_source or "pano").strip().lower()
     if source not in ("flat", "flat_scan", "flat_map", "game_cache", "flat_cache"):
@@ -506,7 +507,7 @@ def try_flat_map_source(
 from maapetit.agent.navigation.bundle_stitcher import largest_valid_rect as _largest_valid_rect
 
 
-def _repair_black_holes(img: np.ndarray) -> tuple[np.ndarray, int]:
+def _repair_black_holes(img: Frame) -> tuple[Frame, int]:
     """用最近有效像素填补未覆盖黑块；大洞比 inpaint 更不容易糊成色带。"""
     maxc = img.max(axis=2)
     raw = maxc <= 6

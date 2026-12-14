@@ -14,11 +14,11 @@ Before starting implementation, please coordinate briefly so multiple contributo
 
 1. Fork `architect9331/MaaPetit` and create a focused topic branch off `main` (for example, `fix/fishing-bite-roi` or `docs/hdr-troubleshooting`).
 2. Keep each pull request scoped to **one logical change**. Do not bundle unrelated formatting sweeps, dependency bumps, or opportunistic refactors into a feature or bug-fix PR.
-3. Never commit personal AI editor instructions or workspace scratch files (`CLAUDE*.md`, `AGENTS*.md`, `GEMINI*.md`, `SKILL.md`, `.claude/`, `.cursor/`, `.codex/`, `.mcp.json`, `.build/`, `artifacts/`). `scripts/release.py` explicitly excludes local helper patterns; `ai/` is reserved solely for MaaPetit's shipped user setup MCP server.
+3. Never commit personal AI editor instructions or workspace scratch files (`AGENTS.override.md`, `AGENTS.local.md`, `CLAUDE*.md`, `GEMINI*.md`, `SKILL.md`, `.claude/`, `.cursor/`, `.codex/`, `.mcp.json`, `.build/`, `artifacts/`). `scripts/release.py` explicitly excludes local helper patterns; root `AGENTS.md` is the repository's shared public development guide, and `ai/` is reserved solely for MaaPetit's shipped user setup MCP server.
 
 ## Version, Lockfile & Localization Rules
 
-- **Do not bump release tags or edit `CHANGELOG.md` directly in feature PRs**: Leave `interface.json` `version`, release tags, and `CHANGELOG.md` untouched in ordinary pull requests to avoid single-line merge conflicts across parallel PRs. Instead, add a standalone fragment file under `changelog.d/<short-slug>.<feat|opt|fix|docs>.md` containing one or more single-level `- ` player-facing bullets ending with `@your-github-id` (no markdown headings inside the file; see `changelog.d/README.md`). Automated `workflow_dispatch` release runs assemble fragments into `CHANGELOG.md`, clean up consumed files, and handle version bumping and tag creation.
+- **Do not bump release tags or edit `CHANGELOG.md` directly in feature PRs**: Leave `interface.json` `version`, release tags, and `CHANGELOG.md` untouched in ordinary pull requests to avoid single-line merge conflicts across parallel PRs. Instead, add a standalone fragment file under `changelog.d/<short-slug>.<feat|opt|fix|refactor|docs>.md` (internal refactors may use `.refactor.md` for changelog attribution; pure test or CI/template tweaks do not need one) containing one or more single-level `- ` bullets ending with `@your-github-id` (no markdown headings inside the file; see `changelog.d/README.md`). Automated `workflow_dispatch` release runs assemble fragments into `CHANGELOG.md`, clean up consumed files, and handle version bumping and tag creation.
 - **Three-file client version parity**: Whenever client versions are updated, `client/package.json`, `client/src-tauri/Cargo.toml`, and `client/src-tauri/tauri.conf.json` must match identically (`python scripts/release.py check` enforces this).
 - **Zero unnecessary runtime bloat**: Do not add heavyweight Python packages (`onnxruntime`, `torch`, `pillow`, etc.) to `[project].dependencies` without maintainer discussion (dev/release-only tooling belongs in `[dependency-groups]`). Use `agent/ort_ctypes.py` against MaaFramework's bundled `onnxruntime_maa.dll` and OpenCV/NumPy primitives already locked in `pyproject.toml` / `uv.lock`. If a dependency or OCR model change is approved, update `pyproject.toml`, `uv.lock`, `.python-version` / `build/runtime.lock.json`, `build/resource-models.lock.json`, and `THIRD_PARTY_NOTICES.md` in the same commit.
 - **Bilingual parity**:
@@ -32,14 +32,17 @@ Run all applicable automated checks locally before opening your pull request:
 ```powershell
 # Always run manifest, hash, i18n, docs, and unit tests
 uv run --frozen python scripts/release.py check
+uv run --frozen ty check
 uv run --frozen pytest
 
-# Run when modifying client/src/
-cd client && pnpm install --frozen-lockfile && pnpm run build
+# Run when modifying client/src/ (attach screenshots of the built UI in the PR)
+cd client && pnpm install --frozen-lockfile && pnpm test && pnpm run build
 
 # Run when modifying client/src-tauri/
 cd client/src-tauri && cargo check --locked && cargo test --locked
 ```
+
+Whenever a PR touches `client/src/` frontend code, you must attach screenshots of the built UI in the PR description.
 
 ### Mandatory In-Game Verification
 
@@ -63,5 +66,5 @@ By submitting a pull request, you agree to license your code contributions under
 ## Developer Community
 
 - **Developer & contributor QQ group**: `1136899996` (architecture discussion, vision model coordination, and PR reviews).
-- **Player feedback QQ groups**: Group 1 `1131051992`, Group 2 `1139251633`, Group 3 `1129074063`.
+- **Player feedback QQ groups**: Group 1 `1131051992`, Group 2 `1139251633`, Group 3 `1129074063`, Group 4 `1140330401`.
 - **Issue tracker**: [GitHub Issues](https://github.com/architect9331/MaaPetit/issues).

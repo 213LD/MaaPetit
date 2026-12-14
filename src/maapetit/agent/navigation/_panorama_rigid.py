@@ -15,8 +15,10 @@ from typing import Any
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame, MaskBool
 from ._panorama_blend import _fit_radial_gain_map, blend_rigid_tiles
 from ._panorama_reg import (
+    _EMPTY_ORB_MASK,
     _PANO_BF,
     _dynamic_label_mask,
     _highpass_map_feature,
@@ -26,14 +28,14 @@ from ._panorama_reg import (
     estimate_vignette_ratio,
 )
 
-_PANO_ORB_RIGID = cv2.ORB_create(nfeatures=1000)
-_PANO_ORB_QUERY = cv2.ORB_create(nfeatures=1200)
+_PANO_ORB_RIGID = cv2.ORB.create(nfeatures=1000)
+_PANO_ORB_QUERY = cv2.ORB.create(nfeatures=1200)
 # 局部 hint 窗限与全图粗搜的分辨率上限（长边像素）：决定响应网格密度与单次 matchTemplate 代价。
 _LOCAL_SEARCH_SCALE_CAP = 560.0
 _FULL_COARSE_SCALE_CAP = 1000.0
 
 
-def invert_rigid_2x3(mat: np.ndarray) -> np.ndarray:
+def invert_rigid_2x3(mat: Frame) -> Frame:
     """求 2×3 刚性矩阵的精确解析逆（`R^T, -R^T t`），避免数值浮点漂移引入缩放。"""
     m = np.asarray(mat, dtype=np.float64)[:2, :3]
     r_t = m[:, :2].T
@@ -41,7 +43,7 @@ def invert_rigid_2x3(mat: np.ndarray) -> np.ndarray:
     return np.hstack([r_t, t_inv[:, None]]).astype(np.float64)
 
 
-def compose_rigid_2x3(left: np.ndarray, right: np.ndarray) -> np.ndarray:
+def compose_rigid_2x3(left: Frame, right: Frame) -> Frame:
     """复合两个 2×3 刚性矩阵 `left ∘ right` 并重新正交化保持 `scale=1.0`。"""
     l_m = np.asarray(left, dtype=np.float64)[:2, :3]
     r_m = np.asarray(right, dtype=np.float64)[:2, :3]
@@ -54,14 +56,14 @@ def compose_rigid_2x3(left: np.ndarray, right: np.ndarray) -> np.ndarray:
 
 
 def rigid_2d_ransac(
-    src: np.ndarray,
-    dst: np.ndarray,
+    src: Frame,
+    dst: Frame,
     *,
     thresh: float = 4.0,
     iters: int = 1500,
     min_inliers: int = 8,
     max_angle_deg: float | None = None,
-) -> tuple[np.ndarray | None, np.ndarray | None]:
+) -> tuple[Frame | None, MaskBool | None]:
     """用 2 点 RANSAC + Kabsch SVD 拟合严格 3-DOF 刚性变换（`scale=1.0`, `det(R)=+1`）。"""
     n = int(len(src))
     if n < max(4, min(6, int(min_inliers))):
@@ -70,7 +72,7 @@ def rigid_2d_ransac(
     d_pts = np.asarray(dst, dtype=np.float64)
     rng = np.random.default_rng(42)
     ang_lim = math.radians(float(max_angle_deg) + 2.5) if max_angle_deg is not None else None
-    best_in: np.ndarray | None = None
+    best_in: MaskBool | None = None
     best_cnt = -1
     thr_sq = float(thresh) * float(thresh)
 
@@ -131,12 +133,12 @@ def rigid_2d_ransac(
 
 
 def _overlap_rigid_ncc_coastal(
-    prev_hp: np.ndarray,
-    curr_hp: np.ndarray,
-    mat_prev_to_curr: np.ndarray,
+    prev_hp: Frame,
+    curr_hp: Frame,
+    mat_prev_to_curr: Frame,
     *,
-    prev_dyn: np.ndarray | None = None,
-    curr_dyn: np.ndarray | None = None,
+    prev_dyn: MaskBool | None = None,
+    curr_dyn: MaskBool | None = None,
     margin_ratio: float = 0.09,
     curr_margin_ratio: float | None = None,
     need_coastal_stats: bool = False,
@@ -157,8 +159,8 @@ def _overlap_rigid_ncc_coastal(
         m_curr[curr_dyn] = False
 
     mat = np.asarray(mat_prev_to_curr, dtype=np.float64)[:2, :3]
-    warped = cv2.warpAffine(prev_hp, mat, (cw, ch), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
-    w_mask = cv2.warpAffine(m_prev, mat, (cw, ch), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0) > 0
+    warped = cv2.warpAffine(prev_hp, mat, (cw, ch), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+    w_mask = cv2.warpAffine(m_prev, mat, (cw, ch), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT) > 0
     valid = w_mask & m_curr
     area = int(np.count_nonzero(valid))
     if area < 64:
@@ -182,12 +184,12 @@ def _overlap_rigid_ncc_coastal(
 
 
 def overlap_rigid_highpass_ncc(
-    prev_hp: np.ndarray,
-    curr_hp: np.ndarray,
-    mat_prev_to_curr: np.ndarray,
+    prev_hp: Frame,
+    curr_hp: Frame,
+    mat_prev_to_curr: Frame,
     *,
-    prev_dyn: np.ndarray | None = None,
-    curr_dyn: np.ndarray | None = None,
+    prev_dyn: MaskBool | None = None,
+    curr_dyn: MaskBool | None = None,
     margin_ratio: float = 0.09,
     curr_margin_ratio: float | None = None,
 ) -> tuple[float, int]:
@@ -205,15 +207,15 @@ class RigidTileFeature:
     """单块瓦片预计算特征缓存，避免多父节点图配准中对每条边重复计算高通/动态掩膜/ORB。"""
 
     shape: tuple[int, int]
-    hp: np.ndarray
-    dyn: np.ndarray | None
+    hp: Frame
+    dyn: MaskBool | None
     kp: tuple[Any, ...]
-    des: np.ndarray | None
+    des: Frame | None
     inner_margin_ratio: float
 
 
 def prepare_rigid_tile_features(
-    strips: Sequence[np.ndarray], *, inner_margin_ratio: float = 0.14,
+    strips: Sequence[Frame], *, inner_margin_ratio: float = 0.14,
 ) -> list[RigidTileFeature]:
     """批量预计算瓦片高通特征、动态掩膜与 ORB 描述子。"""
     feats: list[RigidTileFeature] = []
@@ -239,9 +241,9 @@ def prepare_rigid_tile_features(
 
 
 def _match_orb_kp_rigid(
-    kp1: Sequence[Any], des1: np.ndarray | None, kp2: Sequence[Any], des2: np.ndarray | None,
+    kp1: Sequence[Any], des1: Frame | None, kp2: Sequence[Any], des2: Frame | None,
     *, max_angle_deg: float, min_inliers: int, min_ratio: float, ratio_test: float,
-) -> tuple[bool, np.ndarray, float, float]:
+) -> tuple[bool, Frame, float, float]:
     eye = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float64)
     if des1 is None or des2 is None or len(kp1) < min_inliers or len(kp2) < min_inliers:
         return (False, eye, 0.0, 0.0)
@@ -254,8 +256,8 @@ def _match_orb_kp_rigid(
     ]
     if len(good) < min_inliers:
         return (False, eye, 0.0, 0.0)
-    src = np.float64([kp1[m.queryIdx].pt for m in good])
-    dst = np.float64([kp2[m.trainIdx].pt for m in good])
+    src = np.asarray([kp1[m.queryIdx].pt for m in good], dtype=np.float64)
+    dst = np.asarray([kp2[m.trainIdx].pt for m in good], dtype=np.float64)
     mat, inl = rigid_2d_ransac(src, dst, thresh=4.0, iters=1500, min_inliers=min_inliers, max_angle_deg=max_angle_deg)
     if mat is None or inl is None or not bool(np.all(np.isfinite(mat))):
         return (False, eye, 0.0, 0.0)
@@ -268,21 +270,21 @@ def _match_orb_kp_rigid(
 
 
 def orb_ransac_rigid(
-    ref_u8: np.ndarray,
-    curr_u8: np.ndarray,
+    ref_u8: Frame,
+    curr_u8: Frame,
     *,
-    ref_mask: np.ndarray | None = None,
-    curr_mask: np.ndarray | None = None,
+    ref_mask: Frame | None = None,
+    curr_mask: Frame | None = None,
     max_angle_deg: float = 8.5,
     min_inliers: int = 8,
     min_ratio: float = 0.18,
     ratio_test: float = 0.78,
     orb: Any = None,
-) -> tuple[bool, np.ndarray, float, float]:
+) -> tuple[bool, Frame, float, float]:
     """在高通 uint8 图上执行 ORB + 2 点 Kabsch RANSAC 3-DOF 刚性配准（`ref -> curr`）。"""
     det = _PANO_ORB_RIGID if orb is None else orb
-    kp1, des1 = det.detectAndCompute(ref_u8, ref_mask)
-    kp2, des2 = det.detectAndCompute(curr_u8, curr_mask)
+    kp1, des1 = det.detectAndCompute(ref_u8, _EMPTY_ORB_MASK if ref_mask is None else ref_mask)
+    kp2, des2 = det.detectAndCompute(curr_u8, _EMPTY_ORB_MASK if curr_mask is None else curr_mask)
     return _match_orb_kp_rigid(
         kp1 or (), des1, kp2 or (), des2,
         max_angle_deg=max_angle_deg, min_inliers=min_inliers, min_ratio=min_ratio, ratio_test=ratio_test,
@@ -290,8 +292,8 @@ def orb_ransac_rigid(
 
 
 def _coarse_angle_template_candidates(
-    prev_clean: np.ndarray,
-    curr_clean: np.ndarray,
+    prev_clean: Frame,
+    curr_clean: Frame,
     *,
     expected_sign: tuple[int, int] | None,
     min_step_px: float,
@@ -299,7 +301,7 @@ def _coarse_angle_template_candidates(
     max_cross_px: float,
     max_angle_deg: float,
     ncc_zero: float,
-) -> list[tuple[np.ndarray, float, float, float, str]]:
+) -> list[tuple[Frame, float, float, float, str]]:
     """ORB 特征不足时，按小角度网格（大图 0.5× 粗搜 + 局部 ±6px 原分辨率精化）执行高通 `matchTemplate`。"""
     ph0, pw0 = prev_clean.shape[:2]
     ch0, cw0 = curr_clean.shape[:2]
@@ -332,11 +334,11 @@ def _coarse_angle_template_candidates(
             ty0 = min(ch - sub_h - int(ch * 0.12), max(ty0, ch - sub_h - int(ch * 0.18)))
 
     scored: list[tuple[float, float, float, float]] = []
-    allow_cache: np.ndarray | None = None
+    allow_cache: MaskBool | None = None
     for ang_deg in angles:
         mat_c2r = cv2.getRotationMatrix2D((cw * 0.5, ch * 0.5), float(ang_deg), 1.0)
         rot_c = c_s if abs(ang_deg) < 1e-4 else cv2.warpAffine(
-            c_s, mat_c2r, (cw, ch), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0,
+            c_s, mat_c2r, (cw, ch), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT,
         )
         tpl = rot_c[ty0 : ty0 + sub_h, tx0 : tx0 + sub_w]
         if float(np.std(tpl)) < 0.08:
@@ -358,13 +360,13 @@ def _coarse_angle_template_candidates(
 
     scored.sort(key=lambda item: item[0], reverse=True)
     cx_c0, cy_c0, cx_p0, cy_p0 = cw0 * 0.5, ch0 * 0.5, pw0 * 0.5, ph0 * 0.5
-    out: list[tuple[np.ndarray, float, float, float, str]] = []
+    out: list[tuple[Frame, float, float, float, str]] = []
     fsw, fsh = int(round(sub_w / ds)), int(round(sub_h / ds))
     ftx0, fty0 = int(round(tx0 / ds)), int(round(ty0 / ds))
     for _mv, ang_deg, sh_x, sh_y in scored[:3]:
         if use_ds and ftx0 + fsw <= cw0 and fty0 + fsh <= ch0:
             mr = cv2.getRotationMatrix2D((cx_c0, cy_c0), float(ang_deg), 1.0)
-            rc = curr_clean if abs(ang_deg) < 1e-4 else cv2.warpAffine(curr_clean, mr, (cw0, ch0), flags=cv2.INTER_LINEAR, borderValue=0.0)
+            rc = curr_clean if abs(ang_deg) < 1e-4 else cv2.warpAffine(curr_clean, mr, (cw0, ch0), flags=cv2.INTER_LINEAR)
             ftpl = rc[fty0 : fty0 + fsh, ftx0 : ftx0 + fsw]
             px0 = max(0, int(round(ftx0 + sh_x)) - 6)
             py0 = max(0, int(round(fty0 + sh_y)) - 6)
@@ -389,8 +391,8 @@ def _coarse_angle_template_candidates(
 
 
 def estimate_tile_rigid_transform(
-    prev_img: np.ndarray,
-    curr_img: np.ndarray,
+    prev_img: Frame,
+    curr_img: Frame,
     *,
     expected_sign: tuple[int, int] | None = None,
     min_step_px: float = 16.0,
@@ -404,13 +406,13 @@ def estimate_tile_rigid_transform(
     prev_feat: RigidTileFeature | None = None,
     curr_feat: RigidTileFeature | None = None,
 ) -> (
-    tuple[bool, np.ndarray, float, float, float, float]
-    | tuple[bool, np.ndarray, float, float, float, float, str]
+    tuple[bool, Frame, float, float, float, float]
+    | tuple[bool, Frame, float, float, float, float, str]
 ):
     """估算 `prev_img -> curr_img` 的纯 3-DOF 刚性变换（支持预计算 `RigidTileFeature` 与高海岸/平沙有纹理子区复核）。"""
     eye = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float64)
 
-    def _ret(ok: bool, mat: np.ndarray, dx: float, dy: float, ang: float, conf: float, reason: str):
+    def _ret(ok: bool, mat: Frame, dx: float, dy: float, ang: float, conf: float, reason: str):
         return (ok, mat, dx, dy, ang, conf, reason) if return_reason else (ok, mat, dx, dy, ang, conf)
 
     imr = float(inner_margin_ratio)
@@ -444,7 +446,7 @@ def estimate_tile_rigid_transform(
             return _ret(False, eye, 0.0, 0.0, 0.0, float(ncc_zero), "duplicate_end")
 
     cx_p, cy_p = pw * 0.5, ph * 0.5
-    cands: list[tuple[np.ndarray, float, float, float, str]] = []
+    cands: list[tuple[Frame, float, float, float, str]] = []
     reject_reason = "no_candidate"
 
     if use_pf and use_cf and prev_feat is not None and curr_feat is not None:
@@ -481,7 +483,7 @@ def estimate_tile_rigid_transform(
     blur_req = max(0.39, min_ov + 0.01)
     half_req = max(0.45, min_ov + 0.07)
 
-    def _eval(items: list[tuple[np.ndarray, float, float, float, str]]):
+    def _eval(items: list[tuple[Frame, float, float, float, str]]):
         best_item = None
         max_raw = 0.0
         for mat_c, bdx, bdy, ang_c, tag in items:
@@ -531,18 +533,18 @@ def estimate_tile_rigid_transform(
     return _ret(True, mat_b, float(dx_b), float(dy_b), float(ang_b), float(min(1.0, ov_b)), f"ok:{tag_b}")
 
 
-estimate_tile_rigid_transform._supports_tile_feat = True  # type: ignore[attr-defined]
+setattr(estimate_tile_rigid_transform, "_supports_tile_feat", True)
 
 
 def _valid_template_mask(
-    hp: np.ndarray,
-    valid_f: np.ndarray,
+    hp: Frame,
+    valid_f: Frame,
     sw: int,
     sh: int,
     *,
     min_cov: float = 0.35,
     min_var: float = 4e-4,
-) -> np.ndarray:
+) -> MaskBool:
     """用积分图过滤低覆盖或零方差黑角滑窗，防止 TM_CCOEFF_NORMED 除零产生 1.0 假峰。"""
     inv = 1.0 / float(max(1, sw * sh))
     ii_v = cv2.integral(valid_f.astype(np.float32), sdepth=cv2.CV_64F)
@@ -556,19 +558,19 @@ def _valid_template_mask(
 
 
 def match_frame_rigid_to_pano(
-    pano_gray: np.ndarray,
-    pano_hp: np.ndarray,
-    strip_s: np.ndarray,
+    pano_gray: Frame,
+    pano_hp: Frame,
+    strip_s: Frame,
     *,
-    player_mask_fn: Callable[[np.ndarray], np.ndarray | None] | None = None,
-    query_valid_mask: np.ndarray | None = None,
+    player_mask_fn: Callable[[Frame], Frame | None] | None = None,
+    query_valid_mask: MaskBool | None = None,
     min_conf: float = 0.45,
     max_angle_deg: float = 14.0,
     hint_xy: tuple[float, float] | None = None,
     hint_yaw_deg: float | None = None,
     search_radius_px: float = 680.0,
     local_min_ncc: float = 0.48,
-) -> tuple[bool, np.ndarray, float]:
+) -> tuple[bool, Frame, float]:
     """支持球面小角度旋转的单帧匹配，返回 `(matched, M_2x3_strip_to_pano, conf)`。
 
     给定 `hint_xy` 时先在 `hint_xy ± search_radius_px`、`hint_yaw_deg ± 3°` 的响应掩膜窗内取峰
@@ -599,7 +601,7 @@ def match_frame_rigid_to_pano(
     if has_black_border:
         # 内缩清零纯黑未覆盖边界产生的高通强梯度，防止越界帧 matchTemplate 硬贴黑角。
         pano_safe = cv2.erode(pano_valid.astype(np.uint8), np.ones((7, 7), dtype=np.uint8)) > 0
-        p_dyn: np.ndarray | None = ~pano_safe
+        p_dyn: MaskBool | None = ~pano_safe
         pano_hp_clean = np.where(pano_safe, pano_hp, 0.0)
     else:
         pano_safe = pano_valid
@@ -617,7 +619,7 @@ def match_frame_rigid_to_pano(
     def _hint_window(
         shape: tuple[int, int], scale: float, ox: float, oy: float,
         hint_t: tuple[float, float] | None, radius: float,
-    ) -> np.ndarray | None:
+    ) -> MaskBool | None:
         """把 `hint_t ± radius`（strip 原点在 pano 的平移量）映射为响应矩阵上的方窗掩膜。"""
         if hint_t is None or radius <= 0.0:
             return None
@@ -625,7 +627,7 @@ def match_frame_rigid_to_pano(
         ys = (np.arange(shape[0], dtype=np.float32) - float(oy)) / float(scale)
         return (np.abs(xs[None, :] - float(hint_t[0])) <= radius) & (np.abs(ys[:, None] - float(hint_t[1])) <= radius)
 
-    def _prep_scale(scale_cap: float) -> tuple[float, np.ndarray, np.ndarray, np.ndarray, tuple[int, int, int, int]] | None:
+    def _prep_scale(scale_cap: float) -> tuple[float, Frame, Frame, MaskBool, tuple[int, int, int, int]] | None:
         """按 `scale_cap/max(pw,ph)` 上限缩放全图高通/有效掩膜与查询，并裁出无旋转安全中心子块。"""
         ds = min(1.0, float(scale_cap) / float(max(pw, ph))) if lim > 0.0 else 1.0
         p_valid_f = pano_safe.astype(np.float32)
@@ -647,16 +649,16 @@ def match_frame_rigid_to_pano(
         return (ds, p_s, q_s, mask, (sx0, sy0, sw, sh))
 
     def _peak_at(
-        prep: tuple[float, np.ndarray, np.ndarray, np.ndarray, tuple[int, int, int, int]],
+        prep: tuple[float, Frame, Frame, MaskBool, tuple[int, int, int, int]],
         ang: float, hint_t: tuple[float, float] | None, radius: float,
-    ) -> tuple[float, tuple[int, int], np.ndarray]:
+    ) -> tuple[float, tuple[int, int], Frame]:
         """`prep` 尺度上旋转中心子块后取 `TM_CCOEFF_NORMED` 峰，返回 `(峰值, 峰位, 响应矩阵)`。"""
         ds, p_s, q_s, mask, (sx0, sy0, sw, sh) = prep
-        win = _hint_window(mask.shape, ds, sx0, sy0, hint_t, radius)
+        win = _hint_window((mask.shape[0], mask.shape[1]), ds, sx0, sy0, hint_t, radius)
         allow = mask if win is None else (mask & win)
         qh, qw = q_s.shape[:2]
         m_rot = cv2.getRotationMatrix2D((qw * 0.5, qh * 0.5), float(-ang), 1.0)
-        rq = q_s if abs(ang) < 1e-4 else cv2.warpAffine(q_s, m_rot, (qw, qh), flags=cv2.INTER_LINEAR, borderValue=0.0)
+        rq = q_s if abs(ang) < 1e-4 else cv2.warpAffine(q_s, m_rot, (qw, qh), flags=cv2.INTER_LINEAR)
         tpl = rq[sy0 : sy0 + sh, sx0 : sx0 + sw]
         if float(np.std(tpl)) < 0.05:
             return (-2.0, (sx0, sy0), np.zeros((1, 1), dtype=np.float32))
@@ -665,9 +667,9 @@ def match_frame_rigid_to_pano(
         return (float(mv), (int(ml[0]), int(ml[1])), res)
 
     def _best_angle(
-        prep: tuple[float, np.ndarray, np.ndarray, np.ndarray, tuple[int, int, int, int]],
+        prep: tuple[float, Frame, Frame, MaskBool, tuple[int, int, int, int]],
         angles: Sequence[float], hint_t: tuple[float, float] | None = None, radius: float = 0.0,
-    ) -> tuple[float, float, tuple[int, int], np.ndarray]:
+    ) -> tuple[float, float, tuple[int, int], Frame]:
         """按角度列表逐一取峰并保留最高分 `(峰值, 角度, 峰位, 响应)`。"""
         best = (-2.0, 0.0, (0, 0), np.zeros((1, 1), dtype=np.float32))
         for ang in angles:
@@ -676,7 +678,7 @@ def match_frame_rigid_to_pano(
                 best = (mv, float(ang), ml, res)
         return best
 
-    def _subpixel(res: np.ndarray, ml: tuple[int, int]) -> tuple[float, float]:
+    def _subpixel(res: Frame, ml: tuple[int, int]) -> tuple[float, float]:
         """3×3 邻域抛物线插值，把低分辨率响应网格的位置量化压到亚像素（退化时返回 0）。"""
         mx, my = int(ml[0]), int(ml[1])
         if res.shape[0] < 3 or res.shape[1] < 3 or not (0 < mx < res.shape[1] - 1 and 0 < my < res.shape[0] - 1):
@@ -689,9 +691,9 @@ def match_frame_rigid_to_pano(
         return (dx, dy)
 
     def _candidate(
-        prep: tuple[float, np.ndarray, np.ndarray, np.ndarray, tuple[int, int, int, int]],
-        ang: float, ml: tuple[int, int], res: np.ndarray, mv: float, *, subpixel: bool,
-    ) -> tuple[float, np.ndarray]:
+        prep: tuple[float, Frame, Frame, MaskBool, tuple[int, int, int, int]],
+        ang: float, ml: tuple[int, int], res: Frame, mv: float, *, subpixel: bool,
+    ) -> tuple[float, Frame]:
         """由峰位重建 2×3 矩阵并做重叠区高通 NCC 复核，返回 `(score, mat)`；无有效峰/重叠不足返回 `(-1, eye)`。"""
         if not math.isfinite(float(mv)) or float(mv) <= -0.99:
             return (-1.0, eye)

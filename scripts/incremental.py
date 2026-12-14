@@ -2,18 +2,30 @@
 from __future__ import annotations
 
 from copy import copy
+from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
+from typing import Any
 import zipfile
 
 HISTORY_LIMIT = 10
-PROTECTED = {"config", "cache", "logs", "debug", ".git", ".build", "artifacts"}
+PROTECTED = {"config", "cache", "logs", "debug", "debug_exports", ".git", ".build", "artifacts"}
 _VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$")
 
 
-def parse_semver_key(version: str) -> tuple[tuple[int, int, int], int, tuple[tuple[int, int | str], ...]] | None:
+@dataclass(frozen=True, order=True)
+class _SemVerPart:
+    is_str: bool
+    num: int = 0
+    text: str = ""
+
+
+SemVerKey = tuple[tuple[int, int, int], int, tuple[_SemVerPart, ...]]
+
+
+def parse_semver_key(version: str) -> SemVerKey | None:
     """Return a SemVer 2.0.0 ordering key where 0.1.16 < 0.1.17-beta.1 < 0.1.17-beta.2 < 0.1.17."""
     match = _VERSION_RE.fullmatch(version)
     if match is None:
@@ -22,7 +34,10 @@ def parse_semver_key(version: str) -> tuple[tuple[int, int, int], int, tuple[tup
     prerelease = match.group(4)
     if not prerelease:
         return (core, 1, ())
-    parts = tuple((0, int(part)) if part.isdigit() else (1, part) for part in prerelease.split("."))
+    parts = tuple(
+        _SemVerPart(False, num=int(part)) if part.isdigit() else _SemVerPart(True, text=part)
+        for part in prerelease.split(".")
+    )
     return (core, 0, parts)
 
 
@@ -47,7 +62,10 @@ def archive_files(path: Path) -> dict[str, str]:
                 raise ValueError(f"Duplicate or reserved runtime file: {name}")
             seen.add(name.lower())
             with archive.open(member) as stream:
-                files[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+                digest = hashlib.sha256()
+                while chunk := stream.read(65536):
+                    digest.update(chunk)
+                files[name] = digest.hexdigest()
     if "interface.json" not in files or "MaaPetit.exe" not in files:
         raise ValueError("Archive is not a MaaPetit Windows runtime")
     return dict(sorted(files.items()))
@@ -68,7 +86,7 @@ def validate_snapshot(snapshot):
     return {"version": snapshot["version"], "files": files}
 
 
-def build_updates(runtime: Path, version: str, baselines: list[dict], output: Path) -> list[Path]:
+def build_updates(runtime: Path, version: str, baselines: list[dict[str, Any]], output: Path) -> list[Path]:
     current = {"version": version, "files": archive_files(runtime)}
     baselines = [validate_snapshot(item) for item in baselines[:HISTORY_LIMIT]]
     patches = []

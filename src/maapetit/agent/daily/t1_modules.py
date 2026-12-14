@@ -9,7 +9,9 @@ Focuses on daily must-dos identified from beta feedback + ed.obb ground truth:
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 import re
+from typing import Any
 
 from .catalog import (
     CROP_MARKET_CROPS,
@@ -24,12 +26,12 @@ from .catalog import (
     route_for_daily_mission,
 )
 from .clock import DAILY_RESET_HOUR, server_now
-from .runtime import Runtime
+from .runtime import OCRHit, Runtime
 
 _PERCENT_RE = re.compile(r"([+-]?\d{2,3})\s*%")
 
 
-def _extract_ratio_near_crop(hits, crop_name: str) -> int | None:
+def _extract_ratio_near_crop(hits: Sequence[OCRHit], crop_name: str) -> int | None:
     """Find percentage price ratio (e.g., '180%' or '+60%' -> 160%) near a crop label."""
     crop_hit = next((h for h in hits if crop_name in h.text), None)
     if crop_hit is None:
@@ -76,7 +78,7 @@ def _try_map_teleport(runtime: Runtime, targets: tuple[str, ...]) -> bool:
     return False
 
 
-def run_star_express(runtime: Runtime, config: dict) -> ModuleResult:
+def run_star_express(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     """Open 星订单, claim previous delivery ratings, and accept eligible local orders."""
     max_orders = max(1, min(STAR_EXPRESS_DAILY_LOCAL_LIMIT, int(config.get("star_express_max_orders", 3))))
     include_universe = bool(config.get("star_express_include_universe", False))
@@ -84,7 +86,7 @@ def run_star_express(runtime: Runtime, config: dict) -> ModuleResult:
 
     if not runtime.ui.open_phone_app("star_express", extra_aliases=("星订单",)):
         runtime.diagnostic("star_express_entry", "未能打开星订单 App")
-        return ModuleResult("star_express", "星订单接单", "not_found", "未识别到「星订单」入口")
+        return ModuleResult("星订单接单", "not_found", "未识别到「星订单」入口")
 
     accepted = 0
     claimed = 0
@@ -105,7 +107,7 @@ def run_star_express(runtime: Runtime, config: dict) -> ModuleResult:
         frame = runtime.capture()
         hits = runtime.ocr(frame=frame)
         if any("今日接单次数已达上限" in h.text or "已全部送达" in h.text for h in hits):
-            return ModuleResult("star_express", "星订单接单", "done", "今日星订单已达接单上限或全部送达", claimed)
+            return ModuleResult("星订单接单", "done", "今日星订单已达接单上限或全部送达")
 
         for npc in STAR_EXPRESS_NPCS:
             if any(npc in h.text for h in hits):
@@ -132,10 +134,10 @@ def run_star_express(runtime: Runtime, config: dict) -> ModuleResult:
 
     npc_note = f"，涉及友邻：{'、'.join(detected_npcs[:4])}" if detected_npcs else ""
     summary = f"领取评价/奖励 {claimed} 次，接取星订单 {accepted} 单{npc_note}"
-    return ModuleResult("star_express", "星订单接单", "done", summary, claimed + accepted)
+    return ModuleResult("星订单接单", "done", summary)
 
 
-def run_crop_market(runtime: Runtime, config: dict) -> ModuleResult:
+def run_crop_market(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     """Inspect GeLian Crop Market prices (14 official crops) and sell only if ratio >= threshold."""
     min_ratio = int(config.get("crop_market_min_ratio", 0))
     now_hour = server_now().hour
@@ -157,11 +159,9 @@ def run_crop_market(runtime: Runtime, config: dict) -> ModuleResult:
 
     if not opened:
         return ModuleResult(
-            "crop_market",
             "格连菜市查价/出货",
             "skipped",
             "未能进入格连菜市界面（请先位于格连商店附近或开服后补充传送点模板）",
-            0,
         )
 
     observed_prices: list[str] = []
@@ -171,7 +171,7 @@ def run_crop_market(runtime: Runtime, config: dict) -> ModuleResult:
         frame = runtime.capture()
         hits = runtime.ocr(frame=frame)
         if any("已达到今日售卖上限" in h.text or "收购次数已达上限" in h.text for h in hits):
-            return ModuleResult("crop_market", "格连菜市查价/出货", "done", "今日格连菜市收购次数已达上限", 0)
+            return ModuleResult("格连菜市查价/出货", "done", "今日格连菜市收购次数已达上限")
 
         for crop_name in CROP_MARKET_CROPS:
             ratio = _extract_ratio_near_crop(hits, crop_name)
@@ -192,10 +192,10 @@ def run_crop_market(runtime: Runtime, config: dict) -> ModuleResult:
     price_brief = "、".join(observed_prices[:6]) if observed_prices else "未识别到具体涨跌幅数字"
     runtime.log(f"【格连菜市】价格采样：{price_brief}", detail=True)
     summary = f"{window_label}识别 {len(observed_prices)} 种作物报价，阈值出货 {sold_count} 次"
-    return ModuleResult("crop_market", "格连菜市查价/出货", "done", summary, sold_count)
+    return ModuleResult("格连菜市查价/出货", "done", summary)
 
 
-def run_scarecrow_delegation(runtime: Runtime, config: dict) -> ModuleResult:
+def run_scarecrow_delegation(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     """Use 守耕稻草人 / 作物园管理 to delegate YunGuo auto-watering and check harvest."""
     del config
     runtime.log("【守耕稻草人】检查稻草人田地管理面板与云果委托浇水……")
@@ -210,11 +210,9 @@ def run_scarecrow_delegation(runtime: Runtime, config: dict) -> ModuleResult:
 
     if not opened:
         return ModuleResult(
-            "scarecrow_farm",
             "守耕稻草人委托浇水",
             "skipped",
             "当前画面未检测到守耕稻草人交互提示（请站在田边稻草人附近或开服后补充家园定位）",
-            0,
         )
 
     actions = 0
@@ -234,10 +232,10 @@ def run_scarecrow_delegation(runtime: Runtime, config: dict) -> ModuleResult:
     finally:
         runtime.ui.ensure_main_hud(max_escapes=4)
 
-    return ModuleResult("scarecrow_farm", "守耕稻草人委托浇水", "done", f"稻草人面板处理完成（操作 {actions} 次）", actions)
+    return ModuleResult("守耕稻草人委托浇水", "done", f"稻草人面板处理完成（操作 {actions} 次）")
 
 
-def run_galactic_bazaar(runtime: Runtime, config: dict) -> ModuleResult:
+def run_galactic_bazaar(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     """Teleport to 星空街市 (completes id=1), claim 每日交游 rewards, and optionally spin free wheel."""
     auto_chat = bool(config.get("bazaar_auto_chat", False))
     runtime.log("【星空街市】前往星空街市，完成落地签到与每日交游检查……")
@@ -248,11 +246,9 @@ def run_galactic_bazaar(runtime: Runtime, config: dict) -> ModuleResult:
 
     if not arrived:
         return ModuleResult(
-            "galactic_bazaar",
             "星空街市每日交游",
             "skipped",
             "未能通过地图传送至星空街市（请确认地图已解锁星空街市或检查地图键位）",
-            0,
         )
 
     actions = 1  # Arrival itself satisfies BMarketTaskCfg id=1 (抵达星空街市).
@@ -292,7 +288,7 @@ def run_galactic_bazaar(runtime: Runtime, config: dict) -> ModuleResult:
         runtime.ui.ensure_main_hud(max_escapes=4)
 
     summary = f"已抵达星空街市并执行交游检查（动作 {actions} 次，领取街乐果冻奖励 {claimed} 次）"
-    return ModuleResult("galactic_bazaar", "星空街市每日交游", "done", summary, actions + claimed)
+    return ModuleResult("星空街市每日交游", "done", summary)
 
 
 def _perform_quick_photo(runtime: Runtime) -> bool:
@@ -308,12 +304,12 @@ def _perform_quick_photo(runtime: Runtime) -> bool:
     return True
 
 
-def run_footprint_router(runtime: Runtime, config: dict) -> ModuleResult:
+def run_footprint_router(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     """Inspect today's 4 rotating daily footprint missions, dispatch auto-completable ones, and claim."""
     del config
     runtime.log("【络米足迹路由】扫描今日 4 个每日足迹轮替任务并自动分发可执行项……")
     if not runtime.ui.open_phone_app("lemi_footprints", extra_aliases=("络米足迹", "每日足迹")):
-        return ModuleResult("footprint_router", "每日足迹智能路由", "not_found", "未识别到「络米足迹」入口")
+        return ModuleResult("每日足迹智能路由", "not_found", "未识别到「络米足迹」入口")
 
     detected: list[tuple[str, str, str | None]] = []
     dispatched: list[str] = []
@@ -358,10 +354,10 @@ def run_footprint_router(runtime: Runtime, config: dict) -> ModuleResult:
             runtime.ui.ensure_main_hud(max_escapes=4)
 
     summary = f"识别任务 {len(detected)} 项，自动分发 {len(dispatched)} 项，跳过 D 级 {len(skipped_d)} 项，补领奖励 {claimed} 次"
-    return ModuleResult("footprint_router", "每日足迹智能路由", "done", summary, len(dispatched) + claimed)
+    return ModuleResult("每日足迹智能路由", "done", summary)
 
 
-def run_rebel_open_stone(runtime: Runtime, config: dict) -> ModuleResult:
+def run_rebel_open_stone(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     """Open up to 3 daily stones with 热贝尔 (requires friendship lv.4; skips unlimited guess-stone)."""
     del config
     runtime.log(f"【热贝尔开石】尝试前往热贝尔处执行每日开石（每日上限 {REBEL_OPEN_STONE_DAILY_LIMIT} 块）……")
@@ -374,11 +370,9 @@ def run_rebel_open_stone(runtime: Runtime, config: dict) -> ModuleResult:
 
     if not near_rebel:
         return ModuleResult(
-            "rebel_stone",
             "热贝尔每日开石",
             "skipped",
             "未检测到热贝尔交互界面（请靠近热贝尔或在地图解锁热贝尔家后再试）",
-            0,
         )
 
     opened_count = 0
@@ -398,10 +392,10 @@ def run_rebel_open_stone(runtime: Runtime, config: dict) -> ModuleResult:
     finally:
         runtime.ui.ensure_main_hud(max_escapes=4)
 
-    return ModuleResult("rebel_stone", "热贝尔每日开石", "done", f"完成热贝尔开石 {opened_count} 次", opened_count)
+    return ModuleResult("热贝尔每日开石", "done", f"完成热贝尔开石 {opened_count} 次")
 
 
-def run_npc_daily_social(runtime: Runtime, config: dict) -> ModuleResult:
+def run_npc_daily_social(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     """Chat with nearby resident and optionally send a safe gift avoiding disliked tags."""
     allow_gift = bool(config.get("npc_gift_enabled", False))
     runtime.log("【友邻日常】检查附近友邻闲聊与避雷送礼……")
@@ -413,11 +407,9 @@ def run_npc_daily_social(runtime: Runtime, config: dict) -> ModuleResult:
 
     if not chat_available and current_npc is None:
         return ModuleResult(
-            "npc_social",
             "友邻日常互动",
             "skipped",
             "当前画面未处于友邻交互界面（可靠近友邻后运行或开服后补充友邻巡游路线）",
-            0,
         )
 
     actions = 0
@@ -441,21 +433,19 @@ def run_npc_daily_social(runtime: Runtime, config: dict) -> ModuleResult:
         runtime.ui.ensure_main_hud(max_escapes=4)
 
     who = current_npc or "当前友邻"
-    return ModuleResult("npc_social", "友邻日常互动", "done", f"已完成与「{who}」的日常互动（操作 {actions} 次）", actions)
+    return ModuleResult("友邻日常互动", "done", f"已完成与「{who}」的日常互动（操作 {actions} 次）")
 
 
-def run_luca_tree_check(runtime: Runtime, config: dict) -> ModuleResult:
+def run_luca_tree_check(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     """Check if 露卡树 watering prompt is available and irrigate once."""
     del config
     runtime.log("【露卡树】检查露卡瓶与露卡树浇灌提示……")
 
     if runtime.find_text(("浇灌露卡树", "露卡树", "浇灌")) is None:
         return ModuleResult(
-            "luca_tree",
             "露卡树浇灌检查",
             "skipped",
             "当前画面未检测到露卡树浇灌提示（可站在星球中心露卡树附近或开服后补充定点传送）",
-            0,
         )
 
     actions = 0
@@ -464,11 +454,11 @@ def run_luca_tree_check(runtime: Runtime, config: dict) -> ModuleResult:
             runtime.press_key("interact", post_delay=1.2)
         if runtime.find_text(("无法升级露卡树", "不足", "没有露卡")) is not None:
             runtime.ui.dismiss_popups(max_attempts=2)
-            return ModuleResult("luca_tree", "露卡树浇灌检查", "done", "露卡瓶尚未攒满，本次无需浇灌", 0)
+            return ModuleResult("露卡树浇灌检查", "done", "露卡瓶尚未攒满，本次无需浇灌")
         actions += 1
         runtime.ui.dismiss_popups(max_attempts=4)
     finally:
         runtime.ui.ensure_main_hud(max_escapes=4)
 
-    return ModuleResult("luca_tree", "露卡树浇灌检查", "done", f"已尝试浇灌露卡树（操作 {actions} 次）", actions)
+    return ModuleResult("露卡树浇灌检查", "done", f"已尝试浇灌露卡树（操作 {actions} 次）")
 

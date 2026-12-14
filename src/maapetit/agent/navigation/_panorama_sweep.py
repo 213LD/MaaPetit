@@ -7,6 +7,8 @@ from typing import Any
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame
+
 _STOP_REASON_ZH: dict[str, str] = {
     "ocean_reached": "见海",
     "physical_edge": "物理尽头",
@@ -17,7 +19,7 @@ _STOP_REASON_ZH: dict[str, str] = {
 _SIDE_ZH: tuple[tuple[str, str], ...] = (("top", "北"), ("bottom", "南"), ("left", "西"), ("right", "东"))
 
 
-def border_land_ratio(strip_bgr: np.ndarray, side: str, *, band_px: int = 28) -> float:
+def border_land_ratio(strip_bgr: Frame, side: str, *, band_px: int = 28) -> float:
     """计算视口外边沿 `band_px` 有效非黑像素中的非海洋陆地占比（含深暗外海归类）。"""
     if strip_bgr is None or getattr(strip_bgr, "ndim", 0) != 3 or strip_bgr.shape[2] < 3:
         return 0.0
@@ -48,9 +50,9 @@ def border_land_ratio(strip_bgr: np.ndarray, side: str, *, band_px: int = 28) ->
 
 
 def compute_outer_border_land_ratios(
-    tiles: Sequence[np.ndarray],
+    tiles: Sequence[Frame],
     grid_coords: Sequence[tuple[int, int]],
-    crop_fn: Callable[[np.ndarray], np.ndarray],
+    crop_fn: Callable[[Frame], Frame],
     *,
     band_px: int = 28,
 ) -> dict[str, float]:
@@ -76,7 +78,7 @@ def compute_outer_border_land_ratios(
         if c not in col_max_r or r > col_max_r[c][0]:
             col_max_r[c] = (r, i)
 
-    strip_cache: dict[int, np.ndarray] = {}
+    strip_cache: dict[int, Frame] = {}
 
     def _ratio(idx: int, side: str) -> float:
         st = strip_cache.get(idx)
@@ -112,7 +114,7 @@ def format_coverage_summary(meta: dict[str, Any], *, thresh: float = 0.12) -> st
 
 def sweep_2d_grid_adaptive(
     runtime: Any,
-    initial_cur: np.ndarray,
+    initial_cur: Frame,
     *,
     rows: int,
     cols: int,
@@ -121,13 +123,13 @@ def sweep_2d_grid_adaptive(
     half_v: int,
     max_rows: int = 12,
     max_cols: int = 8,
-    crop_fn: Callable[[np.ndarray], np.ndarray],
-    still_open: Callable[[np.ndarray], bool],
-    unchanged_fn: Callable[[np.ndarray, np.ndarray], bool],
+    crop_fn: Callable[[Frame], Frame],
+    still_open: Callable[[Frame], bool],
+    unchanged_fn: Callable[[Frame, Frame], bool],
     land_thresh: float = 0.12,
     corner_retry_thresh: float = 0.14,
     band_px: int = 28,
-) -> tuple[list[np.ndarray], list[tuple[int, int] | None], list[tuple[int, int]], int, int, int, str]:
+) -> tuple[list[Frame], list[tuple[int, int] | None], list[tuple[int, int]], int, int, int, str]:
     """全岛自适应蛇形扫图：每行东西扫至见海或尽头，南向循环换行至整行见海或中段触底。
 
     返回 `(tiles, signs, grid_coords, eff_rows, eff_cols, expanded_tiles, south_stop_reason)`。
@@ -139,7 +141,7 @@ def sweep_2d_grid_adaptive(
     cur = initial_cur
     cur_r, cur_c = 0, 0
     min_c, max_c = 0, 0
-    tiles: list[np.ndarray] = [cur]
+    tiles: list[Frame] = [cur]
     signs: list[tuple[int, int] | None] = []
     grid_coords: list[tuple[int, int]] = [(0, 0)]
     captured: dict[tuple[int, int], int] = {(0, 0): 0}
@@ -352,8 +354,8 @@ def sweep_2d_grid_adaptive(
 
 def expand_2d_grid_edges(
     runtime: Any,
-    cur: np.ndarray,
-    tiles: list[np.ndarray],
+    cur: Frame,
+    tiles: list[Frame],
     signs: list[tuple[int, int] | None],
     grid_coords: list[tuple[int, int]],
     *,
@@ -363,9 +365,9 @@ def expand_2d_grid_edges(
     half_v: int,
     max_rows: int = 12,
     max_cols: int = 8,
-    crop_fn: Callable[[np.ndarray], np.ndarray],
-    still_open: Callable[[np.ndarray], bool],
-    unchanged_fn: Callable[[np.ndarray, np.ndarray], bool],
+    crop_fn: Callable[[Frame], Frame],
+    still_open: Callable[[Frame], bool],
+    unchanged_fn: Callable[[Frame, Frame], bool],
     land_thresh: float = 0.12,
     band_px: int = 28,
 ) -> tuple[int, int, int]:

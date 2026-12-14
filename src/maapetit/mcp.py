@@ -6,9 +6,11 @@ Both configuration write (with live client `/api/config` sync + automatic backup
 in-game character / M-map control are enabled by default; pass `--read-only` or
 `--no-control` to restrict permissions.
 """
+from collections.abc import Callable
 from datetime import datetime
 import argparse
 import errno
+import io
 import json
 import os
 from pathlib import Path
@@ -16,6 +18,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from typing import Any
 import urllib.error
 import urllib.request
 from uuid import uuid4
@@ -32,7 +35,8 @@ PROTOCOL_VERSION = "2025-06-18"
 MAX_BACKUPS = 20
 DEFAULT_WEB_PORT = 12701
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-START_TASK = "__MXU_PRETASK__start_game"
+# 由 writable_config() 探测并交给紧随其后的 save_config() 使用，避免给函数挂动态属性触发 ty 报错。
+_ACTIVE_LIVE_PORT: int | None = None
 # Not safe to turn on for users: they exist for development and need manual setup.
 HIDDEN_GROUPS = {"developer", "developer_zhaoxi", "developer_xinghai"}
 ROUTE_TEST_ENTRY = "MaaPetit_RouteTest"
@@ -41,6 +45,10 @@ LINUX_APP_NAMES = {"maapetit", "mxu"}
 
 class ToolError(Exception):
     """A problem the AI can explain to the user or correct."""
+
+
+class InvalidParamsError(Exception):
+    """The request parameters cannot be passed to an MCP method."""
 
 
 def read_json(path):
@@ -185,16 +193,18 @@ def running():
     """Whether the app holds the config. Unknown counts as running, so writes stay safe."""
     if os.name == "nt":
         try:
+            # tasklist can use the Windows code page even in Python's UTF-8 mode.
+            # Only the ASCII image name is needed, so keep the output as bytes.
             res = subprocess.run(
                 ["tasklist", "/FI", "IMAGENAME eq MaaPetit.exe", "/NH"],
-                capture_output=True, text=True, timeout=10,
+                capture_output=True, timeout=10,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
         except (OSError, subprocess.SubprocessError):
             return True
-        if res.returncode != 0:
+        if res.returncode != 0 or not res.stdout:
             return True
-        return "maapetit.exe" in res.stdout.lower()
+        return b"maapetit.exe" in res.stdout.lower()
     if sys.platform.startswith("linux"):
         return _linux_running()
     return True
@@ -314,17 +324,62 @@ def _find_live_api_port(config=None) -> int | None:
     return None
 
 
+_BACKUP_SECRETS = {"cdk", "cdkEncrypted", "githubPat", "githubPatEncrypted"}
+_BACKUP_METADATA = {"cdkLast4", "cdkConfigured", "githubPatLast4", "githubPatConfigured"}
+
+
+def _remove_legacy_webhooks(config):
+    settings = config.get("settings")
+    if not isinstance(settings, dict):
+        return
+    had_url = "runResultWebhook" in settings
+    settings.pop("runResultWebhook", None)
+    notification = settings.get("externalNotification")
+    if not isinstance(notification, dict) or not isinstance(notification.get("configs"), list):
+        return
+    channels = notification["configs"]
+    kept = [c for c in channels if not isinstance(c, dict) or c.get("type") != "legacyWebhook"]
+    notification["configs"] = kept
+    if not kept and (channels or had_url) and isinstance(notification.get("delivery"), dict):
+        notification["delivery"]["enable"] = False
+
+
+def _prepare_backup(value, parent=""):
+    """Keep local v2 envelopes for rollback, never copy legacy secrets."""
+    if isinstance(value, list):
+        for item in value:
+            _prepare_backup(item, parent)
+    elif isinstance(value, dict):
+        for key, child in list(value.items()):
+            sensitive = (
+                parent == "encryptedValues"
+                or key in {"runResultWebhook", "appSecret", "headers", "body", "args"}
+                or (key == "url" and (parent != "proxy" or "@" in str(child)))
+            )
+            sealed = isinstance(child, str) and child.startswith("enc:v2:")
+            secret = key in _BACKUP_SECRETS
+            if child and (secret or (sensitive and not sealed)):
+                raise ToolError("旧配置含无法完整备份的敏感字段，请先在桌面端保存配置并关闭软件，再重试。")
+            if secret or key in _BACKUP_METADATA:
+                del value[key]
+            else:
+                _prepare_backup(child, key)
+
+
 def save_config(config):
     """Back up, then replace on disk (and sync live to running MaaPetit API when connected)."""
+    global _ACTIVE_LIVE_PORT
+    live_port = _ACTIVE_LIVE_PORT
+    _ACTIVE_LIVE_PORT = None
     BACKUPS.mkdir(parents=True, exist_ok=True)
     backup = BACKUPS / f"mxu-MaaPetit-{datetime.now():%Y%m%d-%H%M%S}-{uuid4().hex[:6]}.json"
-    if CONFIG.is_file():
-        backup.write_bytes(CONFIG.read_bytes())
-    else:
-        backup.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+    previous = read_json(CONFIG) if CONFIG.is_file() else json.loads(json.dumps(config))
+    _remove_legacy_webhooks(previous)
+    _prepare_backup(previous)
+    backup.write_text(json.dumps(previous, ensure_ascii=False, indent=2), encoding="utf-8")
     for old in sorted(BACKUPS.glob("mxu-MaaPetit-*.json"))[:-MAX_BACKUPS]:
         old.unlink(missing_ok=True)
-    live_port = getattr(save_config, "_active_live_port", None)
+    _remove_legacy_webhooks(config)
     if live_port:
         try:
             _http_json("POST", f"http://127.0.0.1:{live_port}/api/config", payload=config, timeout=1.5)
@@ -373,7 +428,7 @@ def get_setup_status(_):
         "game_window_found": game_win is not None,
         "game_window": ({"hwnd": hex(game_win[0]), "title": game_win[1]} if game_win else None),
         "first_run_notice_confirmed": False, "pages": [],
-        "requirements": ["游戏画面为 16:9 窗口模式，推荐 1920×1080 或 1280×720",
+        "requirements": ["游戏画面为 16:9 窗口模式（推荐 1920×1080 或 1280×720）、16:10 全屏或 21:9 超宽屏；画面配置会按窗口分辨率自动识别",
                          "若游戏以管理员权限运行，请同样以管理员权限启动 MaaPetit",
                          "核对「设置 → 任务设置 → 游戏键位与对话辅助」符合当前操作习惯",
                          "所选任务涉及的界面或地图功能（如星空街市、足迹手册）已在游戏内解锁"],
@@ -611,7 +666,8 @@ def read_manual(args):
 # ---------- Writing ----------
 
 def writable_config():
-    save_config._active_live_port = None
+    global _ACTIVE_LIVE_PORT
+    _ACTIVE_LIVE_PORT = None
     if not ALLOW_WRITE:
         raise ToolError("当前是只读模式。请移除 --read-only 参数或在「设置 → AI 助手」开启控制与写入。")
     disk_cfg = load_config()
@@ -621,7 +677,7 @@ def writable_config():
             try:
                 live_cfg = _http_json("GET", f"http://127.0.0.1:{live_port}/api/config", timeout=0.8)
                 if isinstance(live_cfg, dict):
-                    save_config._active_live_port = live_port
+                    _ACTIVE_LIVE_PORT = live_port
                     return live_cfg
             except (OSError, ValueError, urllib.error.URLError):
                 pass
@@ -632,66 +688,82 @@ def writable_config():
 
 
 def set_task_enabled(args):
+    global _ACTIVE_LIVE_PORT
     config = writable_config()
-    page = page_of(config, args["page"])
-    interface = load_interface()
-    definition = task_definitions(interface).get(args["task"])
-    if not definition or not visible(definition):
-        raise ToolError(f"没有任务 {args['task']}，可以先调用 list_tasks。")
-    task = task_of(page, args["task"])
-    if not isinstance(args["enabled"], bool):
-        raise ToolError("enabled 需要 true 或 false。")
-    task["enabled"] = args["enabled"]
-    return {"task": args["task"], "enabled": args["enabled"], "backup": save_config(config)}
+    try:
+        page = page_of(config, args["page"])
+        interface = load_interface()
+        definition = task_definitions(interface).get(args["task"])
+        if not definition or not visible(definition):
+            raise ToolError(f"没有任务 {args['task']}，可以先调用 list_tasks。")
+        task = task_of(page, args["task"])
+        if not isinstance(args["enabled"], bool):
+            raise ToolError("enabled 需要 true 或 false。")
+        task["enabled"] = args["enabled"]
+        return {"task": args["task"], "enabled": args["enabled"], "backup": save_config(config)}
+    finally:
+        _ACTIVE_LIVE_PORT = None
 
 
 def add_task(args):
+    global _ACTIVE_LIVE_PORT
     config = writable_config()
-    page = page_of(config, args["page"])
-    interface = load_interface()
-    definition = task_definitions(interface).get(args["task"])
-    if not definition or not visible(definition):
-        raise ToolError(f"没有任务 {args['task']}，可以先调用 list_tasks。")
-    if any(task.get("taskName") == args["task"] for task in page.get("tasks", [])):
-        raise ToolError(f"配置页已经有任务 {args['task']}。")
-    page.setdefault("tasks", []).append({"id": uuid4().hex[:7], "taskName": args["task"], "enabled": True,
-                                         "optionValues": {}, "expanded": False})
-    return {"task": args["task"], "backup": save_config(config)}
+    try:
+        page = page_of(config, args["page"])
+        interface = load_interface()
+        definition = task_definitions(interface).get(args["task"])
+        if not definition or not visible(definition):
+            raise ToolError(f"没有任务 {args['task']}，可以先调用 list_tasks。")
+        if any(task.get("taskName") == args["task"] for task in page.get("tasks", [])):
+            raise ToolError(f"配置页已经有任务 {args['task']}。")
+        page.setdefault("tasks", []).append({"id": uuid4().hex[:7], "taskName": args["task"], "enabled": True,
+                                             "optionValues": {}, "expanded": False})
+        return {"task": args["task"], "backup": save_config(config)}
+    finally:
+        _ACTIVE_LIVE_PORT = None
 
 
 def set_task_option(args):
+    global _ACTIVE_LIVE_PORT
     config = writable_config()
-    page = page_of(config, args["page"])
-    interface = load_interface()
-    definition = task_definitions(interface).get(args["task"])
-    if not definition or not visible(definition):
-        raise ToolError(f"没有任务 {args['task']}，可以先调用 list_tasks。")
-    allowed = []
-    for key in definition.get("option", []):
-        option_keys(key, interface["options"], allowed)
-    if args["option"] not in allowed:
-        raise ToolError(f"任务 {args['task']} 没有选项 {args['option']}。可用选项：{allowed}")
-    task = task_of(page, args["task"])
-    value = checked_value(args["option"], interface["options"][args["option"]], args["value"])
-    task.setdefault("optionValues", {})[args["option"]] = value
-    return {"option": args["option"], "stored": value, "backup": save_config(config)}
+    try:
+        page = page_of(config, args["page"])
+        interface = load_interface()
+        definition = task_definitions(interface).get(args["task"])
+        if not definition or not visible(definition):
+            raise ToolError(f"没有任务 {args['task']}，可以先调用 list_tasks。")
+        allowed = []
+        for key in definition.get("option", []):
+            option_keys(key, interface["options"], allowed)
+        if args["option"] not in allowed:
+            raise ToolError(f"任务 {args['task']} 没有选项 {args['option']}。可用选项：{allowed}")
+        task = task_of(page, args["task"])
+        value = checked_value(args["option"], interface["options"][args["option"]], args["value"])
+        task.setdefault("optionValues", {})[args["option"]] = value
+        return {"option": args["option"], "stored": value, "backup": save_config(config)}
+    finally:
+        _ACTIVE_LIVE_PORT = None
 
 
 def set_game_keys(args):
+    global _ACTIVE_LIVE_PORT
     config = writable_config()
-    interface = load_interface()
-    allowed_keys = [key for key in interface["global_options"] if key.startswith("GameKey")]
-    if args["option"] not in allowed_keys:
-        raise ToolError(f"按键选项只能是 {allowed_keys}。")
-    raw_value = args["value"] if "value" in args else args["values"]
-    value = checked_value(args["option"], interface["options"][args["option"]], raw_value)
-    config.setdefault("globalOptionValues", {})[args["option"]] = value
-    return {"option": args["option"], "stored": value, "backup": save_config(config)}
+    try:
+        interface = load_interface()
+        allowed_keys = [key for key in interface["global_options"] if key.startswith("GameKey")]
+        if args["option"] not in allowed_keys:
+            raise ToolError(f"按键选项只能是 {allowed_keys}。")
+        raw_value = args["value"] if "value" in args else args["values"]
+        value = checked_value(args["option"], interface["options"][args["option"]], raw_value)
+        config.setdefault("globalOptionValues", {})[args["option"]] = value
+        return {"option": args["option"], "stored": value, "backup": save_config(config)}
+    finally:
+        _ACTIVE_LIVE_PORT = None
 
 
 # ---------- Live Game & Map Control ----------
 
-def _live_call(method_name: str, args: dict):
+def _live_call(method_name: str, args: dict[str, Any]):
     if not ALLOW_CONTROL:
         raise ToolError("当前已禁用实时游戏操控（移除了控制权限）。请以默认模式启动 maapetit.mcp。")
     from maapetit.agent.live_control import get_live_session
@@ -746,9 +818,11 @@ def navigate_to_map_point(args):
     return _live_call("navigate_to_map_point", args)
 
 
+ToolEntry = tuple[Callable[[dict[str, Any]], Any], str, dict[str, Any], list[str]]
+
 PAGE = {"type": "string", "description": "配置页名称，来自 get_setup_status"}
 TASK = {"type": "string", "description": "任务名，来自 list_tasks"}
-READ_TOOLS = {
+READ_TOOLS: dict[str, ToolEntry] = {
     "get_setup_status": (get_setup_status, "首先调用。返回版本、软件与游戏窗口状态、能否写入/操控、现有配置页和任务，以及开始前确认事项。", {}, []),
     "list_tasks": (list_tasks, "列出面向用户的全部任务及其说明和选项。", {}, []),
     "get_task_options": (get_task_options, "返回任务的选项、可选值和默认值；提供 page 时同时返回当前值。", {"task": TASK, "page": PAGE}, ["task"]),
@@ -759,7 +833,7 @@ READ_TOOLS = {
         [],
     ),
 }
-WRITE_TOOLS = {
+WRITE_TOOLS: dict[str, ToolEntry] = {
     "set_task_enabled": (set_task_enabled, "勾选或取消勾选任务（客户端运行时自动通过本地服务热同步）。", {"page": PAGE, "task": TASK, "enabled": {"type": "boolean"}}, ["page", "task", "enabled"]),
     "add_task": (add_task, "把任务添加到配置页末尾（客户端运行时自动热同步）。", {"page": PAGE, "task": TASK}, ["page", "task"]),
     "set_task_option": (set_task_option, "修改任务选项。switch 传布尔值，select 传 case 名，checkbox 传 case 名数组，input 传字段对象。",
@@ -767,7 +841,7 @@ WRITE_TOOLS = {
     "set_game_keys": (set_game_keys, "修改全局游戏键位选项（如 GameKey_Skip）。select 传 case 名到 value，input/hotkey 传字段对象到 value 或 values。",
                       {"option": {"type": "string"}, "value": {}, "values": {"type": "object"}}, ["option"]),
 }
-CONTROL_TOOLS = {
+CONTROL_TOOLS: dict[str, ToolEntry] = {
     "get_game_state": (
         get_game_state,
         "只读获取《星布谷地》实时连接状态、是否打开了 M 大地图、是否冲刺中、已缓存岛屿与小地图位姿（不抢前台焦点）。",
@@ -902,8 +976,8 @@ ALLOW_WRITE = True
 ALLOW_CONTROL = True
 
 
-def tools():
-    active = dict(READ_TOOLS)
+def tools() -> dict[str, ToolEntry]:
+    active: dict[str, ToolEntry] = dict(READ_TOOLS)
     if ALLOW_WRITE:
         active.update(WRITE_TOOLS)
     if ALLOW_CONTROL:
@@ -918,7 +992,12 @@ def schema(name, entry):
 
 
 def handle(message):
-    method, params = message.get("method"), message.get("params") or {}
+    method = message.get("method")
+    params = message.get("params")
+    if params is None:
+        params = {}
+    elif not isinstance(params, dict):
+        raise InvalidParamsError("params must be an object")
     if method == "initialize":
         return {"protocolVersion": PROTOCOL_VERSION, "capabilities": {"tools": {}},
                 "serverInfo": {"name": "maapetit", "version": load_interface()["version"]},
@@ -928,11 +1007,25 @@ def handle(message):
     if method == "tools/list":
         return {"tools": [schema(name, entry) for name, entry in tools().items()]}
     if method == "tools/call":
-        entry = tools().get(params.get("name"))
+        name = params.get("name")
+        if not isinstance(name, str):
+            return text_result("工具名 name 需要是字符串。", True)
+        entry = tools().get(name)
         if not entry:
-            return text_result(f"没有工具 {params.get('name')}。", True)
+            return text_result(f"没有工具 {name}。", True)
+        arguments = params.get("arguments")
+        if arguments is None:
+            arguments = {}
+        elif not isinstance(arguments, dict):
+            return text_result("工具参数 arguments 需要是 JSON 对象。", True)
+        handler, _, properties, required = entry
+        for key, value in arguments.items():
+            if value is None and key not in required:
+                continue  # Optional page and section accept null as their default.
+            if properties.get(key, {}).get("type") == "string" and not isinstance(value, str):
+                return text_result(f"{key} 需要是字符串。", True)
         try:
-            res = entry[0](params.get("arguments") or {})
+            res = handler(arguments)
             if isinstance(res, dict) and isinstance(res.get("_mcp_content"), list):
                 return {"content": res["_mcp_content"], "isError": False}
             return text_result(json.dumps(res, ensure_ascii=False, indent=2))
@@ -964,8 +1057,10 @@ def main():
     except Exception:
         pass
     # Keep Chinese text and line endings intact on a Windows console pipe.
-    sys.stdin.reconfigure(encoding="utf-8")
-    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+    if isinstance(sys.stdin, io.TextIOWrapper):
+        sys.stdin.reconfigure(encoding="utf-8")
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     for line in sys.stdin:
         if not line.strip():
             continue
@@ -973,11 +1068,13 @@ def main():
             message = json.loads(line)
         except ValueError:
             continue
-        if "id" not in message:
-            continue  # Notifications need no reply.
+        if not isinstance(message, dict) or "id" not in message:
+            continue  # Ignore non-object frames and notifications.
         reply = {"jsonrpc": "2.0", "id": message["id"]}
         try:
             reply["result"] = handle(message)
+        except InvalidParamsError as error:
+            reply["error"] = {"code": -32602, "message": str(error)}
         except LookupError:
             reply["error"] = {"code": -32601, "message": f"Method not found: {message.get('method')}"}
         print(json.dumps(reply, ensure_ascii=False), flush=True)

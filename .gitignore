@@ -2,6 +2,7 @@
 /cache/
 /config/
 /debug/
+/debug_exports/
 /logs/
 /python/
 /maafw/
@@ -46,6 +47,7 @@ Thumbs.db
 
 # Personal coding-assistant instructions and local development state
 AGENTS*.md
+!/AGENTS.md
 CLAUDE*.md
 GEMINI*.md
 SKILL.md

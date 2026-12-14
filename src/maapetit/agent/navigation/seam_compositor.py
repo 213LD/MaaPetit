@@ -10,10 +10,12 @@ from typing import Sequence
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame, MaskBool
+
 _SEAM_OFFSETS: tuple[int, ...] = (0, -1, 1, -2, 2)
 _SHADING_TERMS = 8
-_CANOPY_LO = (26, 97, 80)
-_CANOPY_HI = (46, 255, 255)
+_CANOPY_LO = np.array((26, 97, 80), dtype=np.uint8)
+_CANOPY_HI = np.array((46, 255, 255), dtype=np.uint8)
 
 
 def median(values: Sequence[float]) -> float:
@@ -21,7 +23,7 @@ def median(values: Sequence[float]) -> float:
     return float(np.median(arr)) if arr.size else 0.0
 
 
-def _shading_basis(x: np.ndarray, y: np.ndarray, w: int, h: int) -> np.ndarray:
+def _shading_basis(x: Frame, y: Frame, w: int, h: int) -> Frame:
     """归一化坐标上的 8 项多项式基：`x, y, x², y², x⁴, y⁴, x⁶, x²y²`。"""
     xn = (2.0 * x + 1.0) / float(w) - 1.0
     yn = (2.0 * y + 1.0) / float(h) - 1.0
@@ -30,7 +32,7 @@ def _shading_basis(x: np.ndarray, y: np.ndarray, w: int, h: int) -> np.ndarray:
     return np.stack([xn, yn, x2, y2, x2 * x2, y2 * y2, x2 * x2 * x2, x2 * y2], axis=-1)
 
 
-def _shading_gain_field(param: np.ndarray, h: int, w: int) -> np.ndarray:
+def _shading_gain_field(param: Frame, h: int, w: int) -> Frame:
     ys, xs = np.mgrid[0:h, 0:w]
     basis = _shading_basis(xs.astype(np.float64), ys.astype(np.float64), w, h)
     dot = basis @ param
@@ -38,23 +40,23 @@ def _shading_gain_field(param: np.ndarray, h: int, w: int) -> np.ndarray:
 
 
 def fit_viewport_shading(
-    images: Sequence[np.ndarray],
+    images: Sequence[Frame],
     origins: Sequence[tuple[int, int]],
     pairs: Sequence[tuple[int, int]],
-    tile_valid_mask: np.ndarray | None = None,
-) -> np.ndarray | None:
+    tile_valid_mask: Frame | None = None,
+) -> Frame | None:
     """用重叠区平坦且色度一致像素的对数亮度比拟合 8 项视口明暗场；样本不足 200 时返回 None。"""
     if not images:
         return None
     h, w = images[0].shape[:2]
     stride = max(8, min(h, w) // 30)
     smoothed = [cv2.blur(im, (9, 9)) for im in images]
-    valid_eroded: np.ndarray | None = None
+    valid_eroded: MaskBool | None = None
     if tile_valid_mask is not None and tile_valid_mask.shape[:2] == (h, w):
         valid_eroded = cv2.erode((tile_valid_mask > 0).astype(np.uint8), np.ones((11, 11), np.uint8)) > 0
 
-    design_blocks: list[np.ndarray] = []
-    resp_blocks: list[np.ndarray] = []
+    design_blocks: list[Frame] = []
+    resp_blocks: list[Frame] = []
 
     for i, j in pairs:
         dx = origins[j][0] - origins[i][0]
@@ -133,17 +135,17 @@ def fit_viewport_shading(
     return _shading_gain_field(param, h, w)
 
 
-def _apply_gain(image: np.ndarray, gain: np.ndarray) -> np.ndarray:
+def _apply_gain(image: Frame, gain: Frame) -> Frame:
     out = np.rint(image.astype(np.float32) * gain[:, :, None])
     return np.clip(out, 0, 255).astype(np.uint8)
 
 
-def _canopy_mask(image: np.ndarray) -> np.ndarray:
+def _canopy_mask(image: Frame) -> Frame:
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     return cv2.inRange(hsv, _CANOPY_LO, _CANOPY_HI)
 
 
-def _minimum_seam(cost: np.ndarray) -> np.ndarray:
+def _minimum_seam(cost: Frame) -> Frame:
     """逐行 DP 求最小代价接缝路径，`cost` 形状 `(h, w)`，返回每行的列索引。"""
     h, w = cost.shape
     previous = cost[0].astype(np.float32).copy()
@@ -175,7 +177,7 @@ def _minimum_seam(cost: np.ndarray) -> np.ndarray:
     return seam
 
 
-def _find_seam(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+def _find_seam(a: Frame, b: Frame) -> Frame:
     """在半分辨率重叠区搜索中心偏置 + 避树冠 DP 接缝，并线性插值回全分辨率。"""
     h, w = a.shape[:2]
     sw, sh = (w + 1) // 2, (h + 1) // 2
@@ -209,11 +211,11 @@ def _find_seam(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 
 def _join_strips(
-    strips: Sequence[np.ndarray],
+    strips: Sequence[Frame],
     starts: Sequence[int],
     spans: Sequence[tuple[int, int]],
-    strip_masks: Sequence[np.ndarray] | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
+    strip_masks: Sequence[Frame] | None = None,
+) -> tuple[Frame, Frame]:
     """按 `starts`/`spans` 拼接条带，重叠区执行 DP 接缝与兼容区 smoothstep 羽化（自动跳过并修补 HUD 掩膜空洞）。"""
     h, tile_w = strips[0].shape[:2]
     w = int(max(starts)) + tile_w
@@ -310,12 +312,12 @@ def _join_strips(
 
 
 def composite_rows(
-    images: Sequence[np.ndarray],
+    images: Sequence[Frame],
     origins: Sequence[tuple[int, int]],
     row_ids: Sequence[Sequence[int]],
     pairs: Sequence[tuple[int, int]],
-    tile_valid_mask: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
+    tile_valid_mask: Frame | None = None,
+) -> tuple[Frame, Frame]:
     """先逐行横向接缝合成条带，再转置复用同一套逻辑竖向合成整图。"""
     if not images:
         raise ValueError("empty tile list")
@@ -325,8 +327,8 @@ def composite_rows(
     width = int(max(o[0] for o in origins)) + w
 
     sorted_rows = sorted(row_ids, key=lambda ids: origins[ids[0]][1])
-    strips: list[np.ndarray] = []
-    v_masks: list[np.ndarray] = []
+    strips: list[Frame] = []
+    v_masks: list[Frame] = []
     starts: list[int] = []
     spans: list[tuple[int, int]] = []
 

@@ -5,7 +5,7 @@ import type {
   SelectedTask,
   TaskItem,
 } from '@/types/interface';
-import { buildInputSecretKey, decryptSecret, encryptSecret } from '@/utils/secretCrypto';
+import { buildInputSecretKey, decryptSecret } from '@/utils/secretCrypto';
 
 const REDACTED = '***';
 
@@ -43,7 +43,8 @@ export function decryptPasswordOptionValues(
     for (const input of optionDef.inputs) {
       if (!isPasswordInput(input)) continue;
       const enc = encryptedValues?.[input.name];
-      if (enc) {
+      // WebUI 只能原样回传桌面密文。
+      if (enc && !enc.startsWith('enc:v2:')) {
         values[input.name] = decryptSecret(
           enc,
           buildInputSecretKey(projectName, optionKey, input.name),
@@ -60,11 +61,10 @@ export function decryptPasswordOptionValues(
   return result;
 }
 
-/** 持久化前：password 字段加密写入 encryptedValues，values 中对应键置空。 */
-export function encryptPasswordOptionValues(
+/** 分离密码字段，由 Rust 在写盘前对 encryptedValues 加密。 */
+export function preparePasswordOptionValues(
   optionValues: Record<string, OptionValue>,
   allOptions: Record<string, OptionDefinition>,
-  projectName?: string,
 ): Record<string, OptionValue> {
   const result: Record<string, OptionValue> = {};
   for (const [optionKey, value] of Object.entries(optionValues)) {
@@ -83,11 +83,8 @@ export function encryptPasswordOptionValues(
       if (!isPasswordInput(input)) continue;
       const plain = values[input.name] ?? '';
       if (plain) {
-        encryptedValues[input.name] = encryptSecret(
-          plain,
-          buildInputSecretKey(projectName, optionKey, input.name),
-        );
-      } else {
+        encryptedValues[input.name] = plain;
+      } else if (!encryptedValues[input.name]?.startsWith('enc:v2:')) {
         delete encryptedValues[input.name];
       }
       values[input.name] = '';

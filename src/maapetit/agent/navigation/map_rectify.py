@@ -91,7 +91,7 @@ def build_trapezoid_homography(
     *,
     ref_aspect: float = DEFAULT_REF_ASPECT,
     normalize_aspect: bool = True,
-) -> np.ndarray:
+) -> Frame:
     """构造 3×3 单应矩阵，将自下而上收敛的梯形地图拉正为正交等距平面。
 
     采用「顶部保宽、底部内缩」映射（而非顶部外扩），确保全帧四角落入输出画布
@@ -124,7 +124,7 @@ def build_trapezoid_homography(
 
 
 def estimate_trapezoid_from_image(
-    bgr: np.ndarray | None,
+    bgr: Frame | None,
     *,
     default_config: RectifyConfig | None = None,
     min_lines: int = 6,
@@ -211,12 +211,12 @@ def estimate_trapezoid_from_image(
 
 
 def rectify_map_tile(
-    bgr: np.ndarray,
-    H: np.ndarray,
+    bgr: Frame,
+    H: Frame,
     *,
     output_size: tuple[int, int] | None = None,
     border_mode: int = cv2.BORDER_REPLICATE,
-) -> np.ndarray:
+) -> Frame:
     """用 3×3 单应矩阵拉正单帧地图图像。"""
     if bgr is None or getattr(bgr, "size", 0) == 0:
         raise ValueError("bgr must be non-empty")
@@ -233,15 +233,15 @@ def rectify_map_tile(
 def build_rectify_valid_mask(
     w: int,
     h: int,
-    H: np.ndarray,
+    H: Frame,
     *,
     erode_px: int = 2,
-) -> np.ndarray:
+) -> Frame:
     """返回拉正画布中来源于原始图像内部的有效区域掩膜（`uint8`, `0/255`）。"""
     ones = np.full((int(h), int(w)), 255, dtype=np.uint8)
     warped = cv2.warpPerspective(
         ones, np.asarray(H, dtype=np.float64), (int(w), int(h)),
-        flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0,
+        flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT,
     )
     if erode_px > 0:
         k = 2 * int(erode_px) + 1
@@ -249,7 +249,7 @@ def build_rectify_valid_mask(
     return warped
 
 
-def transform_points(pts: Sequence[tuple[float, float]] | np.ndarray, H: np.ndarray) -> np.ndarray:
+def transform_points(pts: Sequence[tuple[float, float]] | Frame, H: Frame) -> Frame:
     """用 3×3 单应矩阵批量变换 2D 点集，返回 `float64` `(N, 2)` 数组。"""
     h_mat = np.asarray(H, dtype=np.float64)
     if h_mat.shape != (3, 3):
@@ -267,7 +267,7 @@ def transform_points(pts: Sequence[tuple[float, float]] | np.ndarray, H: np.ndar
     return out.reshape(-1, 2).astype(np.float64)
 
 
-def _crop_center_gray(bgr: np.ndarray, *, crop_ratio: float = 0.72) -> np.ndarray:
+def _crop_center_gray(bgr: Frame, *, crop_ratio: float = 0.72) -> Frame:
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr
     h, w = gray.shape[:2]
     r = max(0.3, min(1.0, float(crop_ratio)))
@@ -284,7 +284,7 @@ def slugify_planet_name(planet_name: str | None) -> str:
     return cleaned[:24] if cleaned else "island"
 
 
-def compute_center_dhash(bgr: np.ndarray, *, hash_size: int = 8) -> str:
+def compute_center_dhash(bgr: Frame, *, hash_size: int = 8) -> str:
     """计算图像中心区域的水平差分哈希（默认 64-bit / 16 位十六进制）。"""
     if bgr is None or getattr(bgr, "size", 0) == 0:
         raise ValueError("bgr must be non-empty")
@@ -308,7 +308,7 @@ def _dhash_hamming(a: str, b: str) -> int | None:
         return None
 
 
-def build_island_id(planet_name: str | None, center_bgr: np.ndarray, *, hash_prefix_len: int = 8) -> str:
+def build_island_id(planet_name: str | None, center_bgr: Frame, *, hash_prefix_len: int = 8) -> str:
     """生成稳定岛屿指纹 ID：`slug(planet_name) + "_" + center_dhash_prefix`。"""
     slug = slugify_planet_name(planet_name)
     dhash = compute_center_dhash(center_bgr)
@@ -316,7 +316,7 @@ def build_island_id(planet_name: str | None, center_bgr: np.ndarray, *, hash_pre
     return f"{slug}_{dhash[:plen]}"
 
 
-def _decode_gray_image(path: Path) -> np.ndarray | None:
+def _decode_gray_image(path: Path) -> Frame | None:
     if not path.is_file():
         return None
     try:
@@ -326,10 +326,11 @@ def _decode_gray_image(path: Path) -> np.ndarray | None:
         return None
 
 
+from maapetit.agent.img_types import Frame
 from ._panorama_reg import _highpass_map_feature
 
 
-def _compute_thumb_ncc(query_gray: np.ndarray, ref_gray: np.ndarray) -> float:
+def _compute_thumb_ncc(query_gray: Frame, ref_gray: Frame) -> float:
     qh, qw = query_gray.shape[:2]
     rh, rw = ref_gray.shape[:2]
     if min(qh, qw, rh, rw) < 8:
@@ -353,7 +354,7 @@ def _compute_thumb_ncc(query_gray: np.ndarray, ref_gray: np.ndarray) -> float:
 
 
 def _slide_ncc_with_angles(
-    pano_img: np.ndarray, query_img: np.ndarray, *, angles_deg: tuple[float, ...] = (0.0,),
+    pano_img: Frame, query_img: Frame, *, angles_deg: tuple[float, ...] = (0.0,),
 ) -> float:
     ph, pw = pano_img.shape[:2]
     qh, qw = query_img.shape[:2]
@@ -365,7 +366,7 @@ def _slide_ncc_with_angles(
             tpl = query_img
         else:
             m_rot = cv2.getRotationMatrix2D((qw * 0.5, qh * 0.5), float(-ang), 1.0)
-            rot = cv2.warpAffine(query_img, m_rot, (qw, qh), flags=cv2.INTER_LINEAR, borderValue=0.0)
+            rot = cv2.warpAffine(query_img, m_rot, (qw, qh), flags=cv2.INTER_LINEAR)
             px = max(2, int(math.ceil(qh * 0.5 * abs(math.sin(math.radians(ang))))))
             py = max(2, int(math.ceil(qw * 0.5 * abs(math.sin(math.radians(ang))))))
             if (qw - 2 * px) < 12 or (qh - 2 * py) < 12:
@@ -381,8 +382,8 @@ def _slide_ncc_with_angles(
 
 
 def _compute_pano_template_ncc(
-    query_center: np.ndarray,
-    pano_gray: np.ndarray,
+    query_center: Frame,
+    pano_gray: Frame,
     *,
     tile_wh: tuple[int, int] | None = None,
     try_small_angles: bool = True,
@@ -437,7 +438,7 @@ def same_planet_name(a: str | None, b: str | None) -> bool:
 def match_existing_island_id(
     cache_root: Path | str,
     planet_name: str | None,
-    center_bgr: np.ndarray,
+    center_bgr: Frame,
     *,
     ncc_thresh: float = 0.58,
     unique_same_name_thresh: float = 0.42,
@@ -521,11 +522,11 @@ def _pose_field(pose: Any, key: str, default: Any = None) -> Any:
 
 
 def build_player_overlay_mask(
-    bgr: np.ndarray,
+    bgr: Frame,
     pose: Any | None,
     *,
     pad_px: int = 4,
-) -> np.ndarray:
+) -> Frame:
     """生成覆盖玩家亮橙三角、3D 小人与头顶名字框的 `uint8` (`0/255`) 掩膜。"""
     h, w = bgr.shape[:2]
     mask = np.zeros((h, w), dtype=np.uint8)
@@ -567,12 +568,12 @@ def build_player_overlay_mask(
 
 
 def mask_player_overlay(
-    bgr: np.ndarray,
+    bgr: Frame,
     pose: Any | None,
     *,
     pad_px: int = 4,
     inpaint_radius: int = 5,
-) -> np.ndarray:
+) -> Frame:
     """剔除玩家自身小人、橙三角与头顶名字框并以周围地形平滑补洞，防止树检测误报。"""
     if bgr is None or getattr(bgr, "size", 0) == 0:
         raise ValueError("bgr must be non-empty")
@@ -584,7 +585,7 @@ def mask_player_overlay(
 
 
 
-def load_homography(meta: dict[str, Any], sw: int, sh: int) -> np.ndarray:
+def load_homography(meta: dict[str, Any], sw: int, sh: int) -> Frame:
     """从 pano_meta.json 还原 3×3 单应性矩阵；缺失时按 rectify 配置重建梯形单应矩阵。"""
     raw_h = meta.get("H_rect")
     if isinstance(raw_h, list) and len(raw_h) == 3:

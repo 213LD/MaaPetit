@@ -111,6 +111,9 @@ export type ControllerConfig =
 /** 连接状态 */
 export type ConnectionStatus = 'Disconnected' | 'Connecting' | 'Connected' | { Failed: string };
 
+/** 断开游戏窗口的结果：busy 表示有任务在运行或正在开始任务，没有断开 */
+export type ReleaseControllerOutcome = 'released' | 'notConnected' | 'busy';
+
 /** 任务状态 */
 export type TaskStatus = 'Pending' | 'Running' | 'Succeeded' | 'Failed';
 

@@ -29,22 +29,6 @@
       ]
     },
     {
-      "name": "Fishing",
-      "label": "$preset.Fishing.label",
-      "description": "$preset.Fishing.description",
-      "icon": "Fish",
-      "task": [
-        {
-          "name": "fishing_spot",
-          "enabled": true
-        },
-        {
-          "name": "close_game",
-          "enabled": false
-        }
-      ]
-    },
-    {
       "name": "CoastalFishing",
       "label": "$preset.CoastalFishing.label",
       "description": "$preset.CoastalFishing.description",
@@ -77,6 +61,22 @@
       ]
     },
     {
+      "name": "TreeChopping",
+      "label": "$preset.TreeChopping.label",
+      "description": "$preset.TreeChopping.description",
+      "icon": "TreePine",
+      "task": [
+        {
+          "name": "tree_chopping",
+          "enabled": true
+        },
+        {
+          "name": "close_game",
+          "enabled": false
+        }
+      ]
+    },
+    {
       "name": "BazaarBridgeFishing",
       "label": "$preset.BazaarBridgeFishing.label",
       "description": "$preset.BazaarBridgeFishing.description",
@@ -84,6 +84,22 @@
       "task": [
         {
           "name": "fishing_bazaar_bridge",
+          "enabled": true
+        },
+        {
+          "name": "close_game",
+          "enabled": false
+        }
+      ]
+    },
+    {
+      "name": "InlandLakeFishing",
+      "label": "$preset.InlandLakeFishing.label",
+      "description": "$preset.InlandLakeFishing.description",
+      "icon": "Compass",
+      "task": [
+        {
+          "name": "fishing_inland_lake",
           "enabled": true
         },
         {

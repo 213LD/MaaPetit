@@ -4,13 +4,15 @@ MaaPetit organizes automation into independent tasks grouped inside preset tabs.
 
 ## Built-in Presets
 
-New installations open with four preset tabs on the top bar:
+Click `+` on the top bar to create a tab from a built-in preset:
 
 | Preset Tab | Default Tasks Included | Typical Use |
 | --- | --- | --- |
 | **Daily Claims** | `Claim Mailbox`, `Event Center Check-In & Rewards`, `Claim Loomi Footprints`, `Claim Encyclopedia`, plus `Close Game` (unchecked by default) | One-click daily check-ins after the `06:00` server reset |
-| **Spot Auto-Fishing** | `Spot Auto-Fishing` | Fixed-spot fishing at freshwater rivers, ponds, or Galactic Bazaar pools |
+| **Pond Auto-Fishing** | `Pond Auto-Fishing` | Follow a [white line along the pond bank](pond-fishing.md) and cast at fish shadows |
+| **Auto-Cooking** | `Auto-Cooking` | Cook common ingredients in batches at a stove |
 | **Coastal Patrol Fishing** | `Coastal Patrol Auto-Fishing` | Hands-free shoreline patrol along home-planet or island beaches |
+| **Auto Tree Chopping** | `Auto Tree Chopping` | Follow a [white-line route](tree-chopping.md) and chop trees at marked spots |
 | **Bazaar Bridge Fishing** | `Galactic Bazaar Bridge Auto-Fishing` | Four-corner H-route patrol on the Galactic Bazaar canal arch bridge |
 
 Click `+` (**New Tab**) on the tab bar to create additional tabs for separate routines. Right-click any tab to rename, duplicate, reorder, or share it via **Export Config** and **Import Config** (clipboard text or `.txt` file).
@@ -29,11 +31,17 @@ Each task row offers inline controls on the right and additional actions in its 
 | **Run Once** (right-click menu) | Includes an unchecked task in the next run only, then clears it afterward |
 | **Drag Handle** (left edge) | Reorders tasks within the queue |
 
+## Auto-Recovery
+
+Select **Add Task → Experimental Tasks → Auto-Recovery** and expand the task to configure a movement list. Click **Add step** to append a row. Drag the left handle to reorder steps, edit durations in place, or use the buttons to duplicate or remove a step. Each step can move forward, backward, left or right, or wait in place for 0.01 to 30 seconds with up to two decimal places. Turn off Custom Movement After Returning Home to stay at the landing point while keeping the steps.
+
+Once the main HUD is stable after returning home, the default route moves backward for 2 seconds, right for 0.7 seconds, backward for 2.5 seconds and right for 2 seconds. Camera angle and obstacles can affect the final position.
+
 ## Adding Tasks & Special Actions
 
-Click **Add Task** on the bottom bar to append tasks from three feature groups (**Daily Claims**, **Game Control**, and **Fishing & Cooking**), **Pre-tasks**, or **Special Tasks**:
+Click **Add Task** on the bottom bar to append tasks from four feature groups (**Daily Claims**, **Game Control**, **Fishing, Cooking & Chopping**, and **Experimental Tasks**), **Pre-tasks**, or **Special Tasks**:
 
-![Add Task panel](../../../images/add-task.png)
+![Add Task panel](../../../images/add-task-en.png)
 
 Built-in **Special Tasks** let you chain custom workflow steps between game tasks:
 
@@ -49,15 +57,21 @@ Add these from **Add Task -> Game Control** (or **Pre-tasks**) for end-to-end un
 - **Launch Game** (`start_game`, Pre-task): Runs before regular queue items. Leave **Official Launcher Path** empty to auto-detect `launcher.exe` (or browse to it manually). Handles launcher updates, game restarts, and main-screen entry within **Launch Timeout (seconds)** (`30` to `900`, default `900`). The timeout clock pauses automatically whenever the game window loses focus.
 - **Close Game** (`close_game`): Place at the bottom of your queue. **Close Method** defaults to `Graceful close, force kill on timeout (Recommended)` (or `Graceful close only`). Force-termination targets only the specific *Petit Planet* process ID attached to the current session and never kills unrelated windows by name.
 
-## Schedules & Run Result Webhooks
+## Schedules & Run Result Notifications
 
 - **Scheduled Tasks**: Click **Schedule** on the bottom bar to add one or more policies by **Repeat Days** and **Start Time** (evaluated in your PC's local timezone). Keep MaaPetit open or enable **Settings -> General -> Minimize to tray on close**. To run tasks automatically after Windows boots, configure **Launch at startup** and **Auto-execute on startup** under **Settings -> General**.
-- **Run Result Webhook**: Enter an HTTPS/HTTP endpoint under **Settings -> General -> Run Result Webhook** to receive an HTTP `GET` request whenever a task run finishes (skipped if you stop tasks manually). Use `{title}` and `{content}` placeholders in the URL, for example `https://api.day.app/YOUR_KEY/{title}/{content}` for Bark notifications.
+- **Run result notifications** are available under **Settings → Notifications** in the desktop app. Add a Custom Webhook (POST JSON) or a QQ Bot and choose when to send results. Upgrading removes legacy GET endpoints without converting them to new channels.
+
+| Only legacy GET configured | Other channels configured |
+| --- | --- |
+| ![Notifications disabled after removal](../../../images/notification-light.png) | ![Custom Webhook and QQ Bot retained](../../../images/notification-dark.png) |
 
 ## Feature Guides
 
 - [Daily Claims & Auto-Navigation](daily.md): Mailbox, Event Center, Loomi Footprints, Encyclopedia, Galactic Bazaar social claims, gift codes, and 3D beacon navigation.
-- [Auto-Fishing](fishing.md): Coastal Patrol, Bazaar Bridge, and Spot fishing modes, golden-rim filters, radiant catch tracking, and safe auto-eat.
+- [Auto-Fishing](fishing.md): Coastal Patrol, Pond Auto-Fishing, and Bazaar Bridge fishing modes, golden-rim filters, radiant catch tracking, and safe auto-eat.
+- [Pond Auto-Fishing](pond-fishing.md): Pondside white-line patrol track layout, closed-loop best practices, options, and troubleshooting.
 - [Auto-Cooking](cooking.md): Batch stovetop cooking with configurable ingredient quality ranges and confirmation handling.
+- [Auto Tree Chopping](tree-chopping.md): Chops trees along a white-line route; route layout and options.
 - [Resident Assist (11 Items)](resident-assist.md): Lightweight helpers for manual exploration, global hotkeys, dialogue menu protection, and pickup filters.
 - [Planning Workbenches](workbenches.md): Offline calculators and trackers for crops & N-P-K compost, flower hybridizing, and all 165 cooking recipes.

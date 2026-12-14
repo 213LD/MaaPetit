@@ -6,18 +6,15 @@ reuses source/license verification helpers from scripts/release.py.
 from __future__ import annotations
 
 import argparse
-import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import platform
 import shutil
-import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 import uuid
-import zipfile
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
@@ -26,9 +23,6 @@ if str(SCRIPTS_DIR) not in sys.path:
 import release  # noqa: E402
 
 ROOT = release.ROOT
-LINUX_MAAFW_SDK_SHA256 = {
-    "5.14.2": "638d61b914861f9cb7b500fe3fcc3232f552421fe5f0f65d7e88352c929a7706",
-}
 
 LAUNCHER_SCRIPT = """#!/usr/bin/env sh
 set -eu
@@ -49,114 +43,7 @@ PYTHON_STDLIB_EXCLUDES = {
     "turtledemo",
 }
 
-ARCHIVE_SKIP_TOP_DIRS = {"debug", "cache", "config", "logs"}
-
-
-def linux_maafw_archive(version: str | None = None) -> dict[str, str]:
-    maafw_ver = version or release.locked_maafw_version()
-    digest = LINUX_MAAFW_SDK_SHA256.get(maafw_ver)
-    if digest is None:
-        raise ValueError(
-            f"Unsupported Linux MaaFramework SDK version {maafw_ver}; "
-            "update LINUX_MAAFW_SDK_SHA256 in scripts/package_linux.py"
-        )
-    name = f"MAA-linux-x86_64-v{maafw_ver}.zip"
-    return {
-        "name": name,
-        "url": f"https://github.com/MaaXYZ/MaaFramework/releases/download/v{maafw_ver}/{name}",
-        "sha256": digest,
-    }
-
-
-def _safe_target(destination: Path, relative: str) -> Path:
-    path = PurePosixPath(relative)
-    if not path.parts or path.is_absolute() or ".." in path.parts or "\\" in relative or ":" in relative:
-        raise ValueError(f"Unsafe archive path: {relative}")
-    dest_root = destination.resolve()
-    target = dest_root.joinpath(*path.parts)
-    if not target.parent.resolve().is_relative_to(dest_root) and target.parent != dest_root:
-        raise ValueError(f"Unsafe archive parent path: {relative}")
-    return target
-
-
-def extract_zip_member_unix(
-    archive: zipfile.ZipFile,
-    member: zipfile.ZipInfo,
-    destination: Path,
-    relative: str,
-) -> Path:
-    """Extract a ZIP member while preserving Unix symlinks and executable bits."""
-    target = _safe_target(destination, relative)
-    dest_root = destination.resolve()
-    if member.is_dir():
-        target.mkdir(parents=True, exist_ok=True)
-        return target
-
-    target.parent.mkdir(parents=True, exist_ok=True)
-    mode = member.external_attr >> 16
-    if stat.S_ISLNK(mode):
-        link_target = archive.read(member).decode("utf-8").strip()
-        if not link_target or os.path.isabs(link_target):
-            raise ValueError(f"Unsafe symlink target in archive ({relative} -> {link_target})")
-        resolved_link = (target.parent / link_target).resolve()
-        if not resolved_link.is_relative_to(dest_root):
-            raise ValueError(f"Symlink escapes extraction root ({relative} -> {link_target})")
-        if target.exists() or target.is_symlink():
-            target.unlink()
-        os.symlink(link_target, target)
-        return target
-
-    if target.exists() or target.is_symlink():
-        target.unlink()
-    with archive.open(member) as source, target.open("wb") as out:
-        shutil.copyfileobj(source, out)
-    perms = mode & 0o777
-    if perms:
-        os.chmod(target, perms)
-    return target
-
-
-def _is_shared_library_name(name: str) -> bool:
-    return name.endswith(".so") or ".so." in name
-
-
-def extract_linux_maafw_sdk(archive_path: Path, output: Path) -> None:
-    """Extract MaaFramework Linux shared libraries, MaaAgentBinary, and license."""
-    maafw_dir = output / "maafw"
-    maafw_dir.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(archive_path) as archive:
-        members = archive.infolist()
-        lib_prefix: str | None = None
-        for member in members:
-            norm = member.filename.replace("\\", "/")
-            if norm == "libMaaFramework.so" or norm.endswith("/libMaaFramework.so"):
-                lib_prefix = norm.rsplit("libMaaFramework.so", 1)[0]
-                break
-        if lib_prefix is None:
-            raise ValueError(f"libMaaFramework.so not found in {archive_path.name}")
-
-        extracted_libs = 0
-        for member in members:
-            norm = member.filename.replace("\\", "/")
-            if member.is_dir():
-                continue
-            if norm.startswith(lib_prefix):
-                rel = norm[len(lib_prefix):]
-                if "/" not in rel and _is_shared_library_name(rel):
-                    extract_zip_member_unix(archive, member, maafw_dir, rel)
-                    extracted_libs += 1
-                    continue
-            if "share/MaaAgentBinary/" in norm:
-                rel = norm.split("share/MaaAgentBinary/", 1)[1]
-                if rel:
-                    extract_zip_member_unix(archive, member, maafw_dir / "MaaAgentBinary", rel)
-                    continue
-            if norm == "LICENSE.md" or norm.endswith("/LICENSE.md"):
-                extract_zip_member_unix(archive, member, output / "licenses", "MaaFramework-LGPL-3.0.md")
-
-    if extracted_libs == 0 or not (maafw_dir / "libMaaFramework.so").exists():
-        raise ValueError(f"Failed to extract MaaFramework shared libraries from {archive_path.name}")
-    validate_internal_symlinks(maafw_dir)
+ARCHIVE_SKIP_TOP_DIRS = {"debug", "debug_exports", "cache", "config", "logs"}
 
 
 def validate_internal_symlinks(root: Path) -> None:
@@ -253,59 +140,6 @@ def stage_standalone_python(python_home: Path, output: Path, python_version: str
 
     validate_internal_symlinks(dest)
     return dest
-
-
-def install_linux_wheels(output: Path, python_version: str) -> None:
-    """Install locked Linux x86_64 wheels into output/python/lib/pythonX.Y/site-packages."""
-    uv = shutil.which("uv")
-    if uv is None:
-        raise FileNotFoundError("uv is required to install locked Python wheels")
-    py_major_minor = ".".join(python_version.split(".")[:2])
-    site_packages = output / "python" / "lib" / f"python{py_major_minor}" / "site-packages"
-    site_packages.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="maapetit-linux-uv-export-") as temp:
-        exported = Path(temp) / "requirements.lock"
-        subprocess.run(
-            [
-                uv, "export", "--quiet", "--frozen", "--no-default-groups",
-                "--no-emit-project", "--no-annotate",
-                "--output-file", str(exported),
-            ],
-            cwd=ROOT,
-            check=True,
-        )
-        subprocess.run(
-            [
-                uv, "pip", "install",
-                "--target", str(site_packages),
-                "--python-version", py_major_minor,
-                "--python-platform", "x86_64-unknown-linux-gnu",
-                "--no-deps",
-                "--only-binary", ":all:",
-                "--require-hashes",
-                "--no-compile",
-                "-r", str(exported),
-            ],
-            cwd=ROOT,
-            check=True,
-        )
-    subprocess.run(
-        [
-            uv, "pip", "install",
-            "--target", str(site_packages),
-            "--python-version", py_major_minor,
-            "--python-platform", "x86_64-unknown-linux-gnu",
-            "--no-deps",
-            "--no-compile",
-            str(ROOT),
-        ],
-        cwd=ROOT,
-        check=True,
-    )
-    # The SDK supplies identical native .so files in maafw/. Avoid a duplicate set.
-    shutil.rmtree(site_packages / "maa/bin", ignore_errors=True)
-    shutil.rmtree(site_packages / "bin", ignore_errors=True)
-    (site_packages / ".lock").unlink(missing_ok=True)
 
 
 def verify_linux_runtime(runtime_dir: Path, *, check_agent: bool = True) -> None:
@@ -450,46 +284,25 @@ def prepare_linux_runtime(
     *,
     python_home: Path | None = None,
     verify: bool = True,
+    clean: bool = False,
 ) -> Path:
     if platform.system() != "Linux" or platform.machine().lower() not in ("x86_64", "amd64"):
         raise RuntimeError("This packager targets Linux x86_64 only")
     if verify:
         release.verify_source()
-    output = release.build_output(output)
+    output = release.build_output(output, clean=clean)
     py_ver = release.pinned_python_version()
     maafw_ver = release.locked_maafw_version()
 
     resolved_python_home = python_home.resolve() if python_home else find_managed_python_home(py_ver)
     stage_standalone_python(resolved_python_home, output, py_ver)
 
-    sdk_zip = release.download(linux_maafw_archive(maafw_ver))
-    extract_linux_maafw_sdk(sdk_zip, output)
-    install_linux_wheels(output, py_ver)
-
-    for directory in release.RUNTIME_DIRS:
-        shutil.copytree(ROOT / directory, output / directory, ignore=release.runtime_ignored)
-    shutil.copy2(ROOT / "interface.json", output / "interface.json")
-    if (ROOT / "licenses").is_dir():
-        shutil.copytree(ROOT / "licenses", output / "licenses", dirs_exist_ok=True)
-    shutil.copytree(ROOT / "docs", output / "docs", ignore=release.runtime_ignored, dirs_exist_ok=True)
-    for name in ("README.md", "README.en.md", "CHANGELOG.md",
-                 "THIRD_PARTY_NOTICES.md", "LICENSE", "LICENSE.md"):
-        if (ROOT / name).is_file():
-            shutil.copy2(ROOT / name, output / name)
-
-    framework_files = {
-        path.name: {"size": path.stat().st_size, "sha256": release.sha256(path)}
-        for path in sorted((output / "maafw").iterdir())
-        if path.is_file() and not path.is_symlink() and _is_shared_library_name(path.name)
-    }
-    (output / "maafw/integrity.json").write_text(
-        json.dumps(
-            {"schema_version": 1, "maafw_version": maafw_ver, "files": framework_files},
-            ensure_ascii=False,
-            indent=2,
-        ) + "\n",
-        encoding="utf-8",
-    )
+    py_major_minor = ".".join(py_ver.split(".")[:2])
+    site_packages = output / "python" / "lib" / f"python{py_major_minor}" / "site-packages"
+    release.install_locked_wheels(site_packages, py_ver, "x86_64-unknown-linux-gnu")
+    release.stage_maafw_from_wheels(site_packages, output, maafw_ver)
+    validate_internal_symlinks(output / "maafw")
+    release.copy_runtime_assets(output)
 
     verify_linux_runtime(output, check_agent=True)
     print(f"Linux runtime prepared: {output}", flush=True)
@@ -506,33 +319,34 @@ def package_linux(
         raise FileNotFoundError(f"Build the Linux desktop client first: {executable}")
     release.verify_source()
     version = release.read_json(ROOT / "interface.json")["version"]
-    stage = prepare_linux_runtime(
-        ROOT / ".build/staging" / f"linux-{uuid.uuid4().hex}",
-        python_home=python_home,
-        verify=False,
-    )
+    stage = ROOT / ".build/staging" / f"linux-{uuid.uuid4().hex}"
+    try:
+        stage = prepare_linux_runtime(stage, python_home=python_home, verify=False)
 
-    binary_dst = stage / "MaaPetit"
-    shutil.copy2(executable, binary_dst)
-    os.chmod(binary_dst, 0o755)
+        binary_dst = stage / "MaaPetit"
+        shutil.copy2(executable, binary_dst)
+        os.chmod(binary_dst, 0o755)
 
-    launcher_dst = stage / "MaaPetit.sh"
-    launcher_dst.write_text(LAUNCHER_SCRIPT, encoding="utf-8", newline="\n")
-    os.chmod(launcher_dst, 0o755)
+        launcher_dst = stage / "MaaPetit.sh"
+        launcher_dst.write_text(LAUNCHER_SCRIPT, encoding="utf-8", newline="\n")
+        os.chmod(launcher_dst, 0o755)
 
-    release.collect_dependency_licenses(stage)
+        release.collect_dependency_licenses(stage)
 
-    entries = collect_tar_entries(stage)
-    out = (output_dir or (ROOT / "artifacts")).resolve()
-    archive_path = out / f"MaaPetit-v{version}-linux-x86_64.tar.gz"
-    write_tar_gz(archive_path, entries, stage)
-    verify_tarball_relocatable(archive_path)
+        entries = collect_tar_entries(stage)
+        out = (output_dir or (ROOT / "artifacts")).resolve()
+        archive_path = out / f"MaaPetit-v{version}-linux-x86_64.tar.gz"
+        write_tar_gz(archive_path, entries, stage)
+        verify_tarball_relocatable(archive_path)
 
-    checksum_path = out / f"{archive_path.name}.sha256"
-    checksum_path.write_text(f"{release.sha256(archive_path)}  {archive_path.name}\n", encoding="utf-8")
-    size_mib = archive_path.stat().st_size / (1024 * 1024)
-    print(f"Linux release archive: {archive_path} ({size_mib:.1f} MiB)\nChecksum: {checksum_path}", flush=True)
-    return archive_path, checksum_path
+        checksum_path = out / f"{archive_path.name}.sha256"
+        checksum_path.write_text(f"{release.sha256(archive_path)}  {archive_path.name}\n", encoding="utf-8")
+        size_mib = archive_path.stat().st_size / (1024 * 1024)
+        print(f"Linux release archive: {archive_path} ({size_mib:.1f} MiB)\nChecksum: {checksum_path}", flush=True)
+        return archive_path, checksum_path
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage, ignore_errors=True)
 
 
 def main() -> None:
@@ -542,6 +356,7 @@ def main() -> None:
     prep = sub.add_parser("prepare", help="Assemble and verify a clean Linux x86_64 runtime")
     prep.add_argument("--output", type=Path, required=True)
     prep.add_argument("--python-home", type=Path, default=None)
+    prep.add_argument("--clean", action="store_true", help="Replace an existing directory under .build/ or artifacts/")
 
     pkg = sub.add_parser("package", help="Package a built Linux binary into a portable tar.gz")
     pkg.add_argument("--executable", type=Path, default=ROOT / "client/src-tauri/target/release/mxu")
@@ -550,7 +365,7 @@ def main() -> None:
 
     args = parser.parse_args()
     if args.command == "prepare":
-        prepare_linux_runtime(args.output, python_home=args.python_home)
+        prepare_linux_runtime(args.output, python_home=args.python_home, clean=args.clean)
     else:
         package_linux(
             args.executable.resolve(),

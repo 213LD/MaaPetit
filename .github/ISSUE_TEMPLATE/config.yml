@@ -1,17 +1,8 @@
-blank_issues_enabled: false
+blank_issues_enabled: true
 contact_links:
-  - name: "💬 QQ 交流群（用户群 1131051992 / 1139251633 / 1129074063 · 开发群 1136899996）"
+  - name: "QQ 交流群 / Community QQ Groups"
     url: https://github.com/architect9331/MaaPetit#%E4%BA%A4%E6%B5%81%E4%B8%8E%E5%8F%8D%E9%A6%88
-    about: 日常使用咨询、版本更新讨论与实机截图交流，欢迎加入用户 QQ 群；架构讨论与 PR 认领可加开发群 1136899996
-  - name: "📖 用户手册与常见问题 / User Manual & FAQ"
+    about: "日常使用咨询、实机交流与开发讨论（群号见 README）/ User and developer QQ groups (see README)"
+  - name: "用户手册与常见问题 / User Manual & FAQ"
     url: https://github.com/architect9331/MaaPetit/blob/main/docs/zh-cn/manual/faq.md
-    about: 框架加载、黑屏连接、模拟输入、钓鱼识别、HDR、杀软误报与日志反馈排查（简体中文）
-  - name: "📘 User Manual & FAQ (English)"
-    url: https://github.com/architect9331/MaaPetit/blob/main/docs/en-us/manual/faq.md
-    about: Complete English troubleshooting guide covering runtime setup, capture, input, fishing accuracy, HDR, and bug reports.
-  - name: "🖥️ 连接、16:10 与 HDR 配置指南 / Display & HDR Guide"
-    url: https://github.com/architect9331/MaaPetit/blob/main/docs/zh-cn/manual/connection.md
-    about: 窗口绑定、16:9 / 16:10 画面配置、Windows HDR 自动色调映射与管理员权限匹配说明（English：docs/en-us/manual/connection.md）
-  - name: "🤖 AI 助手与本地 MCP 接入指南 / Local MCP Guide"
-    url: https://github.com/architect9331/MaaPetit/blob/main/docs/zh-cn/manual/ai-assistant.md
-    about: 通过 ai/mcp_server.py 本地 stdio MCP 完成首次配置、权限保护与备份恢复（English：docs/en-us/manual/ai-assistant.md）
+    about: "常见排障与配置说明（English: docs/en-us/manual/faq.md）"

@@ -17,14 +17,18 @@ Detects:
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame
 from maapetit.agent.cooking_vision import CookingVision
 from maapetit.agent.daily.runtime import RESOURCE
+from maapetit.agent.game_view import hud_roi, panel_roi
+from maapetit.agent.vision import anisotropic_scale
 
 
 # Normalized 1280x720 ROIs with generous margins around calibrated UI positions.
@@ -51,7 +55,6 @@ class CraftingHit:
     click_point: tuple[int, int]
     primary_score: float
     secondary_score: float
-    box: tuple[int, int, int, int]
 
 
 @dataclass(frozen=True)
@@ -64,6 +67,12 @@ class CraftingStepDecision:
     secondary_score: float = 0.0
 
 
+@dataclass(frozen=True)
+class _CompleteTemplates:
+    done_title_gray: Frame
+    continue_gray: Frame
+
+
 class CraftingVision:
     """Fast (<1ms) detector for workbench crafting detail, skip cutscene, and completion screens."""
 
@@ -72,15 +81,61 @@ class CraftingVision:
         image_root: Path = RESOURCE / "image" / "exploration",
         *,
         skip_vision: CookingVision | None = None,
+        horizontal_scale_fn: Callable[[], float] | None = None,
     ):
         self._image_root = image_root
-        self._skip_vision = skip_vision if skip_vision is not None else CookingVision(image_root=image_root)
-        self._confirm_gray: np.ndarray | None = None
-        self._done_title_gray: np.ndarray | None = None
-        self._continue_gray: np.ndarray | None = None
+        self._horizontal_scale_fn = horizontal_scale_fn
+        self._scaled_cache: dict[tuple[int, float], Frame] = {}
+        self._complete_cache: dict[float, _CompleteTemplates] = {}
+        self._skip_vision = (
+            skip_vision
+            if skip_vision is not None
+            else CookingVision(image_root=image_root, horizontal_scale_fn=horizontal_scale_fn)
+        )
+        self._confirm_gray: Frame | None = None
+        self._complete: _CompleteTemplates | None = None
         self._load_templates()
 
-    def _load_gray(self, filename: str) -> np.ndarray | None:
+    def horizontal_scale(self) -> float:
+        """Ultrawide horizontal squeeze of the frames this detector is fed."""
+        if self._horizontal_scale_fn is None:
+            return 1.0
+        try:
+            return min(1.0, max(0.4, float(self._horizontal_scale_fn())))
+        except Exception:
+            return 1.0
+
+    def _scaled(self, template: Frame | None) -> Frame | None:
+        """Narrow a template by the current horizontal squeeze (cached per scale)."""
+        if template is None:
+            return None
+        scale = self.horizontal_scale()
+        if scale >= 0.999:
+            return template
+        key = (id(template), scale)
+        cached = self._scaled_cache.get(key)
+        if cached is None:
+            cached = anisotropic_scale(template, scale_x=scale)
+            self._scaled_cache[key] = cached
+        return cached
+
+    def _scaled_complete(self) -> _CompleteTemplates | None:
+        complete = self._complete
+        if complete is None:
+            return None
+        scale = self.horizontal_scale()
+        if scale >= 0.999:
+            return complete
+        cached = self._complete_cache.get(scale)
+        if cached is None:
+            cached = _CompleteTemplates(
+                done_title_gray=anisotropic_scale(complete.done_title_gray, scale_x=scale),
+                continue_gray=anisotropic_scale(complete.continue_gray, scale_x=scale),
+            )
+            self._complete_cache[scale] = cached
+        return cached
+
+    def _load_gray(self, filename: str) -> Frame | None:
         path = self._image_root / filename
         if not path.is_file():
             return None
@@ -91,8 +146,13 @@ class CraftingVision:
 
     def _load_templates(self) -> None:
         self._confirm_gray = self._load_gray("craft_confirm_btn.png")
-        self._done_title_gray = self._load_gray("craft_done_title.png")
-        self._continue_gray = self._load_gray("craft_continue_btn.png")
+        done_title = self._load_gray("craft_done_title.png")
+        cont = self._load_gray("craft_continue_btn.png")
+        self._complete = (
+            _CompleteTemplates(done_title_gray=done_title, continue_gray=cont)
+            if done_title is not None and cont is not None
+            else None
+        )
 
     @property
     def skip_ready(self) -> bool:
@@ -104,14 +164,14 @@ class CraftingVision:
 
     @property
     def complete_ready(self) -> bool:
-        return self._done_title_gray is not None and self._continue_gray is not None
+        return self._complete is not None
 
     @property
     def ready(self) -> bool:
         return self.skip_ready and self.confirm_ready and self.complete_ready
 
     @staticmethod
-    def _safe_match_max(crop_gray: np.ndarray, template_gray: np.ndarray) -> tuple[float, int, int]:
+    def _safe_match_max(crop_gray: Frame, template_gray: Frame) -> tuple[float, int, int]:
         if crop_gray.shape[0] < template_gray.shape[0] or crop_gray.shape[1] < template_gray.shape[1]:
             return (0.0, 0, 0)
         res = cv2.matchTemplate(crop_gray, template_gray, cv2.TM_CCOEFF_NORMED)
@@ -120,7 +180,7 @@ class CraftingVision:
         return (float(max_val), int(max_loc[0]), int(max_loc[1]))
 
     @staticmethod
-    def _verify_dark_pill_patch(patch_bgr: np.ndarray, patch_gray: np.ndarray) -> float | None:
+    def _verify_dark_pill_patch(patch_bgr: Frame, patch_gray: Frame) -> float | None:
         """Verify dark charcoal pill interior with crisp light text; returns dark pixel ratio or None."""
         if patch_bgr.size == 0 or float(patch_gray.std()) < DARK_PILL_MIN_STD:
             return None
@@ -138,7 +198,7 @@ class CraftingVision:
         return dark_ratio
 
     @staticmethod
-    def _verify_gold_banner_patch(patch_bgr: np.ndarray, patch_gray: np.ndarray) -> float | None:
+    def _verify_gold_banner_patch(patch_bgr: Frame, patch_gray: Frame) -> float | None:
         """Verify golden-yellow `制作完成` ribbon banner with dark text; returns yellow ratio or None."""
         if patch_bgr.size == 0 or float(patch_gray.std()) < DONE_BANNER_MIN_STD:
             return None
@@ -154,19 +214,22 @@ class CraftingVision:
             return None
         return yellow_ratio
 
-    def detect_confirm_button(self, frame: np.ndarray | None) -> CraftingHit | None:
+    def detect_confirm_button(self, frame: Frame) -> CraftingHit | None:
         """Detect bottom-right `确认制作` button on the crafting detail screen."""
-        if self._confirm_gray is None or frame is None or frame.ndim != 3:
+        if self._confirm_gray is None or frame.ndim != 3:
             return None
-        rx, ry, rw, rh = CONFIRM_BTN_ROI
+        rx, ry, rw, rh = hud_roi(CONFIRM_BTN_ROI, self.horizontal_scale())
         if frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
+            return None
+        confirm_gray = self._scaled(self._confirm_gray)
+        if confirm_gray is None:
             return None
         crop_bgr = frame[ry : ry + rh, rx : rx + rw]
         crop_gray = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2GRAY)
-        cc, lx, ly = self._safe_match_max(crop_gray, self._confirm_gray)
+        cc, lx, ly = self._safe_match_max(crop_gray, confirm_gray)
         if cc < CONFIRM_CC_THRESHOLD:
             return None
-        th, tw = self._confirm_gray.shape[:2]
+        th, tw = confirm_gray.shape[:2]
         patch_bgr = crop_bgr[ly : ly + th, lx : lx + tw]
         patch_gray = crop_gray[ly : ly + th, lx : lx + tw]
         dark_ratio = self._verify_dark_pill_patch(patch_bgr, patch_gray)
@@ -178,12 +241,11 @@ class CraftingVision:
             click_point=(int(abs_x + tw // 2), int(abs_y + th // 2)),
             primary_score=cc,
             secondary_score=dark_ratio,
-            box=(abs_x, abs_y, tw, th),
         )
 
-    def detect_skip(self, frame: np.ndarray | None) -> CraftingHit | None:
+    def detect_skip(self, frame: Frame) -> CraftingHit | None:
         """Detect top-right `[Esc] 跳过 ⏭` on the crafting cutscene."""
-        if not self.skip_ready or frame is None or frame.ndim != 3:
+        if not self.skip_ready or frame.ndim != 3:
             return None
         hit = self._skip_vision.detect_skip(frame)
         if hit is None:
@@ -193,15 +255,16 @@ class CraftingVision:
             click_point=hit.click_point,
             primary_score=hit.primary_score,
             secondary_score=hit.secondary_score,
-            box=hit.box,
         )
 
-    def detect_complete(self, frame: np.ndarray | None) -> CraftingHit | None:
+    def detect_complete(self, frame: Frame) -> CraftingHit | None:
         """Detect `制作完成` top-left golden banner + bottom-right `继续制作` button."""
-        if not self.complete_ready or frame is None or frame.ndim != 3:
+        complete = self._scaled_complete()
+        if complete is None or frame.ndim != 3:
             return None
-        tx, ty, tw_roi, th_roi = DONE_TITLE_ROI
-        cx, cy, cw_roi, ch_roi = CONTINUE_BTN_ROI
+        scale = self.horizontal_scale()
+        tx, ty, tw_roi, th_roi = hud_roi(DONE_TITLE_ROI, scale)
+        cx, cy, cw_roi, ch_roi = panel_roi(CONTINUE_BTN_ROI, scale)
         if (
             frame.shape[0] < max(ty + th_roi, cy + ch_roi)
             or frame.shape[1] < max(tx + tw_roi, cx + cw_roi)
@@ -210,10 +273,10 @@ class CraftingVision:
 
         title_bgr = frame[ty : ty + th_roi, tx : tx + tw_roi]
         title_gray = cv2.cvtColor(title_bgr, cv2.COLOR_BGR2GRAY)
-        title_cc, tlx, tly = self._safe_match_max(title_gray, self._done_title_gray)
+        title_cc, tlx, tly = self._safe_match_max(title_gray, complete.done_title_gray)
         if title_cc < DONE_TITLE_CC_THRESHOLD:
             return None
-        tth, ttw = self._done_title_gray.shape[:2]
+        tth, ttw = complete.done_title_gray.shape[:2]
         if self._verify_gold_banner_patch(
             title_bgr[tly : tly + tth, tlx : tlx + ttw],
             title_gray[tly : tly + tth, tlx : tlx + ttw],
@@ -222,10 +285,10 @@ class CraftingVision:
 
         cont_bgr = frame[cy : cy + ch_roi, cx : cx + cw_roi]
         cont_gray = cv2.cvtColor(cont_bgr, cv2.COLOR_BGR2GRAY)
-        cont_cc, clx, cly = self._safe_match_max(cont_gray, self._continue_gray)
+        cont_cc, clx, cly = self._safe_match_max(cont_gray, complete.continue_gray)
         if cont_cc < CONTINUE_CC_THRESHOLD:
             return None
-        cth, ctw = self._continue_gray.shape[:2]
+        cth, ctw = complete.continue_gray.shape[:2]
         if self._verify_dark_pill_patch(
             cont_bgr[cly : cly + cth, clx : clx + ctw],
             cont_gray[cly : cly + cth, clx : clx + ctw],
@@ -238,7 +301,6 @@ class CraftingVision:
             click_point=(int(abs_cx + ctw // 2), int(abs_cy + cth // 2)),
             primary_score=title_cc,
             secondary_score=cont_cc,
-            box=(abs_cx, abs_cy, ctw, cth),
         )
 
 
@@ -302,13 +364,13 @@ class CraftingSkipController:
 
     def step(
         self,
-        frame: np.ndarray | None,
+        frame: Frame,
         now: float,
         *,
         tab_visible: bool = False,
         dialogue_active: bool = False,
     ) -> CraftingStepDecision:
-        if frame is None or frame.ndim != 3 or frame.shape[0] < 720 or frame.shape[1] < 1280:
+        if frame.ndim != 3 or frame.shape[0] < 720 or frame.shape[1] < 1280:
             return CraftingStepDecision("none", self.phase)
 
         if dialogue_active:

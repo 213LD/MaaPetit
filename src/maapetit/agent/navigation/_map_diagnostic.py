@@ -8,6 +8,8 @@ from typing import Any
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame
+
 # 地形编码配色（BGR, alpha）：1=木桥, 2=1层矮崖, 3=窄河, 4=宽河/深海, 5=多层陡崖。
 _TERRAIN_PALETTE: tuple[tuple[int, tuple[int, int, int], float], ...] = (
     (1, (45, 115, 195), 0.55),
@@ -32,12 +34,12 @@ def _extract_path_points(path: Any) -> list[tuple[float, float, bool]]:
 
 
 def render_diagnostic_overlay(
-    pano_rect_bgr: np.ndarray,
+    pano_rect_bgr: Frame,
     weighted_grid: Any | None,
     obj_result: Any | None,
     overrides: dict[str, Any] | None = None,
     path: Any | None = None,
-) -> np.ndarray:
+) -> Frame:
     """渲染全英文简洁图例的诊断标注图（规避 OpenCV `putText` 中文乱码）。"""
     canvas = pano_rect_bgr.copy()
     h, w = canvas.shape[:2]

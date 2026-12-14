@@ -8,6 +8,7 @@ import type {
   TaskItem,
 } from '@/types/interface';
 import { findSwitchCase } from '@/utils/optionHelpers';
+import { migrateRecoverySteps } from '@/utils/movementSteps';
 import type { AppState } from './types';
 
 /** 生成唯一 ID */
@@ -174,7 +175,11 @@ export const sanitizeOptionValues = (
   warn?: OptionValueSanitizeLogger,
 ): Record<string, OptionValue> => {
   const cleaned: Record<string, OptionValue> = {};
-  for (const [optionKey, value] of Object.entries(optionValues)) {
+  const movements = allOptions.AutoRecovery_Movements;
+  const values = movements?.type === 'input'
+    ? migrateRecoverySteps(optionValues, movements.inputs[0]?.default ?? '')
+    : optionValues;
+  for (const [optionKey, value] of Object.entries(values)) {
     const sanitized = sanitizeOptionValue(optionKey, value, allOptions, warn);
     if (sanitized) {
       cleaned[optionKey] = sanitized;
@@ -187,26 +192,25 @@ export const sanitizeOptionValues = (
  * 递归初始化所有选项（包括嵌套选项）的默认值
  * @param optionKeys 顶层选项键列表
  * @param allOptions 所有选项定义
- * @param result 结果对象（用于递归累积）
+ * @param result 可传入已清理的保存值，原地补全当前激活的选项
  */
 export const initializeAllOptionValues = (
   optionKeys: string[],
   allOptions: Record<string, OptionDefinition>,
   result: Record<string, OptionValue> = {},
+  visited = new Set<string>(),
 ): Record<string, OptionValue> => {
   for (const optKey of optionKeys) {
     const optDef = allOptions[optKey];
     if (!optDef) continue;
 
-    // 如果已经初始化过，跳过（避免循环引用）
-    if (result[optKey]) continue;
+    // 已保存的父级仍需展开；单独记录访问过的键，避免循环引用。
+    if (visited.has(optKey)) continue;
+    visited.add(optKey);
+    const currentValue = (result[optKey] ??= createDefaultOptionValue(optDef));
 
-    // 创建当前选项的默认值
-    result[optKey] = createDefaultOptionValue(optDef);
-
-    // 处理嵌套选项：根据当前默认值找到对应的 case，递归初始化其子选项
+    // 按保存的选项分支补齐缺失值，保留用户已设置的开关和输入。
     if (optDef.type === 'switch' || optDef.type === 'select' || !optDef.type) {
-      const currentValue = result[optKey];
       let selectedCase;
 
       if (optDef.type === 'switch' && 'cases' in optDef) {
@@ -220,7 +224,7 @@ export const initializeAllOptionValues = (
 
       // 递归初始化嵌套选项
       if (selectedCase?.option && selectedCase.option.length > 0) {
-        initializeAllOptionValues(selectedCase.option, allOptions, result);
+        initializeAllOptionValues(selectedCase.option, allOptions, result, visited);
       }
     }
   }

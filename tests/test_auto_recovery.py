@@ -1,0 +1,428 @@
+import json
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import Mock, call, patch
+
+from maapetit.agent.action import auto_recovery
+from maapetit.agent.action.auto_recovery import open_recovery_friend_list, request_recovery_planet_visit
+from maapetit.agent.daily.runtime import FULL_ROI, OCRHit, Runtime
+from maapetit.agent.navigation.controller import LinuxForegroundInput, NavigationError
+
+
+class AutoRecoveryPhoneTests(TestCase):
+    friends_tab = OCRHit("星空好友", (298, 32, 80, 20))
+    interact = OCRHit("互动", (1140, 654, 42, 20))
+    visit = OCRHit("拜访星球", (1080, 470, 75, 20))
+    warning = OCRHit("该星球正在建设中暂时无法拜访。", (442, 172, 395, 24))
+    phone_grid = [
+        OCRHit("活动中心", (316, 252, 70, 18)),
+        OCRHit("星湾", (418, 362, 42, 19)),
+    ]
+    friend = OCRHit("友呼", (331, 362, 32, 20))
+
+    arrived = OCRHit("Esc 跳过", (1120, 26, 115, 24))
+
+    def make_runtime(self, frames):
+        now = 0.0
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+
+        self.enterContext(patch.object(auto_recovery.task_time, "monotonic", lambda: now))
+        return SimpleNamespace(
+            stopped=False, capture=Mock(side_effect=object), ocr=Mock(side_effect=frames),
+            press_key=Mock(return_value=True), click=Mock(return_value=True),
+            sleep=Mock(side_effect=sleep), log=Mock(),
+            ui=SimpleNamespace(is_main_hud=Mock(return_value=False)),
+            hold_key=Mock(return_value=True), controller=object(),
+        )
+
+    def test_fishing_deadline_expires_while_waiting_for_a_visit(self):
+        runtime = self.make_runtime([
+            [self.friends_tab], [self.friends_tab], [self.interact], [self.visit], [],
+        ])
+        expired = lambda: auto_recovery.task_time.monotonic() >= 0.3
+        self.assertFalse(auto_recovery.recover_position(runtime, expired=expired))
+        runtime.press_key.assert_not_called()
+        runtime.hold_key.assert_not_called()
+        self.assertEqual(runtime.click.call_count, 3)
+
+    def test_expiry_during_input_does_not_report_a_failed_recovery(self):
+        runtime = self.make_runtime([[]])
+        runtime.ui.is_main_hud.return_value = True
+        runtime.press_key.return_value = False
+        self.assertFalse(open_recovery_friend_list(runtime, expired=lambda: runtime.press_key.called))
+        runtime.press_key.assert_called_once()
+        runtime.log.assert_not_called()
+
+    def test_opens_phone_with_escape_then_clicks_above_the_ocr_label(self):
+        runtime = self.make_runtime([[], self.phone_grid + [self.friend]])
+        runtime.ui.is_main_hud.return_value = True
+        self.assertTrue(open_recovery_friend_list(runtime))
+        runtime.press_key.assert_called_once_with("Esc", post_delay=0.65)
+        runtime.click.assert_called_once_with(347, 324, post_delay=0.65)
+
+    def test_already_open_phone_is_not_closed_by_escape(self):
+        runtime = self.make_runtime([self.phone_grid + [OCRHit("友 呼", self.friend.box)]])
+        self.assertTrue(open_recovery_friend_list(runtime))
+        runtime.press_key.assert_not_called()
+        runtime.click.assert_called_once_with(347, 324, post_delay=0.65)
+
+    def test_restarts_from_open_friends_panel_without_toggling_it_closed(self):
+        runtime = self.make_runtime([
+            [self.friends_tab], [self.friends_tab], [self.interact], [self.visit], [self.arrived],
+        ])
+        self.assertTrue(request_recovery_planet_visit(runtime))
+        # The only Esc is the arrival intro skip, not another phone open.
+        runtime.press_key.assert_called_once_with("Esc", post_delay=0.65)
+        runtime.ui.is_main_hud.assert_not_called()
+        self.assertEqual(runtime.click.call_args_list, [
+            call(338, 42, post_delay=0.65), call(1161, 664, post_delay=0.65),
+            call(1117, 480, post_delay=0.0),
+        ])
+        self.assertIn(call("自动复位：好友栏已打开，直接继续。"), runtime.log.call_args_list)
+
+    def test_unknown_starting_ui_does_not_send_escape(self):
+        runtime = self.make_runtime([[OCRHit("星空好友", (300, 300, 80, 20))]])
+        self.assertFalse(open_recovery_friend_list(runtime))
+        runtime.press_key.assert_not_called()
+        runtime.click.assert_not_called()
+
+    def test_does_not_click_unconfirmed_phone_or_ambiguous_labels(self):
+        for hits in (
+            [self.friend],
+            self.phone_grid + [self.friend, OCRHit("友呼", (400, 362, 32, 20))],
+            self.phone_grid + [OCRHit("友邻", self.friend.box)],
+            self.phone_grid + [OCRHit("寻找友邻", self.friend.box)],
+            self.phone_grid + [OCRHit("友呼", (700, 362, 32, 20))],
+        ):
+            with self.subTest(hits=hits):
+                runtime = self.make_runtime([hits] * 7)
+                self.assertFalse(open_recovery_friend_list(runtime))
+                runtime.click.assert_not_called()
+
+    def test_stop_during_ocr_never_sends_input(self):
+        runtime = self.make_runtime([])
+
+        def stop(**_):
+            runtime.stopped = True
+            return self.phone_grid + [self.friend]
+
+        runtime.ocr.side_effect = stop
+        self.assertFalse(open_recovery_friend_list(runtime))
+        runtime.press_key.assert_not_called()
+        runtime.click.assert_not_called()
+
+    def test_requests_visit_through_the_three_labels_in_order(self):
+        runtime = self.make_runtime([
+            [], self.phone_grid + [self.friend], [],
+            [OCRHit("星空好友", (298, 32, 80, 20))],
+            [OCRHit("好友互动", (1150, 146, 72, 20)), OCRHit("互动", (1140, 654, 42, 20))],
+            [OCRHit("去找好友", (1080, 575, 75, 20)), OCRHit("拜访星球", (1080, 470, 75, 20))],
+            [], [self.arrived],
+        ])
+        runtime.ui.is_main_hud.return_value = True
+        self.assertTrue(request_recovery_planet_visit(runtime))
+        self.assertEqual(runtime.click.call_args_list, [
+            call(347, 324, post_delay=0.65),
+            call(338, 42, post_delay=0.65),
+            call(1161, 664, post_delay=0.65),
+            call(1117, 480, post_delay=0.0),
+        ])
+
+    def test_does_not_advance_when_interact_is_missing_or_outside_its_region(self):
+        invalid = [OCRHit("好友互动", (1150, 146, 72, 20)), OCRHit("互动", (560, 654, 42, 20))]
+        runtime = self.make_runtime([
+            self.phone_grid + [self.friend],
+            [OCRHit("星空好友", (298, 32, 80, 20))],
+        ] + [invalid] * 6)
+        self.assertFalse(request_recovery_planet_visit(runtime))
+        self.assertEqual(runtime.click.call_args_list, [
+            call(347, 324, post_delay=0.65), call(338, 42, post_delay=0.65),
+        ])
+        self.assertIn("未识别到唯一的「互动」", runtime.log.call_args.args[0])
+
+
+    def test_delayed_warning_retries_next_friend_after_old_toast_clears(self):
+        runtime = self.make_runtime([
+            self.phone_grid + [self.friend], [self.friends_tab], [self.interact], [self.visit],
+            [], [OCRHit("该星球正在建设中，", (440, 171, 190, 25)),
+                 OCRHit("暂时无法拜访。", (632, 171, 160, 25))],
+            [self.warning], [], [self.friends_tab], [OCRHit("第二位好友", (124, 199, 70, 20))],
+            [self.interact], [self.visit], [self.arrived],
+        ])
+        self.assertTrue(request_recovery_planet_visit(runtime))
+        self.assertEqual(runtime.click.call_args_list, [
+            call(347, 324, post_delay=0.65), call(338, 42, post_delay=0.65),
+            call(1161, 664, post_delay=0.65), call(1117, 480, post_delay=0.0),
+            call(200, 229, post_delay=0.65),
+            call(1161, 664, post_delay=0.65), call(1117, 480, post_delay=0.0),
+        ])
+        self.assertEqual(runtime.ocr.call_args.kwargs["roi"], FULL_ROI)
+
+    def test_does_not_click_an_empty_second_row_after_rejection(self):
+        runtime = self.make_runtime([
+            self.phone_grid + [self.friend], [self.friends_tab], [self.interact], [self.visit],
+            [self.warning], [], [self.friends_tab], [],
+        ])
+        self.assertFalse(request_recovery_planet_visit(runtime))
+        self.assertEqual(runtime.click.call_count, 4)
+        self.assertIn("无法确认下一个可见好友", runtime.log.call_args.args[0])
+
+    def test_stale_warning_times_out_without_clicking_the_next_friend(self):
+        runtime = self.make_runtime([
+            self.phone_grid + [self.friend], [self.friends_tab], [self.interact], [self.visit],
+            *([[self.warning]] * 15),
+        ])
+        self.assertFalse(request_recovery_planet_visit(runtime))
+        self.assertEqual(runtime.click.call_count, 4)
+        self.assertIn("提示持续未消失", runtime.log.call_args.args[0])
+
+    def test_six_rejections_end_without_clicking_friend_requests(self):
+        frames = [self.phone_grid + [self.friend], [self.friends_tab]]
+        friend_rows = [229, 323, 417, 511, 605]
+        for i in range(6):
+            frames.extend([[self.interact], [self.visit], [self.warning]])
+            if i < len(friend_rows):
+                frames.extend([[], [self.friends_tab], [OCRHit("下一位好友", (124, friend_rows[i] - 15, 70, 20))]])
+        runtime = self.make_runtime(frames)
+        self.assertFalse(request_recovery_planet_visit(runtime))
+        self.assertEqual([c.args[1] for c in runtime.click.call_args_list if c.args[0] == 200], friend_rows)
+        self.assertIn("所有可见好友", runtime.log.call_args.args[0])
+
+    def test_request_pending_waits_for_busy_or_permissions_then_tries_next_friend(self):
+        request_sent = OCRHit("访问请求已发出", (500, 174, 220, 24))
+        for rejection in (
+            [OCRHit("目标星球主人某位好友正忙，", (430, 172, 260, 24)),
+             OCRHit("没有回应拜访请求。", (690, 172, 180, 24))],
+            [OCRHit("对方已关闭访问权限", (505, 172, 235, 24))],
+        ):
+            with self.subTest(rejection=rejection):
+                runtime = self.make_runtime([
+                    self.phone_grid + [self.friend], [self.friends_tab], [self.interact], [self.visit],
+                    [request_sent], *([[]] * 12), rejection, [],
+                    [self.friends_tab], [OCRHit("第二位好友", (124, 199, 70, 20))],
+                    [self.interact], [self.visit],
+                    [OCRHit("Esc", (1120, 22, 36, 24)), OCRHit("跳过", (1164, 24, 48, 24))],
+                ])
+                self.assertTrue(request_recovery_planet_visit(runtime))
+                runtime.press_key.assert_called_once_with("Esc", post_delay=0.65)
+                self.assertEqual(runtime.click.call_args_list[4], call(200, 229, post_delay=0.65))
+                self.assertTrue(any("正在等待回应" in c.args[0] for c in runtime.log.call_args_list))
+
+    def test_requests_without_arrival_confirmation_time_out_without_sending_again(self):
+        request_sent = OCRHit("访问请求已发出", (500, 174, 220, 24))
+        unrelated = [
+            OCRHit("Esc 跳过", (240, 26, 100, 24)),
+            OCRHit("跳过", (1164, 24, 48, 24)),
+            OCRHit("Esc", (1120, 138, 36, 24)),
+        ]
+        runtime = self.make_runtime([
+            self.phone_grid + [self.friend], [self.friends_tab], [self.interact], [self.visit],
+            [request_sent], *([unrelated] * 12),
+        ])
+        with patch.object(auto_recovery, "_VISIT_RESULT_TIMEOUT_S", 3.0):
+            self.assertFalse(request_recovery_planet_visit(runtime))
+        runtime.press_key.assert_not_called()
+        self.assertEqual(runtime.click.call_count, 4)
+        self.assertIn("等待拜访结果超时", runtime.log.call_args.args[0])
+
+    def test_task_moves_only_after_two_ready_frames_and_a_stable_second(self):
+        home = OCRHit("回家", (785, 64, 27, 15))
+        question = OCRHit("确认回家吗？", (585, 326, 98, 18))
+        confirm = OCRHit("确认", (746, 438, 44, 21))
+        runtime = self.make_runtime([
+            self.phone_grid + [self.friend], [self.friends_tab], [self.interact], [self.visit],
+            [self.arrived], [], [home], [confirm], [question, confirm],
+            [question], [], [home], [], [],
+            *([[]] * 8),  # Four stable home frames over 1.05 seconds.
+        ])
+        # Still on the friend's planet, then one false-positive frame, then loading.
+        runtime.ui.is_main_hud.side_effect = [True, True, True, False, True, True, True, True]
+        inputs = Mock()
+        inputs.attach_mock(runtime.press_key, "press_key")
+        inputs.attach_mock(runtime.click, "click")
+        inputs.attach_mock(runtime.ui.is_main_hud, "is_main_hud")
+        inputs.attach_mock(runtime.hold_key, "hold_key")
+        with patch.object(auto_recovery, "Runtime", return_value=runtime):
+            action = auto_recovery.AutoRecoveryAction()
+            self.assertTrue(action.run.__wrapped__(action, None, None))
+        self.assertEqual([c[0] for c in inputs.mock_calls[-15:]], [
+            "press_key", "click", "click", *(["is_main_hud"] * 8), *(["hold_key"] * 4),
+        ])
+        self.assertEqual(inputs.mock_calls[-15:-12], [
+            call.press_key("Esc", post_delay=0.65),
+            call.click(798, 41, post_delay=0.65, hold_alt=True),
+            call.click(768, 448, post_delay=0.65, hold_alt=False),
+        ])
+        self.assertEqual(runtime.hold_key.call_args_list, [
+            call("backward", 2.0), call("right", 0.7), call("backward", 2.5), call("right", 2.0),
+        ])
+        self.assertIn("已完成回家后的移动", runtime.log.call_args.args[0])
+
+    def test_only_fishing_walks_forward_and_turns_after_recovery(self):
+        for fishing in (False, True):
+            runtime = self.make_runtime([])
+            with (
+                patch.object(auto_recovery, "request_recovery_planet_visit", return_value=True),
+                patch.object(auto_recovery, "return_to_own_planet", return_value=True),
+                patch.object(auto_recovery, "relative_camera", return_value=True) as camera,
+            ):
+                self.assertTrue(auto_recovery.recover_position(runtime, for_fishing=fishing))
+            self.assertEqual(runtime.hold_key.call_count, 5 if fishing else 4)
+            if fishing:
+                runtime.hold_key.assert_called_with("forward", 1.0)
+            self.assertEqual(camera.call_args_list, [call(runtime.controller, 240, 0)] * (3 if fishing else 0))
+
+    def test_no_turn_when_forward_step_fails_or_deadline_expires(self):
+        for moved in (False, True):
+            runtime = self.make_runtime([])
+            runtime.hold_key.return_value = moved
+            with patch.object(auto_recovery, "relative_camera") as camera:
+                self.assertFalse(auto_recovery._face_coast(runtime, lambda: runtime.hold_key.called))
+                runtime.hold_key.assert_called_once()
+                camera.assert_not_called()
+
+    def test_turn_stops_on_camera_failure_or_task_stop(self):
+        for success in (False, True):
+            runtime = self.make_runtime([])
+            runtime.sleep.side_effect = lambda _: setattr(runtime, "stopped", True)
+            with patch.object(auto_recovery, "relative_camera", return_value=success) as camera:
+                self.assertFalse(auto_recovery._face_coast(runtime, lambda: False))
+                camera.assert_called_once_with(runtime.controller, 240, 0)
+
+    def test_task_does_not_move_if_home_never_finishes_loading(self):
+        home = OCRHit("回家", (785, 64, 27, 15))
+        question = OCRHit("确认回家吗？", (585, 326, 98, 18))
+        confirm = OCRHit("确认", (746, 438, 44, 21))
+        runtime = self.make_runtime([
+            self.phone_grid + [self.friend], [self.friends_tab], [self.interact], [self.visit],
+            [self.arrived], [home], [question, confirm],
+        ])
+        with patch.object(auto_recovery, "Runtime", return_value=runtime),              patch.object(auto_recovery, "_HOME_LOAD_TIMEOUT_S", 1.0):
+            action = auto_recovery.AutoRecoveryAction()
+            self.assertFalse(action.run.__wrapped__(action, None, None))
+        runtime.hold_key.assert_not_called()
+        self.assertIn("未确认回家加载完成", runtime.log.call_args.args[0])
+
+    def test_custom_route_runs_in_order_after_return_and_skips_disabled_step(self):
+        runtime = self.make_runtime([])
+        events = Mock()
+        events.attach_mock(runtime.hold_key, "hold_key")
+        events.attach_mock(runtime.sleep, "sleep")
+        steps = [["forward", "1.25"], ["off", "bad"], ["wait", "0.01"],
+                 ["left", "30"], ["right", "2"], ["backward", "0.8"]]
+        argv = SimpleNamespace(custom_action_param=json.dumps({
+            "custom_movement": True, "movements": json.dumps(steps),
+        }))
+        with (
+            patch.object(auto_recovery, "Runtime", return_value=runtime),
+            patch.object(auto_recovery, "request_recovery_planet_visit", return_value=True),
+            patch.object(auto_recovery, "return_to_own_planet", return_value=True) as home,
+        ):
+            events.attach_mock(home, "home")
+            action = auto_recovery.AutoRecoveryAction()
+            self.assertTrue(action.run.__wrapped__(action, None, argv))
+        self.assertEqual(events.mock_calls, [
+            call.home(runtime), call.hold_key("forward", 1.25), call.sleep(0.01), call.hold_key("left", 30),
+            call.hold_key("right", 2), call.hold_key("backward", 0.8),
+        ])
+
+    def test_long_movement_holds_once_through_real_foreground_wait(self):
+        # Only the physical controller and clock are simulated. The real wait
+        # rejects individual intervals longer than eight seconds.
+        for duration in (8, 8.01, 16, 30):
+            with self.subTest(seconds=duration):
+                now = 0.0
+                device = Mock(info={"type": "Linux"}, connected=True)
+                device.post_key_down.return_value.wait.return_value.succeeded = True
+                device.post_key_up.return_value.wait.return_value.succeeded = True
+                adapter = LinuxForegroundInput(device, lambda: False)
+                runtime = Runtime.__new__(Runtime)
+                runtime.context = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+                runtime._input = adapter
+                key = adapter.bindings.get("forward").code
+
+                def advance(seconds):
+                    nonlocal now
+                    self.assertIn(key, adapter.held)
+                    now += seconds
+
+                steps = auto_recovery._home_movements({"movements": [["forward", duration]]})
+                with (
+                    patch.object(auto_recovery.task_time, "monotonic", side_effect=lambda: now),
+                    patch.object(auto_recovery.task_time, "sleep", side_effect=advance),
+                    patch.object(runtime, "log"),
+                ):
+                    self.assertTrue(auto_recovery._move_after_return(runtime, steps))
+                self.assertAlmostEqual(now, duration)
+                device.post_key_down.assert_called_once_with(key)
+                device.post_key_up.assert_called_once_with(key)
+                self.assertFalse(adapter.held)
+
+    def test_movement_wait_limits_remain_bounded(self):
+        device = Mock(info={"type": "Linux"}, connected=True)
+        adapter = LinuxForegroundInput(device, lambda: False)
+        with self.assertRaises(NavigationError):
+            adapter.wait(8.01)
+        with self.assertRaises(NavigationError):
+            adapter.hold("forward", 30.01)
+        with self.assertRaises(NavigationError):
+            adapter.hold("jump", 8.01)
+        device.post_key_down.assert_not_called()
+
+    def test_all_disabled_stays_at_landing_point(self):
+        runtime = self.make_runtime([])
+        for params in ({"custom_movement": False, "movements": "invalid"},
+                       {"movements": "[]"}, {"movements": [["off", "1"]]}):
+            steps = auto_recovery._home_movements(params)
+            self.assertTrue(auto_recovery._move_after_return(runtime, steps))
+        runtime.hold_key.assert_not_called()
+        runtime.sleep.assert_not_called()
+
+    def test_invalid_step_rejected_before_visit(self):
+        runtime = self.make_runtime([])
+        invalid = [{"movements": [["forward", "1"], ["left", v]]}
+                   for v in ("", "0", -1, "0.001", "30.01", "nan", "inf", True, None)]
+        with (
+            patch.object(auto_recovery, "Runtime", return_value=runtime),
+            patch.object(auto_recovery, "request_recovery_planet_visit") as visit,
+        ):
+            action = auto_recovery.AutoRecoveryAction()
+            for params in [*invalid, {"movements": [["Esc", "1"]]}, {"movements": "{"},
+                           {"movements": [{}]}, {"movements": {}}, {"custom_movement": "false"}, "{"]:
+                with self.subTest(params=params):
+                    argv = SimpleNamespace(custom_action_param=params)
+                    self.assertFalse(action.run.__wrapped__(action, None, argv))
+            visit.assert_not_called()
+
+    def test_stop_during_wait_skips_remaining_movements(self):
+        runtime = self.make_runtime([])
+        runtime.sleep.side_effect = lambda _: setattr(runtime, "stopped", True)
+        steps = auto_recovery._home_movements({"movements": [["wait", "0.2"], ["left", "1"]]})
+        self.assertFalse(auto_recovery._move_after_return(runtime, steps))
+        runtime.hold_key.assert_not_called()
+
+    def test_movement_stops_on_failed_input(self):
+        runtime = self.make_runtime([])
+        runtime.hold_key.side_effect = [True, False]
+        self.assertFalse(auto_recovery._move_after_return(runtime, auto_recovery._home_movements({})))
+        self.assertEqual(runtime.hold_key.call_args_list, [call("backward", 2.0), call("right", 0.7)])
+
+    def test_return_home_never_confirms_an_unrelated_dialog(self):
+        home = OCRHit("回家", (785, 64, 27, 15))
+        unrelated = [OCRHit("确认退出游戏吗？", (585, 326, 98, 18)),
+                     OCRHit("确认", (746, 438, 44, 21))]
+        runtime = self.make_runtime([[home]] + [unrelated] * 6)
+        with patch.object(auto_recovery, "_HOME_DIALOG_TIMEOUT_S", 1.0):
+            self.assertFalse(auto_recovery.return_to_own_planet(runtime))
+        runtime.click.assert_called_once_with(798, 41, post_delay=0.65, hold_alt=True)
+        self.assertIn("等待「确认回家」超时", runtime.log.call_args.args[0])
+
+    def test_return_home_does_not_click_when_hud_button_never_appears(self):
+        runtime = self.make_runtime([[OCRHit("回家", (300, 64, 27, 15))]] * 6)
+        with patch.object(auto_recovery, "_HOME_BUTTON_TIMEOUT_S", 1.0):
+            self.assertFalse(auto_recovery.return_to_own_planet(runtime))
+        runtime.click.assert_not_called()
+        self.assertIn("等待「回家」超时", runtime.log.call_args.args[0])

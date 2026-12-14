@@ -15,19 +15,21 @@ from typing import Any
 
 import numpy as np
 
+from maapetit.agent.img_types import Frame
+
 METRIC_JACOBIAN_KEY = "metric_jacobian"
 METRIC_NPZ_NAME = "metric_field.npz"
 _METRIC_NPZ_ARRAY_KEY = "J_grid"
 
 
-def _tile_matrices(meta: dict[str, Any] | None) -> list[np.ndarray]:
+def _tile_matrices(meta: dict[str, Any] | None) -> list[Frame]:
     """按 `tile_transforms` 键序取出合法 `2×3` 矩阵（键为瓦片索引，值为 tile→pano 变换）。"""
     if not isinstance(meta, dict):
         return []
     raw = meta.get("tile_transforms")
     if not isinstance(raw, dict):
         return []
-    out: list[tuple[int, np.ndarray]] = []
+    out: list[tuple[int, Frame]] = []
     for key, val in raw.items():
         try:
             idx, mat = int(key), np.asarray(val, dtype=np.float64)
@@ -40,13 +42,13 @@ def _tile_matrices(meta: dict[str, Any] | None) -> list[np.ndarray]:
     return [m for _, m in out]
 
 
-def _rot2(deg: float) -> np.ndarray:
+def _rot2(deg: float) -> Frame:
     rad = float(np.radians(float(deg)))
     c, s = float(np.cos(rad)), float(np.sin(rad))
     return np.array([[c, -s], [s, c]], dtype=np.float64)
 
 
-def _root_rotation_deg(mats: list[np.ndarray]) -> float:
+def _root_rotation_deg(mats: list[Frame]) -> float:
     """取转角最接近 `0°` 的瓦片为根（全局平差以根瓦片锚定 `0°`），其转角即待剔除的整体旋转。"""
     best_deg, best_abs = 0.0, float("inf")
     for mat in mats:
@@ -57,8 +59,8 @@ def _root_rotation_deg(mats: list[np.ndarray]) -> float:
 
 
 def _owner_map(
-    mats: list[np.ndarray], xs: np.ndarray, ys_px: np.ndarray, tile_w: float, tile_h: float,
-) -> np.ndarray:
+    mats: list[Frame], xs: Frame, ys_px: Frame, tile_w: float, tile_h: float,
+) -> Frame:
     """每格中心归属「覆盖矩形内含该点」的最近瓦片中心；无覆盖处为 `-1`（调用方回退单位阵）。"""
     gw, gh = int(xs.size), int(ys_px.size)
     best_d2 = np.full((gh, gw), np.inf, dtype=np.float64)
@@ -89,7 +91,7 @@ def _owner_map(
 
 def build_metric_jacobian_grid(
     meta: dict[str, Any] | None, grid_w: int, grid_h: int, *, y_speed_scale: float | None = None,
-) -> np.ndarray:
+) -> Frame:
     """返回 `(grid_h, grid_w, 2, 2)` 的 `J`：图面像素步长 = `J @ [d_east, d_north]`。
 
     - 每个栅格中心按 pano 像素 `((col+0.5)*res, (row+0.5)*res)`（`origin_px=(0,0)` 口径，与
@@ -126,7 +128,7 @@ def build_metric_jacobian_grid(
     return (grid @ np.diag(np.array([1.0, ys], dtype=np.float64))).astype(np.float32)
 
 
-def metric_jacobian_to_meta(j_grid: np.ndarray) -> dict[str, Any]:
+def metric_jacobian_to_meta(j_grid: Frame) -> dict[str, Any]:
     """序列化为可 JSON 落盘的 `{"w","h","data"}`（`data` 为按格行展开的 `[a,b,c,d]`；全尺寸栅格建议改走 npz，JSON 约 5MB）。"""
     arr = np.asarray(j_grid, dtype=np.float64)
     if arr.ndim != 4 or arr.shape[2:] != (2, 2):
@@ -134,7 +136,7 @@ def metric_jacobian_to_meta(j_grid: np.ndarray) -> dict[str, Any]:
     return {"w": int(arr.shape[1]), "h": int(arr.shape[0]), "data": np.round(arr.reshape(-1, 4), 6).tolist()}
 
 
-def metric_jacobian_from_meta(meta: dict[str, Any] | None) -> np.ndarray | None:
+def metric_jacobian_from_meta(meta: dict[str, Any] | None) -> Frame | None:
     """从 `meta["metric_jacobian"]` 还原 `J_grid`；缺字段/形状不合法时返回 `None`（消费方回退对角）。"""
     if not isinstance(meta, dict):
         return None
@@ -151,7 +153,7 @@ def metric_jacobian_from_meta(meta: dict[str, Any] | None) -> np.ndarray | None:
     return data.reshape(gh, gw, 2, 2)
 
 
-def save_metric_jacobian_npz(path: str | Path, j_grid: np.ndarray) -> bool:
+def save_metric_jacobian_npz(path: str | Path, j_grid: Frame) -> bool:
     """把 `J_grid` 写入 `metric_field.npz`（离线导出与缓存复用入口）。"""
     arr = np.asarray(j_grid, dtype=np.float32)
     if arr.ndim != 4 or arr.shape[2:] != (2, 2):
@@ -166,7 +168,7 @@ def save_metric_jacobian_npz(path: str | Path, j_grid: np.ndarray) -> bool:
         return False
 
 
-def load_metric_jacobian_npz(path: str | Path, grid_w: int, grid_h: int) -> np.ndarray | None:
+def load_metric_jacobian_npz(path: str | Path, grid_w: int, grid_h: int) -> Frame | None:
     """读取 `metric_field.npz`；尺寸与当前栅格不符（重建图后旧缓存）时返回 `None`。"""
     target = Path(path)
     if not target.is_file():
@@ -184,7 +186,7 @@ def load_metric_jacobian_npz(path: str | Path, grid_w: int, grid_h: int) -> np.n
 def load_or_build(
     meta: dict[str, Any] | None, grid_w: int, grid_h: int, *, npz_path: str | Path | None = None,
     y_speed_scale: float | None = None, attach: bool = True,
-) -> np.ndarray:
+) -> Frame:
     """优先复用 `meta["metric_jacobian"]` / `metric_field.npz`，缺失或尺寸不符才重建并回写。
 
     `attach=True` 且传入 `meta` 字典时顺带写入 `meta["metric_jacobian"]`，供 Wave 2 的

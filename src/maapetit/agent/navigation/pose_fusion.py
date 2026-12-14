@@ -13,6 +13,7 @@ import math
 import time
 from typing import Any
 
+from maapetit.agent.img_types import Frame
 from ._pose_reprobe import (
     DetailedPanoLocate, _strip_player_mask, _tile_preproc, locate_player_on_pano_720p, locate_player_on_pano_detailed,
 )
@@ -625,7 +626,7 @@ def _step_grid_swipe(dc: int, dr: int, *, h_swipe_px: int = 340, v_swipe_px: int
 
 
 def reprobe_player_on_map(
-    runtime: Any, pano_cache: IslandPanoramaCache, h_rect: np.ndarray,
+    runtime: Any, pano_cache: IslandPanoramaCache, h_rect: Frame,
     *, predicted_xy: tuple[float, float] | None = None, self_name: str | None = None,
     planet_name: str | None = None, viewport_step_xy: tuple[float, float] | None = None,
     grid_rows: int = 3, grid_cols: int = 3, max_directed_swipes: int = 3,
@@ -648,7 +649,7 @@ def reprobe_player_on_map(
         if callable(log_fn := getattr(runtime, "log", None)):
             log_fn(f"重定位未命中（{reason}）：网格 {grid_rows}×{grid_cols}，已滑动 {swipes_used} 步，末次状态={last_state}。", detail=True)
 
-    def _center_on(frame: np.ndarray | None, frame_xy: tuple[float, float]) -> None:
+    def _center_on(frame: Frame | None, frame_xy: tuple[float, float]) -> None:
         """把玩家拖到地图视口正中。
 
         对不准也没关系——pano 坐标已经定住了，居中只是让下次开图时玩家落在
@@ -668,26 +669,28 @@ def reprobe_player_on_map(
         runtime.swipe(int(round(sx)), int(round(sy)), int(round(ex)), int(round(ey)),
                       duration_ms=280, post_delay=0.22)
 
-    def _to_anchor(det: DetailedPanoLocate, frame: np.ndarray | None, *, used_spiral: bool) -> PlayerMapAnchor:
+    def _to_anchor(det: DetailedPanoLocate, frame: Frame | None, *, used_spiral: bool) -> PlayerMapAnchor:
         nonlocal swipes_used
-        assert det.pano_xy is not None and det.frame_xy is not None
+        pano_xy, frame_xy = det.pano_xy, det.frame_xy
+        assert pano_xy is not None and frame_xy is not None
         if det.is_blurred and frame is not None and not runtime.stopped:
-            _center_on(frame, det.frame_xy)
+            _center_on(frame, frame_xy)
             swipes_used += 1
             refreshed = runtime.capture()
             if refreshed is not None and session.is_visible(refreshed, runtime=runtime):
                 det_clear, _ = _inspect(refreshed, use_hint=True)
                 if det_clear is not None and det_clear.pano_xy is not None and det_clear.frame_xy is not None:
+                    pano_xy, frame_xy = det_clear.pano_xy, det_clear.frame_xy
                     det, frame = det_clear, refreshed
-        _center_on(frame, det.frame_xy)
+        _center_on(frame, frame_xy)
         return PlayerMapAnchor(
-            round(det.pano_xy[0], 2), round(det.pano_xy[1], 2), round(det.yaw_deg, 2), round(det.confidence, 3),
-            swipes_used, used_spiral, det.frame_xy, yaw_known=det.yaw_known, source=det.source,
+            round(pano_xy[0], 2), round(pano_xy[1], 2), round(det.yaw_deg, 2), round(det.confidence, 3),
+            swipes_used, used_spiral, frame_xy, yaw_known=det.yaw_known, source=det.source,
             discovered_name=det.discovered_name, ambiguous=det.ambiguous, candidates_pano=det.candidates_pano,
         )
 
     def _inspect(
-        fr: np.ndarray | None,
+        fr: Frame | None,
         *,
         use_hint: bool = False,
         known_frame_xy: tuple[float, float] | None = None,
@@ -716,7 +719,7 @@ def reprobe_player_on_map(
         return (None, None)
 
     def _follow_arrows(
-        cur_fr: np.ndarray, init_dir: tuple[float, float], *, used_spiral: bool,
+        cur_fr: Frame, init_dir: tuple[float, float], *, used_spiral: bool,
     ) -> tuple[PlayerMapAnchor | None, bool]:
         """沿离屏名字+小箭头反向拖拽追踪（最多 `max_arrow_swipes` 步，含防乒乓与连 2 步未动保护）。"""
         nonlocal swipes_used

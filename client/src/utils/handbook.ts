@@ -1,3 +1,5 @@
+import { matchesPinyinQuery } from './pinyinSearch';
+
 export interface HandbookNames {
   'zh-CN': string;
   'zh-TW': string;
@@ -10,8 +12,7 @@ export function handbookName(names: HandbookNames, language: string): string {
 }
 
 export function matchesHandbookQuery(query: string, ...values: (string | undefined)[]): boolean {
-  const needle = query.normalize('NFKC').trim().toLowerCase();
-  return values.some((value) => value?.normalize('NFKC').toLowerCase().includes(needle));
+  return matchesPinyinQuery(query, ...values);
 }
 
 export function matchesProgress(mode: 'all' | 'missing' | 'owned', owned: boolean): boolean {

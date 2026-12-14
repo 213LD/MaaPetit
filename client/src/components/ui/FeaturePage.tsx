@@ -69,13 +69,14 @@ export function Stat({ label, value, detail, warn }: { label: string; value: Rea
   </div>;
 }
 
-export function Segmented<T extends string>({ value, options, onChange, label }: {
+export function Segmented<T extends string>({ value, options, onChange, label, className }: {
   value: T;
   options: readonly (readonly [T, string])[];
   onChange: (value: T) => void;
   label: string;
+  className?: string;
 }) {
-  return <div role="group" aria-label={label} className="mp-segmented shrink-0">
+  return <div role="group" aria-label={label} className={clsx('mp-segmented shrink-0', className)}>
     {options.map(([id, text]) => <button key={id} type="button" onClick={() => onChange(id)} aria-pressed={value === id}
       className={clsx('mp-seg-item', value === id && 'active')}>{text}</button>)}
   </div>;

@@ -1,19 +1,44 @@
 import { useModalFocusTrap } from './ui/Modal';
 import { DialogFrame } from './ui/DialogFrame';
+import { MobileNavTrigger } from './shell/MobileNavTrigger';
 import { FlowerFormula, FlowerHandbookDetail } from './handbook/FlowerHandbookDetail';
+import { FlowerBreedBoard } from './FlowerBreedBoard';
+import { FlowerBreedingChart } from './FlowerBreedingChart';
+import { ColorChip } from './FlowerColorChip';
 import { HandbookBack, HandbookCard, HandbookChoice, HandbookLayoutToggle, HandbookMark, HandbookProgressPill, HandbookSearch, HandbookSection,
   handbookSelected, type HandbookLayout, type ProgressFilter } from './handbook/HandbookUI';
 import { HandbookItemIcon } from './handbook/HandbookItemIcon';
 import { flowerPinyin, getFlowerDetails } from '@/utils/handbookFlowers';
+import {
+  FLOWER_INVENTORY_KEY,
+  KNOWN_FLOWER_KEYS,
+  getInventoryLayoutInputs,
+  readInventory,
+  type FlowerInventory,
+} from '@/utils/flowerBoard';
+import {
+  CUSTOM_GARDEN_MAX_SIZE,
+  CUSTOM_GARDEN_MIN_SIZE,
+  FLOWER_PLAN_KEY,
+  MAX_MAX_FLOWER_COUNT,
+  defaultFlowerTrial,
+  flowerPlanSettings,
+  getTargetPriority,
+  loadFlowerPlan,
+  type FlowerPlan,
+} from '@/utils/flowerPlan';
 import { matchesHandbookQuery, matchesProgress } from '@/utils/handbook';
 import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useSaveWorkbenchProgress } from '@/hooks/useSaveWorkbenchProgress';
 import clsx from 'clsx';
+import { SelectDropdown } from './ui/SelectDropdown';
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
   Ban,
   BarChart3,
   BookOpen,
@@ -27,6 +52,7 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
+  Sprout,
   Trash2,
   Wand2,
   X,
@@ -37,6 +63,7 @@ import {
   FLOWER_FAMILIES,
   WATER_BONUS_INFO,
   buildBreedingTree,
+  canToggleMultiRecipe,
   computeEffectiveBreedingRate,
   estimateYieldDistribution,
   evaluateGarden,
@@ -49,10 +76,11 @@ import {
   getFlowerCategoryLabel,
   getFlowerDisplayName,
   getFlowerIconName,
+  getMultiRecipeByproductColors,
+  getMultiRecipeTopology,
   getNextUnlockableRecipes,
-  getRecipeByproductColors,
   getWaterBonusPct,
-  solveOptimalFlowerLayout,
+  solveMultiRecipeFlowerLayout,
   type BoundaryMode,
   type BreedingTreeNode,
   type FlowerCategoryId,
@@ -61,17 +89,12 @@ import {
   type FlowerPlantCell,
   type FlowerRecipe,
   type QuantityMode,
-  type SolveObjective,
-  type SpaceMode,
 } from '@/utils/flowerHybrid';
 
 const OWNED_STORAGE_KEY = 'maapetit-flower-owned-v1';
 const MAX_COUNT_STORAGE_KEY = 'maapetit-flower-max-count-v1';
 const DEFAULT_MAX_FLOWER_COUNT = 50;
 const MIN_MAX_FLOWER_COUNT = 4;
-const MAX_MAX_FLOWER_COUNT = 300;
-const CUSTOM_GARDEN_MIN_SIZE = 3;
-const CUSTOM_GARDEN_MAX_SIZE = 16;
 const CUSTOM_GARDEN_SIZE_OPTIONS = Array.from(
   { length: CUSTOM_GARDEN_MAX_SIZE - CUSTOM_GARDEN_MIN_SIZE + 1 },
   (_, idx) => CUSTOM_GARDEN_MIN_SIZE + idx,
@@ -82,8 +105,7 @@ const GARDEN_SIZE_PRESETS = [
   { rows: 9, cols: 9, label: '9×9' },
 ] as const;
 
-type WorkbenchTab = 'recipes' | 'simulator' | 'collection';
-type CustomTool = 'obstacle' | 'plant';
+type WorkbenchTab = 'recipes' | 'simulator' | 'board' | 'collection';
 
 interface FlowerWorkbenchModalProps {
   open: boolean;
@@ -172,10 +194,6 @@ function QuantityNumberInput({
   );
 }
 
-const KNOWN_FLOWER_KEYS = new Set(FLOWER_FAMILIES.flatMap(({ id }) =>
-  getFamilyColorTiers(id).map(({ color }) => flowerKey(id, color)),
-));
-
 function loadOwnedSet(): Set<string> {
   try {
     const raw = localStorage.getItem(OWNED_STORAGE_KEY);
@@ -196,31 +214,9 @@ function loadOwnedSet(): Set<string> {
   return new Set(getAllBaseFlowerKeys());
 }
 
-function ColorChip({
-  family,
-  color,
-  size = 'md',
-  showFamily = false,
-}: {
-  family: FlowerFamilyId;
-  color: FlowerColorId;
-  size?: 'sm' | 'md';
-  showFamily?: boolean;
-}) {
-  const sw = COLOR_SWATCHES[color];
-  const label = showFamily ? getFlowerDisplayName(family, color) : getColorName(family, color);
-  return (
-    <span
-      className={clsx(
-        'inline-flex items-center gap-1.5 rounded-full border border-border bg-bg-primary font-semibold whitespace-nowrap text-text-primary shadow-xs',
-        size === 'sm' ? 'px-2.5 py-0.5 text-xs' : 'px-3 py-1 text-sm',
-      )}
-    >
-      <span aria-hidden="true" className="h-2.5 w-2.5 shrink-0 rounded-full border border-border"
-        style={{ background: sw.accent ? `linear-gradient(135deg, ${sw.bg} 55%, ${sw.accent} 100%)` : sw.bg }} />
-      {label}
-    </span>
-  );
+function qualityTone(quality: string) {
+  if (quality === 'gold' || quality === 'purple') return quality;
+  return quality === 'blue' ? 'accent' : 'neutral';
 }
 
 function BreedingTreeView({
@@ -315,7 +311,14 @@ export function FlowerWorkbenchModal({
 }: FlowerWorkbenchModalProps) {
   const { t } = useTranslation();
   const isPage = variant === 'page';
-  const [tab, setTab] = useState<WorkbenchTab>('recipes');
+  const [initial] = useState(() => ({ ...loadFlowerPlan(), maxFlowerCount: loadMaxFlowerCount() }));
+  const [tab, setTab] = useState<WorkbenchTab>(initial.showSimulator ? 'simulator' : 'recipes');
+  const [boardTarget, setBoardTarget] = useState<FlowerFamilyId | null>(null);
+  const openTab = (next: WorkbenchTab, editFamily: FlowerFamilyId | null = null) => {
+    setDetailColor(null);
+    setBoardTarget(editFamily);
+    setTab(next);
+  };
   const [category, setCategory] = useState<FlowerCategoryId | 'all'>('all');
   const [collectionCategory, setCollectionCategory] = useState<FlowerCategoryId | 'all'>('all');
   const [selectedFamily, setSelectedFamily] = useState<FlowerFamilyId>('moon_rose');
@@ -351,40 +354,25 @@ export function FlowerWorkbenchModal({
   // 收集进度（本地持久化）
   const [owned, setOwned] = useState<Set<string>>(() => loadOwnedSet());
 
-  // 双约束排阵求解器状态（默认：不限空间 + 数量约束基准）
-  const [spaceMode, setSpaceMode] = useState<SpaceMode>('unbounded');
-  const [customRows, setCustomRows] = useState(7);
-  const [customCols, setCustomCols] = useState(7);
-  const [customObstacles, setCustomObstacles] = useState<boolean[]>(() =>
-    new Array<boolean>(49).fill(false),
-  );
-  const [boundaryMode, setBoundaryMode] = useState<BoundaryMode>('open_grass');
-  const [customTool, setCustomTool] = useState<CustomTool>('obstacle');
-
-  const [simFamily, setSimFamily] = useState<FlowerFamilyId>('moon_rose');
-  const [activeRecipeId, setActiveRecipeId] = useState<string>(
-    () => getFamilyRecipes('moon_rose')[0]?.id ?? '',
-  );
-  const [quantityMode, setQuantityMode] = useState<QuantityMode>('fixed_pair');
-  const [maxFlowerCount, setMaxFlowerCount] = useState<number>(() => loadMaxFlowerCount());
+  const [inventory, setInventory] = useState(readInventory);
+  const [plan, setPlan] = useState(initial.plan);
+  const {
+    spaceMode, customRows, customCols, customObstacles, boundaryMode, customTool,
+    simFamily, activeTargets, quantityMode, colorCounts, totalCount, strictNoByproduct,
+    objective, priorityMode, customOrder, guestWaterCount, npcWaterCount, baseRatePct,
+    brushColor, manualCells,
+  } = plan;
+  const updatePlan = (changes: Partial<FlowerPlan>) => setPlan(prev => ({ ...prev, ...changes }));
+  const reSolve = (changes: Partial<FlowerPlan> = {}) => updatePlan({ ...changes, manualCells: null });
+  const [maxFlowerCount, setMaxFlowerCount] = useState(initial.maxFlowerCount);
   const [maxCountDraft, setMaxCountDraft] = useState<string>(() => String(maxFlowerCount));
-  const [countA, setCountA] = useState(4);
-  const [countB, setCountB] = useState(4);
-  const [totalCount, setTotalCount] = useState(10);
-  const [strictNoByproduct, setStrictNoByproduct] = useState(false);
-  const [objective, setObjective] = useState<SolveObjective>('max_judgments');
-
-  // 浇水加成与期望概率参考参数
-  const [guestWaterCount, setGuestWaterCount] = useState(0);
-  const [npcWaterCount, setNpcWaterCount] = useState(0);
-  const [baseRatePct, setBaseRatePct] = useState(8);
-
-  // 自定义地形下手动微调覆盖层（null 表示展示实时自动求解结果）
-  const [brushColor, setBrushColor] = useState<FlowerColorId | null>('pink');
-  const [manualCells, setManualCells] = useState<Array<FlowerPlantCell | null> | null>(null);
   const [isPainting, setIsPainting] = useState(false);
 
   const saveFailed = useSaveWorkbenchProgress(OWNED_STORAGE_KEY, owned, open);
+  const inventorySaveFailed = useSaveWorkbenchProgress(FLOWER_INVENTORY_KEY, inventory, open);
+  // 只在选中目标、优先级或地形等设置发生变化时写盘，跳过临时试算。
+  const settings = JSON.stringify({ plan: flowerPlanSettings(plan), showSimulator: tab === 'simulator' });
+  const planSaveFailed = useSaveWorkbenchProgress(FLOWER_PLAN_KEY, settings, open, String);
 
   const maxCountSaveFailed = useSaveWorkbenchProgress(MAX_COUNT_STORAGE_KEY, maxFlowerCount, open, String);
 
@@ -437,22 +425,40 @@ export function FlowerWorkbenchModal({
 
   const simTiers = useMemo(() => getFamilyColorTiers(simFamily), [simFamily]);
   const simRecipes = useMemo(() => getFamilyRecipes(simFamily), [simFamily]);
-  const activeRecipe = useMemo(
-    () => simRecipes.find((r) => r.id === activeRecipeId) ?? simRecipes[0],
-    [simRecipes, activeRecipeId],
+  const activeRecipes = useMemo(() => {
+    const selected = simRecipes.filter((r) => activeTargets.includes(r.result));
+    if (selected.length > 0) return selected;
+    return simRecipes[0] ? [simRecipes[0]] : [];
+  }, [simRecipes, activeTargets]);
+  const activeRecipe = activeRecipes[0];
+  const multiTopology = useMemo(() => getMultiRecipeTopology(activeRecipes), [activeRecipes]);
+  const parentColors = multiTopology.parentColors;
+  const targetColors = multiTopology.targetColors;
+  const priority = useMemo(
+    () => getTargetPriority(simFamily, targetColors, priorityMode, customOrder),
+    [simFamily, targetColors, priorityMode, customOrder],
   );
-  const isSelfCross = activeRecipe ? activeRecipe.parentA === activeRecipe.parentB : false;
-  const byproductRiskColors = useMemo(
+  const moveTarget = (index: number, offset: number) => {
+    const order = [...priority.ordered];
+    const other = index + offset;
+    [order[index], order[other]] = [order[other], order[index]];
+    updatePlan({ customOrder: order });
+  };
+  const isMultiRecipe = activeRecipes.length > 1;
+  const isSelfCross =
+    activeRecipes.length === 1 && activeRecipes[0].parentA === activeRecipes[0].parentB;
+  const familySupportsMultiRecipe = useMemo(
     () =>
-      activeRecipe
-        ? getRecipeByproductColors(
-            activeRecipe.family,
-            activeRecipe.parentA,
-            activeRecipe.parentB,
-            activeRecipe.result,
-          )
-        : [],
-    [activeRecipe],
+      isMultiRecipe ||
+      simRecipes.some(
+        (r) => !activeRecipes.some((s) => s.id === r.id) && canToggleMultiRecipe(activeRecipes, r),
+      ),
+    [simRecipes, activeRecipes, isMultiRecipe],
+  );
+
+  const byproductRiskColors = useMemo(
+    () => getMultiRecipeByproductColors(activeRecipes),
+    [activeRecipes],
   );
 
   const effectiveRate = useMemo(
@@ -460,19 +466,52 @@ export function FlowerWorkbenchModal({
     [baseRatePct, guestWaterCount, npcWaterCount],
   );
 
+  const boardInputs = useMemo(
+    () => getInventoryLayoutInputs(activeRecipes, inventory),
+    [activeRecipes, inventory],
+  );
+  const useInventory = quantityMode === 'inventory';
+  const changeInventory = (next: FlowerInventory) => {
+    setInventory(next);
+    const affectsPlan = parentColors.some(color => {
+      const key = flowerKey(simFamily, color);
+      return next[key] !== inventory[key];
+    });
+    if (affectsPlan) reSolve({ quantityMode: 'inventory', colorCounts: {} });
+  };
+
+  const startTrial = () => reSolve({ quantityMode: 'fixed_pair' });
+  useEffect(() => {
+    if (!open) {
+      setPlan(prev => ({ ...prev, ...defaultFlowerTrial(activeRecipe?.parentA ?? null) }));
+    }
+  }, [open, activeRecipe]);
+
   const effectiveQuantityMode: QuantityMode =
-    spaceMode === 'unbounded' && quantityMode === 'unlimited'
+    useInventory || (spaceMode === 'unbounded' && quantityMode === 'unlimited')
       ? 'fixed_pair'
       : isSelfCross && quantityMode === 'auto_split'
         ? 'fixed_pair'
         : quantityMode;
 
-  const effCountA = Math.max(isSelfCross ? 2 : 1, Math.min(maxFlowerCount, countA));
-  const effCountB = Math.max(1, Math.min(maxFlowerCount, countB));
-  const effTotalCount = Math.max(2, Math.min(maxFlowerCount, totalCount));
-  const deferredCountA = useDeferredValue(effCountA);
-  const deferredCountB = useDeferredValue(effCountB);
+  const effColorCounts = useMemo(() => {
+    const out: Partial<Record<FlowerColorId, number>> = {};
+    const minEach = isSelfCross ? 2 : 1;
+    for (const color of parentColors) {
+      const stock = boardInputs.colorCounts[color];
+      out[color] = Math.max(minEach, Math.min(maxFlowerCount, colorCounts[color] ?? (stock || 4)));
+    }
+    return out;
+  }, [parentColors, colorCounts, maxFlowerCount, isSelfCross, boardInputs]);
+
+  const minTotalForAutoSplit = Math.min(maxFlowerCount, Math.max(2, parentColors.length));
+  const effTotalCount = Math.max(minTotalForAutoSplit, Math.min(maxFlowerCount, totalCount));
+  const deferredColorCounts = useDeferredValue(effColorCounts);
   const deferredTotalCount = useDeferredValue(effTotalCount);
+
+  const setParentColorCount = (color: FlowerColorId, next: number) => {
+    reSolve({ colorCounts: { ...colorCounts, [color]: next } });
+  };
 
   const commitMaxFlowerCount = (raw: string) => {
     const parsed = Number.parseInt(raw, 10);
@@ -481,53 +520,48 @@ export function FlowerWorkbenchModal({
       : maxFlowerCount;
     setMaxFlowerCount(next);
     setMaxCountDraft(String(next));
-    setCountA((prev) => Math.max(isSelfCross ? 2 : 1, Math.min(next, prev)));
-    setCountB((prev) => Math.max(1, Math.min(next, prev)));
-    setTotalCount((prev) => Math.max(2, Math.min(next, prev)));
+    const updated = { ...colorCounts };
+    for (const color of Object.keys(updated) as FlowerColorId[]) {
+      updated[color] = Math.max(isSelfCross ? 2 : 1, Math.min(next, updated[color]!));
+    }
+    updatePlan({
+      colorCounts: updated,
+      totalCount: Math.max(minTotalForAutoSplit, Math.min(next, totalCount)),
+    });
   };
 
+  const solveRecipes = useInventory ? boardInputs.recipes : activeRecipes;
+  const solveCounts = useInventory ? boardInputs.colorCounts : deferredColorCounts;
+  const showingSimulator = open && tab === 'simulator';
   const solvedLayout = useMemo(() => {
-    if (!activeRecipe) {
-      return {
-        rows: customRows,
-        cols: customCols,
-        cells: new Array<FlowerPlantCell | null>(customRows * customCols).fill(null),
-        obstacles: customObstacles,
-        boundaryMode,
-        usedA: 0,
-        usedB: 0,
-        unusedA: 0,
-        unusedB: 0,
-      };
-    }
-    return solveOptimalFlowerLayout({
-      family: activeRecipe.family,
-      parentA: activeRecipe.parentA,
-      parentB: activeRecipe.parentB,
-      targetColor: activeRecipe.result,
+    return solveMultiRecipeFlowerLayout({
+      family: simFamily,
+      recipes: showingSimulator ? solveRecipes : [],
+      targetRanks: priority.ranks,
       spaceMode,
       rows: customRows,
       cols: customCols,
-      obstacles: customObstacles,
+      obstacles: spaceMode === 'custom' ? customObstacles : undefined,
       boundaryMode,
       quantityMode: effectiveQuantityMode,
-      countA: deferredCountA,
-      countB: deferredCountB,
+      colorCounts: solveCounts,
       totalCount: deferredTotalCount,
       strictNoByproduct,
       objective,
       effectiveRate,
     });
   }, [
-    activeRecipe,
+    showingSimulator,
+    priority,
+    simFamily,
+    solveRecipes,
     spaceMode,
     customRows,
     customCols,
     customObstacles,
     boundaryMode,
     effectiveQuantityMode,
-    deferredCountA,
-    deferredCountB,
+    solveCounts,
     deferredTotalCount,
     strictNoByproduct,
     objective,
@@ -551,9 +585,9 @@ export function FlowerWorkbenchModal({
         obstacles: displayObstacles,
         boundaryMode: displayBoundary,
         targetFamily: activeRecipe?.family,
-        targetColor: activeRecipe?.result,
+        targetColors,
       }),
-    [displayRows, displayCols, displayCells, displayObstacles, displayBoundary, activeRecipe],
+    [displayRows, displayCols, displayCells, displayObstacles, displayBoundary, activeRecipe, targetColors],
   );
 
   const yieldEstimate = useMemo(
@@ -562,7 +596,7 @@ export function FlowerWorkbenchModal({
         obstacles: displayObstacles,
         boundaryMode: displayBoundary,
         targetFamily: activeRecipe?.family,
-        targetColor: activeRecipe?.result,
+        targetColors,
         baseRate: baseRatePct / 100,
         guestWaterCount,
         npcWaterCount,
@@ -574,6 +608,7 @@ export function FlowerWorkbenchModal({
       displayObstacles,
       displayBoundary,
       activeRecipe,
+      targetColors,
       baseRatePct,
       guestWaterCount,
       npcWaterCount,
@@ -583,60 +618,36 @@ export function FlowerWorkbenchModal({
   const handleResizeCustomGarden = (nextRows: number, nextCols: number) => {
     const r = Math.max(CUSTOM_GARDEN_MIN_SIZE, Math.min(CUSTOM_GARDEN_MAX_SIZE, nextRows));
     const c = Math.max(CUSTOM_GARDEN_MIN_SIZE, Math.min(CUSTOM_GARDEN_MAX_SIZE, nextCols));
-    setCustomObstacles((prev) => {
-      const next = new Array<boolean>(r * c).fill(false);
-      for (let y = 0; y < Math.min(r, customRows); y++) {
-        for (let x = 0; x < Math.min(c, customCols); x++) {
-          next[y * c + x] = prev[y * customCols + x] ?? false;
-        }
+    const next = new Array<boolean>(r * c).fill(false);
+    for (let y = 0; y < Math.min(r, customRows); y++) {
+      for (let x = 0; x < Math.min(c, customCols); x++) {
+        next[y * c + x] = customObstacles[y * customCols + x];
       }
-      return next;
-    });
-    setCustomRows(r);
-    setCustomCols(c);
-    setManualCells(null);
+    }
+    reSolve({ customRows: r, customCols: c, customObstacles: next });
   };
 
   const handleEnterCustomFromSolved = () => {
     const targetR = Math.max(5, Math.min(CUSTOM_GARDEN_MAX_SIZE, solvedLayout.rows + 2));
     const targetC = Math.max(5, Math.min(CUSTOM_GARDEN_MAX_SIZE, solvedLayout.cols + 2));
-    setCustomRows(targetR);
-    setCustomCols(targetC);
-    setCustomObstacles(new Array<boolean>(targetR * targetC).fill(false));
-    setBoundaryMode('open_grass');
-    setCustomTool('obstacle');
-    setManualCells(null);
-    setSpaceMode('custom');
+    reSolve({
+      customRows: targetR, customCols: targetC,
+      customObstacles: new Array<boolean>(targetR * targetC).fill(false),
+      boundaryMode: 'open_grass', customTool: 'obstacle', spaceMode: 'custom',
+    });
   };
 
   const applyCustomCellAction = (index: number, isRightClick = false) => {
     if (spaceMode !== 'custom') return;
-    if (customTool === 'obstacle') {
-      const nextBlocked = !isRightClick;
-      setCustomObstacles((prev) => {
-        if (prev[index] === nextBlocked) return prev;
-        const copy = [...prev];
-        copy[index] = nextBlocked;
-        return copy;
-      });
-      setManualCells(null);
-      return;
-    }
-
-    // 手动摆花模式：障碍格不种花（右键可顺手清掉障碍）
-    if (customObstacles[index]) {
-      if (isRightClick) {
-        setCustomObstacles((prev) => {
-          const copy = [...prev];
-          copy[index] = false;
-          return copy;
-        });
+    setPlan((prev) => {
+      if (customTool === 'obstacle' || prev.customObstacles[index]) {
+        if (prev.customObstacles[index] === !isRightClick) return prev;
+        const obstacles = [...prev.customObstacles];
+        obstacles[index] = !isRightClick;
+        return { ...prev, customObstacles: obstacles, manualCells: customTool === 'obstacle' ? null : prev.manualCells };
       }
-      return;
-    }
 
-    setManualCells((prev) => {
-      const base = prev && prev.length === customRows * customCols ? prev : [...solvedLayout.cells];
+      const base = prev.manualCells ?? solvedLayout.cells;
       const nextVal: FlowerPlantCell | null =
         isRightClick || brushColor === null ? null : { family: simFamily, color: brushColor };
       const curr = base[index];
@@ -651,21 +662,39 @@ export function FlowerWorkbenchModal({
       }
       const copy = [...base];
       copy[index] = nextVal;
-      return copy;
+      return { ...prev, manualCells: copy };
+    });
+  };
+
+  const chooseRecipe = (family: FlowerFamilyId, recipe?: FlowerRecipe, resetQuantity = false) => {
+    reSolve({
+      simFamily: family,
+      activeTargets: recipe ? [recipe.result] : [],
+      brushColor: recipe?.parentA ?? null,
+      customOrder: family === simFamily ? customOrder : [],
+      ...((family !== simFamily || resetQuantity) && { quantityMode: 'inventory', colorCounts: {} }),
     });
   };
 
   const handleSelectSimRecipe = (recipe: FlowerRecipe) => {
-    setSimFamily(recipe.family);
-    setActiveRecipeId(recipe.id);
-    setBrushColor(recipe.parentA);
-    setManualCells(null);
+    // 路线图中点击产物切到单配方，旁边的加号和勾选按钮负责混种。
+    chooseRecipe(recipe.family, recipe);
+  };
+
+  const handleToggleMultiRecipe = (recipe: FlowerRecipe) => {
+    if (recipe.family !== simFamily || !canToggleMultiRecipe(activeRecipes, recipe)) {
+      chooseRecipe(recipe.family, recipe);
+      return;
+    }
+    const nextTargets = targetColors.includes(recipe.result)
+      ? targetColors.filter(color => color !== recipe.result)
+      : [...targetColors, recipe.result];
+    reSolve({ activeTargets: nextTargets });
   };
 
   const handleSimulateRecipe = (recipe: FlowerRecipe) => {
-    handleSelectSimRecipe(recipe);
-    setDetailColor(null);
-    setTab('simulator');
+    chooseRecipe(recipe.family, recipe, true);
+    openTab('simulator');
   };
 
   const toggleOwned = (family: FlowerFamilyId, color: FlowerColorId) => {
@@ -704,6 +733,8 @@ export function FlowerWorkbenchModal({
   const flowerTabs = [
     { id: 'recipes', label: t('flowerWorkbench.tabRecipes'), icon: BookOpen },
     { id: 'simulator', label: t('flowerWorkbench.tabSimulator'), icon: Grid3X3 },
+    // #212 种花辅助看板：勾库存 → 现场算能配的组合
+    { id: 'board', label: t('flowerWorkbench.tabBoard'), icon: Sprout },
     {
       id: 'collection',
       label: t('flowerWorkbench.tabCollection'),
@@ -714,46 +745,52 @@ export function FlowerWorkbenchModal({
 
   const workbenchContent = (
     <>
-      {(saveFailed || maxCountSaveFailed) && (
+      {(saveFailed || inventorySaveFailed || maxCountSaveFailed || planSaveFailed) && (
         <p role="alert" className="shrink-0 border-b border-warning/30 bg-warning/10 px-6 py-2 text-sm text-text-primary">
-          {t('common.workbenchSaveFailed')}
+          {inventorySaveFailed || planSaveFailed || maxCountSaveFailed
+            ? t('flowerWorkbench.planSaveFailed') : t('common.workbenchSaveFailed')}
         </p>
       )}
       {isPage ? (
-        <header className="mp-page-header">
-          <div className="mp-page-header-left">
-            {backBanner}
-            <div role="tablist" aria-label={t('flowerWorkbench.title')} className="mp-rail">
-              <div className="mp-rail-scroll">
-                {flowerTabs.map((item) => {
-                  const active = tab === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => {
-                        setDetailColor(null);
-                        setTab(item.id);
-                      }}
-                      className={clsx('mp-rail-tab', active && 'is-active')}
-                    >
-                      <span>{item.label}</span>
-                    </button>
-                  );
-                })}
+        <>
+          <header className="mp-page-header">
+            <div className="mp-page-header-left">
+              <MobileNavTrigger />
+              {backBanner && <span className="hidden md:inline-flex shrink-0">{backBanner}</span>}
+              <div role="tablist" aria-label={t('flowerWorkbench.title')} className="mp-rail min-w-0">
+                <div className="mp-rail-scroll">
+                  {flowerTabs.map((item) => {
+                    const active = tab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => openTab(item.id)}
+                        className={clsx('mp-rail-tab', active && 'is-active')}
+                      >
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
-          </div>
-          <div className="mp-page-header-right">
-            <HandbookProgressPill
-              label="花色收集"
-              current={owned.size}
-              total={totalCatalogColors}
-            />
-          </div>
-        </header>
+            <div className="mp-page-header-right">
+              <HandbookProgressPill
+                label={t('handbook.flowerColorPill', '花色收集')}
+                current={owned.size}
+                total={totalCatalogColors}
+              />
+            </div>
+          </header>
+          {backBanner && (
+            <div className="md:hidden shrink-0 h-[34px] px-3 border-b border-[var(--mp-selected-border)] bg-[var(--mp-accent-soft)] flex items-center">
+              {backBanner}
+            </div>
+          )}
+        </>
       ) : (
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border bg-bg-secondary px-6 py-4">
           <div className="flex items-center gap-3.5 min-w-0">
@@ -779,7 +816,7 @@ export function FlowerWorkbenchModal({
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => { setDetailColor(null); setTab(item.id); }}
+                    onClick={() => openTab(item.id)}
                     className={clsx(
                       'inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-all',
                       active
@@ -818,7 +855,7 @@ export function FlowerWorkbenchModal({
       )}
 
       {/* 主体滚动区 */}
-      <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+      <div key={tab} className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
         {!isPage && detailColor ? <div key={flowerKey(selectedFamily, detailColor)} className="space-y-4">
           <HandbookBack onBack={() => setDetailColor(null)} />
           <FlowerHandbookDetail family={selectedFamily} color={detailColor}
@@ -838,7 +875,7 @@ export function FlowerWorkbenchModal({
                 <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
                   <HandbookSearch
                     value={query}
-                    placeholder="搜索花色或拼音（如 hrmj）"
+                    placeholder="搜索花色或拼音（如 hryj）"
                     onChange={(value) => {
                       setQuery(value);
                       const match = filteredFamilies.find(({ id }) =>
@@ -993,14 +1030,6 @@ export function FlowerWorkbenchModal({
                       const info = getFlowerDetails(selectedFamily, color);
                       const recipe = familyRecipes.find((entry) => entry.result === color);
                       const quality = qualityOf(color, generation);
-                      const qualityTone =
-                        quality === 'gold'
-                          ? 'gold'
-                          : quality === 'purple'
-                            ? 'purple'
-                            : quality === 'blue'
-                              ? 'accent'
-                              : 'neutral';
                       const source = info?.seed?.shops?.[0]?.name ?? info?.acquisition[0]?.name;
                       const genText =
                         generation === 0
@@ -1030,7 +1059,7 @@ export function FlowerWorkbenchModal({
                                 >
                                   {name}
                                 </button>
-                                <span className={clsx('mp-pill shrink-0', qualityTone)}>
+                                <span className={clsx('mp-pill shrink-0', qualityTone(quality))}>
                                   {t(`handbook.labels.${quality}`)}
                                 </span>
                               </div>
@@ -1280,10 +1309,7 @@ export function FlowerWorkbenchModal({
                       <div className="inline-flex rounded-xl border border-border bg-bg-secondary p-0.5">
                         <button
                           type="button"
-                          onClick={() => {
-                            setSpaceMode('unbounded');
-                            setManualCells(null);
-                          }}
+                          onClick={() => reSolve({ spaceMode: 'unbounded' })}
                           className={clsx(
                             'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors',
                             spaceMode === 'unbounded'
@@ -1296,10 +1322,7 @@ export function FlowerWorkbenchModal({
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            setSpaceMode('custom');
-                            setManualCells(null);
-                          }}
+                          onClick={() => reSolve({ spaceMode: 'custom' })}
                           className={clsx(
                             'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors',
                             spaceMode === 'custom'
@@ -1327,7 +1350,7 @@ export function FlowerWorkbenchModal({
                         {isManualOverride && (
                           <button
                             type="button"
-                            onClick={() => setManualCells(null)}
+                            onClick={() => reSolve()}
                             className="inline-flex items-center gap-1 rounded-lg border border-accent/45 bg-accent/12 px-2.5 py-1 text-xs font-semibold text-text-primary hover:bg-accent/20 transition-colors"
                           >
                             <Wand2 className="h-3.5 w-3.5" />
@@ -1336,10 +1359,7 @@ export function FlowerWorkbenchModal({
                         )}
                         <button
                           type="button"
-                          onClick={() => {
-                            setCustomObstacles(new Array<boolean>(customRows * customCols).fill(false));
-                            setManualCells(null);
-                          }}
+                          onClick={() => reSolve({ customObstacles: new Array<boolean>(customRows * customCols).fill(false) })}
                           className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-secondary px-2.5 py-1 text-xs font-medium text-text-secondary hover:bg-bg-hover hover:text-text-primary transition-colors"
                         >
                           <RotateCcw className="h-3.5 w-3.5" />
@@ -1347,10 +1367,7 @@ export function FlowerWorkbenchModal({
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            setCustomTool('plant');
-                            setManualCells(new Array<FlowerPlantCell | null>(customRows * customCols).fill(null));
-                          }}
+                          onClick={() => updatePlan({ customTool: 'plant', manualCells: new Array<FlowerPlantCell | null>(customRows * customCols).fill(null) })}
                           className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-secondary px-2.5 py-1 text-xs font-medium text-text-secondary hover:border-error/40 hover:bg-error/10 hover:underline transition-colors"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -1395,29 +1412,33 @@ export function FlowerWorkbenchModal({
                             </button>
                           );
                         })}
-                        <select
-                          value={customRows}
-                          onChange={(e) => handleResizeCustomGarden(Number(e.target.value), customCols)}
-                          className="rounded-lg border border-border bg-bg-secondary px-2 py-1 text-xs text-text-primary"
-                        >
-                          {CUSTOM_GARDEN_SIZE_OPTIONS.map((n) => (
-                            <option key={n} value={n}>
-                              {t('flowerWorkbench.rowsN', { n })}
-                            </option>
-                          ))}
-                        </select>
+                        <SelectDropdown
+                          ariaLabel={t('flowerWorkbench.rowsN', { n: customRows })}
+                          value={String(customRows)}
+                          onChange={(val) => handleResizeCustomGarden(Number(val), customCols)}
+                          align="start"
+                          minMenuWidth={104}
+                          className="min-w-[82px]"
+                          triggerClassName="!h-7 !rounded-lg !border-border !bg-bg-secondary !px-2 !py-0 !text-xs !text-text-primary"
+                          options={CUSTOM_GARDEN_SIZE_OPTIONS.map((n) => ({
+                            value: String(n),
+                            label: t('flowerWorkbench.rowsN', { n }),
+                          }))}
+                        />
                         <span className="text-text-secondary font-semibold">×</span>
-                        <select
-                          value={customCols}
-                          onChange={(e) => handleResizeCustomGarden(customRows, Number(e.target.value))}
-                          className="rounded-lg border border-border bg-bg-secondary px-2 py-1 text-xs text-text-primary"
-                        >
-                          {CUSTOM_GARDEN_SIZE_OPTIONS.map((n) => (
-                            <option key={n} value={n}>
-                              {t('flowerWorkbench.colsN', { n })}
-                            </option>
-                          ))}
-                        </select>
+                        <SelectDropdown
+                          ariaLabel={t('flowerWorkbench.colsN', { n: customCols })}
+                          value={String(customCols)}
+                          onChange={(val) => handleResizeCustomGarden(customRows, Number(val))}
+                          align="start"
+                          minMenuWidth={104}
+                          className="min-w-[82px]"
+                          triggerClassName="!h-7 !rounded-lg !border-border !bg-bg-secondary !px-2 !py-0 !text-xs !text-text-primary"
+                          options={CUSTOM_GARDEN_SIZE_OPTIONS.map((n) => ({
+                            value: String(n),
+                            label: t('flowerWorkbench.colsN', { n }),
+                          }))}
+                        />
                       </div>
 
                       {/* 边界模式 + 绘制工具 */}
@@ -1425,10 +1446,7 @@ export function FlowerWorkbenchModal({
                         <div className="inline-flex rounded-lg border border-border bg-bg-secondary p-0.5 text-xs">
                           <button
                             type="button"
-                            onClick={() => {
-                              setBoundaryMode('open_grass');
-                              setManualCells(null);
-                            }}
+                            onClick={() => reSolve({ boundaryMode: 'open_grass' })}
                             title={t('flowerWorkbench.boundaryOpenHint')}
                             className={clsx(
                               'rounded-md px-2.5 py-1 font-semibold transition-colors',
@@ -1441,10 +1459,7 @@ export function FlowerWorkbenchModal({
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              setBoundaryMode('walled');
-                              setManualCells(null);
-                            }}
+                            onClick={() => reSolve({ boundaryMode: 'walled' })}
                             title={t('flowerWorkbench.boundaryWalledHint')}
                             className={clsx(
                               'rounded-md px-2.5 py-1 font-semibold transition-colors',
@@ -1460,7 +1475,7 @@ export function FlowerWorkbenchModal({
                         <div className="inline-flex rounded-lg border border-border bg-bg-secondary p-0.5 text-xs">
                           <button
                             type="button"
-                            onClick={() => setCustomTool('obstacle')}
+                            onClick={() => updatePlan({ customTool: 'obstacle' })}
                             className={clsx(
                               'inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition-colors',
                               customTool === 'obstacle'
@@ -1473,7 +1488,7 @@ export function FlowerWorkbenchModal({
                           </button>
                           <button
                             type="button"
-                            onClick={() => setCustomTool('plant')}
+                            onClick={() => updatePlan({ customTool: 'plant' })}
                             className={clsx(
                               'inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition-colors',
                               customTool === 'plant'
@@ -1489,6 +1504,97 @@ export function FlowerWorkbenchModal({
                     </div>
                   )}
                 </div>
+
+                {/* 16×16 区块承载上限监控条（10000 ÷ 75 = 133 朵）+ 花种株数汇总 */}
+                {(() => {
+                  const CHUNK_LOAD_LIMIT = 10000;
+                  const FLOWER_UNIT_LOAD = 75;
+                  const CHUNK_FLOWER_CAP = Math.floor(CHUNK_LOAD_LIMIT / FLOWER_UNIT_LOAD);
+                  const speciesCounts = new Map<string, { key: string; name: string; color: string; count: number }>();
+                  let totalFlowers = 0;
+                  for (let i = 0; i < displayCells.length; i++) {
+                    if (displayObstacles[i]) continue;
+                    const cell = displayCells[i];
+                    if (!cell) continue;
+                    totalFlowers += 1;
+                    const key = `${cell.family}:${cell.color}`;
+                    const prev = speciesCounts.get(key);
+                    if (prev) {
+                      prev.count += 1;
+                    } else {
+                      speciesCounts.set(key, {
+                        key,
+                        name: getFlowerDisplayName(cell.family, cell.color),
+                        color: COLOR_SWATCHES[cell.color]?.bg ?? '#3b82f6',
+                        count: 1,
+                      });
+                    }
+                  }
+                  const totalLoad = totalFlowers * FLOWER_UNIT_LOAD;
+                  const isOverCap = totalFlowers > CHUNK_FLOWER_CAP;
+                  const capPct = Math.min(100, Math.round((totalFlowers / CHUNK_FLOWER_CAP) * 100));
+                  const speciesList = Array.from(speciesCounts.values()).sort((a, b) => b.count - a.count);
+
+                  return (
+                    <div className="rounded-2xl border border-border bg-bg-primary p-4 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-text-primary inline-flex items-center gap-1.5">
+                          <Flower2 className="h-3.5 w-3.5 text-accent" />
+                          <span>{t('flowerWorkbench.capacityReferenceTitle', { cap: CHUNK_FLOWER_CAP })}</span>
+                        </span>
+                        <div className="flex items-center gap-2 font-mono tabular-nums">
+                          <span className="text-text-secondary">
+                            {t('flowerWorkbench.capacityReferenceLoad', { load: totalLoad.toLocaleString(), limit: CHUNK_LOAD_LIMIT.toLocaleString() })}
+                          </span>
+                          <span
+                            className={clsx(
+                              'rounded-md px-2 py-0.5 font-semibold',
+                              isOverCap
+                                ? 'bg-error/15 text-error'
+                                : 'bg-success/15 text-success',
+                            )}
+                          >
+                            {t('flowerWorkbench.capacityReferenceFlowers', { total: totalFlowers, cap: CHUNK_FLOWER_CAP })}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-bg-tertiary">
+                        <div
+                          className={clsx(
+                            'h-full rounded-full transition-all duration-300',
+                            isOverCap ? 'bg-error' : 'bg-accent',
+                          )}
+                          style={{ width: `${capPct}%` }}
+                        />
+                      </div>
+                      {isOverCap && (
+                        <div className="flex items-center gap-2 rounded-xl border border-warning/40 bg-warning/12 px-3 py-2 text-xs font-medium text-warning">
+                          <AlertTriangle className="h-4 w-4 shrink-0" />
+                          <span>
+                            {t('flowerWorkbench.capacityReferenceExceeded', { total: totalFlowers, cap: CHUNK_FLOWER_CAP })}
+                          </span>
+                        </div>
+                      )}
+                      {speciesList.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          {speciesList.map((sp) => (
+                            <span
+                              key={sp.key}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg-secondary px-2 py-0.5 text-xs text-text-primary tabular-nums"
+                            >
+                              <span
+                                className="inline-block h-2 w-2 rounded-full shrink-0"
+                                style={{ backgroundColor: sp.color }}
+                              />
+                              <span>{sp.name}</span>
+                              <strong className="font-mono text-text-secondary">×{sp.count}</strong>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* 交互式花田网格 */}
                 <div className="rounded-2xl border border-border bg-bg-primary p-5 select-none space-y-3">
@@ -1721,13 +1827,13 @@ export function FlowerWorkbenchModal({
                         : t('flowerWorkbench.paintHintFlower')}
                   </p>
 
-                  {!isManualOverride && solvedLayout.unusedA + solvedLayout.unusedB > 0 && (
+                  {!isManualOverride && solvedLayout.totalUnused > 0 && (
                     <div className="flex items-start gap-2 rounded-xl border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-text-primary leading-relaxed">
                       <Info className="h-4 w-4 mt-0.5 shrink-0" />
                       <span>
                         {t('flowerWorkbench.unusedFlowersHint', {
-                          used: solvedLayout.usedA + solvedLayout.usedB,
-                          unused: solvedLayout.unusedA + solvedLayout.unusedB,
+                          used: solvedLayout.totalUsed,
+                          unused: solvedLayout.totalUnused,
                         })}
                       </span>
                     </div>
@@ -1820,7 +1926,7 @@ export function FlowerWorkbenchModal({
                           <button
                             key={n}
                             type="button"
-                            onClick={() => setGuestWaterCount(n)}
+                            onClick={() => updatePlan({ guestWaterCount: n })}
                             className={clsx(
                               'rounded-lg border py-1 text-xs font-semibold tabular-nums transition-colors',
                               guestWaterCount === n
@@ -1848,7 +1954,7 @@ export function FlowerWorkbenchModal({
                           <button
                             key={n}
                             type="button"
-                            onClick={() => setNpcWaterCount(n)}
+                            onClick={() => updatePlan({ npcWaterCount: n })}
                             className={clsx(
                               'rounded-lg border py-1 text-xs font-semibold tabular-nums transition-colors',
                               npcWaterCount === n
@@ -1878,7 +1984,7 @@ export function FlowerWorkbenchModal({
                       max={25}
                       step={1}
                       value={baseRatePct}
-                      onChange={(e) => setBaseRatePct(Number(e.target.value))}
+                      onChange={(e) => updatePlan({ baseRatePct: Number(e.target.value) })}
                       className="w-full accent-[var(--color-accent)] cursor-pointer"
                     />
                   </div>
@@ -1919,6 +2025,33 @@ export function FlowerWorkbenchModal({
                       </p>
                     </div>
                   </div>
+
+                  {/* 多目标各花色预计日产细分（多色混种模式下展示） */}
+                  {yieldEstimate.perTargetYields.length > 1 && (
+                    <div className="space-y-1.5">
+                      <p className="text-xs font-semibold text-text-secondary">
+                        {t('flowerWorkbench.perTargetYieldTitle')}
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {yieldEstimate.perTargetYields.map((item) => (
+                          <div
+                            key={flowerKey(item.family, item.color)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-accent/35 bg-accent/8 px-2.5 py-1 text-xs"
+                          >
+                            <ColorChip family={item.family} color={item.color} size="sm" />
+                            <span className="font-mono font-bold text-text-primary tabular-nums">
+                              {t('flowerWorkbench.expectedUnit', {
+                                value: item.expectedYield.toFixed(2),
+                              })}
+                            </span>
+                            <span className="text-[11px] text-text-secondary tabular-nums">
+                              ({t('flowerWorkbench.judgmentsCount', { count: item.judgments })})
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {/* 概率分布柱状图 */}
                   <div className="space-y-2 pt-1">
@@ -2003,56 +2136,126 @@ export function FlowerWorkbenchModal({
                         {t('flowerWorkbench.targetRecipeTitle')}
                       </h3>
                     </div>
-                    <select
+                    <SelectDropdown
+                      ariaLabel={t('flowerWorkbench.targetRecipeTitle')}
                       value={simFamily}
-                      onChange={(e) => {
-                        const fam = e.target.value as FlowerFamilyId;
-                        setSimFamily(fam);
-                        const firstRecipe = getFamilyRecipes(fam)[0];
-                        if (firstRecipe) {
-                          setActiveRecipeId(firstRecipe.id);
-                          setBrushColor(firstRecipe.parentA);
-                        }
-                        setManualCells(null);
+                      onChange={(val) => {
+                        const fam = val as FlowerFamilyId;
+                        chooseRecipe(fam, getFamilyRecipes(fam)[0]);
                       }}
-                      className="rounded-lg border border-border bg-bg-secondary px-2.5 py-1 text-xs font-semibold text-text-primary"
-                    >
-                      {FLOWER_FAMILIES.map((f) => (
-                        <option key={f.id} value={f.id}>
-                          {getFamilyName(f.id)}
-                        </option>
-                      ))}
-                    </select>
+                      align="end"
+                      minMenuWidth={140}
+                      className="min-w-[116px]"
+                      triggerClassName="!h-7 !rounded-lg !border-border !bg-bg-secondary !px-2.5 !py-0 !text-xs !font-semibold !text-text-primary"
+                      options={FLOWER_FAMILIES.map((f) => ({
+                        value: f.id,
+                        label: getFamilyName(f.id),
+                      }))}
+                    />
                   </div>
 
-                  <div className="space-y-2">
-                    {!simRecipes.length && <p className="text-sm text-text-secondary">{t('handbook.pendingFormula')}</p>}
-                    {simRecipes.map((recipe) => {
-                      const active = activeRecipe?.id === recipe.id;
-                      return (
-                        <button
-                          key={recipe.id}
-                          type="button"
-                          onClick={() => handleSelectSimRecipe(recipe)}
-                          className={clsx(
-                            'flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-all',
-                            active
-                              ? 'border-accent bg-accent/12 ring-1 ring-accent/35'
-                              : 'border-border bg-bg-secondary/75 hover:border-accent/45 hover:bg-bg-hover',
-                          )}
-                        >
-                          <div className="flex flex-wrap items-center gap-1.5 text-sm">
-                            <ColorChip family={recipe.family} color={recipe.parentA} size="sm" />
-                            <span className="text-text-secondary font-bold">+</span>
-                            <ColorChip family={recipe.family} color={recipe.parentB} size="sm" />
-                            <ArrowRight className="h-3.5 w-3.5 text-text-secondary" />
-                            <ColorChip family={recipe.family} color={recipe.result} size="sm" />
-                          </div>
-                          {active && <Check className="h-4 w-4 text-accent shrink-0" />}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  {familySupportsMultiRecipe && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      {isMultiRecipe ? (
+                        <>
+                          <span className="inline-flex items-center gap-1 rounded-lg bg-accent/12 px-2 py-0.5 font-semibold text-text-primary">
+                            {multiTopology.kind === 'star'
+                              ? t('flowerWorkbench.multiRecipeBadgeStar', {
+                                  colors: parentColors.length,
+                                })
+                              : t('flowerWorkbench.multiRecipeBadgeChain', {
+                                  colors: parentColors.length,
+                                })}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => chooseRecipe(simFamily, activeRecipe)}
+                            className="font-medium text-accent hover:underline"
+                          >
+                            {t('flowerWorkbench.multiRecipeReset')}
+                          </button>
+                        </>
+                      ) : (
+                        <span className="text-text-secondary">
+                          {t('flowerWorkbench.multiRecipeHint')}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  <FlowerBreedingChart
+                    family={simFamily}
+                    activeRecipes={activeRecipes}
+                    onSelectRecipe={handleSelectSimRecipe}
+                    onToggleMultiRecipe={handleToggleMultiRecipe}
+                  />
+
+                  {isMultiRecipe && (
+                    <section className="space-y-2 border-t border-border/70 pt-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="font-semibold text-text-primary">{t('flowerWorkbench.targetPriority')}</h4>
+                        <div className="inline-flex flex-wrap rounded-lg border border-border bg-bg-secondary p-0.5">
+                          {(['balanced', 'quality', 'custom'] as const).map(mode => (
+                            <button
+                              key={mode}
+                              type="button"
+                              aria-pressed={priorityMode === mode}
+                              onClick={() => updatePlan({ priorityMode: mode })}
+                              className={clsx(
+                                'rounded-md px-2.5 py-1 font-semibold transition-colors',
+                                priorityMode === mode ? handbookSelected : 'text-text-secondary hover:text-text-primary',
+                              )}
+                            >
+                              {t(`flowerWorkbench.priority.${mode}`)}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <ol className="space-y-1">
+                        {priority.ordered.map((color, index) => {
+                          const quality = getFlowerDetails(simFamily, color)?.quality ?? 'common';
+                          const count = evaluation.outcomeCounts.find(o => o.isTarget && o.color === color)?.judgments ?? 0;
+                          return (
+                            <li key={color} className="flex flex-wrap items-center gap-2 rounded-lg bg-bg-secondary/75 px-2 py-1">
+                              {priorityMode === 'custom' && (
+                                <span className="w-4 text-center font-mono font-semibold text-text-secondary">{index + 1}</span>
+                              )}
+                              <ColorChip family={simFamily} color={color} size="sm" />
+                              <span className={clsx('mp-pill', qualityTone(quality))}>{t(`handbook.labels.${quality}`)}</span>
+                              <span className="ml-auto font-medium tabular-nums text-text-primary">
+                                {t('flowerWorkbench.judgmentsCount', { count })}
+                              </span>
+                              {priorityMode === 'custom' && (
+                                <div className="flex gap-1">
+                                  {([-1, 1] as const).map(offset => {
+                                    const Icon = offset < 0 ? ArrowUp : ArrowDown;
+                                    const action = offset < 0 ? t('contextMenu.moveUp') : t('contextMenu.moveDown');
+                                    return (
+                                      <button
+                                        type="button"
+                                        key={offset}
+                                        title={action}
+                                        aria-label={`${action} ${getColorName(simFamily, color)}`}
+                                        disabled={index + offset < 0 || index + offset >= priority.ordered.length}
+                                        onClick={() => moveTarget(index, offset)}
+                                        className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border bg-bg-primary text-text-primary enabled:hover:border-accent enabled:hover:text-accent disabled:opacity-30"
+                                      >
+                                        <Icon className="h-3.5 w-3.5" />
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ol>
+                      <p className="text-[11px] leading-relaxed text-text-secondary">
+                        {isManualOverride ? t('flowerWorkbench.priority.manualHint')
+                          : t(`flowerWorkbench.priority.${priorityMode}Hint`)}
+                      </p>
+                    </section>
+                  )}
                 </div>
 
                 {/* 2. 数量与求解约束（滑块实时求解） */}
@@ -2066,7 +2269,16 @@ export function FlowerWorkbenchModal({
                         </h3>
                       </div>
 
-                      {effectiveQuantityMode !== 'unlimited' && (
+                      {useInventory ? (
+                        <button
+                          type="button"
+                          onClick={() => openTab('board', simFamily)}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
+                        >
+                          {t('flowerWorkbench.editInventory')}
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </button>
+                      ) : effectiveQuantityMode !== 'unlimited' && (
                         <label
                           className="inline-flex items-center gap-1.5 text-xs text-text-secondary"
                           title={t('flowerWorkbench.quantityLimitHint', {
@@ -2115,13 +2327,23 @@ export function FlowerWorkbenchModal({
                     <div className="flex flex-wrap gap-1.5">
                       <button
                         type="button"
-                        onClick={() => {
-                          setQuantityMode('fixed_pair');
-                          setManualCells(null);
-                        }}
+                        aria-pressed={useInventory}
+                        onClick={() => reSolve({ quantityMode: 'inventory', colorCounts: {} })}
                         className={clsx(
                           'rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors',
-                          effectiveQuantityMode === 'fixed_pair'
+                          useInventory
+                            ? handbookSelected
+                            : 'border-border bg-bg-secondary text-text-secondary hover:text-text-primary',
+                        )}
+                      >
+                        {t('flowerWorkbench.qtyModeInventory')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={startTrial}
+                        className={clsx(
+                          'rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors',
+                          !useInventory && effectiveQuantityMode === 'fixed_pair'
                             ? handbookSelected
                             : 'border-border bg-bg-secondary text-text-secondary hover:text-text-primary',
                         )}
@@ -2134,10 +2356,7 @@ export function FlowerWorkbenchModal({
                       {!isSelfCross && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setQuantityMode('auto_split');
-                            setManualCells(null);
-                          }}
+                          onClick={() => reSolve({ quantityMode: 'auto_split' })}
                           className={clsx(
                             'rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors',
                             effectiveQuantityMode === 'auto_split'
@@ -2152,10 +2371,7 @@ export function FlowerWorkbenchModal({
                       {spaceMode === 'custom' && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setQuantityMode('unlimited');
-                            setManualCells(null);
-                          }}
+                          onClick={() => reSolve({ quantityMode: 'unlimited' })}
                           className={clsx(
                             'rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors',
                             effectiveQuantityMode === 'unlimited'
@@ -2168,8 +2384,39 @@ export function FlowerWorkbenchModal({
                       )}
                     </div>
 
-                    {/* 滑块区 */}
-                    {effectiveQuantityMode === 'unlimited' ? (
+                    {!useInventory && (
+                      <p className="text-xs text-text-secondary">{t('flowerWorkbench.simulationHint')}</p>
+                    )}
+                    {useInventory ? (
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap gap-2">
+                          {parentColors.map(color => (
+                            <ColorChip
+                              key={color}
+                              family={simFamily}
+                              color={color}
+                              size="sm"
+                              quantity={boardInputs.colorCounts[color]}
+                            />
+                          ))}
+                        </div>
+                        {solveRecipes.length < activeRecipes.length && !isManualOverride && (
+                          <p className="text-xs text-text-secondary" role="status">
+                            {t('flowerWorkbench.missingParents', {
+                              targets: activeRecipes.filter(r => !solveRecipes.includes(r))
+                                .map(r => getColorName(simFamily, r.result)).join(' / '),
+                            })}{' '}
+                            <button
+                              type="button"
+                              className="whitespace-nowrap font-semibold text-accent underline underline-offset-2"
+                              onClick={startTrial}
+                            >
+                              {t('flowerWorkbench.startTrial')}
+                            </button>
+                          </p>
+                        )}
+                      </div>
+                    ) : effectiveQuantityMode === 'unlimited' ? (
                       <p className="rounded-xl border border-border/70 bg-bg-secondary/75 px-3 py-2.5 text-xs text-text-secondary">
                         {t('flowerWorkbench.unlimitedCustomHint')}
                       </p>
@@ -2183,13 +2430,10 @@ export function FlowerWorkbenchModal({
                             <div className="inline-flex items-center gap-1">
                               <QuantityNumberInput
                                 value={effTotalCount}
-                                min={2}
+                                min={minTotalForAutoSplit}
                                 max={maxFlowerCount}
                                 ariaLabel={t('flowerWorkbench.totalCountLabel')}
-                                onCommit={(next) => {
-                                  setTotalCount(next);
-                                  setManualCells(null);
-                                }}
+                                onCommit={(next) => reSolve({ totalCount: next })}
                               />
                               {t('flowerWorkbench.unitPlantShort') && (
                                 <span className="font-medium text-text-secondary">
@@ -2200,167 +2444,90 @@ export function FlowerWorkbenchModal({
                           </div>
                           <input
                             type="range"
-                            min={2}
+                            min={minTotalForAutoSplit}
                             max={maxFlowerCount}
                             step={1}
                             value={effTotalCount}
-                            onChange={(e) => {
-                              setTotalCount(Number(e.target.value));
-                              setManualCells(null);
-                            }}
+                            onChange={(e) => reSolve({ totalCount: Number(e.target.value) })}
                             className="w-full accent-[var(--color-accent)] cursor-pointer"
                           />
                         </div>
-                        {solvedLayout.bestSplit && (
+                        {solvedLayout.bestSplitByColor && (
                           <div className="rounded-xl border border-accent/35 bg-accent/10 px-3 py-2 text-xs font-semibold text-text-primary">
-                            {t('flowerWorkbench.recommendedSplit', {
-                              nameA: getColorName(activeRecipe.family, activeRecipe.parentA),
-                              countA: solvedLayout.bestSplit.countA,
-                              nameB: getColorName(activeRecipe.family, activeRecipe.parentB),
-                              countB: solvedLayout.bestSplit.countB,
-                            })}
+                            {parentColors.length === 2
+                              ? t('flowerWorkbench.recommendedSplit', {
+                                  nameA: getColorName(activeRecipe.family, parentColors[0]),
+                                  countA: solvedLayout.bestSplitByColor[parentColors[0]] ?? 0,
+                                  nameB: getColorName(activeRecipe.family, parentColors[1]),
+                                  countB: solvedLayout.bestSplitByColor[parentColors[1]] ?? 0,
+                                })
+                              : t('flowerWorkbench.recommendedSplitMulti', {
+                                  items: parentColors
+                                    .map((c) => {
+                                      const count = solvedLayout.bestSplitByColor?.[c] ?? 0;
+                                      const unit = t('flowerWorkbench.unitPlantShort');
+                                      return unit
+                                        ? `${getColorName(activeRecipe.family, c)} ${count} ${unit}`
+                                        : `${count} ${getColorName(activeRecipe.family, c)}`;
+                                    })
+                                    .join(' + '),
+                                })}
                           </div>
                         )}
                       </div>
-                    ) : isSelfCross ? (
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="inline-flex items-center gap-1.5 font-semibold text-text-primary">
-                            <ColorChip
-                              family={activeRecipe.family}
-                              color={activeRecipe.parentA}
-                              size="sm"
-                            />
-                            {t('flowerWorkbench.parentCountLabel', {
-                              name: getColorName(activeRecipe.family, activeRecipe.parentA),
-                            })}
-                          </span>
-                          <div className="inline-flex items-center gap-1">
-                            <QuantityNumberInput
-                              value={effCountA}
-                              min={2}
-                              max={maxFlowerCount}
-                              ariaLabel={t('flowerWorkbench.parentCountLabel', {
-                                name: getColorName(activeRecipe.family, activeRecipe.parentA),
-                              })}
-                              onCommit={(next) => {
-                                setCountA(next);
-                                setManualCells(null);
-                              }}
-                            />
-                            {t('flowerWorkbench.unitPlantShort') && (
-                              <span className="font-medium text-text-secondary">
-                                {t('flowerWorkbench.unitPlantShort')}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                        <input
-                          type="range"
-                          min={2}
-                          max={maxFlowerCount}
-                          step={1}
-                          value={effCountA}
-                          onChange={(e) => {
-                            setCountA(Number(e.target.value));
-                            setManualCells(null);
-                          }}
-                          className="w-full accent-[var(--color-accent)] cursor-pointer"
-                        />
-                      </div>
                     ) : (
                       <div className="space-y-3">
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="inline-flex items-center gap-1.5 font-semibold text-text-primary">
-                              <ColorChip
-                                family={activeRecipe.family}
-                                color={activeRecipe.parentA}
-                                size="sm"
-                              />
-                              {t('flowerWorkbench.parentCountLabel', {
-                                name: getColorName(activeRecipe.family, activeRecipe.parentA),
-                              })}
-                            </span>
-                            <div className="inline-flex items-center gap-1">
-                              <QuantityNumberInput
-                                value={effCountA}
-                                min={1}
-                                max={maxFlowerCount}
-                                ariaLabel={t('flowerWorkbench.parentCountLabel', {
-                                  name: getColorName(activeRecipe.family, activeRecipe.parentA),
-                                })}
-                                onCommit={(next) => {
-                                  setCountA(next);
-                                  setManualCells(null);
-                                }}
-                              />
-                              {t('flowerWorkbench.unitPlantShort') && (
-                                <span className="font-medium text-text-secondary">
-                                  {t('flowerWorkbench.unitPlantShort')}
+                        {parentColors.map((color) => {
+                          const minVal = isSelfCross ? 2 : 1;
+                          const curVal = effColorCounts[color] ?? minVal;
+                          const isHub = isMultiRecipe && multiTopology.hubColor === color;
+                          return (
+                            <div key={color} className="space-y-1.5">
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <span className="inline-flex items-center gap-1.5 font-semibold text-text-primary">
+                                  <ColorChip
+                                    family={activeRecipe.family}
+                                    color={color}
+                                    size="sm"
+                                  />
+                                  {t('flowerWorkbench.parentCountLabel', {
+                                    name: getColorName(activeRecipe.family, color),
+                                  })}
+                                  {isHub && (
+                                    <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent">
+                                      {t('flowerWorkbench.hubParentTag')}
+                                    </span>
+                                  )}
                                 </span>
-                              )}
-                            </div>
-                          </div>
-                          <input
-                            type="range"
-                            min={1}
-                            max={maxFlowerCount}
-                            step={1}
-                            value={effCountA}
-                            onChange={(e) => {
-                              setCountA(Number(e.target.value));
-                              setManualCells(null);
-                            }}
-                            className="w-full accent-[var(--color-accent)] cursor-pointer"
-                          />
-                        </div>
-
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="inline-flex items-center gap-1.5 font-semibold text-text-primary">
-                              <ColorChip
-                                family={activeRecipe.family}
-                                color={activeRecipe.parentB}
-                                size="sm"
-                              />
-                              {t('flowerWorkbench.parentCountLabel', {
-                                name: getColorName(activeRecipe.family, activeRecipe.parentB),
-                              })}
-                            </span>
-                            <div className="inline-flex items-center gap-1">
-                              <QuantityNumberInput
-                                value={effCountB}
-                                min={1}
+                                <div className="inline-flex items-center gap-1">
+                                  <QuantityNumberInput
+                                    value={curVal}
+                                    min={minVal}
+                                    max={maxFlowerCount}
+                                    ariaLabel={t('flowerWorkbench.parentCountLabel', {
+                                      name: getColorName(activeRecipe.family, color),
+                                    })}
+                                    onCommit={(next) => setParentColorCount(color, next)}
+                                  />
+                                  {t('flowerWorkbench.unitPlantShort') && (
+                                    <span className="font-medium text-text-secondary">
+                                      {t('flowerWorkbench.unitPlantShort')}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                              <input
+                                type="range"
+                                min={minVal}
                                 max={maxFlowerCount}
-                                ariaLabel={t('flowerWorkbench.parentCountLabel', {
-                                  name: getColorName(activeRecipe.family, activeRecipe.parentB),
-                                })}
-                                onCommit={(next) => {
-                                  setCountB(next);
-                                  setManualCells(null);
-                                }}
+                                step={1}
+                                value={curVal}
+                                onChange={(e) => setParentColorCount(color, Number(e.target.value))}
+                                className="w-full accent-[var(--color-accent)] cursor-pointer"
                               />
-                              {t('flowerWorkbench.unitPlantShort') && (
-                                <span className="font-medium text-text-secondary">
-                                  {t('flowerWorkbench.unitPlantShort')}
-                                </span>
-                              )}
                             </div>
-                          </div>
-                          <input
-                            type="range"
-                            min={1}
-                            max={maxFlowerCount}
-                            step={1}
-                            value={effCountB}
-                            onChange={(e) => {
-                              setCountB(Number(e.target.value));
-                              setManualCells(null);
-                            }}
-                            className="w-full accent-[var(--color-accent)] cursor-pointer"
-                          />
-                        </div>
+                          );
+                        })}
                       </div>
                     )}
 
@@ -2373,10 +2540,7 @@ export function FlowerWorkbenchModal({
                         <div className="inline-flex rounded-lg border border-border bg-bg-secondary p-0.5">
                           <button
                             type="button"
-                            onClick={() => {
-                              setObjective('max_judgments');
-                              setManualCells(null);
-                            }}
+                            onClick={() => reSolve({ objective: 'max_judgments' })}
                             className={clsx(
                               'rounded-md px-2.5 py-1 font-semibold transition-colors',
                               objective === 'max_judgments'
@@ -2388,10 +2552,7 @@ export function FlowerWorkbenchModal({
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              setObjective('max_expected');
-                              setManualCells(null);
-                            }}
+                            onClick={() => reSolve({ objective: 'max_expected' })}
                             className={clsx(
                               'rounded-md px-2.5 py-1 font-semibold transition-colors',
                               objective === 'max_expected'
@@ -2409,10 +2570,7 @@ export function FlowerWorkbenchModal({
                           <input
                             type="checkbox"
                             checked={strictNoByproduct}
-                            onChange={(e) => {
-                              setStrictNoByproduct(e.target.checked);
-                              setManualCells(null);
-                            }}
+                            onChange={(e) => reSolve({ strictNoByproduct: e.target.checked })}
                             className="h-3.5 w-3.5 rounded accent-[var(--color-accent)]"
                           />
                           <span>{t('flowerWorkbench.strictNoByproductLabel')}</span>
@@ -2450,10 +2608,7 @@ export function FlowerWorkbenchModal({
                     <div className="flex flex-wrap gap-1.5">
                       <button
                         type="button"
-                        onClick={() => {
-                          setCustomTool('plant');
-                          setBrushColor(null);
-                        }}
+                        onClick={() => updatePlan({ customTool: 'plant', brushColor: null })}
                         className={clsx(
                           'inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors',
                           customTool === 'plant' && brushColor === null
@@ -2468,10 +2623,7 @@ export function FlowerWorkbenchModal({
                         <button
                           key={color}
                           type="button"
-                          onClick={() => {
-                            setCustomTool('plant');
-                            setBrushColor(color);
-                          }}
+                          onClick={() => updatePlan({ customTool: 'plant', brushColor: color })}
                           className={clsx(
                             'rounded-full border-2 p-0.5 transition-all',
                             customTool === 'plant' && brushColor === color
@@ -2498,7 +2650,17 @@ export function FlowerWorkbenchModal({
             </div>
           )}
 
-          {/* ── Tab 3: 收集进度 & 下一步推荐 ── */}
+          {/* ── Tab 3: 种花辅助看板（库存 → 可配组合） ── */}
+          {tab === 'board' && (
+            <FlowerBreedBoard
+              inventory={inventory}
+              focusFamily={boardTarget}
+              onInventoryChange={changeInventory}
+              onSimulateRecipe={handleSimulateRecipe}
+            />
+          )}
+
+          {/* ── Tab 4: 收集进度 & 下一步推荐 ── */}
           {tab === 'collection' && (
             <div className="space-y-5">
               {/* 总进度横幅 */}

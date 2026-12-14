@@ -9,13 +9,14 @@
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from typing import Any
 
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame
 from maapetit.agent.task_control import TaskStopped
 
 from .models import GameWindowClosed
@@ -46,7 +47,7 @@ _DIALOGUE_BUBBLE_ROI = (360, 535, 560, 145)
 _SLOT_NAME_SKIP_KEYWORDS = ("亲密度", "每日", "寻找", "取消", "等级")
 
 
-def is_map_overlay_frame(bgr: np.ndarray) -> bool:
+def is_map_overlay_frame(bgr: Frame) -> bool:
     """判断画面是否为打开的大地图（M）界面，避免把大地图底图或外海误当 3D 场景。
 
     直接内联自 `river_vision.py:23-60`，消除上游仓库无 `river_vision` 模块的断链懒导入。
@@ -120,7 +121,7 @@ def _is_open_safe(
         return False
 
 
-def _default_load_bgr(rel_path: str) -> np.ndarray | None:
+def _default_load_bgr(rel_path: str) -> Frame | None:
     """延迟加载 NPC 头像模板，使直接调用 `start_map_tracking`/`track_target` 也能命中模板快径。"""
     import cv2
     from maapetit.agent.daily.runtime import RESOURCE
@@ -133,8 +134,8 @@ def _default_load_bgr(rel_path: str) -> np.ndarray | None:
 
 
 def _default_match_template(
-    frame: np.ndarray,
-    tpl: np.ndarray | None,
+    frame: Frame,
+    tpl: Frame | None,
     roi: tuple[int, int, int, int],
     *,
     threshold: float,
@@ -156,7 +157,7 @@ def _default_match_template(
     return (rx + int(max_loc[0]) + tw // 2, ry + int(max_loc[1]) + th // 2, float(max_val))
 
 
-def _default_is_dialogue_open(frame: np.ndarray | None) -> bool:
+def _default_is_dialogue_open(frame: Frame | None) -> bool:
     """快速暖米色对话气泡检测（与 `beacon_nav._is_dialogue_open` 保持一致）。"""
     if frame is None:
         return False
@@ -179,7 +180,7 @@ def dedupe_target_names(target_name: str, aliases: tuple[str, ...] = ()) -> tupl
     return tuple(ordered)
 
 
-def is_map_open(runtime: Any, frame: np.ndarray | None) -> bool:
+def is_map_open(runtime: Any, frame: Frame | None) -> bool:
     """通过顶部标题或底部页签 OCR 明确确认当前画面处于 `M` 大地图界面。"""
     # 守卫 frame is None，避免 Runtime.ocr 在空帧时隐式触发二次 capture() 或假桩抛错。
     if frame is None:
@@ -191,7 +192,7 @@ def is_map_open(runtime: Any, frame: np.ndarray | None) -> bool:
 
 def is_map_visible(
     runtime: Any,
-    frame: np.ndarray | None,
+    frame: Frame | None,
     *,
     is_map_open_fn: Callable[[Any, Any], bool] | None = None,
     overlay_fn: Callable[[Any], bool] | None = None,
@@ -227,7 +228,7 @@ def is_map_blocking(
     return True
 
 
-def slot_has_portrait(frame: np.ndarray, cx: int, cy: int = MAP_PORTRAIT_Y) -> bool:
+def slot_has_portrait(frame: Frame, cx: int, cy: int = MAP_PORTRAIT_Y) -> bool:
     """判断地图底栏指定槽位是否包含头像，而非纯色底栏背景。"""
     bg = frame[675:705, 860:1040].mean(axis=(0, 1))
     patch = frame[cy - 22 : cy + 22, cx - 22 : cx + 22]
@@ -239,7 +240,7 @@ def slot_has_portrait(frame: np.ndarray, cx: int, cy: int = MAP_PORTRAIT_Y) -> b
 
 def is_already_tracking_on_hud(
     runtime: Any,
-    frame: np.ndarray,
+    frame: Frame,
     target_name: str,
     *,
     is_map_open_fn: Callable[[Any, Any], bool] | None = None,
@@ -370,7 +371,7 @@ def close_map_safe(
 
 def ensure_map_closed_if_overlay(
     runtime: Any,
-    frame: np.ndarray,
+    frame: Frame,
     *,
     log_message: str | None = None,
     require_overlay_before_click: bool = False,
@@ -400,7 +401,7 @@ def ensure_map_closed_if_overlay(
     return True
 
 
-def read_selected_slot_name(runtime: Any, frame: np.ndarray, fallback: str) -> str:
+def read_selected_slot_name(runtime: Any, frame: Frame, fallback: str) -> str:
     """读取右侧详情卡片中被选中槽位的名称（跳过亲密度/等级/按钮标签）。"""
     hits = runtime.ocr(roi=MAP_SELECTED_NAME_ROI, frame=frame)
     for hit in hits:
@@ -459,7 +460,7 @@ def start_map_tracking(
     open_map_fn: Callable[[Any], bool] | None = None,
     slot_has_portrait_fn: Callable[[Any, int], bool] | None = None,
     already_tracking_fn: Callable[[Any, Any, str], bool] | None = None,
-    load_bgr_fn: Callable[[str], np.ndarray | None] | None = None,
+    load_bgr_fn: Callable[[str], Frame | None] | None = None,
     match_template_fn: Callable[..., tuple[int, int, float] | None] | None = None,
     npc_templates: dict[str, str] | None = None,
     dedupe_names_fn: Callable[[str, tuple[str, ...]], tuple[str, ...]] | None = None,
@@ -610,7 +611,7 @@ class MapViewSession:
         pre_frame: Any | None = None,
         on_before_press_m: Callable[[Any], None] | None = None,
         retry_ocr_on_new_bar: bool = True,
-    ) -> Iterator[Any | None]:
+    ) -> Generator[Any | None]:
         """打开大地图并 yield 稳定后的地图帧；未成功打开或未通过 OCR 复核时 yield `None`。"""
         open_chk = is_map_open if self._is_map_open_fn is None else self._is_map_open_fn
 

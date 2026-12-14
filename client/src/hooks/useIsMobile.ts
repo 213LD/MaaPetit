@@ -4,7 +4,7 @@ const MOBILE_BREAKPOINT = 768;
 const MEDIA_QUERY = `(max-width: ${MOBILE_BREAKPOINT - 1}px)`;
 
 function getInitialValue(): boolean {
-  if (typeof window === 'undefined') return false;
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
   return window.matchMedia(MEDIA_QUERY).matches;
 }
 
@@ -16,7 +16,7 @@ export function useIsMobile(): boolean {
   const [isMobile, setIsMobile] = useState(getInitialValue);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
     const mql = window.matchMedia(MEDIA_QUERY);
     setIsMobile(mql.matches);
     const handler = (e: MediaQueryListEvent) => setIsMobile(e.matches);

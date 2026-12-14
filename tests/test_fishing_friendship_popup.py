@@ -43,7 +43,7 @@ class _Replay:
             return []
         texts = {FRIENDSHIP_TITLE_ROI: self.title, FRIENDSHIP_PROMPT_ROI: self.footer}
         text = texts.get(roi, "")
-        return [SimpleNamespace(text=text)] if text else []
+        return [SimpleNamespace(text=text, box=(0, 0, 0, 0))] if text else []
 
     def click(self, x, y, *, post_delay=0.0, hold_alt=False):
         self.clicks.append((x, y, hold_alt))

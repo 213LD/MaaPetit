@@ -18,6 +18,8 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { DialogFrame } from './ui/DialogFrame';
 import { ModalPortal } from './ui/Modal';
 import { SwitchButton } from './FormControls';
+import { useIsMobile } from '@/hooks/useIsMobile';
+import { MobileSheet } from './shell/MobileSheet';
 
 const generateId = () => Math.random().toString(36).substring(2, 9);
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -52,6 +54,7 @@ export function ScheduleQuickPopover({
   onAddPolicy: () => void;
 }) {
   const { t } = useTranslation();
+  const isMobile = useIsMobile();
   const { instances, updateInstance } = useAppStore();
   const popoverRef = useRef<HTMLDivElement>(null);
   const [positionStyle, setPositionStyle] = useState<CSSProperties>({ top: 56, right: 16 });
@@ -62,6 +65,7 @@ export function ScheduleQuickPopover({
   const weekdayLabels = t('schedule.weekdays', { returnObjects: true }) as string[];
 
   useEffect(() => {
+    if (isMobile) return;
     const updatePosition = () => {
       const rect = anchorRef?.current?.getBoundingClientRect();
       if (!rect) return;
@@ -71,9 +75,10 @@ export function ScheduleQuickPopover({
     updatePosition();
     window.addEventListener('resize', updatePosition);
     return () => window.removeEventListener('resize', updatePosition);
-  }, [anchorRef]);
+  }, [anchorRef, isMobile]);
 
   useEffect(() => {
+    if (isMobile) return;
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && popoverRef.current?.contains(target)) return;
@@ -90,7 +95,7 @@ export function ScheduleQuickPopover({
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [onClose]);
+  }, [onClose, isMobile]);
 
   const handleToggleAll = (nextEnabled: boolean) => {
     if (policies.length === 0) return;
@@ -107,6 +112,80 @@ export function ScheduleQuickPopover({
     });
   };
 
+  const policiesList = (
+    <div className={clsx(isMobile ? 'overflow-y-auto divide-y divide-border' : 'max-h-[260px] overflow-y-auto divide-y divide-border')}>
+      {policies.length === 0 ? (
+        <div className="px-4 py-6 text-center text-xs text-text-muted">
+          {t('schedule.noPolicies')}
+        </div>
+      ) : (
+        policies.map((policy) => (
+          <div
+            key={policy.id}
+            className="flex items-center justify-between gap-2 px-2 py-1.5 hover:bg-bg-hover/70 transition-colors"
+          >
+            <button
+              type="button"
+              onClick={() => onEditPolicy(policy.id)}
+              className="min-w-0 flex-1 text-left px-2 py-1.5 rounded-[6px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <div className="text-[13.5px] font-medium text-text-primary truncate">
+                {policy.name}
+              </div>
+              <div className="text-[12px] text-text-muted truncate mt-0.5 tabular-nums">
+                {formatPolicyWeekdays(policy.weekdays, weekdayLabels, t)} ·{' '}
+                {formatPolicyTimes(policy.times, t)}
+              </div>
+            </button>
+            <div className="shrink-0 pr-2">
+              <SwitchButton
+                value={policy.enabled}
+                ariaLabel={policy.name}
+                onChange={(v) => handleTogglePolicy(policy.id, v)}
+              />
+            </div>
+          </div>
+        ))
+      )}
+    </div>
+  );
+
+  const footerBar = (
+    <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-t border-border bg-bg-panel/40">
+      <button
+        type="button"
+        onClick={onAddPolicy}
+        className="inline-flex items-center gap-1 text-[13px] font-medium text-accent hover:text-accent-hover transition-colors"
+      >
+        <Plus className="w-3.5 h-3.5" />
+        <span>新增策略</span>
+      </button>
+      <span className="text-xs text-text-muted">点击策略弹出编辑窗口</span>
+    </div>
+  );
+
+  if (isMobile) {
+    return (
+      <MobileSheet
+        open
+        onClose={onClose}
+        title={t('schedule.title')}
+        headerRight={
+          <SwitchButton
+            value={anyEnabled}
+            ariaLabel={t('schedule.title')}
+            disabled={policies.length === 0}
+            onChange={handleToggleAll}
+          />
+        }
+        maxHeight="75dvh"
+      >
+        {policiesList}
+        {footerBar}
+      </MobileSheet>
+    );
+  }
+
   return (
     <ModalPortal>
       <div
@@ -121,59 +200,17 @@ export function ScheduleQuickPopover({
         <span className="text-[14px] font-semibold text-text-primary">{t('schedule.title')}</span>
         <SwitchButton
           value={anyEnabled}
+          ariaLabel={t('schedule.title')}
           disabled={policies.length === 0}
           onChange={handleToggleAll}
         />
       </div>
 
       {/* Policies list */}
-      <div className="max-h-[260px] overflow-y-auto divide-y divide-border">
-        {policies.length === 0 ? (
-          <div className="px-4 py-6 text-center text-xs text-text-muted">
-            {t('schedule.noPolicies')}
-          </div>
-        ) : (
-          policies.map((policy) => (
-            <div
-              key={policy.id}
-              className="flex items-center justify-between gap-2 px-2 py-1.5 hover:bg-bg-hover/70 transition-colors"
-            >
-              <button
-                type="button"
-                onClick={() => onEditPolicy(policy.id)}
-                className="min-w-0 flex-1 text-left px-2 py-1.5 rounded-[6px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              >
-                <div className="text-[13.5px] font-medium text-text-primary truncate">
-                  {policy.name}
-                </div>
-                <div className="text-[12px] text-text-muted truncate mt-0.5 tabular-nums">
-                  {formatPolicyWeekdays(policy.weekdays, weekdayLabels, t)} ·{' '}
-                  {formatPolicyTimes(policy.times, t)}
-                </div>
-              </button>
-              <div className="shrink-0 pr-2">
-                <SwitchButton
-                  value={policy.enabled}
-                  onChange={(v) => handleTogglePolicy(policy.id, v)}
-                />
-              </div>
-            </div>
-          ))
-        )}
-      </div>
+      {policiesList}
 
       {/* Bottom add policy footer */}
-      <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-t border-border bg-bg-panel/40">
-        <button
-          type="button"
-          onClick={onAddPolicy}
-          className="inline-flex items-center gap-1 text-[13px] font-medium text-accent hover:text-accent-hover transition-colors"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>新增策略</span>
-        </button>
-        <span className="text-xs text-text-muted">点击策略弹出编辑窗口</span>
-      </div>
+      {footerBar}
       </div>
     </ModalPortal>
   );

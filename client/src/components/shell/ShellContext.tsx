@@ -52,6 +52,11 @@ export interface ShellContextValue {
   sidebarExpandedOverlay: boolean;
   setSidebarExpandedOverlay: (open: boolean) => void;
 
+  /** Mobile (<768px) slide-out navigation drawer state. */
+  mobileDrawerOpen: boolean;
+  setMobileDrawerOpen: (open: boolean) => void;
+  toggleMobileDrawer: () => void;
+
   /** Add-task panel open state shared between Toolbar host and main workspace. */
   showAddTaskPanel: boolean;
   setShowAddTaskPanel: (open: boolean) => void;
@@ -123,6 +128,7 @@ export function ShellProvider({
   const [connectPopoverOpen, setConnectPopoverOpen] = useState(false);
   const [activeConnectAnchorEl, setActiveConnectAnchorEl] = useState<HTMLElement | null>(null);
   const [sidebarExpandedOverlay, setSidebarExpandedOverlay] = useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
   const [cropInitialTab, setCropInitialTab] = useState<CropWorkbenchTab>('handbook');
   const [cropJumpSeq, setCropJumpSeq] = useState(0);
@@ -160,6 +166,7 @@ export function ShellProvider({
   }, []);
 
   const toggleLogs = useCallback(() => setLogsOpen((prev) => !prev), []);
+  const toggleMobileDrawer = useCallback(() => setMobileDrawerOpen((prev) => !prev), []);
   const toggleConnectPopover = useCallback((anchor?: HTMLElement | null) => {
     const next = !connectPopoverOpenRef.current;
     connectPopoverOpenRef.current = next;
@@ -209,6 +216,7 @@ export function ShellProvider({
       setNeighborJumpId(null);
       setCreatureJumpId(null);
       setStarseaJumpTarget(null);
+      setMobileDrawerOpen(false);
       setCurrentPage(page);
     },
     [setCurrentPage],
@@ -295,6 +303,9 @@ export function ShellProvider({
       activeConnectAnchorEl,
       sidebarExpandedOverlay,
       setSidebarExpandedOverlay,
+      mobileDrawerOpen,
+      setMobileDrawerOpen,
+      toggleMobileDrawer,
       showAddTaskPanel,
       setShowAddTaskPanel,
       toggleAddTaskPanel,
@@ -341,6 +352,8 @@ export function ShellProvider({
       toggleConnectPopover,
       activeConnectAnchorEl,
       sidebarExpandedOverlay,
+      mobileDrawerOpen,
+      toggleMobileDrawer,
       showAddTaskPanel,
       setShowAddTaskPanel,
       toggleAddTaskPanel,

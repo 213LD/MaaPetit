@@ -6,11 +6,9 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class ModuleResult:
-    module_id: str
     label: str
     status: str  # "done" | "skipped" | "not_found" | "failed"
     summary: str
-    actions: int = 0
 
 
 # Daily limits & price reset clocks (BStoreGoodsPriceCfg, BCropTradingLimitCfg, etc.)

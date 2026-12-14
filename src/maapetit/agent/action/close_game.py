@@ -24,17 +24,17 @@ ALLOWED_CLASSES = {"UnityWndClass", "UnrealWindow"}
 TITLE_PATTERN = re.compile(r"\s*(Petit\s*Planet|星布谷地)\s*")
 
 
-def _is_process_alive(kernel32, pid: int) -> bool:
+def _is_process_alive(kernel32: ctypes.WinDLL, pid: int) -> bool:
     handle = kernel32.OpenProcess(PROCESS_SYNCHRONIZE, False, pid)
     if not handle:
         return False
     try:
-        return kernel32.WaitForSingleObject(handle, 0) != WAIT_OBJECT_0
+        return bool(kernel32.WaitForSingleObject(handle, 0) != WAIT_OBJECT_0)
     finally:
         kernel32.CloseHandle(handle)
 
 
-def _terminate_process(kernel32, pid: int) -> bool:
+def _terminate_process(kernel32: ctypes.WinDLL, pid: int) -> bool:
     handle = kernel32.OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, False, pid)
     if not handle:
         return False

@@ -2968,6 +2968,61 @@ dependencies = [
 ]
 
 [[package]]
+name = "maapetit-core"
+version = "2.7.1-maapetit.26"
+dependencies = [
+ "aes-gcm",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "clap",
+ "flate2",
+ "futures-util",
+ "getrandom 0.2.17",
+ "image",
+ "libc",
+ "libloading 0.8.9",
+ "log",
+ "maa-framework",
+ "machine-uid",
+ "notify-rust",
+ "os_info",
+ "qrcode",
+ "regex",
+ "reqwest 0.12.28",
+ "rust-embed",
+ "security-framework 3.5.1",
+ "semver",
+ "sentry",
+ "serde",
+ "serde_json",
+ "sha2",
+ "shell-words",
+ "sysinfo",
+ "tar",
+ "tokio",
+ "tower-http 0.5.2",
+ "urlencoding",
+ "windows 0.61.3",
+ "winsafe",
+ "zbus",
+ "zip",
+]
+
+[[package]]
+name = "maapetit-daemon"
+version = "2.7.1-maapetit.26"
+dependencies = [
+ "chrono",
+ "clap",
+ "log",
+ "maapetit-core",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "mac"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3119,38 +3174,14 @@ dependencies = [
 
 [[package]]
 name = "mxu"
-version = "2.7.1-maapetit.23"
+version = "2.7.1-maapetit.26"
 dependencies = [
- "aes-gcm",
- "axum",
  "base64 0.22.1",
- "bytes",
- "chrono",
- "clap",
- "flate2",
- "futures-util",
- "getrandom 0.2.17",
- "image",
- "libc",
- "libloading 0.8.9",
  "log",
- "maa-framework",
- "machine-uid",
- "notify-rust",
- "os_info",
- "qrcode",
- "regex",
+ "maapetit-core",
  "reqwest 0.12.28",
- "rust-embed",
- "security-framework 3.5.1",
- "semver",
- "sentry",
  "serde",
  "serde_json",
- "sha2",
- "shell-words",
- "sysinfo",
- "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
@@ -3162,12 +3193,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-process",
  "tokio",
- "tower-http 0.5.2",
- "urlencoding",
- "windows 0.61.3",
  "winsafe",
- "zbus",
- "zip",
 ]
 
 [[package]]
@@ -3592,15 +3618,14 @@ dependencies = [
 
 [[package]]
 name = "openssl"
-version = "0.10.75"
+version = "0.10.82"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08838db121398ad17ab8531ce9de97b244589089e290a384c900cb9ff7434328"
+checksum = "4de8111e94a56adca7ebfe6c365b6d42f99deb69b74b6becacd4204e2f193aa2"
 dependencies = [
  "bitflags 2.10.0",
  "cfg-if",
  "foreign-types 0.3.2",
  "libc",
- "once_cell",
  "openssl-macros",
  "openssl-sys",
 ]
@@ -3630,9 +3655,9 @@ checksum = "7c87def4c32ab89d880effc9e097653c8da5d6ef28e6b539d313baaacfbafcbe"
 
 [[package]]
 name = "openssl-sys"
-version = "0.9.111"
+version = "0.9.118"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82cab2d520aa75e3c58898289429321eb788c3106963d0dc886ec7a5f4adc321"
+checksum = "19c413d6ec9ebaf5e1c829d355cb3e9f783778d700f135be0921d52fce3c60ae"
 dependencies = [
  "cc",
  "libc",
@@ -5659,10 +5684,12 @@ dependencies = [
  "glob",
  "heck 0.5.0",
  "json-patch",
+ "quote",
  "schemars 0.8.22",
  "semver",
  "serde",
  "serde_json",
+ "tauri-codegen",
  "tauri-utils",
  "tauri-winres",
  "toml 0.9.11+spec-1.1.0",

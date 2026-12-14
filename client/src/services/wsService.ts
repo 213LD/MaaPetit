@@ -28,6 +28,7 @@ export interface WsAgentOutputPayload {
 export type WsMessage =
   | { type: 'maa-callback'; payload: WsMaaCallbackPayload }
   | { type: 'maa-agent-output'; payload: WsAgentOutputPayload }
+  | { type: 'maa-agent-event'; payload: unknown }
   | { type: 'config-changed'; payload: undefined }
   | { type: 'state-changed'; payload: { instance_id: string; kind: string } };
 
@@ -37,6 +38,7 @@ export type WsMessage =
 
 type MaaCallbackHandler = (message: string, details: string) => void;
 type AgentOutputHandler = (instanceId: string, stream: string, line: string) => void;
+type AgentEventHandler = (payload: unknown) => void;
 type ConfigChangedHandler = () => void;
 type StateChangedHandler = (instanceId: string, kind: string) => void;
 type ConnectionStatusHandler = (connected: boolean) => void;
@@ -54,6 +56,7 @@ let serverPort: number | null = null;
 
 const maaCallbackHandlers = new Set<MaaCallbackHandler>();
 const agentOutputHandlers = new Set<AgentOutputHandler>();
+const agentEventHandlers = new Set<AgentEventHandler>();
 const configChangedHandlers = new Set<ConfigChangedHandler>();
 const stateChangedHandlers = new Set<StateChangedHandler>();
 const connectionStatusHandlers = new Set<ConnectionStatusHandler>();
@@ -209,6 +212,9 @@ function onMessage(event: MessageEvent) {
         msg.payload.line,
       );
       break;
+    case 'maa-agent-event':
+      safeInvoke(agentEventHandlers, 'maa-agent-event', msg.payload);
+      break;
     case 'config-changed':
       safeInvoke(configChangedHandlers, 'config-changed');
       break;
@@ -289,6 +295,12 @@ export function onMaaCallback(handler: MaaCallbackHandler): () => void {
 export function onAgentOutput(handler: AgentOutputHandler): () => void {
   agentOutputHandlers.add(handler);
   return () => agentOutputHandlers.delete(handler);
+}
+
+/** 订阅 Agent 结构化业务事件，返回取消订阅函数 */
+export function onAgentEvent(handler: AgentEventHandler): () => void {
+  agentEventHandlers.add(handler);
+  return () => agentEventHandlers.delete(handler);
 }
 
 /** 订阅 config-changed 事件，返回取消订阅函数 */

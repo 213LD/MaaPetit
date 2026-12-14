@@ -1,6 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '@/stores/appStore';
-import { useExplorationStore } from '@/services/explorationService';
 import { getCurrentLogFileName, loggers } from './logger';
 import {
   VALID_LOG_RETENTION_DAYS,
@@ -46,6 +45,7 @@ export interface CleanupStats {
 /**
  * 定期按时间策略 + 分区容量上限清理日志与调试截图。
  * 即便 `logRetentionDays === 0`（保留全部），后端仍会执行容量上限兜底以防止磁盘被调试产物写满。
+ * 后端已对当前活跃日志、近期保护窗口及最新失败现场做隔离保护，因此任务运行或常驻辅助开启期间也可安全执行。
  */
 export async function cleanupExpiredLogs() {
   const state = useAppStore.getState();
@@ -57,9 +57,7 @@ export async function cleanupExpiredLogs() {
   if (
     cleaningLogs ||
     !isValidDays ||
-    (elapsed >= 0 && elapsed < DAY_MS) ||
-    state.instances.some((instance) => instance.isRunning) ||
-    useExplorationStore.getState().enabled
+    (elapsed >= 0 && elapsed < DAY_MS)
   ) {
     return;
   }
@@ -81,17 +79,14 @@ export async function cleanupExpiredLogs() {
 
 /**
  * 仅按分区容量上限裁剪超标日志与调试产物（不受 24 小时按天清理冷却限制）。
- * 适用于任务结束回到空闲或每小时巡检时及时回收单日暴涨的底层备份日志。
+ * 适用于任务长跑、常驻辅助挂机、任务结束回到空闲及定时巡检时及时轮转并回收超标日志。
  */
 export async function trimLogBudgets() {
-  const state = useAppStore.getState();
   const now = Date.now();
   const elapsed = now - lastBudgetTrimAt;
   if (
     cleaningLogs ||
-    (elapsed >= 0 && elapsed < BUDGET_TRIM_COOLDOWN_MS) ||
-    state.instances.some((instance) => instance.isRunning) ||
-    useExplorationStore.getState().enabled
+    (elapsed >= 0 && elapsed < BUDGET_TRIM_COOLDOWN_MS)
   ) {
     return;
   }

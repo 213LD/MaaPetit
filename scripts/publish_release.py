@@ -9,12 +9,14 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tomllib
+from typing import Any
 import urllib.error
 import urllib.request
 
 from changelog_fragments import CANONICAL_HEADINGS, FRAGMENTS_DIR, collect_fragments
 from incremental import HISTORY_LIMIT, archive_files, build_updates, parse_semver_key, validate_snapshot
-from release import verify_source
+from release import expected_client_version, re_version, verify_source
 
 ROOT = Path(__file__).resolve().parents[1]
 BEIJING_TZ = timezone(timedelta(hours=8))
@@ -30,10 +32,15 @@ RELEASE_FILES = (
     "CHANGELOG.md",
     "interface.json",
     "client/package.json",
-    "client/src-tauri/tauri.conf.json",
     "client/src-tauri/Cargo.toml",
     "client/src-tauri/Cargo.lock",
 )
+
+
+def _require_str(value: object, context: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"Expected string for {context}, got {type(value).__name__}")
+    return value
 
 
 def api(path: str, method: str = "GET", data=None, *, missing_ok: bool = False):
@@ -75,7 +82,7 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def previous_baselines(version: str) -> list[dict]:
+def previous_baselines(version: str) -> list[dict[str, Any]]:
     # Bootstrap once from the last full archive. Subsequent releases carry the
     # rolling file manifests (supporting both stable and -beta/-rc prereleases),
     # so CI need not download ten historical runtimes.
@@ -112,15 +119,14 @@ def previous_baselines(version: str) -> list[dict]:
         snapshots = [validate_snapshot(manifest),
                      *(validate_snapshot(item) for item in manifest.get("baselines", []))]
         unique = {
-            item["version"]: item
+            item["version"]: (key, item)
             for item in snapshots
             if (key := parse_semver_key(item["version"])) is not None and key < current
         }
-        return sorted(
-            unique.values(),
-            key=lambda item: parse_semver_key(item["version"]),
-            reverse=True,
-        )[:HISTORY_LIMIT]
+        return [
+            item
+            for _, item in sorted(unique.values(), key=lambda pair: pair[0], reverse=True)
+        ][:HISTORY_LIMIT]
     return [{"version": tag.removeprefix("v"), "files": archive_files(downloaded)}]
 
 
@@ -139,12 +145,15 @@ def verify_packages(version: str) -> dict[str, str]:
     prefix = f"MaaPetit-v{version}"
     names = [f"{prefix}-win-x86_64.zip", f"{prefix}-source.zip"]
     sums = ROOT / "artifacts" / f"{prefix}-SHA256SUMS.txt"
-    entries = {}
+    entries: dict[str, str] = {}
     for line in sums.read_text(encoding="utf-8").splitlines():
         match = re.fullmatch(r"([0-9a-f]{64})  (.+)", line)
-        if match is None or match[2] in entries:
+        if match is None:
             raise ValueError("Invalid or duplicate SHA256SUMS entry")
-        entries[match[2]] = match[1]
+        sha_hex, _, filename = line.partition("  ")
+        if filename in entries:
+            raise ValueError("Invalid or duplicate SHA256SUMS entry")
+        entries[filename] = sha_hex
     optional = f"{prefix}-win-x86_64-setup.exe"
     if not set(names).issubset(entries) or not set(entries).issubset({*names, optional}):
         raise ValueError("SHA256SUMS must contain runtime/source archives and only the optional NSIS installer")
@@ -178,9 +187,12 @@ def report(message: str):
 def release_notes(version: str, tag: str, sha: str) -> str:
     changelog = ROOT / "CHANGELOG.md"
     if not changelog.is_file():
-        return api("releases/generate-notes", "POST", {
-            "tag_name": tag, "target_commitish": sha,
-        })["body"]
+        return _require_str(
+            api("releases/generate-notes", "POST", {
+                "tag_name": tag, "target_commitish": sha,
+            })["body"],
+            "GitHub generated release notes body",
+        )
     match = re.search(
         rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## |\Z)",
         changelog.read_text(encoding="utf-8-sig"), re.MULTILINE | re.DOTALL,
@@ -212,19 +224,20 @@ def check_actions_branch() -> str:
     if os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch":
         raise ValueError("Only manual builds may publish releases")
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-    default_branch = event.get("repository", {}).get("default_branch") or "main"
+    raw_default_branch = event.get("repository", {}).get("default_branch")
+    default_branch = raw_default_branch if isinstance(raw_default_branch, str) and raw_default_branch else "main"
     ref = os.environ.get("GITHUB_REF", "")
     if ref == f"refs/heads/{default_branch}":
         return default_branch
     match = RELEASE_BRANCH_RE.fullmatch(ref)
     if match:
-        branch = match.group(1)
+        branch = ref.removeprefix("refs/heads/")
         if ".." not in branch and not branch.endswith("/") and "//" not in branch:
             return branch
     raise ValueError("Only the default branch or release/* branches may publish releases")
 
 
-def published_releases() -> dict[str, dict]:
+def published_releases() -> dict[str, dict[str, Any]]:
     published = {}
     page = 1
     while True:
@@ -238,7 +251,7 @@ def published_releases() -> dict[str, dict]:
         page += 1
 
 
-def latest_published_semver(published: dict[str, dict]) -> str | None:
+def latest_published_semver(published: dict[str, dict[str, Any]]) -> str | None:
     candidates = [
         (tuple(map(int, version.split("."))), version)
         for version in published
@@ -247,7 +260,7 @@ def latest_published_semver(published: dict[str, dict]) -> str | None:
     return max(candidates, key=lambda item: item[0])[1] if candidates else None
 
 
-def latest_published_ancestor(published: dict[str, dict], target_version: str) -> str | None:
+def latest_published_ancestor(published: dict[str, dict[str, Any]], target_version: str) -> str | None:
     target_key = parse_semver_key(target_version)
     if target_key is None:
         return None
@@ -323,16 +336,28 @@ def has_notes(body: str) -> bool:
 def merge_notes(existing: str, pending: str) -> str:
     """Append pending notes to an unpublished section, merging same ### categories."""
     def split(body: str) -> tuple[str, dict[str, str]]:
-        parts = re.split(r"(?m)^(?=### )", body.strip("\n"))
-        preamble = "" if parts[0].startswith("### ") else parts[0].strip()
+        preamble_lines: list[str] = []
         categories: dict[str, str] = {}
-        for part in parts:
-            if part.startswith("### "):
-                heading, _, content = part.partition("\n")
-                heading = heading.strip()
-                content = content.strip()
-                categories[heading] = "\n".join(filter(None, (categories.get(heading, ""), content)))
-        return preamble, categories
+        current_heading: str | None = None
+        current_lines: list[str] = []
+
+        def flush() -> None:
+            if current_heading is None:
+                return
+            content = "\n".join(current_lines).strip()
+            categories[current_heading] = "\n".join(filter(None, (categories.get(current_heading, ""), content)))
+
+        for line in body.strip("\n").splitlines():
+            if line.startswith("### "):
+                flush()
+                current_heading = line.strip()
+                current_lines = []
+            elif current_heading is None:
+                preamble_lines.append(line)
+            else:
+                current_lines.append(line)
+        flush()
+        return "\n".join(preamble_lines).strip(), categories
 
     def dedupe_lines(existing_text: str, added_text: str) -> str:
         seen: set[str] = set()
@@ -380,6 +405,49 @@ CLIENT_CHANGE_PATHS = (
 )
 
 
+def sync_cargo_workspace_version(target_version: str) -> None:
+    if not re_version(target_version):
+        raise ValueError(f"Invalid Cargo workspace version: {target_version!r}")
+
+    cargo_toml = ROOT / "client/src-tauri/Cargo.toml"
+    manifest = tomllib.loads(cargo_toml.read_text(encoding="utf-8-sig"))
+    workspace_pkg = manifest.get("workspace", {}).get("package", {})
+    current_ws_ver = _require_str(
+        workspace_pkg.get("version") if isinstance(workspace_pkg, dict) else None,
+        "client/src-tauri/Cargo.toml [workspace.package].version",
+    )
+    updated = False
+    if current_ws_ver != target_version:
+        replace_once(
+            cargo_toml,
+            f'[workspace.package]\nversion = "{current_ws_ver}"\n',
+            f'[workspace.package]\nversion = "{target_version}"\n',
+        )
+        updated = True
+
+    cargo_lock = ROOT / "client/src-tauri/Cargo.lock"
+    lock = tomllib.loads(cargo_lock.read_text(encoding="utf-8-sig"))
+    packages = lock.get("package", [])
+    if not isinstance(packages, list):
+        raise ValueError("client/src-tauri/Cargo.lock must contain a [[package]] array")
+    local_packages = [pkg for pkg in packages if isinstance(pkg, dict) and not pkg.get("source")]
+    if not local_packages:
+        raise ValueError("client/src-tauri/Cargo.lock has no local workspace packages")
+    for pkg in local_packages:
+        name = _require_str(pkg.get("name"), "client/src-tauri/Cargo.lock package name")
+        version = _require_str(pkg.get("version"), f"client/src-tauri/Cargo.lock {name} version")
+        if version != target_version:
+            replace_once(
+                cargo_lock,
+                f'[[package]]\nname = "{name}"\nversion = "{version}"\n',
+                f'[[package]]\nname = "{name}"\nversion = "{target_version}"\n',
+            )
+            updated = True
+
+    if updated:
+        report(f"Synced Cargo workspace version to {target_version}")
+
+
 def maybe_bump_client_version(last_published: str | None):
     if not last_published:
         return
@@ -401,7 +469,7 @@ def maybe_bump_client_version(last_published: str | None):
         cwd=ROOT, text=True, encoding="utf-8",
     )
     tag_client_version = json.loads(tag_pkg_raw)["version"]
-    current_client_version = json.loads((ROOT / "client/package.json").read_text(encoding="utf-8"))["version"]
+    current_client_version = expected_client_version(ROOT)
     if current_client_version != tag_client_version:
         return
     match = re.fullmatch(r"(.*?\.)(\d+)", current_client_version)
@@ -412,21 +480,6 @@ def maybe_bump_client_version(last_published: str | None):
         ROOT / "client/package.json",
         f'  "version": "{current_client_version}",\n',
         f'  "version": "{new_client_version}",\n',
-    )
-    replace_once(
-        ROOT / "client/src-tauri/tauri.conf.json",
-        f'  "version": "{current_client_version}",\n',
-        f'  "version": "{new_client_version}",\n',
-    )
-    replace_once(
-        ROOT / "client/src-tauri/Cargo.toml",
-        f'name = "mxu"\nversion = "{current_client_version}"\n',
-        f'name = "mxu"\nversion = "{new_client_version}"\n',
-    )
-    replace_once(
-        ROOT / "client/src-tauri/Cargo.lock",
-        f'[[package]]\nname = "mxu"\nversion = "{current_client_version}"\n',
-        f'[[package]]\nname = "mxu"\nversion = "{new_client_version}"\n',
     )
     report(f"Incremented client version: {current_client_version} -> {new_client_version}")
 
@@ -480,9 +533,10 @@ def prepare_release():
         )
         if not has_notes(combined_body):
             candidate = resolve_next_version() if input_version else ""
-            prerelease_headers, prerelease_notes = (
-                collect_prerelease_notes(sections, candidate, start_index=1) if candidate else ([], "")
-            )
+            prerelease_headers: list[str] = []
+            prerelease_notes = ""
+            if candidate:
+                prerelease_headers, prerelease_notes = collect_prerelease_notes(sections, candidate, start_index=1)
             if prerelease_headers and has_notes(prerelease_notes):
                 rolled_prereleases = prerelease_headers
                 combined_body = prerelease_notes
@@ -505,12 +559,13 @@ def prepare_release():
                 target_version = resolve_next_version()
             else:
                 candidate = resolve_next_version() if input_version else ""
-                prerelease_headers, prerelease_notes = (
-                    collect_prerelease_notes(sections, candidate, start_index=0) if candidate else ([], "")
-                )
-                if prerelease_headers and has_notes(prerelease_notes):
+                prerelease_headers_pub: list[str] = []
+                prerelease_notes = ""
+                if candidate:
+                    prerelease_headers_pub, prerelease_notes = collect_prerelease_notes(sections, candidate, start_index=0)
+                if prerelease_headers_pub and has_notes(prerelease_notes):
                     prepend_new_section = True
-                    rolled_prereleases = prerelease_headers
+                    rolled_prereleases = prerelease_headers_pub
                     combined_body = prerelease_notes
                     target_version = candidate
                 else:
@@ -637,6 +692,7 @@ def prepare_release():
 
     client_baseline = latest_published_ancestor(published, target_version) or last_published
     maybe_bump_client_version(client_baseline)
+    sync_cargo_workspace_version(expected_client_version(ROOT))
     verify_source()
     release_notes(target_version, f"v{target_version}", head_sha)
 
@@ -649,12 +705,15 @@ def prepare_release():
     ).strip()
     if status:
         subprocess.run(["git", "add", "-A", "--", *stage_paths], cwd=ROOT, check=True)
-        subprocess.run(["git", "config", "user.name", "github-actions[bot]"], cwd=ROOT, check=True)
         subprocess.run(
-            ["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"],
+            [
+                "git",
+                "-c", "user.name=github-actions[bot]",
+                "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+                "commit", "-m", f"chore(release): v{target_version}",
+            ],
             cwd=ROOT, check=True,
         )
-        subprocess.run(["git", "commit", "-m", f"chore(release): v{target_version}"], cwd=ROOT, check=True)
         subprocess.run(["git", "push", "origin", f"HEAD:refs/heads/{target_branch}"], cwd=ROOT, check=True)
         head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         report(f"Finalized and pushed release commit for v{target_version} ({head_sha[:7]}) on {target_branch}.")

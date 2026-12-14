@@ -1,11 +1,14 @@
 import { useAccountStateStore } from '@/stores/accountStateStore';
 import { useFishingOverlaySync } from '@/hooks/useFishingOverlaySync';
+import { useWindowPinSync } from '@/hooks/useWindowPinSync';
 import {
   initializeExploration,
   monitorExploration,
   setExplorationEnabled,
   useExplorationStore,
 } from '@/services/explorationService';
+import { refreshBackendStates } from '@/services/taskRuntimeSync';
+import { monitorIdleRelease } from '@/services/idleReleaseService';
 import { explorationFeatures } from '@/types/exploration';
 import { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import {
@@ -21,9 +24,7 @@ import type { BadPathType } from '@/components';
 import {
   autoLoadInterface,
   loadConfig,
-  loadConfigFromStorage,
   consumeSelfSave,
-  consumeConfigRecoveryNotice,
   markSelfSave,
   resolveI18nText,
   maaService,
@@ -52,15 +53,7 @@ import { initTelemetry, isTelemetryBlockedByBuild } from '@/services/telemetrySe
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { useShallow } from 'zustand/react/shallow';
-// register/unregisterAll 在 useEffect 内动态导入，此处仅声明类型引用
-// （动态导入可避免浏览器环境加载失败）
-let _globalShortcutModule: typeof import('@tauri-apps/plugin-global-shortcut') | null = null;
-async function getGlobalShortcut() {
-  if (!_globalShortcutModule) {
-    _globalShortcutModule = await import('@tauri-apps/plugin-global-shortcut');
-  }
-  return _globalShortcutModule;
-}
+import { bindGlobalHotkeys, isGlobalHotkeyActive } from '@/services/globalHotkeys';
 import { flushFileLogs, logClientDiagnosticContext, loggers } from '@/utils/logger';
 import { collectRuntimeDiagnosticContext } from '@/utils/diagnosticContext';
 import { setBackendPort, getApiBase, apiGet } from '@/utils/backendApi';
@@ -92,6 +85,9 @@ import {
 } from '@/utils/windowUtils';
 import { LoadingScreen } from './components/app';
 import { useRunResultNotifier } from '@/utils/useRunResultNotifier';
+import { useRadiantCatchNotifier } from '@/utils/useRadiantCatchNotifier';
+import { DebugOverlaySyncBridge } from '@/components/DebugOverlaySyncBridge';
+import { RadiantCatchAurora } from '@/components/RadiantCatchAurora';
 
 /** Keep in step with SETUP_VERSION in FirstRunSetup, which stays lazily loaded. */
 const SETUP_VERSION = 1;
@@ -166,8 +162,10 @@ function App() {
     return () => { window.clearInterval(timer); window.removeEventListener("focus", refresh); };
   }, []);
   useEffect(() => monitorExploration(), []);
+  useEffect(() => monitorIdleRelease(), []);
   const [loadingState, setLoadingState] = useState<LoadingState>('loading');
   useFishingOverlaySync(loadingState === 'success');
+  useWindowPinSync(loadingState === 'success');
   useEffect(() => {
     if (loadingState !== 'success' || !isTauri()) return;
     const runLogMaintenance = async () => {
@@ -175,7 +173,7 @@ function App() {
       await trimLogBudgets();
     };
     void runLogMaintenance();
-    const timer = window.setInterval(() => { void runLogMaintenance(); }, 60 * 60 * 1000);
+    const timer = window.setInterval(() => { void runLogMaintenance(); }, 20 * 60 * 1000);
     return () => window.clearInterval(timer);
   }, [loadingState, logRetentionDays]);
   useEffect(() => {
@@ -205,6 +203,7 @@ function App() {
   // 启用 MAA 回调日志监听
   useMaaCallbackLogger();
   useRunResultNotifier();
+  useRadiantCatchNotifier();
   useMaaAgentLogger();
 
   useEffect(() => {
@@ -552,38 +551,26 @@ function App() {
         config = defaultConfig;
       }
 
-      // 配置损坏自愈提示。Rust 侧在启动早期就会先尝试修复磁盘上的文件，
-      // 前端读盘时也可能自行触发，两侧的通知都取走后只提示一次。
-      const tsRecovery = consumeConfigRecoveryNotice();
-      let backendRecovery: ConfigRecoveryNotice | null = null;
+      let recovery: ConfigRecoveryNotice | null = null;
       if (isTauri()) {
         try {
-          backendRecovery = await invoke<ConfigRecoveryNotice | null>(
+          recovery = await invoke<ConfigRecoveryNotice | null>(
             'take_config_recovery_notice',
           );
         } catch (err) {
           log.debug('获取后端配置自愈通知失败:', err);
         }
       }
-      const recovery = tsRecovery ?? backendRecovery;
       if (recovery?.kind === 'restored') {
         toast.warning(t('config.recoveredFromBackup', { time: recovery.backupTime ?? '' }));
       } else if (recovery?.kind === 'reset') {
         toast.error(t('config.recoveryFailed'));
       }
 
-      // 浏览器环境下，如果没有从 public 目录加载到配置，尝试从 localStorage 加载
-      if (config.instances.length === 0) {
-        const storageConfig = loadConfigFromStorage(projectName);
-        if (storageConfig && storageConfig.instances.length > 0) {
-          config = storageConfig;
-        }
-      }
-
       // 应用配置
-      if (config.instances.length > 0) {
-        importConfig(config);
-      }
+      const migratedFlows = config.instances.length || config.recentlyClosed?.length
+        ? importConfig(config)
+        : [];
 
       // 初始化匿名遥测（仅当 interface 声明了 telemetry.sentry.dsn 且非调试 / 开发版本）
       // 即便用户当前关闭，也传入配置以便后端缓存，用户在设置中开启时无需重启
@@ -596,7 +583,7 @@ function App() {
         void initTelemetry({
           dsn: sentryCfg.dsn,
           enabled: config.settings.helpImproveSoftware ?? true,
-          routeTelemetryEnabled: config.settings.helpImproveRouteTelemetry ?? true,
+          routeTelemetryEnabled: false,
           release: `MXU@${mxuVersion}+${appName}@${appVersion}`,
           environment: sentryCfg.environment ?? channel,
           tracing: sentryCfg.tracing ?? true,
@@ -823,6 +810,12 @@ function App() {
       setLoadingState('success');
       // 完成配置加载后，允许后续状态变更自动保存
       setConfigPersistenceReady(true);
+      if (migratedFlows.length > 0) {
+        if (isTauri()) flushSaveConfig();
+        toast.warning(t('config.spotFishingRetired', { names: migratedFlows.join(', ') }), {
+          duration: 12000,
+        });
+      }
       // 白名单环境与客户端配置摘要：写入会话日志，导出时再由 Rust 写入清单。
       void collectRuntimeDiagnosticContext()
         .then((snapshot) => logClientDiagnosticContext(snapshot))
@@ -1152,24 +1145,6 @@ function App() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, []);
 
-  // 从后端拉取运行时状态快照并恢复到 store。
-  // 多个刷新请求可能重叠（state-changed 防抖、config-changed），用递增序号丢弃
-  // 先发后至的旧快照，避免旧响应覆盖新状态；被丢弃的请求若需要同步 isRunning，
-  // 该需求会保留并由最新一次应用的快照一并同步。
-  const backendStatesSeqRef = useRef(0);
-  const pendingRunningSyncRef = useRef(false);
-  const refreshBackendStates = useCallback(async (syncRunning: boolean): Promise<boolean> => {
-    if (syncRunning) pendingRunningSyncRef.current = true;
-    const seq = ++backendStatesSeqRef.current;
-    const backendStates = await maaService.getAllStates();
-    if (seq !== backendStatesSeqRef.current || !backendStates) return false;
-    useAppStore.getState().restoreBackendStates(backendStates, {
-      skipRunningState: !pendingRunningSyncRef.current,
-    });
-    pendingRunningSyncRef.current = false;
-    return true;
-  }, []);
-
   // 监听 config-changed 事件（其他客户端修改配置后重新拉取）
   // Tauri 桌面端通过 Tauri 事件接收，浏览器 WebUI 通过 WebSocket 接收
   useEffect(() => {
@@ -1211,7 +1186,7 @@ function App() {
       () => wsService.onConfigChanged(handleConfigChanged),
       (err) => log.warn('注册 config-changed 监听失败:', err),
     );
-  }, [refreshBackendStates]);
+  }, []);
 
   // 监听 state-changed 事件（后端状态变更后通知刷新，包含任务进度更新）
   // Tauri 桌面端通过 Tauri 事件接收，浏览器 WebUI 通过 WebSocket 接收
@@ -1264,7 +1239,7 @@ function App() {
       if (debounceTimer) clearTimeout(debounceTimer);
       unsubscribe();
     };
-  }, [refreshBackendStates]);
+  }, []);
 
   // 检查 VC++ 运行库缺失（在加载完成后检查）
   const checkVCRedistMissing = useCallback(async () => {
@@ -1480,8 +1455,8 @@ function App() {
       }
 
       const { hotkeys } = useAppStore.getState();
-      // 全局快捷键开启时跳过本地监听，避免重复触发
-      if (hotkeys?.globalEnabled) return;
+      // 桌面端仅跳过已成功注册的按键。远程 Web 保持原有的全局模式行为。
+      if (hotkeys?.globalEnabled && (!isTauri() || isGlobalHotkeyActive(combo))) return;
 
       const startKey = hotkeys?.startTasks || 'F10';
       const stopKey = hotkeys?.stopTasks || 'F11';
@@ -1547,23 +1522,15 @@ function App() {
   const minimapEditHotkey = useAppStore((state) => state.minimapSettings.editHotkey);
   useEffect(() => {
     const { setGlobalHotkeyError } = useAppStore.getState();
-    if (!isTauri()) return; // 浏览器环境不支持全局快捷键
-
-    const cleanMinimapKey = (minimapEditHotkey || '').trim();
-    const globalEnabled = Boolean(hotkeys?.globalEnabled);
-    if (!globalEnabled) {
-      setGlobalHotkeyError(null);
-      void invoke('set_mouse_hotkeys', { bindings: [] }).catch(() => {});
-    }
+    setGlobalHotkeyError(null);
+    if (!isTauri()) return;
+    const minimapKey = minimapEditHotkey?.trim();
+    if (!hotkeys?.globalEnabled && !minimapKey) return;
 
     const startKey = hotkeys?.startTasks || 'F10';
     const stopKey = hotkeys?.stopTasks || 'F11';
     const toggleDialogueKey = hotkeys?.toggleDialogue || 'F9';
-    const mouseVkMap: Record<string, number> = {
-      MouseMiddle: 0x04,
-      MouseX1: 0x05,
-      MouseX2: 0x06,
-    };
+
     const formatHotkeyLabel = (k: string) =>
       k === 'MouseX1'
         ? t('mouseKey.x1')
@@ -1573,19 +1540,20 @@ function App() {
             ? t('mouseKey.middle')
             : k;
 
-    // Ctrl -> CommandOrControl
-    const toTauriKey = (k: string) => k.replace(/^Ctrl\+/i, 'CommandOrControl+');
-
     const GLOBAL_HOTKEY_THROTTLE_MS = 1000;
     const DIALOGUE_TOGGLE_THROTTLE_MS = 400;
     let lastStartTime = 0;
     let lastDialogueToggleTime = 0;
 
-    const triggerAction = (action: 'start' | 'stop' | 'toggleDialogue') => {
+    const triggerAction = (action: 'start' | 'stop' | 'toggleDialogue' | 'minimapEdit') => {
       const capture = document.documentElement.dataset.maapetitKeyCapture;
       if (capture === 'active' || Number(capture) > Date.now()) return;
       const now = Date.now();
-      if (action === 'start') {
+      if (action === 'minimapEdit') {
+        void invoke<boolean>('get_minimap_edit_mode')
+          .then((cur) => invoke('set_minimap_edit_mode', { editing: !cur }))
+          .catch((err) => log.warn('切换小地图编辑态失败:', err));
+      } else if (action === 'start') {
         if (now - lastStartTime < GLOBAL_HOTKEY_THROTTLE_MS) return;
         lastStartTime = now;
         document.dispatchEvent(
@@ -1629,87 +1597,14 @@ function App() {
       }
     };
 
-    let unlistenMouse: (() => void) | null = null;
-    const registerKeys = async () => {
-      const usedKeys = new Set<string>();
-      if (globalEnabled) {
-        let registeringKey = startKey;
-        try {
-          const entries: { action: 'start' | 'stop' | 'toggleDialogue'; key: string }[] = [
-            { action: 'start', key: startKey },
-          ];
-          if (stopKey !== startKey) entries.push({ action: 'stop', key: stopKey });
-          if (toggleDialogueKey !== startKey && toggleDialogueKey !== stopKey) {
-            entries.push({ action: 'toggleDialogue', key: toggleDialogueKey });
-          }
-
-          const mouseBindings: { action: string; vk: number }[] = [];
-          const keyboardEntries: typeof entries = [];
-          for (const item of entries) {
-            const vk = mouseVkMap[item.key];
-            if (vk) mouseBindings.push({ action: item.action, vk });
-            else keyboardEntries.push(item);
-          }
-
-          if (keyboardEntries.length > 0) {
-            const { register } = await getGlobalShortcut();
-            for (const item of keyboardEntries) {
-              registeringKey = item.key;
-              await register(toTauriKey(item.key), () => triggerAction(item.action));
-              usedKeys.add(toTauriKey(item.key).toLowerCase());
-            }
-          }
-
-          await invoke('set_mouse_hotkeys', { bindings: mouseBindings });
-          if (mouseBindings.length > 0) {
-            const { listen } = await import('@tauri-apps/api/event');
-            unlistenMouse = await listen<string>('mxu-mouse-hotkey', (event) => {
-              const act = event.payload;
-              if (act === 'start' || act === 'stop' || act === 'toggleDialogue') {
-                triggerAction(act);
-              }
-            });
-          }
-
-          log.info('全局快捷键已注册:', startKey, stopKey, toggleDialogueKey);
-          setGlobalHotkeyError(null);
-        } catch (err) {
-          log.error('注册全局快捷键失败:', err);
-
-          const message = err instanceof Error ? err.message : String(err);
-          let conflict = /already registered/i.test(message);
-          if (!conflict) {
-            conflict = await getGlobalShortcut()
-              .then(({ isRegistered }) => isRegistered(toTauriKey(registeringKey)))
-              .catch(() => false);
-          }
-
-          setGlobalHotkeyError({ combo: registeringKey, conflict, message });
-        }
-      }
-
-      if (cleanMinimapKey && !usedKeys.has(toTauriKey(cleanMinimapKey).toLowerCase())) {
-        try {
-          const { register } = await getGlobalShortcut();
-          await register(toTauriKey(cleanMinimapKey), () => {
-            void invoke<boolean>('get_minimap_edit_mode')
-              .then((cur) => invoke('set_minimap_edit_mode', { editing: !cur }))
-              .catch((err) => log.warn('切换小地图编辑态失败:', err));
-          });
-        } catch (err) {
-          log.warn('注册悬浮小地图编辑快捷键失败:', cleanMinimapKey, err);
-        }
-      }
-    };
-
-    registerKeys();
-    return () => {
-      if (unlistenMouse) unlistenMouse();
-      void invoke('set_mouse_hotkeys', { bindings: [] }).catch(() => {});
-      getGlobalShortcut()
-        .then(({ unregisterAll }) => unregisterAll())
-        .catch(() => {});
-    };
+    const taskKeys = hotkeys?.globalEnabled
+      ? { start: startKey, stop: stopKey, toggleDialogue: toggleDialogueKey }
+      : {};
+    return bindGlobalHotkeys(
+      { ...taskKeys, minimapEdit: minimapKey },
+      triggerAction,
+      setGlobalHotkeyError,
+    );
   }, [hotkeys?.globalEnabled, hotkeys?.startTasks, hotkeys?.stopTasks, hotkeys?.toggleDialogue, minimapEditHotkey]);
 
   // 同步悬浮小地图几何/外观/autoShow/语言到 Rust 权威态（解决独立 WebView2 存储隔离与重启几何丢失）
@@ -1915,7 +1810,11 @@ function App() {
     );
   }
 
-  // 统一使用新版桌面壳层（<768px 时通过横向滚动保持完整 768px 布局，不再切回旧版 UI）
+  // 统一使用新版桌面壳层，不再切回旧版 UI。
+  // 窗口下限由 tauri.conf.json 的 minWidth/minHeight(850×525) 与 windowUtils 的
+  // MIN_WINDOW_WIDTH/HEIGHT(800×500) 约束；壳层内部没有横向滚动兜底，
+  // 侧边栏靠 maapetit.css 的 959px / 1179px 断点收窄（180px → 164px）。
+  // 已实测 850 / 1024 / 1280 三档无横向溢出。
   const globalModals = (
     <>
       {projectInterface?.welcome && setupVersion >= SETUP_VERSION && (
@@ -1958,6 +1857,9 @@ function App() {
           <LazyBadPathModal show={showBadPathModal} type={badPathType} />
         </Suspense>
       )}
+
+      <RadiantCatchAurora />
+      <DebugOverlaySyncBridge ready={loadingState === 'success'} />
     </>
   );
 

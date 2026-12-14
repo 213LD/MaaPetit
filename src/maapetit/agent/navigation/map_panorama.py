@@ -17,11 +17,12 @@ import datetime as _dt
 import json
 import math
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, overload
 
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame, MaskBool
 from .models import MapPose
 from ._panorama_graph import (
     blend_translation_tiles, compute_outer_border_land_ratios, solve_tile_positions_graph,
@@ -84,7 +85,7 @@ def default_pano_cache_dir() -> Path:
     return app_root() / "cache"
 
 
-def estimate_bg_shift_robust(ref_img: np.ndarray, curr_img: np.ndarray) -> tuple[bool, float, float, float]:
+def estimate_bg_shift_robust(ref_img: Frame, curr_img: Frame) -> tuple[bool, float, float, float]:
     """去暗角加固版两帧地图背景平移估计（薄包装透传模块符号，保持 `mock.patch` 兼容）。"""
     return _reg_estimate_bg_shift_robust(
         ref_img,
@@ -110,24 +111,25 @@ class IslandPanoramaCache:
         self.cache_dir = Path(cache_dir) if cache_dir is not None else default_pano_cache_dir()
         self.png_path = self.cache_dir / f"{config.cache_stem}.png"
         self.meta_path = self.cache_dir / f"{config.cache_stem}.json"
-        self.viewport_roi = tuple(int(v) for v in (config.viewport_roi if viewport_roi is None else viewport_roi))
+        rx, ry, rw, rh = config.viewport_roi if viewport_roi is None else viewport_roi
+        self.viewport_roi = (int(rx), int(ry), int(rw), int(rh))
         self.scale = float(max(0.2, min(1.0, config.scale if scale is None else scale)))
-        self.pano_bgr: np.ndarray | None = None
-        self.pano_gray: np.ndarray | None = None
-        self._pano_hp: np.ndarray | None = None
+        self.pano_bgr: Frame | None = None
+        self.pano_gray: Frame | None = None
+        self._pano_hp: Frame | None = None
         self._pano_hp_src_id: int = 0
         self.meta: dict[str, Any] = {}
         self.last_stitch_rejections: list[tuple[int, str, float]] = []
-        self.last_raw_tiles: list[np.ndarray] = []
+        self.last_raw_tiles: list[Frame] = []
         self.last_rigid_edges: list[tuple[int, int, float, float]] = []
 
-    def _set_pano_images(self, img: np.ndarray) -> None:
+    def _set_pano_images(self, img: Frame) -> None:
         self.pano_bgr = img
         self.pano_gray = _to_gray(img).copy()
         self._pano_hp = _highpass_map_feature(self.pano_gray, as_uint8=False)
         self._pano_hp_src_id = id(self.pano_gray)
 
-    def _get_pano_hp(self) -> np.ndarray | None:
+    def _get_pano_hp(self) -> Frame | None:
         if self.pano_gray is None or self.pano_gray.size == 0:
             return None
         if self._pano_hp is None or self._pano_hp_src_id != id(self.pano_gray):
@@ -166,7 +168,7 @@ class IslandPanoramaCache:
             and float(self.meta.get("east_x", 0.0)) > float(self.meta.get("west_x", 0.0)) + 10.0
         )
 
-    def crop_map_strip(self, bgr: np.ndarray) -> np.ndarray:
+    def crop_map_strip(self, bgr: Frame) -> Frame:
         """归一化至 1280×720 并裁出避开固定 UI 的纯地图视口。"""
         h, w = bgr.shape[:2]
         img = bgr if (w == 1280 and h == 720) else cv2.resize(bgr, (1280, 720), interpolation=cv2.INTER_AREA)
@@ -174,9 +176,25 @@ class IslandPanoramaCache:
         x0, y0 = max(0, min(1279, rx)), max(0, min(719, ry))
         return img[y0 : max(y0 + 1, min(720, y0 + rh)), x0 : max(x0 + 1, min(1280, x0 + rw))]
 
+    @overload
     @staticmethod
     def estimate_tile_shift(
-        prev_img: np.ndarray, curr_img: np.ndarray, *, expected_sign: tuple[int, int] | None = None,
+        prev_img: Frame, curr_img: Frame, *, expected_sign: tuple[int, int] | None = None,
+        min_step_px: float = 16.0, max_step_px: float = 420.0, max_cross_px: float = 120.0,
+        inner_margin_ratio: float = 0.14, zero_ncc_dup_thresh: float = 0.94, return_reason: Literal[True],
+    ) -> tuple[bool, float, float, float, str]: ...
+
+    @overload
+    @staticmethod
+    def estimate_tile_shift(
+        prev_img: Frame, curr_img: Frame, *, expected_sign: tuple[int, int] | None = None,
+        min_step_px: float = 16.0, max_step_px: float = 420.0, max_cross_px: float = 120.0,
+        inner_margin_ratio: float = 0.14, zero_ncc_dup_thresh: float = 0.94, return_reason: Literal[False] = False,
+    ) -> tuple[bool, float, float, float]: ...
+
+    @staticmethod
+    def estimate_tile_shift(
+        prev_img: Frame, curr_img: Frame, *, expected_sign: tuple[int, int] | None = None,
         min_step_px: float = 16.0, max_step_px: float = 420.0, max_cross_px: float = 120.0,
         inner_margin_ratio: float = 0.14, zero_ncc_dup_thresh: float = 0.94, return_reason: bool = False,
     ) -> tuple[bool, float, float, float] | tuple[bool, float, float, float, str]:
@@ -189,14 +207,14 @@ class IslandPanoramaCache:
         )
 
     def stitch_tiles(
-        self, frames: Sequence[np.ndarray], *, shifts: Sequence[tuple[float, float]] | None = None,
+        self, frames: Sequence[Frame], *, shifts: Sequence[tuple[float, float]] | None = None,
         expected_signs: Sequence[tuple[int, int] | None] | None = None, grid_coords: Sequence[tuple[int, int]] | None = None,
         zoom: str = "default", extra_meta: dict[str, Any] | None = None,
-        tile_preprocessor: Callable[[np.ndarray], np.ndarray] | None = None,
-        player_mask_fn: Callable[[np.ndarray], np.ndarray | None] | None = None,
+        tile_preprocessor: Callable[[Frame], Frame] | None = None,
+        player_mask_fn: Callable[[Frame], Frame | None] | None = None,
         rigid_mode: bool = False, max_angle_deg: float = 8.5, min_overlap_ncc: float = 0.38,
         spherical_unwarp: Any = None,
-    ) -> tuple[np.ndarray, dict[str, Any]]:
+    ) -> tuple[Frame, dict[str, Any]]:
         """将有序 1D/2D 地图瓦片按实际背景位移（或 3-DOF/球面 6-DOF 变换）拼接为正北全景图。"""
         if not frames:
             raise ValueError("frames must be non-empty")
@@ -325,7 +343,7 @@ class IslandPanoramaCache:
         self.meta = meta
         return (pano, meta)
 
-    def save(self, pano: np.ndarray | None = None, meta: dict[str, Any] | None = None) -> bool:
+    def save(self, pano: Frame | None = None, meta: dict[str, Any] | None = None) -> bool:
         """持久化全景 PNG 与 JSON 元数据（UTF-8 无 BOM，兼容中文路径）。"""
         img = self.pano_bgr if pano is None else pano
         md = self.meta if meta is None else meta
@@ -361,7 +379,7 @@ class IslandPanoramaCache:
                 return False
             roi = md.get("viewport_roi")
             if isinstance(roi, list) and len(roi) == 4:
-                self.viewport_roi = tuple(int(v) for v in roi)
+                self.viewport_roi = (int(roi[0]), int(roi[1]), int(roi[2]), int(roi[3]))
             self.scale = float(md.get("scale", self.scale))
             self._set_pano_images(img)
             self.meta = md
@@ -390,9 +408,19 @@ class IslandPanoramaCache:
                     return (eff_base * sx, eff_base * sy)
         return (base, base)
 
+    @overload
     def _prep_strip_scaled(
-        self, frame: np.ndarray, tile_preprocessor: Callable[[np.ndarray], np.ndarray] | None = None, *, return_mask: bool = False,
-    ) -> Any:
+        self, frame: Frame, tile_preprocessor: Callable[[Frame], Frame] | None = None, *, return_mask: Literal[True],
+    ) -> tuple[Frame, MaskBool | None]: ...
+
+    @overload
+    def _prep_strip_scaled(
+        self, frame: Frame, tile_preprocessor: Callable[[Frame], Frame] | None = None, *, return_mask: Literal[False] = False,
+    ) -> Frame: ...
+
+    def _prep_strip_scaled(
+        self, frame: Frame, tile_preprocessor: Callable[[Frame], Frame] | None = None, *, return_mask: bool = False,
+    ) -> Frame | tuple[Frame, MaskBool | None]:
         strip, q_vm = self.crop_map_strip(frame), None
         if (sp := coerce_unwarp_spec(self.meta.get("unwarp"))) is not None:
             strip, q_vm = unwarp_spherical_strip(strip, self.viewport_roi, sp, return_mask=True)
@@ -410,11 +438,11 @@ class IslandPanoramaCache:
         return (strip, q_vm) if return_mask else strip
 
     def match_frame_transform(
-        self, frame: np.ndarray, *, min_conf: float = 0.45, max_angle_deg: float | None = None,
-        tile_preprocessor: Callable[[np.ndarray], np.ndarray] | None = None,
-        player_mask_fn: Callable[[np.ndarray], np.ndarray | None] | None = None,
+        self, frame: Frame, *, min_conf: float = 0.45, max_angle_deg: float | None = None,
+        tile_preprocessor: Callable[[Frame], Frame] | None = None,
+        player_mask_fn: Callable[[Frame], Frame | None] | None = None,
         hint_xy: tuple[float, float] | None = None, hint_yaw_deg: float | None = None,
-    ) -> tuple[bool, np.ndarray, float]:
+    ) -> tuple[bool, Frame, float]:
         """单帧匹配当前地图视口，返回 `(matched, M_2x3_strip_to_pano, confidence)`；`hint_xy` 走 ±680px/±3° 局部窗限搜峰，峰弱则无损回退全图 ±14° 粗到精。"""
         eye = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float64)
         if not self.ready or self.pano_gray is None or frame is None or getattr(frame, "size", 0) == 0:
@@ -434,7 +462,7 @@ class IslandPanoramaCache:
         return (True, np.array([[1.0, 0.0, float(vx)], [0.0, 1.0, float(vy)]], dtype=np.float64), conf)
 
     def _match_frame_translation(
-        self, strip_s: np.ndarray, *, min_conf: float, player_mask_fn: Callable[[np.ndarray], np.ndarray | None] | None,
+        self, strip_s: Frame, *, min_conf: float, player_mask_fn: Callable[[Frame], Frame | None] | None,
     ) -> tuple[bool, float, float, float]:
         assert self.pano_gray is not None
         gray = _to_gray(strip_s)
@@ -479,9 +507,9 @@ class IslandPanoramaCache:
         return (True, best_xy[0], best_xy[1], float(min(1.0, best_conf)))
 
     def match_frame(
-        self, frame: np.ndarray, *, min_conf: float = 0.45, max_angle_deg: float | None = None,
-        tile_preprocessor: Callable[[np.ndarray], np.ndarray] | None = None,
-        player_mask_fn: Callable[[np.ndarray], np.ndarray | None] | None = None,
+        self, frame: Frame, *, min_conf: float = 0.45, max_angle_deg: float | None = None,
+        tile_preprocessor: Callable[[Frame], Frame] | None = None,
+        player_mask_fn: Callable[[Frame], Frame | None] | None = None,
     ) -> tuple[bool, float, float, float]:
         """在缓存全景图中单帧匹配当前地图视口，返回 `(matched, vp_x, vp_y, confidence)`。"""
         if not self.ready or self.pano_gray is None or frame is None or getattr(frame, "size", 0) == 0:
@@ -500,7 +528,7 @@ class IslandPanoramaCache:
         cx, cy = tw * 0.5, th * 0.5
         return (True, float(mat[0, 0] * cx + mat[0, 1] * cy + mat[0, 2]) - cx, float(mat[1, 0] * cx + mat[1, 1] * cy + mat[1, 2]) - cy, conf)
 
-    def match_viewport(self, frame: np.ndarray, *, min_conf: float = 0.45) -> tuple[bool, float, float, float]:
+    def match_viewport(self, frame: Frame, *, min_conf: float = 0.45) -> tuple[bool, float, float, float]:
         """`match_frame` 兼容别名。"""
         return self.match_frame(frame, min_conf=min_conf)
 
@@ -557,7 +585,7 @@ class IslandPanoramaCache:
     @staticmethod
     def detect_offscreen_player_side(
         runtime: Any,
-        map_frame: np.ndarray,
+        map_frame: Frame,
         *,
         player_name: str | None = None,
         allow_vertical: bool = True,
@@ -595,7 +623,7 @@ class IslandPanoramaCache:
         return None
 
     def locate_pose(
-        self, frame: np.ndarray, *, player_frame_xy: tuple[float, float] | None = None,
+        self, frame: Frame, *, player_frame_xy: tuple[float, float] | None = None,
         runtime: Any | None = None, player_name: str | None = None,
         min_conf: float = 0.45, mode_hint: str = "pano",
     ) -> MapPose:
@@ -613,7 +641,7 @@ class IslandPanoramaCache:
             return MapPose(x=round(px, 2), y=round(py, 2), t=self.pano_x_to_t(px), zone=self.config.zone, confidence=float(conf), mode=mode_hint)
         return MapPose(zone=self.config.zone, confidence=float(conf), offscreen_dir=off_dir, mode="pano")
 
-    def _is_strip_unchanged(self, a: np.ndarray, b: np.ndarray) -> bool:
+    def _is_strip_unchanged(self, a: Frame, b: Frame) -> bool:
         ga, gb = _to_gray(self.crop_map_strip(a)), _to_gray(self.crop_map_strip(b))
         if float(np.mean(cv2.absdiff(ga, gb))) < 1.5:
             return True
@@ -628,7 +656,7 @@ class IslandPanoramaCache:
             return False
         return _ncc_2d(pa_in, pb_in) >= self.config.zero_ncc_dup_thresh
 
-    def _maybe_zoom_out(self, runtime: Any, cur: np.ndarray, still_open: Callable[[np.ndarray], bool], normalize_zoom: bool) -> np.ndarray | None:
+    def _maybe_zoom_out(self, runtime: Any, cur: Frame, still_open: Callable[[Frame], bool], normalize_zoom: bool) -> Frame | None:
         if not normalize_zoom or not callable(click_fn := getattr(runtime, "click", None)):
             return cur
         for _ in range(2):
@@ -638,7 +666,7 @@ class IslandPanoramaCache:
         nxt = runtime.capture()
         return nxt if still_open(nxt) else cur
 
-    def _swipe_to_edge(self, runtime: Any, cur: np.ndarray, coords: tuple[int, int, int, int], steps: int, still_open: Callable[[np.ndarray], bool]) -> np.ndarray | None:
+    def _swipe_to_edge(self, runtime: Any, cur: Frame, coords: tuple[int, int, int, int], steps: int, still_open: Callable[[Frame], bool]) -> Frame | None:
         for _ in range(steps):
             if runtime.stopped:
                 return None
@@ -652,8 +680,8 @@ class IslandPanoramaCache:
         return cur
 
     def build_from_open_map(
-        self, runtime: Any, initial_frame: np.ndarray, *,
-        is_map_visible_fn: Callable[[np.ndarray], bool] | None = None, normalize_zoom: bool = False,
+        self, runtime: Any, initial_frame: Frame, *,
+        is_map_visible_fn: Callable[[Frame], bool] | None = None, normalize_zoom: bool = False,
     ) -> bool:
         """在已打开的 `M` 地图上执行下拉南海岸 + 西→东步进扫图（注入 `(+1, 0)` 先验），拼接并落盘。"""
         if not callable(getattr(runtime, "swipe", None)) or initial_frame is None or runtime.stopped:
@@ -689,12 +717,12 @@ class IslandPanoramaCache:
         return self.save(pano, meta)
 
     def build_2d_grid_from_open_map(
-        self, runtime: Any, initial_frame: np.ndarray,
+        self, runtime: Any, initial_frame: Frame,
         *, rows: int = 3, cols: int = 4, anchor_nw: bool = True,
         h_swipe_px: int = 340, v_swipe_px: int = 160,
-        is_map_visible_fn: Callable[[np.ndarray], bool] | None = None, normalize_zoom: bool = False,
-        tile_preprocessor: Callable[[np.ndarray], np.ndarray] | None = None,
-        player_mask_fn: Callable[[np.ndarray], np.ndarray | None] | None = None,
+        is_map_visible_fn: Callable[[Frame], bool] | None = None, normalize_zoom: bool = False,
+        tile_preprocessor: Callable[[Frame], Frame] | None = None,
+        player_mask_fn: Callable[[Frame], Frame | None] | None = None,
         rigid_mode: bool = False, max_angle_deg: float = 10.5, min_overlap_ncc: float = 0.38,
         auto_expand: bool = False, max_expand_rows: int = 12, max_expand_cols: int = 8, spherical_unwarp: Any = None,
     ) -> bool:
@@ -775,7 +803,7 @@ class SouthCoastPanoramaCache(IslandPanoramaCache):
 
     @staticmethod
     def detect_offscreen_player_side(
-        runtime: Any, map_frame: np.ndarray, *, player_name: str | None = None, allow_vertical: bool = False,
+        runtime: Any, map_frame: Frame, *, player_name: str | None = None, allow_vertical: bool = False,
     ) -> _OffscreenDir | None:
         """默认仅检测南海岸 `west`/`east` 离屏标签以保持既有语义兼容；传 `allow_vertical=True` 支持四向。"""
         return IslandPanoramaCache.detect_offscreen_player_side(runtime, map_frame, player_name=player_name, allow_vertical=allow_vertical)

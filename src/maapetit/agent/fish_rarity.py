@@ -380,7 +380,7 @@ _APOSTROPHE_TRANSLATION = str.maketrans("", "", "'’‘")
 def normalize_english_ocr_text(text: str) -> str:
     """Fold case, whitespace and separators while keeping English word boundaries."""
     folded = unicodedata.normalize("NFKC", text).casefold().translate(_APOSTROPHE_TRANSLATION)
-    return " ".join(_ENGLISH_WORD_RE.findall(folded))
+    return " ".join(m.group(0) for m in _ENGLISH_WORD_RE.finditer(folded))
 
 
 _TRAD_TO_SIMP = str.maketrans(

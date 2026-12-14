@@ -12,6 +12,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame, MaskBool
 from .models import MotionState
 
 PROGRESS_ADVANCE_DY_PX = 90.0
@@ -29,10 +30,10 @@ _DEFAULT_SCENE_STRIPS: tuple[tuple[int, int, int, int], ...] = (
 
 
 def scene_motion(
-    prev: np.ndarray | None,
-    curr: np.ndarray,
+    prev: Frame | None,
+    curr: Frame,
     *,
-    exclude_mask_fn: Callable[[np.ndarray], np.ndarray] | None = None,
+    exclude_mask_fn: Callable[[Frame], MaskBool] | None = None,
     strips: tuple[tuple[int, int, int, int], ...] = _DEFAULT_SCENE_STRIPS,
     min_valid_px: int = 3000,
 ) -> float:
@@ -138,7 +139,7 @@ class FrameDiffOdometry:
         stall_ticks: int = 5,
         hard_stall_ticks: int = 8,
         motion_fn: Callable[[Any, Any], float] | None = None,
-        exclude_mask_fn: Callable[[np.ndarray], np.ndarray] | None = None,
+        exclude_mask_fn: Callable[[Frame], MaskBool] | None = None,
     ) -> None:
         self.min_dt = float(min_dt)
         self.stall_threshold = float(stall_threshold)
@@ -318,7 +319,7 @@ class VisualOdometry2D:
         self,
         *,
         px_to_pano_scale: float = 0.12,
-        exclude_mask_fn: Callable[[np.ndarray], np.ndarray] | None = None,
+        exclude_mask_fn: Callable[[Frame], MaskBool] | None = None,
         player_box_ratio: tuple[float, float, float, float] | None = (0.42, 0.36, 0.58, 0.68),
         outer_margin_ratio: float = 0.08,
         downsample: float = 0.5,
@@ -340,7 +341,7 @@ class VisualOdometry2D:
         self.hard_stall_ticks = int(max(1, hard_stall_ticks))
         self.advance_px_thresh = float(max(0.0, advance_px_thresh))
         self.max_step_px = float(max(4.0, max_step_px))
-        self._orb = cv2.ORB_create(nfeatures=int(max(64, nfeatures)))
+        self._orb = cv2.ORB.create(nfeatures=int(max(64, nfeatures)))
         self._bf = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=False)
         self._detector = StallDetector(min_dt=min_dt, threshold=stall_px_thresh, max_ticks=stall_ticks)
 
@@ -354,8 +355,8 @@ class VisualOdometry2D:
         self.last_response: float = 0.0
         self.last_confidence: float = 0.0
         self.last_sampled: bool = False
-        self._prev_gray: np.ndarray | None = None
-        self._prev_mask: np.ndarray | None = None
+        self._prev_gray: Frame | None = None
+        self._prev_mask: Frame | None = None
         self._elapsed_dt: float = 0.0
         self._last_speed: float = 0.0
 
@@ -396,7 +397,7 @@ class VisualOdometry2D:
         self._last_speed = 0.0
         self._detector.reset()
 
-    def _prepare(self, frame: Any) -> tuple[np.ndarray, np.ndarray, float] | None:
+    def _prepare(self, frame: Any) -> tuple[Frame, Frame, float] | None:
         if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0 or frame.ndim < 2:
             return None
         fh, fw = frame.shape[:2]
@@ -436,10 +437,10 @@ class VisualOdometry2D:
 
     def _estimate_bg_shift(
         self,
-        prev_g: np.ndarray,
-        prev_m: np.ndarray,
-        curr_g: np.ndarray,
-        curr_m: np.ndarray,
+        prev_g: Frame,
+        prev_m: Frame,
+        curr_g: Frame,
+        curr_m: Frame,
     ) -> tuple[bool, float, float, str]:
         gh, gw = prev_g.shape[:2]
         self._clear_last_obs()
@@ -454,8 +455,8 @@ class VisualOdometry2D:
                 if m.distance < 0.78 * n.distance
             ]
             if len(good) >= 8:
-                src = np.float32([kp1[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
-                dst = np.float32([kp2[m.trainIdx].pt for m in good]).reshape(-1, 1, 2)
+                src = np.asarray([kp1[m.queryIdx].pt for m in good], dtype=np.float32).reshape(-1, 1, 2)
+                dst = np.asarray([kp2[m.trainIdx].pt for m in good], dtype=np.float32).reshape(-1, 1, 2)
                 mat, inliers = cv2.estimateAffinePartial2D(
                     src, dst, method=cv2.RANSAC, ransacReprojThreshold=3.0, maxIters=1000, confidence=0.99
                 )

@@ -1,16 +1,17 @@
 import { useEffect } from 'react';
 
-import i18n from '@/i18n';
 import { maaService, type MaaCallbackDetails } from '@/services/maaService';
 import { consumeScheduleTrigger } from '@/services/scheduleService';
 import { clearManualStopRequested, consumeManualStopRequested } from '@/services/taskStopService';
 import { useAppStore } from '@/stores/appStore';
 import type { SelectedTask } from '@/types/interface';
-import { buildFishingSummary } from '@/utils/fishingSummary';
+import { loadFishingAggregate } from '@/utils/fishingSummary';
 import { loggers } from '@/utils/logger';
-import { sanitizeNotificationText } from '@/utils/notificationText';
+import { buildNotificationReport, type TaskReportEvidence } from '@/utils/notificationReport';
+import { renderPlain } from '@/utils/notificationRenderers';
+import { notificationSecrets } from '@/utils/notificationText';
 import { dispatchExternalNotification } from '@/utils/sendExternalNotification';
-import { resolveTaskFailureReason } from '@/utils/taskFailureHints';
+
 import { isTauri } from '@/utils/paths';
 
 const log = loggers.task;
@@ -27,14 +28,8 @@ const log = loggers.task;
  * 这是有意修正行为：旧版在冲突场景可能误走 sendWhenComplete，本版改为更保守的
  * sendWhenError；常规停止、无可归属结果与定时启动失败的触发边界保持不变。
  */
-interface TaskEvidence {
-  taskId: number;
-  label: string;
-  /** 任务入口名，只用于白名单失败提示；不保存原始异常。 */
-  entry?: string;
-  seenSucceeded: boolean;
-  seenFailed: boolean;
-}
+// The entry name is used only for allowlisted failure guidance.
+type TaskEvidence = TaskReportEvidence;
 
 interface RunResult {
   tasks: Map<number, TaskEvidence>;
@@ -72,36 +67,6 @@ const PENDING_REPLAY_GRACE_MS = 1_500;
  * 因此不承诺发现所有冲突，也不额外引入等待窗口或持久队列。
  */
 
-function pad2(value: number): string {
-  return String(value).padStart(2, '0');
-}
-
-/** 同一天只写 HH:MM，跨天时带上日期，避免定时每日报告的时间含糊。 */
-function formatTimeOfDay(ms: number, referenceMs: number): string {
-  const date = new Date(ms);
-  const reference = new Date(referenceMs);
-  const time = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
-  const sameDay =
-    date.getFullYear() === reference.getFullYear() &&
-    date.getMonth() === reference.getMonth() &&
-    date.getDate() === reference.getDate();
-  return sameDay ? time : `${date.getMonth() + 1}/${date.getDate()} ${time}`;
-}
-
-function formatDuration(startMs: number, endMs: number): string {
-  const totalMinutes = Math.max(0, Math.round((endMs - startMs) / 60_000));
-  if (totalMinutes >= 60) {
-    return i18n.t('taskRuntime.notifyDurationHoursMinutes', {
-      hours: Math.floor(totalMinutes / 60),
-      minutes: totalMinutes % 60,
-    });
-  }
-  if (totalMinutes >= 1) {
-    return i18n.t('taskRuntime.notifyDurationMinutes', { minutes: totalMinutes });
-  }
-  return i18n.t('taskRuntime.notifyDurationUnderMinute');
-}
-
 /**
  * 运行结果通知器的核心逻辑（不依赖 React，便于在 Node 环境做单测）。
  *
@@ -119,11 +84,11 @@ function formatDuration(startMs: number, endMs: number): string {
  *   不完整的结果发送。
  * - 实例停止后若仍有未归属回调，结算挂起最多 1.5s；回放到的结果会并入本轮。
  * - 手动停止以后端记录为准：`stop_task_impl` 统一打标（桌面端与 Web UI 的停止都会经过），
- *   结算时 consume，命中即不发；前端的 isRunning / instanceTaskStatus 只作兜底。
+ *   结算时 consume，命中时只检查手动停止开关；前端的 isRunning / instanceTaskStatus 只作兜底。
  * - 结算过的实例记入 finishedSettlements，之后的迟到回调直接丢弃，不再污染下一轮。
  * - 每轮运行有独立的代次（runGeneration）：新一轮启动会作废上一轮未结算的缓存与计时器，
  *   结算过程中若代次变化则放弃旧轮，绝不删除新一轮已积累的结果。
- * - 没有任何任务结果时不发送；报告按「是否存在失败证据」选择 sendWhenError /
+ * - 自然结束且没有任何任务结果时不发送；报告按「是否存在失败证据」选择 sendWhenError /
  *   sendWhenComplete 门控，其中状态冲突按失败证据处理。
  * - 发送失败只记日志，不影响任务执行结果与状态结算。
  */
@@ -137,7 +102,7 @@ export function createRunResultNotifier(): () => void {
   // task_id → 尚未能归属到实例的终态事件，等待 maaTaskIdMapping 同步后整组回放。
   const pendingCallbacks = new Map<number, TaskCallbackEvent[]>();
   // 已停止但回调还没到齐的实例：暂不结算，等回放或超时兜底。
-  const stoppedAwaitingSettle = new Set<string>();
+  const stoppedAwaitingSettle = new Map<string, number>();
   // 已结算过的实例：迟到回调据此丢弃，避免"已停止就丢"误伤尚未结算的轮次。
   const finishedSettlements = new Set<string>();
   const settleTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -168,11 +133,11 @@ export function createRunResultNotifier(): () => void {
     return null;
   };
 
-  /** 任务显示名：优先后端回填的 taskIdToName，其次自定义名/任务名，全部做脱敏与长度收敛。 */
+  /** 任务显示名优先使用后端回填，其次取自定义名或任务名。渲染时统一清洗。 */
   const resolveTaskLabel = (taskId: number, task: SelectedTask): string => {
     const state = useAppStore.getState();
     const name = state.taskIdToName[taskId] || task.customName || task.taskName;
-    return sanitizeNotificationText(name) || i18n.t('taskRuntime.notifyUnnamedTask');
+    return name || '';
   };
 
   /**
@@ -288,6 +253,7 @@ export function createRunResultNotifier(): () => void {
   /** 结算一次运行；定时来源、手动停止与后端取消标记都在这里消费，不留给下一轮。 */
   const trySettle = async (instanceId: string) => {
     clearSettleTimer(instanceId);
+    const endedAt = stoppedAwaitingSettle.get(instanceId) ?? Date.now();
     stoppedAwaitingSettle.delete(instanceId);
     if (cancelled) return;
     const state = useAppStore.getState();
@@ -316,17 +282,13 @@ export function createRunResultNotifier(): () => void {
 
     const { externalNotification, instanceTaskStatus } = latest;
     const { delivery, configs } = externalNotification;
-    if (manualStop || backendStop || instanceTaskStatus[instanceId] === null) return;
-    if (!delivery.enable || configs.length === 0 || !result) return;
+    if (!delivery.enable || configs.length === 0) return;
+    const stopped = manualStop || backendStop;
+    if (stopped ? !delivery.sendWhenStopped : instanceTaskStatus[instanceId] === null || !result) return;
 
-    const evidence = Array.from(result.tasks.values());
-    const confirmedSucceeded = evidence.filter(
-      (item) => item.seenSucceeded && !item.seenFailed,
-    );
-    const confirmedFailed = evidence.filter((item) => !item.seenSucceeded && item.seenFailed);
-    const conflicted = evidence.filter((item) => item.seenSucceeded && item.seenFailed);
-    const hasFailedEvidence = confirmedFailed.length > 0 || conflicted.length > 0;
-    if (hasFailedEvidence ? !delivery.sendWhenError : !delivery.sendWhenComplete) return;
+    const evidence = Array.from(result?.tasks.values() ?? []);
+    const hasFailedEvidence = evidence.some((item) => item.seenFailed);
+    if (!stopped && (hasFailedEvidence ? !delivery.sendWhenError : !delivery.sendWhenComplete)) return;
     const signature = `${instanceId}|${startedAt ?? 'unknown'}|${evidence
       .map((item) => `${item.taskId}:${item.seenSucceeded ? 's' : ''}${item.seenFailed ? 'f' : ''}`)
       .join('\u0000')}`;
@@ -337,79 +299,161 @@ export function createRunResultNotifier(): () => void {
       if (Date.now() - at > 24 * 60 * 60 * 1000) settled.delete(key);
     }
 
-    const instance = latest.instances.find((item) => item.id === instanceId);
-    const instanceName =
-      sanitizeNotificationText(instance?.name) || sanitizeNotificationText(instanceId);
-    const endedAt = Date.now();
-    const separator = i18n.t('residentAssist.itemSeparator');
-    const lines = [i18n.t('taskRuntime.notifyConfig', { name: instanceName })];
-    if (scheduleMark) {
-      lines.push(
-        i18n.t('taskRuntime.notifySourceSchedule', {
-          policy: sanitizeNotificationText(scheduleMark.policyName),
-          time: sanitizeNotificationText(scheduleMark.slotLabel),
-        }),
-      );
-    }
-    if (startedAt) {
-      lines.push(
-        i18n.t('taskRuntime.notifyTimeRange', {
-          start: formatTimeOfDay(startedAt, endedAt),
-          end: formatTimeOfDay(endedAt, endedAt),
-          duration: formatDuration(startedAt, endedAt),
-        }),
-      );
-    }
-    if (confirmedSucceeded.length > 0) {
-      lines.push(
-        i18n.t('taskRuntime.notifySucceededList', {
-          count: confirmedSucceeded.length,
-          tasks: confirmedSucceeded.map((item) => item.label).join(separator),
-        }),
-      );
-    } else {
-      lines.push(i18n.t('taskRuntime.notifySucceeded', { count: 0 }));
-    }
-    for (const failed of confirmedFailed) {
-      const reason = resolveTaskFailureReason({
-        entryName: failed.entry ?? '',
-        taskLabel: failed.label,
-      });
-      lines.push(
-        i18n.t('taskRuntime.notifyFailedItem', {
-          task: `${failed.label}（${reason}）`,
-        }),
-      );
-    }
-    for (const conflict of conflicted) {
-      lines.push(i18n.t('taskRuntime.notifyConflictItem', { task: conflict.label }));
-    }
-    // 挂机钓鱼场景：本轮有钓鱼场次时附渔获小结（读取失败自动跳过）
-    if (startedAt) {
-      const fishingSummary = await buildFishingSummary(startedAt, endedAt);
-      if (fishingSummary) lines.push('', fishingSummary);
-    }
-    let title: string;
-    if (confirmedFailed.length > 0) {
-      title =
-        conflicted.length > 0
-          ? i18n.t('taskRuntime.notifyMixedTitle', {
-              failed: confirmedFailed.length,
-              conflicts: conflicted.length,
-            })
-          : i18n.t('taskRuntime.notifyFailedTitle', { count: confirmedFailed.length });
-    } else if (conflicted.length > 0) {
-      title = i18n.t('taskRuntime.notifyConflictTitle', { count: conflicted.length });
-    } else {
-      title = i18n.t('taskRuntime.notifySuccessTitle');
-    }
-    await dispatchExternalNotification(configs, title, lines.join('\n'));
+    await sendReport(
+      instanceId,
+      startedAt,
+      evidence,
+      endedAt,
+      stopped ? 'stopped' : undefined,
+      scheduleMark,
+    );
   };
 
+  async function sendReport(
+    instanceId: string,
+    startedAt: number | undefined,
+    evidence: TaskEvidence[],
+    endedAt: number,
+    status?: 'progress' | 'stopped',
+    scheduleMark?: ReturnType<typeof consumeScheduleTrigger>,
+    progressContext?: {
+      scope: 'coastal_progress' | 'inland_lake_progress';
+      mode: 'coastal' | 'inland_lake';
+    },
+  ) {
+    const latest = useAppStore.getState();
+    const { delivery, configs } = latest.externalNotification;
+    const instance = latest.instances.find((item) => item.id === instanceId);
+    const generation = runGeneration.get(instanceId);
+    const progress = timers.get(instanceId);
+    const fishing = startedAt === undefined || delivery.includeFishingStats === false
+      ? null
+      : status === 'progress'
+        ? await loadFishingAggregate(startedAt, endedAt, progressContext?.scope ?? 'coastal_progress')
+        : await loadFishingAggregate(startedAt, endedAt);
+    const current = useAppStore.getState();
+    if (cancelled || generation !== runGeneration.get(instanceId)) return;
+    if (current.externalNotification.delivery !== delivery) return;
+    if (status === 'progress' && (!progress || timers.get(instanceId) !== progress)) return;
+    // Store updates replace only the edited channel. Never redirect a pending
+    // report to a new destination, and keep the original secrets for redaction.
+    const recipients = configs.filter((config) => current.externalNotification.configs.includes(config));
+    if (!recipients.length) return;
+    const report = buildNotificationReport({
+      status,
+      progressMode: status === 'progress' ? progressContext?.mode : undefined,
+      kind: 'run_result',
+      completeness: 'unknown',
+      instanceName: instance?.name,
+      source: scheduleMark ? {
+        kind: 'schedule',
+        policyName: scheduleMark.policyName,
+        slotLabel: scheduleMark.slotLabel,
+      } : undefined,
+      time: { startedAt, endedAt, approximate: true },
+      tasks: evidence,
+      fishing: fishing ?? undefined,
+    }, notificationSecrets(configs));
+    const { title, content } = renderPlain(report, delivery);
+    await dispatchExternalNotification(recipients, title, content, 'run', { report, delivery });
+  }
+
+  // The queue can contain several tasks. Start the interval only when the
+  // backend marks a supported fishing patrol task as running.
+  const INTERVAL_NOTIFY_SPECS = [
+    {
+      taskName: 'fishing_coastal',
+      toggleKey: 'CoastalFishing_IntervalNotify',
+      minutesKey: 'CoastalFishing_IntervalMinutes',
+      scope: 'coastal_progress' as const,
+      mode: 'coastal' as const,
+      warnMessage: '[notifier] 海岸巡逻进度通知生成失败',
+    },
+    {
+      taskName: 'fishing_inland_lake',
+      toggleKey: 'InlandLakeFishing_IntervalNotify',
+      minutesKey: 'InlandLakeFishing_IntervalMinutes',
+      scope: 'inland_lake_progress' as const,
+      mode: 'inland_lake' as const,
+      warnMessage: '[notifier] 鱼塘自动钓鱼进度通知生成失败',
+    },
+  ] as const;
+
+  const timers = new Map<string, {
+    taskId: string;
+    minutes: number;
+    scope: 'coastal_progress' | 'inland_lake_progress';
+    handle: ReturnType<typeof setInterval>;
+  }>();
+  const stopProgress = (id: string) => {
+    const timer = timers.get(id);
+    if (timer) clearInterval(timer.handle);
+    timers.delete(id);
+  };
+  const syncProgress = () => {
+    const { instances, instanceTaskRunStatus, externalNotification } = useAppStore.getState();
+    const active = new Set<string>();
+    if (externalNotification.delivery.enable && externalNotification.configs.length) {
+      for (const { id, isRunning, selectedTasks } of instances) {
+        if (!isRunning) continue;
+        let matched: {
+          task: (typeof selectedTasks)[number];
+          spec: (typeof INTERVAL_NOTIFY_SPECS)[number];
+        } | null = null;
+        for (const item of selectedTasks) {
+          if (instanceTaskRunStatus[id]?.[item.id] !== 'running') continue;
+          const spec = INTERVAL_NOTIFY_SPECS.find((candidate) => candidate.taskName === item.taskName);
+          if (spec) {
+            matched = { task: item, spec };
+            break;
+          }
+        }
+        if (!matched) continue;
+        const { task, spec } = matched;
+        const toggle = task.optionValues[spec.toggleKey];
+        if (toggle?.type !== 'switch' || !toggle.value) continue;
+        const input = task.optionValues[spec.minutesKey];
+        const value = input?.type === 'input' ? input.values.minutes ?? '30' : '30';
+        if (!/^[1-9][0-9]{0,3}$/.test(value)) continue;
+        const minutes = Number(value);
+        active.add(id);
+        const previous = timers.get(id);
+        if (previous?.taskId === task.id && previous.minutes === minutes && previous.scope === spec.scope) continue;
+        stopProgress(id);
+        const startedAt = Date.now();
+        let sending = false;
+        const handle = setInterval(async () => {
+          if (sending || timers.get(id)?.handle !== handle) return;
+          sending = true;
+          try {
+            await sendReport(id, startedAt, [], Date.now(), 'progress', undefined, {
+              scope: spec.scope,
+              mode: spec.mode,
+            });
+          } catch {
+            log.warn(spec.warnMessage);
+          } finally {
+            sending = false;
+          }
+        }, minutes * 60_000);
+        timers.set(id, { taskId: task.id, minutes, scope: spec.scope, handle });
+      }
+    }
+    for (const id of timers.keys()) {
+      if (!active.has(id)) stopProgress(id);
+    }
+  };
+  const unsubscribeProgress = useAppStore.subscribe((state, previous) => {
+    if (state.instances !== previous.instances ||
+        state.instanceTaskRunStatus !== previous.instanceTaskRunStatus ||
+        state.externalNotification !== previous.externalNotification) syncProgress();
+  });
+  syncProgress();
+
   /** 停止事件入口：还有回调没归属时先挂起，等回放或超时后再结算。 */
-  const maybeSettle = (instanceId: string) => {
+  const maybeSettle = (instanceId: string, endedAt: number) => {
     if (cancelled) return;
-    stoppedAwaitingSettle.add(instanceId);
+    stoppedAwaitingSettle.set(instanceId, endedAt);
     // 只要还有任何一条回调没能归属，就先等一个宽限期：短任务可能只到了部分结果，
     // 立即结算会把「成功 + 未到齐的失败」误报成全部成功。
     if (countPendingCallbacks() > 0) {
@@ -455,7 +499,8 @@ export function createRunResultNotifier(): () => void {
       touched.add(instanceId);
     }
     for (const instanceId of touched) {
-      if (stoppedAwaitingSettle.has(instanceId)) maybeSettle(instanceId);
+      const endedAt = stoppedAwaitingSettle.get(instanceId);
+      if (endedAt !== undefined) maybeSettle(instanceId, endedAt);
     }
   };
 
@@ -508,6 +553,8 @@ export function createRunResultNotifier(): () => void {
         if (!instance.isRunning) continue;
         if (instances.find((item) => item.id === instance.id)?.isRunning) continue;
         const instanceId = instance.id;
+        // 记录停止时刻，避免等待回调或读取渔获时跨过午夜。
+        const endedAt = Date.now();
         // 结算必须等同一任务内的同步更新全部落地后再读状态：停止链路
         // （taskStopService.cleanupTaskState、Toolbar 启动失败分支）会先置
         // isRunning=false、再置 instanceTaskStatus，两次 set 同步连续发生。
@@ -517,7 +564,7 @@ export function createRunResultNotifier(): () => void {
             useAppStore.getState().instances.find((item) => item.id === instanceId)?.isRunning
           )
             return;
-          maybeSettle(instanceId);
+          maybeSettle(instanceId, endedAt);
         });
       }
     },
@@ -525,6 +572,8 @@ export function createRunResultNotifier(): () => void {
 
   return () => {
     cancelled = true;
+    unsubscribeProgress();
+    for (const id of timers.keys()) stopProgress(id);
     unlisten?.();
     unsubscribeMapping();
     unsubscribe();

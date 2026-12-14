@@ -30,10 +30,6 @@ export default defineConfig({
       },
       { find: /^@\/types\/pretasks$/, replacement: fromRoot('./tests/stubs/pretasks.ts') },
       {
-        find: /^@\/utils\/passwordOptionValues$/,
-        replacement: fromRoot('./tests/stubs/passwordOptionValues.ts'),
-      },
-      {
         find: /^@\/utils\/developerTasks$/,
         replacement: fromRoot('./tests/stubs/developerTasks.ts'),
       },

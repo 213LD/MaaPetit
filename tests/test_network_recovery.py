@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import ExitStack
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,8 +16,13 @@ from maapetit.agent import fishing_vision as fv_mod
 from maapetit.agent.network_recovery import (
     NETWORK_MODAL_ROI,
     NETWORK_RECONNECT_NODE,
+    NetworkFatal,
+    NetworkHandback,
+    NetworkOk,
     NetworkReconnectConfig,
     NetworkReconnectGuard,
+    NetworkRecovered,
+    NetworkStopped,
     POPUP_DISMISS_ROI,
     TITLE_BTN_ROI,
     TOP_RIGHT_HUD_ROI,
@@ -28,6 +34,15 @@ from maapetit.agent.network_recovery import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+
+_DISCONNECT_OCR: dict[tuple[int, int, int, int], list[OCRHit]] = {
+    NETWORK_MODAL_ROI: [
+        OCRHit("提示", (610, 180, 60, 28)),
+        OCRHit("网络异常，请重新登录(2001/4)", (470, 318, 340, 32)),
+        OCRHit("退出游戏", (485, 440, 110, 28)),
+        OCRHit("重新连接", (700, 440, 110, 28)),
+    ]
+}
 
 
 def _synth_network_modal_frame(
@@ -60,6 +75,19 @@ def _synth_network_modal_frame(
     return frame
 
 
+class _LabeledFrame(np.ndarray):
+    label: str
+
+    def __str__(self) -> str:
+        return self.label
+
+
+def _labeled_frame(label: str) -> _LabeledFrame:
+    arr = np.zeros((16, 16, 3), dtype=np.uint8).view(_LabeledFrame)
+    arr.label = label
+    return arr
+
+
 def _make_stub_runtime(
     *,
     frames_fn,
@@ -75,10 +103,11 @@ def _make_stub_runtime(
         capture_vertical_scale = vertical_scale
 
         def capture(self):
-            return frames_fn()
+            f = frames_fn()
+            return _labeled_frame(f) if isinstance(f, str) else f
 
         def ocr(self, *, roi=(0, 0, 1280, 720), frame=None, **_kwargs):
-            key = frame if isinstance(frame, str) else getattr(frame, "_tag", "array")
+            key = str(frame) if isinstance(frame, _LabeledFrame) else (frame if isinstance(frame, str) else getattr(frame, "_tag", "array"))
             return list(ocr_map.get(key, {}).get(tuple(roi), []))
 
         def find_text(self, patterns, *, roi=(0, 0, 1280, 720), frame=None, **_kwargs):
@@ -412,9 +441,10 @@ class TestNetworkReconnectStateMachine(unittest.TestCase):
             NetworkReconnectConfig(enabled=False, max_retries=3, max_wait_seconds=90.0),
             now_fn=lambda: clock["t"],
         )
-        res = guard.check_and_recover(rt, "disconnect", adapter=adapter)
-        self.assertEqual(res.status, "disabled")
-        self.assertTrue(res.fatal)
+        res = guard.check_and_recover(rt, _labeled_frame("disconnect"), adapter=adapter)
+        self.assertIsInstance(res, NetworkFatal)
+        assert isinstance(res, NetworkFatal)
+        self.assertEqual(res.reason, "disabled")
         self.assertEqual(clicks, [])
         adapter.release.assert_called_once()
         self.assertEqual(len(diags), 1)
@@ -454,16 +484,15 @@ class TestNetworkReconnectStateMachine(unittest.TestCase):
         )
 
         def _dismiss(fr) -> bool:
-            if fr == "monthly_card":
+            if str(fr) == "monthly_card":
                 dismiss_called["n"] += 1
                 clock["t"] += 0.5
                 return True
             return False
 
-        res = guard.check_and_recover(rt, "disconnect", dismiss_overlay_fn=_dismiss)
-        self.assertEqual(res.status, "recovered")
-        self.assertTrue(res.recovered)
-        self.assertFalse(res.fatal)
+        res = guard.check_and_recover(rt, _labeled_frame("disconnect"), dismiss_overlay_fn=_dismiss)
+        self.assertIsInstance(res, NetworkRecovered)
+        assert isinstance(res, NetworkRecovered)
         self.assertEqual(res.retries_in_window, 1)
         self.assertEqual(dismiss_called["n"], 1)
         # Click 1: hold_alt reconnect (counts strictly against max_retries); Click 2: title_start; Click 3: title_enter
@@ -496,24 +525,27 @@ class TestNetworkReconnectStateMachine(unittest.TestCase):
         for idx in (1, 2, 3):
             clock["t"] += 30.0
             state["seq"] = ["loading", "world", "world", "world"]
-            res = guard.check_and_recover(rt, "disconnect")
-            self.assertEqual(res.status, "recovered")
+            res = guard.check_and_recover(rt, _labeled_frame("disconnect"))
+            self.assertIsInstance(res, NetworkRecovered)
+            assert isinstance(res, NetworkRecovered)
             self.assertEqual(res.retries_in_window, idx)
 
         # 4th disconnect within 10-minute window (> 3) must give up and report fatal error!
         clicks_before = len(clicks)
         clock["t"] += 20.0
-        res4 = guard.check_and_recover(rt, "disconnect")
-        self.assertEqual(res4.status, "too_many_disconnects")
-        self.assertTrue(res4.fatal)
+        res4 = guard.check_and_recover(rt, _labeled_frame("disconnect"))
+        self.assertIsInstance(res4, NetworkFatal)
+        assert isinstance(res4, NetworkFatal)
+        self.assertEqual(res4.reason, "too_many_disconnects")
         self.assertEqual(len(clicks), clicks_before)
         self.assertEqual(diags[-1][0], "network_disconnect_limit")
 
         # After sliding window expires (> 600s later), retries work again
         clock["t"] += 650.0
         state["seq"] = ["loading", "world", "world", "world"]
-        res5 = guard.check_and_recover(rt, "disconnect")
-        self.assertEqual(res5.status, "recovered")
+        res5 = guard.check_and_recover(rt, _labeled_frame("disconnect"))
+        self.assertIsInstance(res5, NetworkRecovered)
+        assert isinstance(res5, NetworkRecovered)
         self.assertEqual(res5.retries_in_window, 1)
 
     def test_consecutive_repops_inside_single_recovery_hit_retry_cap(self) -> None:
@@ -533,9 +565,10 @@ class TestNetworkReconnectStateMachine(unittest.TestCase):
             NetworkReconnectConfig(enabled=True, max_retries=3, max_wait_seconds=90.0),
             now_fn=lambda: clock["t"],
         )
-        res = guard.check_and_recover(rt, "disconnect")
-        self.assertEqual(res.status, "too_many_disconnects")
-        self.assertTrue(res.fatal)
+        res = guard.check_and_recover(rt, _labeled_frame("disconnect"))
+        self.assertIsInstance(res, NetworkFatal)
+        assert isinstance(res, NetworkFatal)
+        self.assertEqual(res.reason, "too_many_disconnects")
         self.assertEqual(len(clicks), 3)
         self.assertEqual(diags[-1][0], "network_disconnect_limit")
 
@@ -563,9 +596,10 @@ class TestNetworkReconnectStateMachine(unittest.TestCase):
             NetworkReconnectConfig(enabled=True, max_retries=3, max_wait_seconds=10.0),
             now_fn=lambda: clock["t"],
         )
-        res = guard.check_and_recover(rt, "disconnect")
-        self.assertEqual(res.status, "reconnect_timeout")
-        self.assertTrue(res.fatal)
+        res = guard.check_and_recover(rt, _labeled_frame("disconnect"))
+        self.assertIsInstance(res, NetworkFatal)
+        assert isinstance(res, NetworkFatal)
+        self.assertEqual(res.reason, "reconnect_timeout")
 
     def test_reconnect_timeout_aborts_when_main_screen_never_loads(self) -> None:
         clock = {"t": 0.0}
@@ -582,9 +616,10 @@ class TestNetworkReconnectStateMachine(unittest.TestCase):
             NetworkReconnectConfig(enabled=True, max_retries=3, max_wait_seconds=12.0),
             now_fn=lambda: clock["t"],
         )
-        res = guard.check_and_recover(rt, "disconnect")
-        self.assertEqual(res.status, "reconnect_timeout")
-        self.assertTrue(res.fatal)
+        res = guard.check_and_recover(rt, _labeled_frame("disconnect"))
+        self.assertIsInstance(res, NetworkFatal)
+        assert isinstance(res, NetworkFatal)
+        self.assertEqual(res.reason, "reconnect_timeout")
         self.assertGreaterEqual(clock["t"], 12.0)
         self.assertEqual(diags[-1][0], "network_reconnect_timeout")
 
@@ -606,9 +641,10 @@ class TestNetworkReconnectStateMachine(unittest.TestCase):
             NetworkReconnectConfig(enabled=True, max_retries=3, max_wait_seconds=90.0),
             now_fn=lambda: clock["t"],
         )
-        res = guard.check_and_recover(rt, "disconnect")
-        self.assertEqual(res.status, "manual_login_required")
-        self.assertTrue(res.fatal)
+        res = guard.check_and_recover(rt, _labeled_frame("disconnect"))
+        self.assertIsInstance(res, NetworkFatal)
+        assert isinstance(res, NetworkFatal)
+        self.assertEqual(res.reason, "manual_login_required")
         self.assertEqual(diags[-1][0], "network_reconnect_manual_login")
 
 
@@ -633,6 +669,15 @@ class TestFishingAndStartGameNetworkIntegration(unittest.TestCase):
                 return True
 
             def foreground(self) -> bool:
+                return True
+
+            def capturable(self) -> bool:
+                return True
+
+            def bg_left_down(self) -> bool:
+                return True
+
+            def bg_left_up(self) -> bool:
                 return True
 
             def down(self, _k):
@@ -743,6 +788,341 @@ class TestFishingAndStartGameNetworkIntegration(unittest.TestCase):
         fake_rt.click.assert_not_called()
         fake_rt.diagnostic.assert_called_once()
         self.assertEqual(fake_rt.diagnostic.call_args[0][0], "network_disconnect_disabled")
+
+    def test_network_ok_and_network_stopped_outcomes(self) -> None:
+        clock = {"t": 0.0}
+        clicks, logs, diags = [], [], []
+        frame_ok = _labeled_frame("world")
+        rt_ok = _make_stub_runtime(
+            frames_fn=lambda: frame_ok,
+            ocr_map={"world": {}},
+            clock=clock,
+            clicks=clicks,
+            logs=logs,
+            diagnostics=diags,
+        )
+        guard = NetworkReconnectGuard(now_fn=lambda: clock["t"])
+        res_ok = guard.check_and_recover(rt_ok, frame_ok)
+        self.assertIsInstance(res_ok, NetworkOk)
+        self.assertIs(res_ok.frame, frame_ok)
+
+        rt_stop = _make_stub_runtime(
+            frames_fn=lambda: "loading",
+            ocr_map={"disconnect": _DISCONNECT_OCR, "loading": {}},
+            clock=clock,
+            clicks=clicks,
+            logs=logs,
+            diagnostics=diags,
+        )
+        orig_sleep = rt_stop.sleep
+
+        def _sleep_and_stop(sec: float) -> None:
+            orig_sleep(sec)
+            rt_stop.stopped = True
+
+        rt_stop.sleep = _sleep_and_stop
+        res_stop = guard.check_and_recover(rt_stop, _labeled_frame("disconnect"))
+        self.assertIsInstance(res_stop, NetworkStopped)
+
+    def test_from_context_requires_params_and_supports_positional_and_keyword(self) -> None:
+        with self.assertRaises(TypeError):
+            NetworkReconnectGuard.from_context(None)  # type: ignore[call-arg]
+
+        g_pos = NetworkReconnectGuard.from_context(None, {"network_reconnect_enabled": False})
+        g_kw = NetworkReconnectGuard.from_context(None, params={"network_reconnect_max_retries": 5})
+        self.assertFalse(g_pos._config.enabled)
+        self.assertEqual(g_kw._config.max_retries, 5)
+
+    def test_check_and_recover_or_handback_and_start_game_dual_stages(self) -> None:
+        from maapetit.agent.action import start_game as sg_mod
+
+        clock = {"t": 0.0}
+        clicks, logs, diags = [], [], []
+        rt_hb = _make_stub_runtime(
+            frames_fn=lambda: "update_modal",
+            ocr_map={
+                "disconnect": _DISCONNECT_OCR,
+                "update_modal": {CENTER_DIALOG_ROI: [OCRHit("发现新版本", (560, 320, 140, 30))]},
+            },
+            clock=clock,
+            clicks=clicks,
+            logs=logs,
+            diagnostics=diags,
+        )
+        guard = NetworkReconnectGuard(now_fn=lambda: clock["t"])
+        hb_res = guard.check_and_recover_or_handback(rt_hb, _labeled_frame("disconnect"))
+        self.assertIsInstance(hb_res, NetworkHandback)
+
+        # Stage 0 handback updates `frame` and falls through to hot-update confirmation.
+        init_frame = _labeled_frame("init")
+        hb_frame = _labeled_frame("update_modal")
+        seen_update_frames: list[object] = []
+        fake_tasker = SimpleNamespace(stopping=False, post_stop=Mock())
+        fake_ctx = SimpleNamespace(tasker=fake_tasker, get_node_data=lambda _n: None)
+        stage0_calls = {"n": 0}
+
+        def _stage0_find_text(keywords, *, roi=None, frame=None, **_kw):
+            if keywords == sg_mod.UPDATE_KEYWORDS:
+                seen_update_frames.append(frame)
+                return OCRHit("发现新版本", (560, 320, 140, 30)) if frame is hb_frame else None
+            if keywords == sg_mod.CONFIRM_KEYWORDS and frame is hb_frame:
+                return OCRHit("确认", (600, 450, 80, 30))
+            return None
+
+        fake_rt0 = SimpleNamespace(
+            stopped=False,
+            capture_vertical_scale=1.0,
+            capture=Mock(return_value=init_frame),
+            find_text=Mock(side_effect=_stage0_find_text),
+            click_box=Mock(side_effect=lambda *_a, **_kw: setattr(fake_rt0, "stopped", True)),
+            log=Mock(),
+        )
+
+        def _stage0_guard(*_a, **_kw):
+            stage0_calls["n"] += 1
+            return NetworkHandback(frame=hb_frame)
+
+        t_val = {"t": 100.0}
+        with (
+            patch.object(sg_mod, "Runtime", return_value=fake_rt0),
+            patch.object(
+                sg_mod.NetworkReconnectGuard,
+                "from_context",
+                return_value=SimpleNamespace(check_and_recover_or_handback=_stage0_guard),
+            ),
+            patch.object(sg_mod.time, "monotonic", side_effect=lambda: t_val["t"]),
+            patch.object(sg_mod.time, "sleep", side_effect=lambda dt: t_val.__setitem__("t", t_val["t"] + dt)),
+        ):
+            sg_mod.StartGameAction().run(
+                fake_ctx,
+                SimpleNamespace(node_name="MaaPetit_StartGame", custom_action_param='{"timeout": 60}'),
+            )
+        self.assertEqual(seen_update_frames, [hb_frame])
+        fake_rt0.click_box.assert_called_once()
+
+        # Stage 4.5 handback skips stage 5/6 and continues immediately to next loop iteration.
+        stage45_calls = {"n": 0}
+        fake_rt45 = SimpleNamespace(
+            stopped=False,
+            capture_vertical_scale=1.0,
+            capture=Mock(return_value=init_frame),
+            find_text=Mock(return_value=None),
+            click_box=Mock(),
+            log=Mock(),
+        )
+
+        def _stage45_guard(*_a, force_ocr=False, **_kw):
+            stage45_calls["n"] += 1
+            if not force_ocr:
+                if stage45_calls["n"] >= 3:
+                    return NetworkRecovered(frame=init_frame, retries_in_window=1)
+                return NetworkOk(frame=init_frame)
+            return NetworkHandback(frame=hb_frame)
+
+        sleep45_mock = Mock(side_effect=lambda dt: t_val.__setitem__("t", t_val["t"] + dt))
+        t_before45 = t_val["t"]
+        with (
+            patch.object(sg_mod, "Runtime", return_value=fake_rt45),
+            patch.object(
+                sg_mod.NetworkReconnectGuard,
+                "from_context",
+                return_value=SimpleNamespace(check_and_recover_or_handback=_stage45_guard),
+            ),
+            patch.object(sg_mod.time, "monotonic", side_effect=lambda: t_val["t"]),
+            patch.object(sg_mod.time, "sleep", sleep45_mock),
+        ):
+            ok45 = sg_mod.StartGameAction().run(
+                fake_ctx,
+                SimpleNamespace(node_name="MaaPetit_StartGame", custom_action_param='{"timeout": 60}'),
+            )
+        self.assertTrue(ok45)
+        self.assertEqual(stage45_calls["n"], 3)
+        # Stage 4.5 NetworkHandback must `continue` immediately, skipping Stage 6 login check and tail sleep.
+        sleep45_mock.assert_not_called()
+        self.assertEqual(t_val["t"], t_before45)
+        for call in fake_rt45.find_text.call_args_list:
+            self.assertNotEqual(call.args[0], ("验证码", "密码登录", "扫码登录"))
+
+    def test_make_reel_network_checker_maps_all_four_outcomes(self) -> None:
+        from maapetit.agent import fishing_shared as fs
+
+        frame = np.zeros((16, 16, 3), dtype=np.uint8)
+        fatal_msgs: list[str] = []
+        outcomes = [
+            NetworkFatal(reason="reconnect_timeout", message="超时失败", frame=frame),
+            NetworkRecovered(frame=frame, retries_in_window=1),
+            NetworkStopped(frame=frame),
+            NetworkOk(frame=frame),
+        ]
+        fake_guard = SimpleNamespace(check_and_recover=lambda *_a, **_kw: outcomes.pop(0))
+        checker = fs.make_reel_network_checker(
+            SimpleNamespace(),
+            SimpleNamespace(),
+            SimpleNamespace(),
+            fake_guard,
+            on_fatal=fatal_msgs.append,
+            dismiss_overlay_fn=lambda _f: False,
+        )
+        assert checker is not None
+        self.assertEqual([checker(frame) for _ in range(4)], ["failed", "recovered", "stopped", None])
+        self.assertEqual(fatal_msgs, ["超时失败"])
+
+    def test_default_clock_honors_monkeypatched_task_time_monotonic(self) -> None:
+        from maapetit.agent import network_recovery as nr_mod
+
+        clock = {"t": 50.0}
+        clicks, logs, diags = [], [], []
+        rt = _make_stub_runtime(
+            frames_fn=lambda: "loading",
+            ocr_map={"disconnect": _DISCONNECT_OCR, "loading": {}},
+            clock=clock,
+            clicks=clicks,
+            logs=logs,
+            diagnostics=diags,
+        )
+        guard = NetworkReconnectGuard(
+            NetworkReconnectConfig(enabled=True, max_retries=3, max_wait_seconds=10.0)
+        )
+        with patch.object(nr_mod.task_time, "monotonic", side_effect=lambda: clock["t"]):
+            res = guard.check_and_recover(rt, _labeled_frame("disconnect"))
+        self.assertIsInstance(res, NetworkFatal)
+        assert isinstance(res, NetworkFatal)
+        self.assertEqual(res.reason, "reconnect_timeout")
+        self.assertGreaterEqual(clock["t"], 60.0)
+
+    def _run_bazaar_action_with_guard(
+        self,
+        *,
+        guard_outcomes: list[object],
+        acquire_pose,
+        navigate_to_spot,
+        fish_current_spot,
+        cross_bridge,
+        estimate_pose=None,
+    ):
+        from maapetit.agent.action import bazaar_bridge_fishing as bf_mod
+
+        dummy_frame = np.zeros((16, 16, 3), dtype=np.uint8)
+        rt = SimpleNamespace(
+            stopped=False,
+            display_profile=bf_mod.DisplayProfile.WINDOWED,
+            capture_vertical_scale=1.0,
+            controller=object(),
+            capture=Mock(return_value=dummy_frame),
+            log=Mock(),
+            sleep=Mock(),
+            _foreground_input=lambda: SimpleNamespace(check=Mock(), release=Mock()),
+        )
+        tracker = SimpleNamespace(
+            fish_rarity={},
+            try_detect_account=Mock(return_value="default"),
+            sync=Mock(),
+            flush=Mock(),
+            finish=Mock(),
+        )
+        outcomes = list(guard_outcomes)
+        fake_guard = SimpleNamespace(check_and_recover=lambda *_a, **_kw: outcomes.pop(0))
+        action = bf_mod.BazaarBridgeFishingAction()
+        dismiss_mock = Mock(return_value=(False, dummy_frame))
+        acquire_kw = {"side_effect": acquire_pose} if callable(acquire_pose) else {"return_value": acquire_pose}
+        patches = [
+            patch.object(bf_mod, "Runtime", return_value=rt),
+            patch.object(bf_mod, "FishingVision", return_value=SimpleNamespace(bite_ready=True, tool_tab_ready=False, rod_action_ready=False)),
+            patch.object(bf_mod, "CoastalVision", return_value=SimpleNamespace(reticle_ready=True)),
+            patch.object(bf_mod, "DialogueDetector", return_value=SimpleNamespace()),
+            patch.object(bf_mod, "FoodVision", return_value=SimpleNamespace(ready=False)),
+            patch.object(bf_mod, "CoastalSampleCollector", return_value=SimpleNamespace(submit=Mock(), finish=Mock())),
+            patch.object(bf_mod, "BazaarBridgeLocalizer", return_value=SimpleNamespace(ready=True)),
+            patch.object(bf_mod.NetworkReconnectGuard, "from_context", return_value=fake_guard),
+            patch.object(bf_mod, "FishingSessionTracker", return_value=tracker),
+            patch.object(bf_mod, "ensure_fishing_rod_equipped", return_value=True),
+            patch.object(bf_mod, "dismiss_fishing_blocking_popup", dismiss_mock),
+            patch.object(bf_mod, "pitch_to_top_down"),
+            patch.object(action, "_acquire_initial_pose", **acquire_kw),
+            patch.object(action, "_navigate_to_spot", side_effect=navigate_to_spot),
+            patch.object(action, "_fish_current_spot", fish_current_spot),
+            patch.object(action, "_cross_bridge_to_opposite_bank", cross_bridge),
+            patch("maapetit.agent.telemetry.record_task_metrics"),
+        ]
+        if estimate_pose is not None:
+            patches.append(patch.object(action, "_estimate_pose", return_value=estimate_pose))
+        with ExitStack() as stack:
+            for p in patches:
+                stack.enter_context(p)
+            ok = action.run(object(), SimpleNamespace(node_name="Bazaar", custom_action_param="{}"))
+        return ok, dismiss_mock, tracker
+
+    def test_bazaar_nav_recovery_skips_popup_dismiss_and_fatal_sets_stop_patrol(self) -> None:
+        from maapetit.agent.action import bazaar_bridge_fishing as bf_mod
+
+        dummy_frame = np.zeros((16, 16, 3), dtype=np.uint8)
+        init_pose = bf_mod.BazaarPose(x=-200.0, y=-250.0, yaw_deg=0.0, inliers=20, keyframe="south")
+        nav_pose_recovered = bf_mod.BazaarPose(x=-255.0, y=-210.0, yaw_deg=0.0, inliers=20, keyframe="south")
+
+        def _run_nav_case(nav_outcome):
+            nav_calls = {"n": 0}
+
+            def _fake_nav(*_a, **_kw):
+                nav_calls["n"] += 1
+                return None if nav_calls["n"] == 1 else nav_pose_recovered
+
+            cross_mock = Mock(return_value=init_pose)
+            fish_spot_mock = Mock(return_value=bf_mod.SpotStop(0, 0, 0))
+            ok, dismiss_mock, tracker = self._run_bazaar_action_with_guard(
+                guard_outcomes=[NetworkOk(frame=dummy_frame), nav_outcome],
+                acquire_pose=init_pose,
+                navigate_to_spot=_fake_nav,
+                fish_current_spot=fish_spot_mock,
+                cross_bridge=cross_mock,
+            )
+            return ok, dismiss_mock, cross_mock, fish_spot_mock, tracker
+
+        # Case 1: NetworkRecovered skips popup dismissal and re-navigates cleanly.
+        ok_rec, dismiss_rec, cross_rec, fish_rec, _ = _run_nav_case(
+            NetworkRecovered(frame=dummy_frame, retries_in_window=1)
+        )
+        self.assertTrue(ok_rec)
+        dismiss_rec.assert_not_called()
+        fish_rec.assert_called_once()
+        cross_rec.assert_not_called()
+
+        # Case 2: NetworkFatal sets stop_patrol=True and aborts without crossing bridge.
+        ok_fat, dismiss_fat, cross_fat, fish_fat, tracker_fat = _run_nav_case(
+            NetworkFatal(reason="reconnect_timeout", message="重连超时", frame=dummy_frame)
+        )
+        self.assertFalse(ok_fat)
+        dismiss_fat.assert_not_called()
+        fish_fat.assert_not_called()
+        cross_fat.assert_not_called()
+        self.assertEqual(tracker_fat.finish.call_args.kwargs.get("status"), "interrupted")
+
+    def test_bazaar_cross_bridge_recovery_skips_popup_dismiss_and_updates_next_pose(self) -> None:
+        from maapetit.agent.action import bazaar_bridge_fishing as bf_mod
+
+        dummy_frame = np.zeros((16, 16, 3), dtype=np.uint8)
+        south_pose = bf_mod.BazaarPose(x=-200.0, y=-250.0, yaw_deg=0.0, inliers=20, keyframe="south")
+        north_pose = bf_mod.BazaarPose(x=200.0, y=250.0, yaw_deg=180.0, inliers=20, keyframe="north")
+        acquire_poses = [south_pose, north_pose]
+        nav_poses_received: list[object] = []
+
+        def _fake_nav(_rt, _ad, _loc, pose, **_kw):
+            nav_poses_received.append(pose)
+            return pose
+
+        # Finish 2 south-bank spots (SpotDone), cross bridge -> None -> recover north_pose -> 3rd spot stops.
+        spot_results = [bf_mod.SpotDone(0, 0, 0), bf_mod.SpotDone(0, 0, 0), bf_mod.SpotStop(0, 0, 0)]
+        ok, dismiss_mock, _ = self._run_bazaar_action_with_guard(
+            guard_outcomes=[NetworkOk(frame=dummy_frame), NetworkRecovered(frame=dummy_frame, retries_in_window=1)],
+            acquire_pose=lambda *_a, **_kw: acquire_poses.pop(0),
+            navigate_to_spot=_fake_nav,
+            fish_current_spot=Mock(side_effect=lambda *_a, **_kw: spot_results.pop(0)),
+            cross_bridge=Mock(return_value=None),
+            estimate_pose=(None, None),
+        )
+        self.assertTrue(ok)
+        dismiss_mock.assert_not_called()
+        self.assertEqual(len(nav_poses_received), 3)
+        self.assertIs(nav_poses_received[2], north_pose)
 
 
 if __name__ == "__main__":

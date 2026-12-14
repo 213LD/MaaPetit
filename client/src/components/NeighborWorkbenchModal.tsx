@@ -7,6 +7,7 @@ import { filterNeighbors, neighborById, neighbors } from '@/utils/handbookNeighb
 import { isletById } from '@/utils/handbookStarsea';
 import { DialogFrame } from './ui/DialogFrame';
 import { HandbookItemIcon } from './handbook/HandbookItemIcon';
+import { RecipePeekCard } from './handbook/RecipePeekCard';
 import {
   HandbookCard,
   HandbookChoice,
@@ -54,6 +55,7 @@ export function NeighborWorkbenchModal({
   const [query, setQuery] = useState('');
   const [mode, setMode] = useState<ProgressFilter>('all');
   const [layout, setLayout] = useState<HandbookLayout>('grid');
+  const [peekRecipeId, setPeekRecipeId] = useState<string | null>(null);
   const { owned, saveFailed, toggle, mark } = useHandbookProgress(
     'maapetit-neighbor-met-v1',
     neighborIds,
@@ -130,9 +132,22 @@ export function NeighborWorkbenchModal({
                     </div>
                   </div>
                 ) : (
-                  <HandbookLink key={gift.name} icon={gift.name}>
-                    {gift.name}
-                  </HandbookLink>
+                  (() => {
+                    // 礼物里本身就可能是可烹饪的料理（如外婆菜饭、竹香苹果冰），
+                    // 命中料理库时点一下弹「轻量食谱浮层」，不销毁友邻手册上下文；
+                    // 查不到的材料/装饰（苹果、竹子）保持纯展示，不制造假链接。
+                    const giftRecipe = cuisineByName.get(gift.name);
+                    return (
+                      <HandbookLink
+                        key={gift.name}
+                        icon={gift.name}
+                        onClick={giftRecipe ? () => setPeekRecipeId(giftRecipe.id) : undefined}
+                      >
+                        {gift.name}
+                        {giftRecipe ? ` · ${t('handbook.viewRecipe')} ›` : ''}
+                      </HandbookLink>
+                    );
+                  })()
                 ),
               )}
             </div>
@@ -144,10 +159,10 @@ export function NeighborWorkbenchModal({
       <HandbookSection title={t('handbook.signatureRecipe')}>
         <HandbookLink
           icon={neighbor.recipe.names['zh-CN']}
-          onClick={recipe && onJumpToRecipe ? () => onJumpToRecipe(recipe.id) : undefined}
+          onClick={recipe ? () => setPeekRecipeId(recipe.id) : undefined}
         >
           {handbookName(neighbor.recipe.names, language)} · {neighbor.recipe.names.en}
-          {recipe && onJumpToRecipe ? ` · ${t('handbook.viewRecipe')} ›` : ''}
+          {recipe ? ` · ${t('handbook.viewRecipe')} ›` : ''}
         </HandbookLink>
       </HandbookSection>
 
@@ -274,7 +289,7 @@ export function NeighborWorkbenchModal({
               <HandbookSearch
                 value={query}
                 onChange={setQuery}
-                placeholder={isPage ? '搜索友邻姓名、昵称或特长' : undefined}
+                placeholder={isPage ? '搜索友邻姓名、昵称、特长或拼音' : undefined}
               />
               <HandbookChoice
                 value={mode}
@@ -399,6 +414,18 @@ export function NeighborWorkbenchModal({
           {detailContent}
         </DialogFrame>
       )}
+      <RecipePeekCard
+        recipeId={peekRecipeId}
+        onClose={() => setPeekRecipeId(null)}
+        onOpenWorkbench={
+          onJumpToRecipe
+            ? (recipeId) => {
+                setPeekRecipeId(null);
+                onJumpToRecipe(recipeId);
+              }
+            : undefined
+        }
+      />
     </HandbookModal>
   );
 }

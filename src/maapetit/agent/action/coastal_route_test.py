@@ -22,6 +22,7 @@ import cv2
 import numpy as np
 from maa.custom_action import CustomAction
 
+from maapetit.agent.img_types import Frame, MaskBool
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.jump_vision import has_jump_prompt
@@ -113,7 +114,7 @@ class VectorMoveModulator:
         return (best_kf, best_ks, body_offset_deg)
 
 
-def _resolve_coastal_dock_mask(grid: WeightedTraversableGrid) -> np.ndarray:
+def _resolve_coastal_dock_mask(grid: WeightedTraversableGrid) -> MaskBool:
     """读取游戏缓存识别的架空码头/栈桥及引桥掩膜，供巡海路线全程绕过码头。"""
     gh, gw = grid.shape
     meta = getattr(grid, "meta", None) or {}
@@ -126,7 +127,7 @@ def _extract_patrol_walkable_and_ocean(
     grid: WeightedTraversableGrid,
     *,
     bypass_docks: bool = True,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[MaskBool, MaskBool, MaskBool]:
     """提取包含完整可走浅滩（`NavmeshSurface_0` 外沿）、且剔除架空码头的主岛可行域与外海掩膜。
 
     返回 `(main_walk, ext_ocean, dock_mask)`：
@@ -145,7 +146,7 @@ def _extract_patrol_walkable_and_ocean(
 
     pad = np.ones((gh + 2, gw + 2), dtype=np.uint8)
     pad[1:-1, 1:-1] = (~main_walk).astype(np.uint8)
-    cv2.floodFill(pad, np.zeros((gh + 4, gw + 4), dtype=np.uint8), (0, 0), 2)
+    cv2.floodFill(pad, np.zeros((gh + 4, gw + 4), dtype=np.uint8), (0, 0), (2,))
     ext_ocean = pad[1:-1, 1:-1] == 2
     return main_walk, ext_ocean, dock_mask
 
@@ -316,7 +317,7 @@ def build_coastal_patrol_plan(
 
 
 def render_coastal_patrol_image(
-    pano_bgr: np.ndarray,
+    pano_bgr: Frame,
     plan: CoastalPatrolPlan,
     out_path: Path | str,
     *,
@@ -456,10 +457,13 @@ def run_coastal_route_test(
     runtime_base = store.root.parent if store.root.name == "islands" else store.root
     cid = str(island_id or "").strip()
     if not cid:
-        cached_ids = store.list_islands()
+        cached_ids = store.list_island_ids()
         if not cached_ids:
             runtime.log("巡海测试中止：未找到岛屿地图缓存，请先运行一次「岛屿地图初始化」。")
             return CoastalRouteTestResult(False, reason="no_island_cache")
+        if len(cached_ids) > 1:
+            runtime.log("巡海测试中止：找到多个岛屿地图缓存，请指定 island_id。")
+            return CoastalRouteTestResult(False, reason="ambiguous_island_cache")
         cid = cached_ids[0]
 
     pano = store.load_pano(cid)

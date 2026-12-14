@@ -16,10 +16,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
+
+from maapetit.agent.img_types import F32Array, MaskBool, U8Array
+
+if TYPE_CHECKING:
+    from .weighted_grid import WeightedTraversableGrid
 
 # --------------------------------------------------------------------------------------
 # 地形编码（公开 API：`weighted_grid` 会原样再导出，下游导入路径保持不变）
@@ -39,7 +44,7 @@ NAVMESH_COVER_MIN: float = 0.45
 
 
 def _apply_hazard_soft_buffer(
-    cost: np.ndarray, jump: np.ndarray, tcode: np.ndarray,
+    cost: F32Array, jump: U8Array, tcode: U8Array,
     *, edge_cost: float = 2.2, corridor_cost: float = 4.5,
 ) -> None:
     """对紧贴陡崖/深水的 `TERRAIN_FLAT` 格施加软绕行缓冲（双侧夹缝窄通道更高，绝不设 `inf` 或改桥面）。"""
@@ -85,7 +90,7 @@ class HardMaskConfig:
     keep_codes: tuple[int, ...] = (TERRAIN_BRIDGE,)   # 木桥即便跨越水面/虚空也必须保留
 
 
-def _resample_mask_to(mask: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+def _resample_mask_to(mask: MaskBool, shape: tuple[int, int]) -> MaskBool:
     """最近邻重采样（布尔掩膜用；与 `jump_edges.resample_height` 同规则，避免反向依赖）。"""
     m = np.asarray(mask)
     gh, gw = int(shape[0]), int(shape[1])
@@ -99,9 +104,9 @@ def _resample_mask_to(mask: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
 
 
 def build_hard_mask(
-    height: np.ndarray, *, coverage: np.ndarray | None = None,
-    sea_layer: np.ndarray | None = None, cfg: HardMaskConfig | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
+    height: F32Array, *, coverage: F32Array | None = None,
+    sea_layer: MaskBool | None = None, cfg: HardMaskConfig | None = None,
+) -> tuple[MaskBool, MaskBool]:
     """返回 `(blocked, sea)` 两个同形布尔掩膜。
 
     关键细节：**不是所有 NaN 都该封**。某格高度 NaN 但 navmesh 覆盖 ≥ `coverage_min`
@@ -130,8 +135,8 @@ def build_hard_mask(
 
 
 def apply_hard_mask(
-    grid: "WeightedTraversableGrid", height: np.ndarray, *,
-    coverage: np.ndarray | None = None, sea_layer: np.ndarray | None = None,
+    grid: "WeightedTraversableGrid", height: F32Array, *,
+    coverage: F32Array | None = None, sea_layer: MaskBool | None = None,
     cfg: HardMaskConfig | None = None,
 ) -> dict[str, int]:
     """把海面/虚空掩膜写进栅格（`cost=inf`、清 `jump_mask`、改 `terrain_code`）。

@@ -15,6 +15,7 @@ from typing import Any, Sequence
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame
 from maapetit.agent.navigation.bundle_stitcher import stitch_serpentine_rows
 
 _PAN_KEY = {"left": "left", "right": "right", "up": "forward", "down": "backward"}
@@ -40,7 +41,7 @@ _STALL_CONFIRM_STEPS = 2
 _PHASE_RESPONSE_MIN = 0.55
 
 
-def _capture(runtime: Any) -> np.ndarray | None:
+def _capture(runtime: Any) -> Frame | None:
     frame = runtime.capture() if callable(getattr(runtime, "capture", None)) else None
     return frame if isinstance(frame, np.ndarray) and frame.size else None
 
@@ -66,13 +67,13 @@ def _to_pixel_rect(width: int, height: int, roi: tuple[float, float, float, floa
     return (x1, y1, x2, y2)
 
 
-def _crop(frame: np.ndarray) -> np.ndarray:
+def _crop(frame: Frame) -> Frame:
     h, w = frame.shape[:2]
     x1, y1, x2, y2 = _to_pixel_rect(w, h, _SAFE_CROP)
     return frame[y1:y2, x1:x2].copy()
 
 
-def _build_crop_valid_mask(tile_w: int, tile_h: int) -> np.ndarray | None:
+def _build_crop_valid_mask(tile_w: int, tile_h: int) -> Frame | None:
     """生成单张裁剪瓦片内的 HUD 排除掩膜（255=纯净地图，0=左下角固定页签条）。"""
     if tile_w <= 0 or tile_h <= 0:
         return None
@@ -91,7 +92,7 @@ def _build_crop_valid_mask(tile_w: int, tile_h: int) -> np.ndarray | None:
     return mask
 
 
-def _unchanged(a: np.ndarray | None, b: np.ndarray | None, thresh: float = _STALL_MAD_THRESHOLD) -> bool:
+def _unchanged(a: Frame | None, b: Frame | None, thresh: float = _STALL_MAD_THRESHOLD) -> bool:
     """两帧是否停滞（严格对齐 BPP `MapUiInspector.IsStalled`，仅评估上方无固定页签的纯净地图带）。"""
     if a is None or b is None or a.shape != b.shape or a.size == 0:
         return False
@@ -116,18 +117,18 @@ def _click_norm_on_size(runtime: Any, w: int, h: int, x: float, y: float, *, pos
     return bool(click(int(round(x * w)), int(round(y * h)), post_delay=float(post_delay)))
 
 
-def _region_grid_on(frame: np.ndarray) -> bool:
+def _region_grid_on(frame: Frame) -> bool:
     h, w = frame.shape[:2]
     x1, y1, x2, y2 = _to_pixel_rect(w, h, _REGION_TOGGLE_ROI)
     roi = frame[y1:y2, x1:x2]
     if roi.size == 0:
         return False
     hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-    mask = cv2.inRange(hsv, (15, 100, 150), (35, 255, 255))
+    mask = cv2.inRange(hsv, np.array((15, 100, 150), dtype=np.uint8), np.array((35, 255, 255), dtype=np.uint8))
     return cv2.countNonZero(mask) / float(mask.size) >= _REGION_YELLOW_THRESHOLD
 
 
-def _detect_scan_timing(runtime: Any, frame: np.ndarray) -> tuple[float, float, float, str]:
+def _detect_scan_timing(runtime: Any, frame: Frame) -> tuple[float, float, float, str]:
     """返回 BPP `MapScannerOptions` 标准步进参数 `(hold_x=55ms, hold_y=50ms, settle=400ms)`。
 
     MaaPetit 截帧统一归一化到 1280×720，不能按 `frame_size < 2200` 切到 160ms/140ms——
@@ -138,7 +139,7 @@ def _detect_scan_timing(runtime: Any, frame: np.ndarray) -> tuple[float, float, 
     return (0.055, 0.050, 0.40, "BPP标准")
 
 
-def _prepare_map_frame(runtime: Any, *, zoom_clicks: int = 8) -> np.ndarray | None:
+def _prepare_map_frame(runtime: Any, *, zoom_clicks: int = 8) -> Frame | None:
     """对齐 BPP `EnsureMapAndGridOpenAsync`：开启区域负荷显示并点击放大至最大倍率。"""
     frame = _capture(runtime)
     if frame is None:
@@ -165,7 +166,7 @@ def prepare_map(runtime: Any, *, zoom_clicks: int = 8) -> bool:
     return _prepare_map_frame(runtime, zoom_clicks=zoom_clicks) is not None
 
 
-def _hold(runtime: Any, key: str, seconds: float, settle: float) -> np.ndarray | None:
+def _hold(runtime: Any, key: str, seconds: float, settle: float) -> Frame | None:
     hold = getattr(runtime, "hold_key", None)
     if not callable(hold):
         return None
@@ -177,13 +178,13 @@ def _hold(runtime: Any, key: str, seconds: float, settle: float) -> np.ndarray |
 def _seek(
     runtime: Any,
     key: str,
-    start_frame: np.ndarray | None = None,
+    start_frame: Frame | None = None,
     *,
     max_steps: int = _CORNER_SEEK_MAX_STEPS,
     hold_sec: float = _CORNER_SEEK_HOLD_SEC,
     settle: float = 0.40,
     stall_confirm: int = _STALL_CONFIRM_STEPS,
-) -> np.ndarray | None:
+) -> Frame | None:
     """对齐 BPP `SeekAxisBoundaryAsync`：持续按方向键直至连续 `stall_confirm` 次停滞确认边界。"""
     curr_frame = start_frame if start_frame is not None else _capture(runtime)
     if curr_frame is None:
@@ -212,10 +213,10 @@ def _advance(
     key: str,
     hold_sec: float,
     settle: float,
-    previous_crop: np.ndarray,
+    previous_crop: Frame,
     *,
     stall_confirm: int = _STALL_CONFIRM_STEPS,
-) -> np.ndarray | None:
+) -> Frame | None:
     """对齐 BPP `AdvanceAsync`：固定脉宽步进并与步前基准对比，连续停滞则判定到达边界。"""
     for _ in range(max(1, int(stall_confirm))):
         next_frame = _hold(runtime, key, hold_sec, settle)
@@ -235,7 +236,7 @@ def capture_wasd(
     hold_x: float | None = None,
     hold_y: float | None = None,
     settle: float | None = None,
-) -> list[list[np.ndarray]]:
+) -> list[list[Frame]]:
     """按住 S→A 归位左下角，再按 D/A/W 蛇形采集全岛瓦片（对齐 BPP `RunLiveScanAsync`）。"""
     prepared = _prepare_map_frame(runtime)
     if prepared is None:
@@ -261,7 +262,7 @@ def capture_wasd(
     _log(runtime, "平面扫描：已确认左下角锚点，开始蛇形采集。")
 
     current = _crop(corner)
-    rows: list[list[np.ndarray]] = []
+    rows: list[list[Frame]] = []
     reached_top = False
 
     for r in range(max(1, int(max_rows))):
@@ -294,7 +295,7 @@ def capture_wasd(
     return rows
 
 
-def dump_scan_tiles(rows: Sequence[Sequence[np.ndarray]], root: Path | str, tag: str = "last_scan") -> str:
+def dump_scan_tiles(rows: Sequence[Sequence[Frame]], root: Path | str, tag: str = "last_scan") -> str:
     """按 BPP 兼容命名（`tile_XXX_rYY_cZZ.png`）落盘原始瓦片，便于离线复现或跨工具校验。"""
     out = Path(root) / tag
     try:
@@ -318,7 +319,7 @@ def dump_scan_tiles(rows: Sequence[Sequence[np.ndarray]], root: Path | str, tag:
     return str(out) if saved else ""
 
 
-def stitch_wasd(rows: Sequence[Sequence[np.ndarray]], pano_cache: Any, runtime: Any = None) -> bool:
+def stitch_wasd(rows: Sequence[Sequence[Frame]], pano_cache: Any, runtime: Any = None) -> bool:
     """走 BPP `StitchSerpentineRows` 全链路拼接：透视矫正 + 全局平差 + DP 接缝合成。"""
     if not rows or not rows[0]:
         return False

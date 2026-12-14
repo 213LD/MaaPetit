@@ -64,3 +64,29 @@ export function buildFishingStatsExportFilename(
   }
   return `maapetit-fishing-stats-${todayKey}.json`;
 }
+
+export interface FishingClearTarget {
+  key: string;
+  label: string | null;
+  isScoped: boolean;
+}
+
+/**
+ * 解析当前已展示账本的可清空目标。
+ * 仅当 `data` 已加载且当前选中的账号键与 `data.selected_key` 一致时返回目标，
+ * 避免切换账号尚未返回（或加载失败）时出现“确认框显示 A、实际清空 B”的错删风险。
+ */
+export function resolveClearAccountTarget(
+  data: { selected_key?: string | null; accounts?: readonly FishingStatsAccount[] } | null | undefined,
+  selectedAccountKey: string | null | undefined,
+): FishingClearTarget | null {
+  const loadedKey = data?.selected_key?.trim();
+  if (!loadedKey) return null;
+  if (selectedAccountKey && selectedAccountKey !== loadedKey) {
+    return null;
+  }
+  const accounts = data?.accounts ?? [];
+  const label = accounts.find((acc) => acc.key === loadedKey)?.label ?? null;
+  const isScoped = accounts.length > 1 || loadedKey !== 'default';
+  return { key: loadedKey, label, isScoped };
+}

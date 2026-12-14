@@ -7,16 +7,16 @@ MaaPetit 运行期由四个层次协同工作：前端界面负责配置管理�
 ```text
 +-------------------------------------------------------------------------+
 |                    React 19 + Zustand 前端 (client/src/)                |
-|   任务队列 / 常驻辅助 / 钓鱼统计 / 三大离线规划工作台 / 8 套强调色主题   |
+|   任务队列 / 常驻辅助 / 钓鱼统计 / 离线规划工作台     / 8 套强调色主题   |
 +------------------------+------------------------------+-----------------+
                          | Tauri IPC (桌面端)           | HTTP + /ws (浏览器远程端)
                          v                              v
 +-------------------------------------------------------------------------+
 |                 Tauri 2 Rust 宿主 mxu (client/src-tauri/)               |
 |  +---------------------------+  +------------------+  +---------------+ |
-|  | commands/ (26 个命令模块) |  | hdr/ (7 个模块)  |  | web_server.rs | |
+|  | maapetit-core/commands/   |  | hdr/ (7 个模块)  |  | web_server.rs | |
 |  | 实例生命周期 / 在线增量更新|  | WGC FP16 + D3D11 |  | Axum :12701   | |
-|  | Sentry 匿名遥测 / 统计读写 |  | CustomController |  | ws_broadcast  | |
+|  | Sentry 匿名遥测 / 统计读写 |  | CustomController |  | events.rs     | |
 |  +-------------+-------------+  +--------+---------+  +---------------+ |
 |                |                         |                              |
 |                +------------+------------+    +-----------------------+ |
@@ -34,31 +34,36 @@ MaaPetit 运行期由四个层次协同工作：前端界面负责配置管理�
 +-------------------------------------------------------------------------+
 |                Python 3.12.10 Agent (maapetit.agent)                    |
 |  registration.py -> task_control.py (前后台协同) + mouse_guard.py       |
-|  action/* (21 项注册动作) | recognition/ui_template.py                  |
+|  action/* (自定义动作   ) | recognition/ui_template.py                  |
 |  navigation/* (5 模块)    | ort_ctypes.py -> maafw/onnxruntime_maa.dll  |
 +-------------------------------------------------------------------------+
 ```
+
+独立配置工具 `python -m maapetit.mcp`（`src/maapetit/mcp.py`）通过标准输入输出与 AI 客户端通信。默认只读；写入配置须传入 `--allow-write` 并关闭桌面客户端。
 
 ## 前端层（`client/src/`）
 
 前端基于 React 19、TypeScript 5.8、Vite 7、Tailwind CSS 4 与 Zustand 5 构建，支持桌面与浏览器双通道通信：
 
-- **桌面与远程同源**：在 Tauri WebView2 内运行时直接调用 `@tauri-apps/api` IPC 命令；在外部浏览器打开局域网地址时，自动切换为请求 Rust Axum 暴露的 REST 接口与 `/ws` WebSocket 实时流，两套入口共用同一份前端组件与状态机。
-- **纯前端离线规划工作台**：农作物与堆肥（`cropPlantingData.ts`，17 种作物、153 种果实条目、5 档保底表、12 级路线）、花朵杂交（`flowerHybrid.ts`，13 个花系、17 条顶层配方组）和料理食谱（`cuisineRecipes.ts`，165 道料理、4 类厨具、8 类 Buff）全部在前端本地解算，无需连接游戏即可独立使用。
+- **桌面与远程同源**：在 Tauri 窗口（Windows 使用 WebView2，Linux 使用 WebKitGTK）内运行时直接调用 `@tauri-apps/api` IPC 命令；在外部浏览器打开局域网地址时，自动切换为请求 Rust Axum 暴露的 REST 接口与 `/ws` WebSocket 实时流，两套入口共用同一份前端组件与状态机。
+- **纯前端离线规划工作台**：农作物与堆肥（`cropPlantingData.ts`，17 种作物、153 种果实条目、5 档保底表、12 级路线）、花朵杂交（`flowerHybrid.ts`，14 个花系：常驻 7、星海 6、赛季限定 1）和料理食谱（`cuisineRecipes.ts`，165 道料理、4 类厨具、8 类 Buff）全部在前端本地解算，无需连接游戏即可独立使用。
+- **其余工作台**：生物、邻居与星海分别由 `CreatureWorkbenchModal.tsx`、`NeighborWorkbenchModal.tsx` 和 `StarseaWorkbenchModal.tsx` 实现。工作台组件位于 `client/src/components/`。
+- **移动端布局**：`hooks/useIsMobile.ts` 监听视口变化，在宽度小于 768 px 时切换为窄屏布局。导航入口与抽屉见 `components/shell/` 下的 `MobileNavTrigger.tsx` 和 `MobileSheet.tsx`。
 - **主题系统**：`client/src/themes/` 内置 8 套强调色预设（默认 `quece`，以及 `petit`、`starlight`、`sakura`、`terracotta`、`violet`、`twilight`、`crimson`），统一适配亮色与暗色高对比度色板。
 
 ## Rust 宿主与 HDR 色调映射管线（`client/src-tauri/`）
 
-桌面二进制包名为 `mxu`（构建后在发布包中重命名为 `MaaPetit.exe`）。除 `lib.rs` 与 `main.rs` 外，主要模块包括：
+`client/src-tauri/` 采用 3-crate Cargo workspace：桌面壳 `mxu`（`src/`，发布包重命名为 `MaaPetit.exe`）、共享核心库 `crates/maapetit-core/` 与无头守护进程 `crates/maapetit-daemon/`。除各 crate 入口文件外，主要模块包括：
 
-- `commands/`（26 个子模块）：封装 MaaFramework 实例管理（`maa_core.rs`、`maa_agent.rs`）、在线增量更新与多线路测速（`update.rs`、`update_mirrors.rs`）、钓鱼统计（`fishing_stats.rs`）、失败现场打包上传（`task_diagnostics.rs`、`diagnostic_upload.rs`）和匿名遥测（`telemetry.rs`）。
-- `mouse_guard.rs`：在独立线程维护 Windows `WH_MOUSE_LL` 低级鼠标钩子，通过共享内存与 Python Agent 协同保护点击瞬间不被物理手部移动带偏。
+- `crates/maapetit-core/src/commands/`：封装 MaaFramework 实例管理（`maa_core.rs`、`maa_agent.rs`）、在线增量更新与多线路测速（`update.rs`、`update_mirrors.rs`）、钓鱼统计（`fishing_stats.rs`）、失败现场打包上传（`task_diagnostics.rs`、`diagnostic_upload.rs`）和匿名遥测（`telemetry.rs`）；桌面壳专用窗口/托盘/悬浮窗命令位于 `src/commands/`。
+- `commands/aggregator.rs` 在 IPC 与 HTTP 入口间共享进程内缓存；`user_routes.rs` 管理路线文件，Agent 使用前再次校验。`debug_overlay.rs` 管理调试悬浮窗与本地 UDP 接收，`storage_cleanup.rs` 按时间与容量清理缓存和日志。
+- `crates/maapetit-core/src/mouse_guard.rs`：在独立线程维护 Windows `WH_MOUSE_LL` 低级鼠标钩子，通过共享内存与 Python Agent 协同保护点击瞬间不被物理手部移动带偏。
 - `webview2/`（`detection.rs`、`dialog.rs`、`install.rs`、`mod.rs`）：启动前探测系统 WebView2 Runtime，缺失时弹窗引导下载。
 - **受限环境兼容细节**：`Cargo.toml` 中 `tauri-plugin-http` 显式关闭默认 `cookies` 特性，避免插件初始化时在 `%LOCALAPPDATA%\org.maapetit.desktop\.cookies` 触发权限异常（`os error 5`）导致客户端启动崩溃。
 
-### HDR WGC FP16 + GPU 色调映射管线（`src/hdr/`）
+### HDR WGC FP16 + GPU 色调映射管线（`crates/maapetit-core/src/hdr/`）
 
-Windows 开启系统 HDR 后，传统 8-bit 截图路径会出现高光裁切、UI 发白或偏色，导致模板匹配和鱼影/火焰颜色识别失效。`client/src-tauri/src/hdr/` 用 7 个文件实现了零额外第三方 crate 的 GPU 色调映射控制器：
+Windows 开启系统 HDR 后，传统 8-bit 截图路径会出现高光裁切、UI 发白或偏色，导致模板匹配和鱼影/火焰颜色识别失效。`client/src-tauri/crates/maapetit-core/src/hdr/` 用 7 个文件实现了零额外第三方 crate 的 GPU 色调映射控制器：
 
 | 文件 | 核心职责与实现机制 |
 | --- | --- |
@@ -70,7 +75,7 @@ Windows 开启系统 HDR 后，传统 8-bit 截图路径会出现高光裁切、
 | `ffi.rs` | 提供 `MaaCustomControllerCallbacks` 的 `extern "C"` 跳板函数，所有跨 FFI 回调入口均包裹 `catch_unwind`，杜绝 panic 跨越 C ABI 造成未定义行为。 |
 | `managed.rs` | 定义按字段声明顺序析构的 `ControllerBound<H, ManagedController>` RAII 守卫，导出 `BoundTasker` 与 `BoundAgentClient`。Rust 保证字段 `handle`（C++ `Tasker` 或 `AgentClient`）严格先于 `_controller` 析构，随后 `HdrControllerHandle::drop` 按 `ClearSinks -> 释放回调 -> MaaControllerDestroy -> 释放上下文` 顺序清理，避免悬空指针（UAF）。 |
 
-## Axum 局域网 Web 服务（`web_server.rs` / `ws_broadcast.rs`）
+## Axum 局域网 Web 服务（`crates/maapetit-core/src/web_server.rs` / `events.rs`）
 
 Rust 宿主在独立的 Tokio 异步任务中启动基于 Axum 0.7 的 HTTP 与 WebSocket 服务，不阻塞桌面主窗口启动：
 
@@ -78,13 +83,15 @@ Rust 宿主在独立的 Tokio 异步任务中启动基于 Axum 0.7 的 HTTP 与 
 - **核心路由**：
   - 配置与业务数据：`GET /interface`、`GET|PUT|POST /config`、`GET /account-state`、`GET /fishing-stats`、`POST /fishing-stats/clear`、`GET /background-image` 以及日志与心跳查询接口。
   - MaaFramework 控制：`GET /maa/state`、`GET /maa/initialized`、`GET /maa/devices`、`GET /maa/windows`、`PUT|DELETE /maa/instances/:id`，以及实例级子路由 `/maa/instances/:id/connect`、`/resource/load`、`/tasks/run`、`/tasks/start`、`/tasks/stop` 和截图预览接口。
-  - 实时广播：`GET /ws` 升级为 WebSocket 连接，由 `ws_broadcast.rs` 推送任务状态变更、焦点步骤消息与运行日志；其余静态路径回退托管前端构建产物。
+  - 实时广播：`GET /ws` 升级为 WebSocket 连接，由 `web_server.rs` 订阅 `events.rs` 推送任务状态变更、焦点步骤消息与运行日志；其余静态路径回退托管前端构建产物。
 
 ## Python Agent 核心基础设施（`maapetit.agent`）
 
 Python Agent 运行在独立子进程 `./python/python.exe -u -m maapetit.agent <socket_id>` 中，与 `maapetit.paths` / `maapetit.mcp` 同属 `maapetit` 包：
 
 ### 1. 注册装饰器与本地启动会话（`registration.py`）
+
+`main.py` 通过导入 `action/` 和 `recognition/` 下的模块注册动作与识别器。
 
 - `@agent_action(name, stop_on_failure=False)` 与 `@agent_recognition(name)` 包装所有扩展类，统一接入性能剖析（`performance.py`）、节点日志作用域（`message_log.py`）、前后台会话（`task_control.py`）、失败截图与堆栈留证（`diagnostics.py`）以及非静默动作的耗时统计。
 - `local_registration(resource)` 上下文管理器供独立预任务进程（`start_game.py`）在本地 Maa 会话中复用同一批受保护的动作类，每次游戏重启时绑定全新实例并用 `Event` 等待 Python 回调彻底结束后再释放 `Tasker`。
@@ -125,15 +132,29 @@ Python Agent 运行在独立子进程 `./python/python.exe -u -m maapetit.agent 
 ### 6. 钓鱼视觉与焕彩个体解析（`fishing_vision.py` / `fish_rarity.py` / `food_vision.py`）
 
 - `fishing_vision.py` 结合 `fish_det.onnx` 与色彩形态特征完成鱼影品质筛选、咬钩判定和拉鱼张力环跟踪；起竿结算阶段通过 `recognize_catch_info` 解析普通结算卡、首次上钩弹窗以及「焕彩个体」描述性对话气泡中的真实鱼名。
-- `fish_rarity.py` 维护包含 42 种 `EXTRA_FISH_NAMES` 在内的全量已知鱼种字典 `ALL_KNOWN_FISH_NAMES` 与蓝/紫/金稀有度映射，供 `fishing_stats.py` 落盘统计并在客户端报表中支持焕彩标记与筛选。
+- `fish_rarity.py` 将 `ACTIVE_FISH_NAMES` 和 `EXTRA_FISH_NAMES` 合并为已知鱼名集合 `ALL_KNOWN_FISH_NAMES`，并维护蓝/紫/金稀有度映射，供 `fishing_stats.py` 落盘统计并在客户端报表中支持焕彩标记与筛选。
 - `food_vision.py` 在饥饿值为 0 触发自动进食前，先做界面无遮挡确认，防止残留弹窗吞掉快捷进食 `Z` 键。
+
+### DirectML 与拟人鼠标
+
+- **DirectML**：推理默认使用 CPU。启用 `MaaPetit_DirectMLAcceleration` 后，`ort_ctypes.py` 依次尝试 DirectML 设备；设备不可用或首次推理失败时回退到 CPU 会话。
+- **拟人鼠标**：`options/Runtime.json` 的 `MouseMotionSpeed` 通过 `MaaPetit_MouseMotion` 控制 `navigation/controller.py` 的分步移动。默认 `instant` 不拆分位移；`brisk`、`natural`、`relaxed` 调整步数和间隔。逐帧纠偏的闭环可调用 `relative_camera(..., humanize=False)`，避免叠加延迟。
+
+### 类型化状态机、网络恢复与配额
+
+- `food_vision.py` 的 `_SafeEatSession` 封装单次安全进食的状态。处理网络中断时，按 `network_recovery.py` 的返回类型区分正常、已恢复、停止、交还控制和失败，不能只判断真假。重连受次数和等待时间限制，遇到登录或验证码时不能继续自动重试。
+- `daily_quota.py` 的 `DailyQuotaStore` 按日期和应用版本维护 `QuotaState`。原子写入避免 JSON 残缺，但锁只在进程内有效。
+
+### 兑换码
+
+`RedeemCodesPanel.tsx` 与 `redeemCodesStore.ts` 负责展示和状态管理。Rust 的 `commands/redeem_codes.rs` 与 Agent 的 `redeem_codes.py` 处理在线目录、缓存和按 UID 隔离的兑换记录。修改 `action/claim_tasks.py` 时须保持两端账号键一致（`CN:<uid>` 或 `default`）。
 
 ## 遥测与隐私边界
 
-MaaPetit 的诊断与遥测设计遵循最小化与默认脱敏原则，代码层面的硬边界分布在 `interface.json`、`client/src/services/telemetryService.ts`、`client/src-tauri/src/commands/telemetry.rs` 与 `coastal_samples.py` 中：
+MaaPetit 的诊断与遥测设计遵循最小化与默认脱敏原则，代码层面的硬边界分布在 `interface.json`、`client/src/services/telemetryService.ts`、`client/src-tauri/crates/maapetit-core/src/commands/telemetry.rs` 与 `coastal_samples.py` 中：
 
 1. **开发构建强制熔断**：前端 `isTelemetryBlockedByBuild()` 在 `import.meta.env.DEV` 或非正式发行构建下直接禁用遥测通道，本地开发调试不会向线上端点发送杂音数据。
 2. **剔除系统身份信息**：Rust 端初始化 Sentry 时固定设置 `send_default_pii(false)`，仅使用由本机硬件标识单向哈希生成的匿名 `MACHINE_ID`，不采集操作系统登录名、计算机名、IP 或账号信息。
-3. **四项独立用户开关**：用户在设置中可随时分别开关 `helpImproveSoftware`（崩溃与基础错误上报）、`helpImproveRouteTelemetry`（任务耗时与节点成功率）、`helpImproveCoastalSamples`（海岸巡逻困难帧自动采样）和 `helpImproveBlessingStats`（玩法统计）。
+3. **三项独立用户开关**：用户在设置中可随时分别开关 `helpImproveSoftware`（错误与崩溃诊断，含失败日志与遮罩 UID 的失败现场截图包）、`helpImproveUsageTelemetry`（匿名功能与性能统计，每日最多 24 条结构化 JSON，不含 UID 与路径）和 `helpImproveCoastalSamples`（视觉场景采样，覆盖钓鱼与白线路线任务，每日最多 8 张，优先异常与暗光场景）。
 4. **自由文本折叠脱敏**：前端 `summarizeInputValue` 在上报任务配置摘要时，会将所有自由文本输入字段（如官方启动器本地路径、自定义兑换码、过滤关键词、Webhook 地址）统一脱敏为 `'filled'` 或 `'empty'` 两个枚举状态，原始字符串绝不出本机。
-5. **游戏截图遮黑 UID**：无论是开发者采图（`InspectUIAction`）、失败现场诊断附件，还是 `coastal_samples.py` 的海岸困难帧上传，都会在编码 JPEG/PNG 前先调用 `diagnostics.diagnostic_image(frame, full_frame=True)` 将画面右下角玩家 UID 区域涂黑遮挡。
+5. **游戏截图遮黑 UID**：无论是开发者采图（`InspectUIAction`）、失败现场诊断附件，还是 `coastal_samples.py` 的钓鱼与白线路线视觉采样，都会在编码 JPEG/PNG 前先调用 `diagnostics.diagnostic_image(frame, full_frame=True)` 将画面右下角玩家 UID 区域涂黑遮挡。

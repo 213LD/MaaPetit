@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAppStore } from '@/stores/appStore';
+import { useIsMobile } from '@/hooks/useIsMobile';
 import { isTargetInsideOwnedSelectMenu } from '@/components/ui/SelectDropdown';
 import { useShell } from './ShellContext';
 import { computeAnchoredPopoverStyle } from './popoverPosition';
+import { MobileSheet } from './MobileSheet';
 
 export function ConnectPopover() {
   const { t } = useTranslation();
+  const isMobile = useIsMobile();
   const currentPage = useAppStore((s) => s.currentPage);
   const {
     connectPopoverOpen,
@@ -33,10 +36,13 @@ export function ConnectPopover() {
       setConnectionSlotEl(null);
       return;
     }
+    if (isMobile) return;
 
     const updatePosition = () => {
-      const anchor = activeConnectAnchorEl ?? connectAnchorRef.current;
-      if (anchor) {
+      const anchor = activeConnectAnchorEl?.isConnected
+        ? activeConnectAnchorEl
+        : connectAnchorRef.current;
+      if (anchor?.isConnected) {
         const rect = anchor.getBoundingClientRect();
         setPositionStyle(
           computeAnchoredPopoverStyle(rect, { panelWidth: 360, estimatedHeight: 360 }),
@@ -46,10 +52,10 @@ export function ConnectPopover() {
     updatePosition();
     window.addEventListener('resize', updatePosition);
     return () => window.removeEventListener('resize', updatePosition);
-  }, [connectPopoverOpen, activeConnectAnchorEl, connectAnchorRef, setConnectionSlotEl]);
+  }, [connectPopoverOpen, isMobile, activeConnectAnchorEl, connectAnchorRef, setConnectionSlotEl]);
 
   useEffect(() => {
-    if (!connectPopoverOpen) return;
+    if (!connectPopoverOpen || isMobile) return;
 
     const handleMouseDown = (event: MouseEvent) => {
       const target = event.target as HTMLElement | null;
@@ -72,9 +78,22 @@ export function ConnectPopover() {
       document.removeEventListener('mousedown', handleMouseDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [connectPopoverOpen, connectAnchorRef, setConnectPopoverOpen]);
+  }, [connectPopoverOpen, isMobile, connectAnchorRef, setConnectPopoverOpen]);
 
   if (!connectPopoverOpen) return null;
+
+  if (isMobile) {
+    return (
+      <MobileSheet
+        open={connectPopoverOpen}
+        onClose={() => setConnectPopoverOpen(false)}
+        title={t('connection.title')}
+        maxHeight="78dvh"
+      >
+        <div ref={setConnectionSlotEl} />
+      </MobileSheet>
+    );
+  }
 
   return (
     <div

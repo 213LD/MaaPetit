@@ -291,3 +291,49 @@ describe('starsea creature references', () => {
     }
   });
 });
+
+describe('creature planner workbench navigation', () => {
+  it('plans co-occurring bycatch from creature detail and pins plans in modal variant', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await render(React.createElement(CreatureWorkbenchModal, {
+      open: true, onClose, initialCreatureId: '41009',
+    }));
+    expectBackCount(1);
+
+    await click(button(/handbook\.planForCreature/));
+    expectBackCount(0);
+
+    const planArticles = () => dom.document.body.elements('article');
+    expect(planArticles().length).toBeGreaterThan(0);
+
+    const pinButtons = buttons().filter((entry) => text(entry).includes('handbook.pinCurrentScenario'));
+    expect(pinButtons.length).toBeGreaterThan(0);
+    await click(pinButtons[0]);
+    expect(buttons().some((entry) => text(entry) === 'handbook.compareClear')).toBe(true);
+
+    expect(errors.mock.calls.flat().join(' ')).not.toContain('same key');
+  });
+
+  it('supports top-level page variant rail switching, dialog detail, and planner jump', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await render(React.createElement(CreatureWorkbenchModal, {
+      open: true, onClose, variant: 'page', initialCreatureId: '41009', jumpSeq: 1,
+    }));
+
+    // In page variant, detail opens inside DialogFrame; clicking planForCreature closes it and activates planner mode
+    await click(button(/handbook\.planForCreature/));
+    expect(dom.document.body.elements('article').length).toBeGreaterThan(0);
+
+    // Header rail switches area scope cleanly in planner mode
+    const hexiaTab = buttons().find((entry) => entry.getAttribute('role') === 'tab' && text(entry).includes('handbook.labels.hexia'));
+    expect(hexiaTab).toBeDefined();
+    await click(hexiaTab!);
+    expect(hexiaTab!.getAttribute('aria-selected')).toBe('true');
+
+    // Mode toggle switches back to condition search with mp-dex-card grid
+    await click(button('handbook.creatureBrowseTab'));
+    expect(dom.document.body.elements('article').length).toBeGreaterThan(0);
+
+    expect(errors.mock.calls.flat().join(' ')).not.toContain('same key');
+  });
+});

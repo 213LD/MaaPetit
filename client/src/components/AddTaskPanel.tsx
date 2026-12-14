@@ -16,6 +16,7 @@ import { useAppStore } from '@/stores/appStore';
 import { useShallow } from 'zustand/react/shallow';
 import { maaService } from '@/services/maaService';
 import { isDeveloperTask, isTaskAvailable } from '@/utils/developerTasks';
+import { matchesPinyinQuery } from '@/utils/pinyinSearch';
 import { useResolvedContent } from '@/services/contentResolver';
 import { loggers, generateTaskPipelineOverride } from '@/utils';
 import { getInterfaceLangKey } from '@/i18n';
@@ -260,14 +261,19 @@ export function AddTaskPanel({ desktopMode = false, onDone }: AddTaskPanelProps 
     return projectInterface.task.filter((task) => {
       if (!isTaskAvailable(task, devMode)) return false;
       const label = resolveI18nText(task.label, langKey) || task.name;
-      const searchLower = searchQuery.toLowerCase();
-
-      // 只根据搜索关键词过滤
-      return (
-        task.name.toLowerCase().includes(searchLower) || label.toLowerCase().includes(searchLower)
-      );
+      // 只根据搜索关键词过滤（支持原文、全拼与拼音首字母）
+      return matchesPinyinQuery(searchQuery, task.name, label);
     });
   }, [projectInterface, devMode, searchQuery, resolveI18nText, langKey]);
+
+  const { projectSpecialTasks, regularTasks } = useMemo(() => {
+    const projectSpecialTasks: TaskItem[] = [];
+    const regularTasks: TaskItem[] = [];
+    for (const task of filteredTasks) {
+      (task.group?.includes('special') ? projectSpecialTasks : regularTasks).push(task);
+    }
+    return { projectSpecialTasks, regularTasks };
+  }, [filteredTasks]);
 
   // 检查任务是否与当前控制器/资源及运行模式兼容（未选择控制器/资源时视为不兼容）
   const isBackgroundMode = isBackgroundModeEnabled(globalOptionValues, projectInterface);
@@ -514,13 +520,9 @@ export function AddTaskPanel({ desktopMode = false, onDone }: AddTaskPanelProps 
   // 将过滤后的任务与前置任务按分组归类
   const filteredPretasks = useMemo(() => {
     if (!instance) return [];
-    const searchLower = searchQuery.toLowerCase();
     return pretasks.filter((item) => {
       const label = resolveI18nText(item.label, langKey) || item.name || item.exec;
-      return (
-        (item.name || '').toLowerCase().includes(searchLower) ||
-        label.toLowerCase().includes(searchLower)
-      );
+      return matchesPinyinQuery(searchQuery, item.name || '', label);
     });
   }, [instance, pretasks, searchQuery, resolveI18nText, langKey]);
 
@@ -528,7 +530,7 @@ export function AddTaskPanel({ desktopMode = false, onDone }: AddTaskPanelProps 
     if (!hasGroups) {
       return {
         groupedTasks: new Map<string, TaskItem[]>(),
-        ungroupedTasks: filteredTasks,
+        ungroupedTasks: regularTasks,
         groupedPretasks: new Map<string, PretaskItem[]>(),
         ungroupedPretasks: filteredPretasks,
       };
@@ -544,7 +546,7 @@ export function AddTaskPanel({ desktopMode = false, onDone }: AddTaskPanelProps 
     const ungrouped: TaskItem[] = [];
     const ungroupedPre: PretaskItem[] = [];
 
-    for (const task of filteredTasks) {
+    for (const task of regularTasks) {
       if (task.group && task.group.length > 0) {
         let assignedToKnownGroup = false;
         for (const gName of task.group) {
@@ -586,7 +588,7 @@ export function AddTaskPanel({ desktopMode = false, onDone }: AddTaskPanelProps 
       groupedPretasks: groupedPre,
       ungroupedPretasks: ungroupedPre,
     };
-  }, [hasGroups, sortedGroups, filteredTasks, filteredPretasks]);
+  }, [hasGroups, sortedGroups, regularTasks, filteredPretasks]);
 
   /** 渲染一组任务按钮网格（可混排同组前置任务与普通任务） */
   const renderTaskGrid = (tasks: TaskItem[], groupPretasks: PretaskItem[] = []) => {
@@ -1000,7 +1002,7 @@ export function AddTaskPanel({ desktopMode = false, onDone }: AddTaskPanelProps 
               )}
             </>
           ) : (
-            filteredTasks.length > 0 && renderDesktopTaskItems(filteredTasks)
+            regularTasks.length > 0 && renderDesktopTaskItems(regularTasks)
           )}
 
           {instance && ungroupedPretasks.length > 0 && (
@@ -1017,6 +1019,7 @@ export function AddTaskPanel({ desktopMode = false, onDone }: AddTaskPanelProps 
               <div className="text-[12px] font-semibold text-text-muted px-3 pt-2 pb-1">
                 {t('addTaskPanel.specialTasks')}
               </div>
+              {projectSpecialTasks.length > 0 && renderDesktopTaskItems(projectSpecialTasks)}
               <div className="flex flex-col gap-0.5">
                 {renderDesktopRow({
                   key: '__pre_action__',
@@ -1135,7 +1138,7 @@ export function AddTaskPanel({ desktopMode = false, onDone }: AddTaskPanelProps 
               </>
             ) : (
               /* 无分组：保持原有平铺网格 */
-              filteredTasks.length > 0 && renderTaskGrid(filteredTasks)
+              regularTasks.length > 0 && renderTaskGrid(regularTasks)
             )}
 
             {/* 未指定分组的前置任务（pretask），由项目在 interface.json 中声明，连接控制器前自动执行 */}
@@ -1166,40 +1169,43 @@ export function AddTaskPanel({ desktopMode = false, onDone }: AddTaskPanelProps 
                   specialContentId,
                 )}
                 {specialExpanded && (
-                  <div id={specialContentId} className="mt-1 flex gap-2 flex-wrap">
-                    {/* 前置任务按钮：可添加多个 */}
-                    <button
-                      onClick={() => {
-                        addPreAction(
-                          instance.id,
-                          createDefaultAction(instance.savedDevice?.connectedProgramPath),
+                  <div id={specialContentId} className="mt-1 space-y-2">
+                    {renderTaskGrid(projectSpecialTasks)}
+                    <div className="flex gap-2 flex-wrap">
+                      {/* 前置任务按钮：可添加多个 */}
+                      <button
+                        onClick={() => {
+                          addPreAction(
+                            instance.id,
+                            createDefaultAction(instance.savedDevice?.connectedProgramPath),
+                          );
+                          setShowAddTaskPanel(false);
+                        }}
+                        disabled={instance.isRunning}
+                        className={clsx(
+                          'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs transition-colors',
+                          'bg-bg-secondary/70 hover:bg-bg-hover text-text-secondary border border-border/70 hover:border-accent',
+                          instance.isRunning && 'opacity-50 cursor-not-allowed',
+                        )}
+                      >
+                        <span>{t('action.preAction')}</span>
+                      </button>
+                      {/* 动态渲染所有注册的特殊任务按钮 */}
+                      {specialTasks.map((specialTask) => {
+                        return (
+                          <button
+                            key={specialTask.taskName}
+                            onClick={() => handleAddSpecialTask(specialTask)}
+                            className={clsx(
+                              'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs transition-colors',
+                              'bg-bg-secondary/70 hover:bg-bg-hover text-text-secondary border border-border/70 hover:border-accent',
+                            )}
+                          >
+                            <span>{t(specialTask.taskDef.label || specialTask.taskName)}</span>
+                          </button>
                         );
-                        setShowAddTaskPanel(false);
-                      }}
-                      disabled={instance.isRunning}
-                      className={clsx(
-                        'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs transition-colors',
-                        'bg-bg-secondary/70 hover:bg-bg-hover text-text-secondary border border-border/70 hover:border-accent',
-                        instance.isRunning && 'opacity-50 cursor-not-allowed',
-                      )}
-                    >
-                      <span>{t('action.preAction')}</span>
-                    </button>
-                    {/* 动态渲染所有注册的特殊任务按钮 */}
-                    {specialTasks.map((specialTask) => {
-                      return (
-                        <button
-                          key={specialTask.taskName}
-                          onClick={() => handleAddSpecialTask(specialTask)}
-                          className={clsx(
-                            'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs transition-colors',
-                            'bg-bg-secondary/70 hover:bg-bg-hover text-text-secondary border border-border/70 hover:border-accent',
-                          )}
-                        >
-                          <span>{t(specialTask.taskDef.label || specialTask.taskName)}</span>
-                        </button>
-                      );
-                    })}
+                      })}
+                    </div>
                   </div>
                 )}
               </div>

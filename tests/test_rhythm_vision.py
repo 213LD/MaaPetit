@@ -65,7 +65,7 @@ class TestRhythmDisplayProfiles(unittest.TestCase):
                 for frame, scale in ((reference, 1.0), (viewport.normalize(native), viewport.vertical_scale)):
                     with self.subTest(pose=pose, dx=dx, dy=dy, scale=scale):
                         detector = rv.RhythmVision(vertical_scale_fn=lambda: scale)
-                        observed, confidence = detector.classify_host_crop(detector.extract_host_crop(frame))
+                        observed, confidence, _ = detector.classify_host_crop_detail(detector.extract_host_crop(frame))
                         self.assertEqual(observed, pose)
                         self.assertGreater(confidence, 0.90)
 

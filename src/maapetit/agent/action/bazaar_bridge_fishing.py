@@ -26,12 +26,14 @@ Fishing & Safety:
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 import math
-
-import numpy as np
+from typing import NotRequired, TypedDict, assert_never
 
 from maa.custom_action import CustomAction
 
+from maapetit.agent.img_types import Frame
 from maapetit.agent.bazaar_fishing_vision import (
     BAZAAR_RED_LINE_ROI,
     BazaarBridgeLocalizer,
@@ -52,6 +54,7 @@ from maapetit.agent.bazaar_fishing_vision import (
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.coastal_samples import CoastalSampleCollector, submit_aim_samples
 from maapetit.agent.coastal_vision import (
+    CastReticle,
     CoastalVision,
     FishShadow,
     aim_and_cast_reticle,
@@ -62,40 +65,57 @@ from maapetit.agent.coastal_vision import (
 from maapetit.agent.daily.exploration import DialogueDetector
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.game_view import DisplayProfile
-from maapetit.agent.network_recovery import NetworkReconnectGuard
-from maapetit.agent.fishing_stats import FishingSessionTracker, try_bind_tracker_account
+from maapetit.agent.network_recovery import (
+    NetworkFatal,
+    NetworkOk,
+    NetworkReconnectGuard,
+    NetworkRecovered,
+    NetworkStopped,
+)
+from maapetit.agent.fishing_shared import (
+    CastCaught,
+    CastDurationReached,
+    CastEscaped,
+    CastMiss,
+    CastNetworkFailed,
+    CastNetworkRecovered,
+    CastReelOutcome,
+    CastReelPolicy,
+    CastStamina,
+    CastStopped,
+    FallbackEatBlocked,
+    FallbackEatStopped,
+    FallbackEatUnconfirmed,
+    FishingModeConfig,
+    StaminaExhausted,
+    check_network_guard,
+    ensure_stamina,
+    finish_cast_and_reel,
+    pitch_to_top_down,
+    try_fallback_eat,
+)
+from maapetit.agent.fishing_stats import FishingSessionTracker
 from maapetit.agent.fishing_vision import (
-    BAG_FULL_KEYWORDS,
-    BiteHit,
-    CATCH_TOAST_ROI,
+    MULTIPLAYER_VITALITY_EXHAUSTED_KEYWORDS,
     CENTER_TOAST_ROI,
-    DIALOGUE_TEXT_ROI,
     FishingVision,
-    MAX_EAT_ATTEMPTS,
-    NO_STAMINA_KEYWORDS,
-    REJECT_CAST_KEYWORDS,
     dismiss_fishing_blocking_popup,
     has_fishing_blocking_popup_cue,
     ensure_fishing_rod_equipped,
-    extract_catch_name,
     format_harvest_summary,
-    inspect_catch_toast_rarity,
-    is_cast_line_active,
-    is_idle_hud,
-    is_line_snap_after_reel,
-    make_idle_hud_ready_fn,
-    make_pre_eat_ready_fn,
-    finish_catch_dialogue,
-    recognize_catch_info,
-    recognize_catch_name,
-    retract_cast_and_wait,
-    retract_if_line_still_active,
-    run_reel_loop,
 )
-from maapetit.agent.food_vision import FoodVision, dismiss_overeat_confirm, perform_safe_eat
+from maapetit.agent.food_vision import FoodVision, dismiss_overeat_confirm
 from maapetit.agent.game_keys import Binding
 from maapetit.agent.navigation.beacon_nav import VK_LSHIFT, _is_sprinting
-from maapetit.agent.navigation.controller import ForegroundInput, relative_camera
+from maapetit.agent.navigation import controller as _nav_ctrl
+from maapetit.agent.navigation.controller import ForegroundInput
+from maapetit.agent.protocols import (
+    DialogueDetectorProtocol,
+    FishingVisionProtocol,
+    FoodVisionProtocol,
+    ForegroundInputProtocol,
+    RuntimeProtocol,
+)
 from maapetit.agent.registration import agent_action
 from maapetit.agent.task_control import active_clock, task_time
 
@@ -103,8 +123,26 @@ from maapetit.agent.task_control import active_clock, task_time
 _MAX_CATCHES_PER_SPOT = 8
 _LSHIFT_BINDING = Binding("key", VK_LSHIFT)
 
+class _SpotPlan(TypedDict):
+    label: str
+    side: str
+    x: float
+    y: float
+    approach_x: NotRequired[float]
+
+
+class _BankPlan(TypedDict):
+    bank: str
+    yaw: float
+    approach_y: float
+    entrance: tuple[float, float]
+    cross_exit: tuple[float, float]
+    opposite_yaw: float
+    spots: tuple[_SpotPlan, ...]
+
+
 # Canonical metric waypoints for the symmetric H-shaped 4-spot loop around the bridge.
-_BANK_PLANS: tuple[dict, ...] = (
+_BANK_PLANS: tuple[_BankPlan, ...] = (
     {
         "bank": "南岸",
         "yaw": 0.0,
@@ -132,156 +170,129 @@ _BANK_PLANS: tuple[dict, ...] = (
 )
 
 
+class _Unset:
+    pass
+
+
+_UNSET = _Unset()
+
+
+@dataclass(frozen=True)
+class SpotDone:
+    catches: int
+    casts: int
+    eats: int
+
+
+@dataclass(frozen=True)
+class SpotAvoided:
+    catches: int
+    casts: int
+    eats: int
+
+
+@dataclass(frozen=True)
+class SpotStop:
+    catches: int
+    casts: int
+    eats: int
+
+
+@dataclass(frozen=True)
+class SpotStopped:
+    catches: int
+    casts: int
+    eats: int
+
+
+@dataclass(frozen=True)
+class SpotNetworkRecovered:
+    catches: int
+    casts: int
+    eats: int
+
+
+@dataclass(frozen=True)
+class SpotNetworkFailed:
+    catches: int
+    casts: int
+    eats: int
+    message: str
+
+
+SpotOutcome = (
+    SpotDone
+    | SpotAvoided
+    | SpotStop
+    | SpotStopped
+    | SpotNetworkRecovered
+    | SpotNetworkFailed
+)
+
+
+@dataclass(frozen=True)
+class _AimCancelled:
+    pass
+
+
+@dataclass(frozen=True)
+class _CastTargetLost:
+    pass
+
+
+@dataclass
+class _SpotCounters:
+    catches: int = 0
+    casts: int = 0
+    eats: int = 0
+
+    def add_eats(self, count: int) -> None:
+        self.eats += count
+
+    def add_cast(self) -> None:
+        self.casts += 1
+
+    def add_catch(self) -> None:
+        self.catches += 1
+
+    def done(self) -> SpotDone:
+        return SpotDone(self.catches, self.casts, self.eats)
+
+    def avoided(self) -> SpotAvoided:
+        return SpotAvoided(self.catches, self.casts, self.eats)
+
+    def stop(self) -> SpotStop:
+        return SpotStop(self.catches, self.casts, self.eats)
+
+    def stopped(self) -> SpotStopped:
+        return SpotStopped(self.catches, self.casts, self.eats)
+
+    def network_recovered(self) -> SpotNetworkRecovered:
+        return SpotNetworkRecovered(self.catches, self.casts, self.eats)
+
+    def network_failed(self, message: str) -> SpotNetworkFailed:
+        return SpotNetworkFailed(self.catches, self.casts, self.eats, message=message)
+
+
+_BAZAAR_MODE_CONFIG = FishingModeConfig(
+    mode_label="街市绕桥钓鱼",
+    pitch_steps=7,
+    pitch_dy=200,
+    pitch_settle_s=0.10,
+)
+
+_BAZAAR_CAST_REEL_POLICY = CastReelPolicy(
+    unconfirmed_cast_log_fmt="第 {cast_idx} 次抛竿未确认入水，继续巡逻。",
+    escaped_retract_log_fmt="第 {cast_idx} 竿浮漂附近鱼影已游走，提前收竿重寻。",
+    incomplete_reel_log_fmt="第 {cast_idx} 竿收线未完成（{reel_outcome}），继续扫描。",
+    red_line_bounds=BAZAAR_RED_LINE_ROI,
+)
+
+
+
 @agent_action("maapetit.bazaar_bridge_fishing")
 class BazaarBridgeFishingAction(CustomAction):
     """Autonomous 3-DOF world-pose H-shaped fishing patrol around the Galactic Bazaar bridge."""
-
-    @staticmethod
-    def _is_zero_hunger(food_vision: FoodVision, frame) -> bool:
-        if not food_vision.ready:
-            return False
-        st = food_vision.inspect(frame)
-        return st.hud_visible and st.hunger_zero
-
-    def _record_catch_info(
-        self,
-        runtime: Runtime,
-        counts: Counter[str],
-        *,
-        dialogue_frame=None,
-        toast_frames=(),
-        live_fallback: bool = True,
-    ):
-        info = recognize_catch_info(
-            runtime,
-            dialogue_frame=dialogue_frame,
-            toast_frames=toast_frames,
-            live_fallback=live_fallback,
-        )
-        if info.name:
-            counts[info.name] += 1
-        return info
-
-    def _record_catch_ocr(
-        self,
-        runtime: Runtime,
-        counts: Counter[str],
-        *,
-        dialogue_frame=None,
-        toast_frames=(),
-        live_fallback: bool = True,
-    ) -> str | None:
-        return self._record_catch_info(
-            runtime,
-            counts,
-            dialogue_frame=dialogue_frame,
-            toast_frames=toast_frames,
-            live_fallback=live_fallback,
-        ).name
-
-    def _ensure_stamina(
-        self,
-        runtime: Runtime,
-        adapter: ForegroundInput,
-        food_vision: FoodVision,
-        frame,
-        *,
-        auto_eat: bool,
-        fishing_vision: FishingVision | None = None,
-        dialogue_detector=None,
-    ) -> tuple[bool, int, object]:
-        if not food_vision.ready:
-            return (True, 0, frame)
-        food_st = food_vision.inspect(frame)
-        if not (food_st.hud_visible and food_st.hunger_zero):
-            return (True, 0, frame)
-
-        adapter.release()
-        if not auto_eat:
-            runtime.log("检测到饥饿值为 0 且未开启自动吃食物，街市绕桥钓鱼安全停止。")
-            return (False, 0, frame)
-        if not food_st.food_configured:
-            runtime.log("检测到饥饿值为 0，但快捷栏未配置食物，街市绕桥钓鱼安全停止。")
-            return (False, 0, frame)
-
-        ate_ok, eaten_now, latest = perform_safe_eat(
-            runtime,
-            food_vision,
-            frame,
-            max_attempts=MAX_EAT_ATTEMPTS,
-            idle_hud_ready_fn=make_idle_hud_ready_fn(fishing_vision),
-            pre_eat_ready_fn=make_pre_eat_ready_fn(fishing_vision, dialogue_detector=dialogue_detector),
-            pre_eat_settle_s=0.12,
-        )
-        if ate_ok:
-            if eaten_now > 0:
-                runtime.log("检测到饥饿值为 0，已自动按 Z 补充食物。", detail=True)
-            return (True, eaten_now, latest)
-        runtime.log("连续 2 次按 Z 后饥饿值仍为 0（餐食已耗尽或处于冷却），街市绕桥钓鱼安全停止。")
-        return (False, 0, latest)
-
-    def _try_fallback_eat(
-        self,
-        runtime: Runtime,
-        food_vision: FoodVision,
-        ref_frame,
-        *,
-        auto_eat: bool,
-        reason: str,
-        fishing_vision: FishingVision | None = None,
-        adapter: ForegroundInput | None = None,
-        dialogue_detector=None,
-        exhausted_recoveries: int = 0,
-    ) -> tuple[bool, int]:
-        if adapter is not None:
-            adapter.release()
-        if not auto_eat or exhausted_recoveries >= MAX_EAT_ATTEMPTS:
-            runtime.log(f"{reason}，街市绕桥钓鱼安全停止。")
-            return (False, 0)
-        st_now = food_vision.inspect(ref_frame) if (food_vision.ready and ref_frame is not None) else None
-        if st_now is not None and st_now.hud_visible and not st_now.food_configured:
-            runtime.log("检测到角色没有力气且快捷栏未配置食物，街市绕桥钓鱼安全停止。")
-            return (False, 0)
-        ref_frame = retract_if_line_still_active(
-            runtime, adapter, fishing_vision, ref_frame, retract_fn=retract_cast_and_wait
-        )
-        if runtime.stopped:
-            return (False, 0)
-        toast_chk = (
-            (lambda f: runtime.find_text(NO_STAMINA_KEYWORDS, roi=CENTER_TOAST_ROI, frame=f, ignore_case=True) is not None)
-            if callable(getattr(runtime, "find_text", None))
-            else None
-        )
-        recovered, eaten, _ = perform_safe_eat(
-            runtime,
-            food_vision,
-            ref_frame,
-            max_attempts=1,
-            stamina_toast_active_fn=toast_chk,
-            idle_hud_ready_fn=make_idle_hud_ready_fn(fishing_vision),
-            pre_eat_ready_fn=make_pre_eat_ready_fn(fishing_vision, dialogue_detector=dialogue_detector),
-            pre_eat_settle_s=0.12 if adapter is not None else 0.0,
-        )
-        if not recovered and not runtime.stopped:
-            runtime.log("进食后未能确认体力恢复，街市绕桥钓鱼安全停止。")
-        return (recovered, eaten)
-
-    def _pitch_to_top_down(
-        self,
-        runtime: Runtime,
-        adapter: ForegroundInput,
-        *,
-        steps: int = 7,
-        dy_step: int = 200,
-    ) -> None:
-        """Push third-person camera pitch smoothly down to the maximum top-down angle."""
-        adapter.check()
-        for _ in range(steps):
-            if runtime.stopped:
-                return
-            relative_camera(runtime.controller, 0, dy_step)
-            runtime.sleep(0.03)
-        runtime.sleep(0.10)
 
     def _hold_key_timed(
         self,
@@ -302,16 +313,20 @@ class BazaarBridgeFishingAction(CustomAction):
     def _set_sprint(
         self,
         adapter: ForegroundInput,
-        frame,
+        frame: Frame,
         now_t: float,
         last_sprint_tap: float,
         *,
         want_sprint: bool,
+        vertical_scale: float = 1.0,
+        horizontal_scale: float = 1.0,
     ) -> float:
         """Toggle LShift sprint on or off to match `want_sprint` using the bottom-right glow."""
         if (now_t - last_sprint_tap) < 1.1:
             return last_sprint_tap
-        if _is_sprinting(frame) == want_sprint:
+        if _is_sprinting(
+            frame, vertical_scale=vertical_scale, horizontal_scale=horizontal_scale
+        ) == want_sprint:
             return last_sprint_tap
         adapter.check()
         adapter._down(_LSHIFT_BINDING)
@@ -326,10 +341,8 @@ class BazaarBridgeFishingAction(CustomAction):
         runtime: Runtime,
         localizer: BazaarBridgeLocalizer,
         hint_xy: tuple[float, float] | None,
-        *,
-        frame=None,
-    ) -> tuple[BazaarPose | None, object]:
-        img = runtime.capture() if frame is None else frame
+    ) -> tuple[BazaarPose | None, Frame]:
+        img = runtime.capture()
         pose = localizer.estimate_pose(img, hint_xy=hint_xy)
         return (pose, img)
 
@@ -347,11 +360,11 @@ class BazaarBridgeFishingAction(CustomAction):
             if runtime.stopped:
                 return None
             adapter.check()
-            relative_camera(runtime.controller, 190, 0)
+            _nav_ctrl.relative_camera(runtime.controller, 190, 0)
             runtime.sleep(0.09)
             pose, _ = self._estimate_pose(runtime, localizer, None)
             if pose is not None:
-                self._pitch_to_top_down(runtime, adapter, steps=3, dy_step=180)
+                pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=3, dy_step=180)
                 pose2, _ = self._estimate_pose(runtime, localizer, (pose.x, pose.y))
                 return pose2 or pose
         return None
@@ -362,7 +375,7 @@ class BazaarBridgeFishingAction(CustomAction):
         adapter: ForegroundInput,
         localizer: BazaarBridgeLocalizer,
         target_yaw_deg: float,
-        hint_xy: tuple[float, float] | None,
+        hint_xy: tuple[float, float],
         *,
         tol_deg: float = 5.0,
         max_steps: int = 34,
@@ -371,6 +384,10 @@ class BazaarBridgeFishingAction(CustomAction):
 
         Directly measures exact world yaw from the Bird's-Eye bridge atlas so a 180-deg turn
         never stops early at 90/140 deg and never steps forward mid-rotation.
+
+        All `relative_camera()` calls below pass `humanize=False`: this loop already paces and
+        converges its own corrections each tick, and stacking humanized sub-stepping on top
+        would slow convergence toward `target_yaw_deg`.
         """
         adapter.release()
         last_xy = hint_xy
@@ -390,7 +407,7 @@ class BazaarBridgeFishingAction(CustomAction):
                 blind_ticks = 0
                 err_deg = wrap_angle_deg(target_yaw_deg - pose.yaw_deg)
                 if abs(err_deg) <= tol_deg:
-                    self._pitch_to_top_down(runtime, adapter, steps=2, dy_step=160)
+                    pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=2, dy_step=160)
                     final_pose, _ = self._estimate_pose(runtime, localizer, last_xy)
                     return final_pose or pose
                 # Choose shortest turn direction; when nearly 180 deg away, consistently turn CW (+1).
@@ -402,7 +419,7 @@ class BazaarBridgeFishingAction(CustomAction):
                     dx = int(max(-240, min(240, round(err_deg * 8.2))))
                     if abs(dx) < 18:
                         dx = 18 * turn_sign
-                relative_camera(runtime.controller, dx, 0)
+                _nav_ctrl.relative_camera(runtime.controller, dx, 0, humanize=False)
                 runtime.sleep(0.065 if abs(err_deg) > 25.0 else 0.10)
             else:
                 blind_ticks += 1
@@ -419,12 +436,12 @@ class BazaarBridgeFishingAction(CustomAction):
                     ):
                         squish_recovered = True
                         self._hold_key_timed(adapter, "forward", 0.50)
-                        self._pitch_to_top_down(runtime, adapter, steps=3, dy_step=180)
+                        pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=3, dy_step=180)
                         continue
-                relative_camera(runtime.controller, turn_sign * 175, 0)
+                _nav_ctrl.relative_camera(runtime.controller, turn_sign * 175, 0, humanize=False)
                 runtime.sleep(0.065)
 
-        self._pitch_to_top_down(runtime, adapter, steps=2, dy_step=160)
+        pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=2, dy_step=160)
         final_pose, _ = self._estimate_pose(runtime, localizer, last_xy)
         return final_pose or last_pose
 
@@ -436,11 +453,10 @@ class BazaarBridgeFishingAction(CustomAction):
         target_x: float,
         target_y: float,
         target_yaw_deg: float,
-        hint_xy: tuple[float, float] | None,
+        hint_xy: tuple[float, float],
         *,
-        tol_xy: float = 42.0,
-        tol_x: float | None = None,
-        tol_y: float | None = None,
+        tol_x: float,
+        tol_y: float,
         allow_sprint: bool = True,
         stop_on_bridge_exit: bool = False,
         max_seconds: float = 8.0,
@@ -450,6 +466,9 @@ class BazaarBridgeFishingAction(CustomAction):
         Projects world displacement `(dx_w, dy_w)` into exact camera `(right, forward)` axes via
         measured `pose.yaw_deg`, continuously keeps camera yaw aligned to `target_yaw_deg`, and
         uses two-speed LShift sprint (sprint > 165 px, walk <= 145 px) for zero-overshoot arrival.
+
+        The yaw-hold `relative_camera()` call passes `humanize=False`: it is a damped per-tick
+        correction already paced by `last_yaw_at`, not a one-off turn.
         """
         adapter.release()
         last_xy = hint_xy
@@ -500,8 +519,20 @@ class BazaarBridgeFishingAction(CustomAction):
                             and st_ex.water_right_ratio < 0.04
                         ):
                             _release_move_keys()
-                            if _is_sprinting(frame):
-                                self._set_sprint(adapter, frame, now_m, 0.0, want_sprint=False)
+                            if _is_sprinting(
+                                frame,
+                                vertical_scale=getattr(runtime, "capture_vertical_scale", 1.0),
+                                horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0),
+                            ):
+                                self._set_sprint(
+                                    adapter,
+                                    frame,
+                                    now_m,
+                                    0.0,
+                                    want_sprint=False,
+                                    vertical_scale=getattr(runtime, "capture_vertical_scale", 1.0),
+                                    horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0),
+                                )
                             return BazaarPose(
                                 x=last_pose.x,
                                 y=target_y,
@@ -524,15 +555,22 @@ class BazaarBridgeFishingAction(CustomAction):
                 dy_w = target_y - pose.y
                 dist = math.hypot(dx_w, dy_w)
 
-                arrived = (
-                    (abs(dx_w) <= tol_x and abs(dy_w) <= tol_y)
-                    if (tol_x is not None and tol_y is not None)
-                    else (dist <= tol_xy)
-                )
-                if arrived:
+                if abs(dx_w) <= tol_x and abs(dy_w) <= tol_y:
                     _release_move_keys()
-                    if _is_sprinting(frame):
-                        self._set_sprint(adapter, frame, now_m, 0.0, want_sprint=False)
+                    if _is_sprinting(
+                        frame,
+                        vertical_scale=getattr(runtime, "capture_vertical_scale", 1.0),
+                        horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0),
+                    ):
+                        self._set_sprint(
+                            adapter,
+                            frame,
+                            now_m,
+                            0.0,
+                            want_sprint=False,
+                            vertical_scale=getattr(runtime, "capture_vertical_scale", 1.0),
+                            horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0),
+                        )
                     return pose
 
                 # Track metric progress for obstacle/NPC dodge.
@@ -557,7 +595,7 @@ class BazaarBridgeFishingAction(CustomAction):
                 if abs(yaw_err) > 6.0 and (now_m - last_yaw_at) >= 0.22:
                     yaw_dx = int(max(-140, min(140, round(yaw_err * 6.5))))
                     if abs(yaw_dx) >= 16:
-                        relative_camera(runtime.controller, yaw_dx, 0)
+                        _nav_ctrl.relative_camera(runtime.controller, yaw_dx, 0, humanize=False)
                         last_yaw_at = now_m
 
                 # Project world delta into current camera (right, forward) axes.
@@ -583,11 +621,23 @@ class BazaarBridgeFishingAction(CustomAction):
                 if allow_sprint and (now_m - start) >= 0.12 and (held_x is not None or held_y is not None):
                     if dist > 165.0:
                         last_sprint_tap = self._set_sprint(
-                            adapter, frame, now_m, last_sprint_tap, want_sprint=True
+                            adapter,
+                            frame,
+                            now_m,
+                            last_sprint_tap,
+                            want_sprint=True,
+                            vertical_scale=getattr(runtime, "capture_vertical_scale", 1.0),
+                            horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0),
                         )
                     elif dist <= 145.0:
                         last_sprint_tap = self._set_sprint(
-                            adapter, frame, now_m, last_sprint_tap, want_sprint=False
+                            adapter,
+                            frame,
+                            now_m,
+                            last_sprint_tap,
+                            want_sprint=False,
+                            vertical_scale=getattr(runtime, "capture_vertical_scale", 1.0),
+                            horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0),
                         )
 
                 runtime.sleep(0.04 if dist <= 150.0 else 0.06)
@@ -674,361 +724,102 @@ class BazaarBridgeFishingAction(CustomAction):
 
     def _finish_cast_and_reel(
         self,
-        runtime: Runtime,
-        adapter: ForegroundInput,
-        vision: FishingVision,
-        detector: DialogueDetector,
-        food_vision: FoodVision,
+        runtime: RuntimeProtocol,
+        adapter: ForegroundInputProtocol,
+        vision: FishingVisionProtocol,
+        detector: DialogueDetectorProtocol,
+        food_vision: FoodVisionProtocol,
         *,
         active_side: str,
         bite_timeout: float,
         reel_timeout: float,
         record_harvest: bool,
-        harvest_counts: Counter[str],
         cast_idx: int,
-        detect_reticle=None,
-        network_guard: NetworkReconnectGuard | None = None,
-    ) -> tuple[str, np.ndarray | None]:
-        """Confirm cast and reel in, returning a frame when recovery or recasting is possible."""
-        self._last_network_error = ""
-        cast_confirm_deadline = task_time.monotonic() + 2.2
-        cast_confirmed = not vision.tool_tab_ready
-        exhausted_toast = False
-        check_frame = runtime.capture()
-        while task_time.monotonic() < cast_confirm_deadline and not runtime.stopped:
-            runtime.sleep(0.12)
-            check_frame = runtime.capture()
-            if vision.tool_tab_ready and not vision.is_tool_visible(check_frame):
-                if runtime.find_text(NO_STAMINA_KEYWORDS, roi=CENTER_TOAST_ROI, frame=check_frame, ignore_case=True) is not None:
-                    exhausted_toast = True
-                else:
-                    cast_confirmed = True
-                break
-
-        if runtime.stopped:
-            return ("stopped", None)
-
-        if not exhausted_toast and not cast_confirmed:
-            check_frame = runtime.capture()
-            if runtime.find_text(NO_STAMINA_KEYWORDS, roi=CENTER_TOAST_ROI, frame=check_frame, ignore_case=True) is not None:
-                exhausted_toast = True
-
-        if exhausted_toast:
-            return ("stamina", check_frame)
-
-        if not cast_confirmed:
-            if runtime.find_text(REJECT_CAST_KEYWORDS, roi=CENTER_TOAST_ROI, frame=check_frame, ignore_case=True) is not None:
-                runtime.log("本次抛竿提示距离水面过远，重新扫描运河鱼影。", detail=True)
-            else:
-                runtime.log(f"第 {cast_idx} 次抛竿未确认入水，继续巡逻。", detail=True)
-            runtime.sleep(0.45)
-            return ("miss", None)
-
-        bite_deadline = task_time.monotonic() + bite_timeout
-        bite_start = task_time.monotonic()
-        bite_hit: BiteHit | None = None
-        early_dialogue = False
-        cast_cancelled = False
-        cancelled_by_stamina = False
-        escaped_retract = False
-        tab_return_streak = 0
+        detect_reticle: Callable[[Frame], CastReticle | None] | None = None,
+        network_guard: NetworkReconnectGuard,
+    ) -> CastReelOutcome:
+        """Confirm cast and reel in, returning a typed `CastReelOutcome`."""
         never_close_streak = 0
         swimming_away_streak = 0
         late_empty_streak = 0
         min_fish_bobber_dist = 999.0
         prev_nearest_d: float | None = None
-        last_escape_check_at = bite_start
-        last_popup_check_at = bite_start
-        last_net_check_at = bite_start
-        occluded_hud_streak = 0
-        frame = check_frame
+        last_escape_check_at: float | None = None
 
-        def _dismiss_bazaar_overlay(img) -> bool:
-            return bool(dismiss_fishing_blocking_popup(runtime, img)[0])
+        def _reset_escape() -> None:
+            nonlocal never_close_streak, swimming_away_streak, late_empty_streak
+            never_close_streak = 0
+            swimming_away_streak = 0
+            late_empty_streak = 0
 
-        while task_time.monotonic() < bite_deadline and not runtime.stopped:
-            frame = runtime.capture()
-            now_b = task_time.monotonic()
-            if network_guard is not None and (now_b - last_net_check_at) >= 1.0:
-                last_net_check_at = now_b
-                net_res = network_guard.check_and_recover(
-                    runtime,
-                    frame,
-                    fishing_vision=vision,
-                    adapter=adapter,
-                    require_visual_hint=True,
-                    dismiss_overlay_fn=_dismiss_bazaar_overlay,
-                )
-                if net_res.fatal:
-                    self._last_network_error = net_res.message
-                    return ("network_failed", None)
-                if net_res.status == "stopped":
-                    return ("stopped", None)
-                if net_res.recovered:
-                    return ("network_recovered", net_res.frame)
-            hit = vision.detect_bite(frame)
-            if hit is not None:
-                bite_hit = hit
-                break
-            if detector.detect(frame) is not None:
-                early_dialogue = True
-                break
-            if (now_b - last_popup_check_at) >= 1.2:
-                last_popup_check_at = now_b
-                popup_hit = has_fishing_blocking_popup_cue(frame)
-                rod_occluded = False
-                if (
-                    not popup_hit
-                    and getattr(vision, "rod_action_ready", False)
-                    and not is_idle_hud(vision, frame)
-                    and not is_cast_line_active(vision, frame)
-                ):
-                    occluded_hud_streak += 1
-                    rod_occluded = occluded_hud_streak >= 2
-                else:
-                    occluded_hud_streak = 0
-                if popup_hit or rod_occluded:
-                    cleared, after_pop = dismiss_fishing_blocking_popup(runtime, frame)
-                    occluded_hud_streak = 0
-                    if cleared:
-                        tab_return_streak = 0
-                        never_close_streak = 0
-                        swimming_away_streak = 0
-                        late_empty_streak = 0
-                        if after_pop is not None:
-                            frame = after_pop
-                        continue
-                    last_popup_check_at = now_b + 3.8
-            if vision.tool_tab_ready and (now_b - bite_start) >= 1.8:
-                if vision.is_tool_visible(frame):
-                    tab_return_streak += 1
-                    if tab_return_streak >= 3:
-                        if network_guard is not None:
-                            tab_net = network_guard.check_and_recover(
-                                runtime,
-                                frame,
-                                fishing_vision=vision,
-                                adapter=adapter,
-                                require_visual_hint=True,
-                                dismiss_overlay_fn=_dismiss_bazaar_overlay,
-                            )
-                            if tab_net.fatal:
-                                self._last_network_error = tab_net.message
-                                return ("network_failed", None)
-                            if tab_net.status == "stopped":
-                                return ("stopped", None)
-                            if tab_net.recovered:
-                                return ("network_recovered", tab_net.frame)
-                        if (
-                            getattr(vision, "rod_action_ready", False)
-                            and callable(getattr(vision, "is_fishing_rod_equipped", None))
-                            and not vision.is_fishing_rod_equipped(frame)
-                        ):
-                            cleared_tab, _ = dismiss_fishing_blocking_popup(runtime, frame)
-                            if cleared_tab:
-                                tab_return_streak = 0
-                                occluded_hud_streak = 0
-                                continue
-                        cast_cancelled = True
-                        if (
-                            self._is_zero_hunger(food_vision, frame)
-                            or runtime.find_text(NO_STAMINA_KEYWORDS, roi=CENTER_TOAST_ROI, frame=frame, ignore_case=True) is not None
-                        ):
-                            cancelled_by_stamina = True
-                        break
-                else:
-                    tab_return_streak = 0
-
+        def _check_bazaar_escape(frame: Frame, now_b: float, bite_start: float) -> bool:
+            nonlocal never_close_streak, swimming_away_streak, late_empty_streak
+            nonlocal min_fish_bobber_dist, prev_nearest_d, last_escape_check_at
+            if last_escape_check_at is None:
+                last_escape_check_at = bite_start
             # Real-time fish escape detection anchored to the actual floating red-white bobber.
             elapsed_b = now_b - bite_start
-            if elapsed_b >= 2.8 and (now_b - last_escape_check_at) >= 0.25:
-                last_escape_check_at = now_b
-                water_b = segment_bazaar_canal(frame)
-                bobber_xy = detect_bazaar_bobber(frame, water_mask=water_b)
-                if bobber_xy is not None:
-                    bx, by = bobber_xy
-                    live_fish = [
-                        f
-                        for f in detect_bazaar_canal_fish(
-                            frame, water_mask=water_b, active_side=active_side
-                        )
-                        if f.area_px >= 140
-                    ]
-                    nearest_d = (
-                        min(math.hypot(f.cx - bx, f.cy - by) for f in live_fish)
-                        if live_fish
-                        else 999.0
-                    )
-                    if nearest_d < min_fish_bobber_dist:
-                        min_fish_bobber_dist = nearest_d
+            if elapsed_b < 2.8 or (now_b - last_escape_check_at) < 0.25:
+                return False
+            last_escape_check_at = now_b
+            water_b = segment_bazaar_canal(frame)
+            bobber_xy = detect_bazaar_bobber(frame, water_mask=water_b)
+            if bobber_xy is None:
+                return False
+            bx, by = bobber_xy
+            live_fish = [
+                f
+                for f in detect_bazaar_canal_fish(frame, water_mask=water_b, active_side=active_side)
+                if f.area_px >= 140
+            ]
+            nearest_d = min(math.hypot(f.cx - bx, f.cy - by) for f in live_fish) if live_fish else 999.0
+            if nearest_d < min_fish_bobber_dist:
+                min_fish_bobber_dist = nearest_d
 
-                    if min_fish_bobber_dist > 110.0 and nearest_d > 130.0:
-                        never_close_streak += 1
-                    else:
-                        never_close_streak = 0
-
-                    smooth_outward = (
-                        nearest_d < 500.0
-                        and prev_nearest_d is not None
-                        and abs(nearest_d - prev_nearest_d) <= 75.0
-                        and min_fish_bobber_dist <= 115.0
-                        and nearest_d > 135.0
-                        and (nearest_d - min_fish_bobber_dist) >= 32.0
-                    )
-                    if smooth_outward:
-                        swimming_away_streak += 1
-                    else:
-                        swimming_away_streak = 0
-
-                    if elapsed_b >= 8.5 and nearest_d > 135.0:
-                        late_empty_streak += 1
-                    else:
-                        late_empty_streak = 0
-
-                    if nearest_d < 500.0:
-                        prev_nearest_d = nearest_d
-
-                    if (
-                        never_close_streak >= 5
-                        or swimming_away_streak >= 4
-                        or late_empty_streak >= 4
-                    ):
-                        escaped_retract = True
-                        break
-
-            runtime.sleep(0.06)
-
-        if runtime.stopped:
-            return ("stopped", None)
-
-        if cast_cancelled:
-            return ("stamina", frame) if cancelled_by_stamina else ("miss", None)
-
-        if bite_hit is None and not early_dialogue:
-            if escaped_retract:
-                runtime.log(f"第 {cast_idx} 竿浮漂附近鱼影已游走，提前收竿重寻。", detail=True)
+            if min_fish_bobber_dist > 110.0 and nearest_d > 130.0:
+                never_close_streak += 1
             else:
-                runtime.log(f"第 {cast_idx} 竿等待 {bite_timeout:.0f}s 未咬钩，收竿重寻。", detail=True)
-            outcome = "escaped" if escaped_retract else "miss"
-            if retract_cast_and_wait(runtime, adapter, vision) and not runtime.stopped:
-                idle_frame = runtime.capture()
-                if is_idle_hud(vision, idle_frame):
-                    return (outcome, idle_frame)
-            return (outcome, None)
+                never_close_streak = 0
 
-        reel_outcome = "new_catch" if early_dialogue else "timeout"
-        red_pauses = 0
-        dialogue_catch_frame = frame if early_dialogue else None
-        toast_catch_frames: tuple = ()
-        reel_toast_detected = False
-        if bite_hit is not None:
-            runtime.log(
-                f"第 {cast_idx} 竿检测到咬钩图标（scale={bite_hit.scale:.2f}），自动收线。",
-                detail=True,
+            smooth_outward = (
+                nearest_d < 500.0
+                and prev_nearest_d is not None
+                and abs(nearest_d - prev_nearest_d) <= 75.0
+                and min_fish_bobber_dist <= 115.0
+                and nearest_d > 135.0
+                and (nearest_d - min_fish_bobber_dist) >= 32.0
             )
-            def _check_bazaar_reel_network(img):
-                if network_guard is None:
-                    return None
-                net_res = network_guard.check_and_recover(
-                    runtime,
-                    img,
-                    fishing_vision=vision,
-                    adapter=adapter,
-                    require_visual_hint=True,
-                    dismiss_overlay_fn=_dismiss_bazaar_overlay,
-                )
-                if net_res.fatal:
-                    self._last_network_error = net_res.message
-                    return "failed"
-                if net_res.recovered:
-                    return "recovered"
-                if net_res.status == "stopped":
-                    return "stopped"
-                return None
+            if smooth_outward:
+                swimming_away_streak += 1
+            else:
+                swimming_away_streak = 0
 
-            reel_result = run_reel_loop(
-                adapter,
-                vision,
-                capture_frame=runtime.capture,
-                sleep_fn=runtime.sleep,
-                is_stopped=lambda: runtime.stopped,
-                now_fn=task_time.monotonic,
-                detect_dialogue=detector.detect,
-                detect_reticle=detect_reticle,
-                reel_timeout=reel_timeout,
-                allow_background=False,
-                red_line_bounds=BAZAAR_RED_LINE_ROI,
-                dismiss_blocking_popup=lambda img: bool(
-                    dismiss_fishing_blocking_popup(runtime, img)[0]
-                ),
-                check_network_disconnect=_check_bazaar_reel_network if network_guard is not None else None,
-            )
-            reel_outcome = reel_result.outcome
-            red_pauses = reel_result.red_events
-            if reel_result.dialogue_frame is not None:
-                dialogue_catch_frame = reel_result.dialogue_frame
-            toast_catch_frames = reel_result.catch_toast_frames
-            reel_toast_detected = bool(getattr(reel_result, "toast_detected", False))
+            if elapsed_b >= 8.5 and nearest_d > 135.0:
+                late_empty_streak += 1
+            else:
+                late_empty_streak = 0
 
-        if runtime.stopped or reel_outcome == "stopped":
-            return ("stopped", None)
-        if reel_outcome == "network_failed":
-            return ("network_failed", None)
-        if reel_outcome == "network_recovered":
-            return ("network_recovered", None)
+            if nearest_d < 500.0:
+                prev_nearest_d = nearest_d
 
-        if reel_outcome == "new_catch":
-            catch_rarity, catch_badge_bgr = inspect_catch_toast_rarity(toast_catch_frames)
-            catch_info = finish_catch_dialogue(
-                runtime,
-                vision,
-                detector.detect,
-                dialogue_frame=dialogue_catch_frame,
-                toast_frames=toast_catch_frames,
-                harvest_counts=harvest_counts if record_harvest else None,
-            )
-            if runtime.stopped:
-                return ("stopped", None)
-            caught_name, caught_radiant = catch_info.name, catch_info.is_radiant
-            name_tag = f"「{caught_name}」" if caught_name else ""
-            radiant_tag = "【焕彩】" if caught_radiant else ""
-            runtime.log(
-                f"第 {cast_idx} 竿触发新图鉴/渔获气泡{name_tag}{radiant_tag}（红线控线 {red_pauses} 次）。",
-                detail=True,
-            )
-            self._last_catch_info = (caught_name, catch_rarity, catch_badge_bgr)
-            self._last_catch_radiant = caught_radiant
-            self._last_catch_new = True
-            return ("caught", None)
+            return never_close_streak >= 5 or swimming_away_streak >= 4 or late_empty_streak >= 4
 
-        if reel_outcome == "caught":
-            if is_line_snap_after_reel(runtime, toast_detected=reel_toast_detected):
-                runtime.log(f"第 {cast_idx} 竿检测到断线/脱钩提示，记为脱钩。", detail=True)
-                return ("escaped", None)
-            catch_rarity, catch_badge_bgr = inspect_catch_toast_rarity(toast_catch_frames)
-            caught_name = None
-            caught_radiant = False
-            if record_harvest:
-                if not toast_catch_frames:
-                    runtime.sleep(0.25)
-                catch_info = self._record_catch_info(
-                    runtime,
-                    harvest_counts,
-                    toast_frames=toast_catch_frames,
-                    live_fallback=not bool(toast_catch_frames),
-                )
-                caught_name = catch_info.name
-                caught_radiant = catch_info.is_radiant
-            self._last_catch_info = (caught_name, catch_rarity, catch_badge_bgr)
-            self._last_catch_radiant = caught_radiant
-            self._last_catch_new = False
-            name_tag = f"（{caught_name}）" if caught_name else ""
-            radiant_tag = "【焕彩】" if caught_radiant else ""
-            runtime.log(f"第 {cast_idx} 竿成功收竿{name_tag}{radiant_tag}（红线控线 {red_pauses} 次）。", detail=True)
-            return ("caught", None)
-
-        runtime.log(f"第 {cast_idx} 竿收线未完成（{reel_outcome}），继续扫描。", detail=True)
-        return ("miss", None)
+        return finish_cast_and_reel(
+            runtime,
+            adapter,
+            vision,
+            detector,
+            food_vision,
+            policy=_BAZAAR_CAST_REEL_POLICY,
+            bite_timeout=bite_timeout,
+            reel_timeout=reel_timeout,
+            record_harvest=record_harvest,
+            cast_idx=cast_idx,
+            detect_reticle=detect_reticle,
+            network_guard=network_guard,
+            check_escape=_check_bazaar_escape,
+            reset_escape=_reset_escape,
+        )
 
     @staticmethod
     def _same_other_cast(
@@ -1044,7 +835,7 @@ class BazaarBridgeFishingAction(CustomAction):
         self,
         runtime: Runtime,
         fishing_vision: FishingVision,
-        frame,
+        frame: Frame,
         *,
         side: str,
     ) -> BazaarOtherCastHit | None:
@@ -1070,20 +861,17 @@ class BazaarBridgeFishingAction(CustomAction):
         runtime: Runtime,
         *,
         side: str,
-    ):
+    ) -> Callable[[Frame, CastReticle | None], str | None]:
         """Return a fast per-frame abort callback for `aim_and_cast_reticle` on a locked aim camera."""
-        cache_holder: list[BazaarOtherCastCache | None] = [None]
-        cache_ready = False
+        cache: BazaarOtherCastCache | None | _Unset = _UNSET
 
-        def _guard(aim_frame, ret) -> str | None:
-            nonlocal cache_ready
-            if not cache_ready:
-                cache_holder[0] = build_bazaar_other_cast_cache(
+        def _guard(aim_frame: Frame, ret: CastReticle | None) -> str | None:
+            nonlocal cache
+            if isinstance(cache, _Unset):
+                cache = build_bazaar_other_cast_cache(
                     aim_frame, active_side=side, aiming=True
                 )
-                cache_ready = True
-            ctx = cache_holder[0]
-            if ctx is None:
+            if cache is None:
                 return None
             ret_xy = (float(ret.cx), float(ret.cy)) if ret is not None else None
             hit1 = detect_bazaar_other_player_cast(
@@ -1091,7 +879,7 @@ class BazaarBridgeFishingAction(CustomAction):
                 active_side=side,
                 exclude_reticle_xy=ret_xy,
                 allow_line_check=ret is not None,
-                cache=ctx,
+                cache=cache,
             )
             if hit1 is None:
                 return None
@@ -1104,7 +892,7 @@ class BazaarBridgeFishingAction(CustomAction):
                 active_side=side,
                 exclude_reticle_xy=ret_xy,
                 allow_line_check=ret is not None,
-                cache=ctx,
+                cache=cache,
             )
             if hit2 is not None and self._same_other_cast(hit1, hit2):
                 return "other_player_cast"
@@ -1133,50 +921,47 @@ class BazaarBridgeFishingAction(CustomAction):
         record_harvest: bool,
         avoid_competition: bool = True,
         harvest_counts: Counter[str],
-        stats: Counter[str] | None = None,
-        stats_tracker: FishingSessionTracker | None = None,
-        network_guard: NetworkReconnectGuard | None = None,
-    ) -> tuple[str, int, int, int]:
+        stats: Counter[str],
+        stats_tracker: FishingSessionTracker,
+        network_guard: NetworkReconnectGuard,
+    ) -> SpotOutcome:
         """Clear all reachable near-half canal fish at the current bridge corner spot."""
-        catches_added = 0
-        casts_added = 0
-        eats_added = 0
+        counters = _SpotCounters()
         skip_zones: list[tuple[float, float, float]] = []
         consecutive_misses = 0
         last_net_check_at = 0.0
         post_eat_hunger_grace_until = -1e9
 
         while not runtime.stopped:
-            if max_catches > 0 and (catches + catches_added) >= max_catches:
-                return ("stop", catches_added, casts_added, eats_added)
-            if catches_added >= _MAX_CATCHES_PER_SPOT:
-                runtime.log(f"{spot_label}已连钓 {catches_added} 条，前往下一个桥角点位。", detail=True)
-                return ("done", catches_added, casts_added, eats_added)
+            if max_catches > 0 and (catches + counters.catches) >= max_catches:
+                return counters.stop()
+            if counters.catches >= _MAX_CATCHES_PER_SPOT:
+                runtime.log(f"{spot_label}已连钓 {counters.catches} 条，前往下一个桥角点位。", detail=True)
+                return counters.done()
 
             adapter.check()
             frame = runtime.capture()
             now_spot = task_time.monotonic()
-            if network_guard is not None and (now_spot - last_net_check_at) >= 1.0:
+            if (now_spot - last_net_check_at) >= 1.0:
                 last_net_check_at = now_spot
-                spot_net = network_guard.check_and_recover(
-                    runtime,
-                    frame,
-                    fishing_vision=fishing_vision,
-                    adapter=adapter,
-                    require_visual_hint=True,
-                    dismiss_overlay_fn=lambda img: bool(dismiss_fishing_blocking_popup(runtime, img)[0]),
+                spot_net = check_network_guard(
+                    network_guard, runtime, frame, fishing_vision, adapter,
                 )
-                if spot_net.fatal:
-                    self._last_network_error = spot_net.message
-                    return ("network_failed", catches_added, casts_added, eats_added)
-                if spot_net.status == "stopped":
-                    return ("stopped", catches_added, casts_added, eats_added)
-                if spot_net.recovered:
-                    return ("network_recovered", catches_added, casts_added, eats_added)
+                match spot_net:
+                    case NetworkFatal(message=msg):
+                        return counters.network_failed(msg)
+                    case NetworkStopped():
+                        return counters.stopped()
+                    case NetworkRecovered():
+                        return counters.network_recovered()
+                    case NetworkOk():
+                        pass
+                    case _ as unreachable:
+                        assert_never(unreachable)
             sampler.maybe_capture_lighting_shift(frame)
-            if runtime.find_text(BAG_FULL_KEYWORDS, roi=CENTER_TOAST_ROI, frame=frame, ignore_case=True) is not None:
-                runtime.log("检测到背包已满或钓具状态提示，街市绕桥钓鱼安全停止。")
-                return ("stop", catches_added, casts_added, eats_added)
+            if runtime.find_text(MULTIPLAYER_VITALITY_EXHAUSTED_KEYWORDS, roi=CENTER_TOAST_ROI, frame=frame, ignore_case=True) is not None:
+                runtime.log("检测到「联机生机值已耗尽」，街市绕桥钓鱼安全停止。")
+                return counters.stop()
 
             d_hit = detector.detect(frame)
             if d_hit is not None:
@@ -1194,21 +979,22 @@ class BazaarBridgeFishingAction(CustomAction):
                     continue
 
             if task_time.monotonic() >= post_eat_hunger_grace_until:
-                can_cont, eat_inc, frame = self._ensure_stamina(
+                stamina = ensure_stamina(
                     runtime,
                     adapter,
                     food_vision,
                     frame,
                     auto_eat=auto_eat,
+                    mode=_BAZAAR_MODE_CONFIG,
                     fishing_vision=fishing_vision,
                     dialogue_detector=detector,
                 )
-                eats_added += eat_inc
-                if stats is not None:
-                    stats["eats"] += eat_inc
-                if not can_cont:
-                    return ("stop", catches_added, casts_added, eats_added)
-                if eat_inc > 0:
+                frame = stamina.frame
+                if isinstance(stamina, StaminaExhausted):
+                    return counters.stop()
+                counters.add_eats(stamina.eats_added)
+                stats["eats"] += stamina.eats_added
+                if stamina.eats_added > 0:
                     post_eat_hunger_grace_until = task_time.monotonic() + 5.0
 
             if avoid_competition:
@@ -1220,7 +1006,7 @@ class BazaarBridgeFishingAction(CustomAction):
                     runtime.log(
                         f"{spot_label}检测到其他玩家已出竿（{kind_cn}），触发抢鱼回避，前往下一个点位。"
                     )
-                    return ("avoided", catches_added, casts_added, eats_added)
+                    return counters.avoided()
 
             now_t = task_time.monotonic()
             skip_zones = [(sx, sy, exp) for sx, sy, exp in skip_zones if exp > now_t]
@@ -1250,13 +1036,13 @@ class BazaarBridgeFishingAction(CustomAction):
             )
             if not candidates:
                 runtime.log(f"{spot_label}当前近半河道无可抛竿鱼影，切换下一个点位。", detail=True)
-                return ("done", catches_added, casts_added, eats_added)
+                return counters.done()
 
             target = candidates[0]
             if bazaar_cast_ellipse_ratio(target.cx, target.cy) > 0.95 and abs(target.cx - 640.0) > 165.0:
                 self._micro_slide_for_fish(runtime, adapter, side, target)
                 if runtime.stopped:
-                    return ("stopped", catches_added, casts_added, eats_added)
+                    return counters.stopped()
                 slide_frame = runtime.capture()
                 if avoid_competition:
                     other_hit = self._confirm_other_player_cast(
@@ -1267,7 +1053,7 @@ class BazaarBridgeFishingAction(CustomAction):
                         runtime.log(
                             f"{spot_label}检测到其他玩家已出竿（{kind_cn}），触发抢鱼回避，前往下一个点位。"
                         )
-                        return ("avoided", catches_added, casts_added, eats_added)
+                        return counters.avoided()
                 refreshed = detect_bazaar_canal_fish(slide_frame, active_side=side)
                 refreshed = [
                     f
@@ -1302,10 +1088,10 @@ class BazaarBridgeFishingAction(CustomAction):
                 f"{spot_label}锁定{gold_tag}运河鱼影（{int(target.cx)},{int(target.cy)}，面积 {target.area_px}），精准抛竿瞄准中……",
                 detail=True,
             )
-            def detect_canal_fish(image):
+            def detect_canal_fish(image: Frame) -> list[FishShadow]:
                 return detect_bazaar_canal_fish(image, active_side=side)
 
-            def retry_candidates(image):
+            def retry_candidates(image: Frame) -> Iterator[FishShadow]:
                 now = task_time.monotonic()
                 return (fish for fish in detect_canal_fish(image)
                         if bazaar_cast_ellipse_ratio(fish.cx, fish.cy) <= 1.14
@@ -1316,6 +1102,7 @@ class BazaarBridgeFishingAction(CustomAction):
             bazaar_extra_meta = {"spot": spot_label, "side": side}
             exhausted_recoveries = 0
             recast_used = False
+            loop_outcome: CastReelOutcome | _AimCancelled | _CastTargetLost
             while True:
                 aim_res = aim_and_cast_reticle(
                     runtime,
@@ -1334,17 +1121,14 @@ class BazaarBridgeFishingAction(CustomAction):
                     ),
                 )
                 if aim_res.status == "stopped" or runtime.stopped:
-                    return ("stopped", catches_added, casts_added, eats_added)
+                    return counters.stopped()
                 if aim_res.status == "cancelled":
-                    outcome = "cancelled"
+                    loop_outcome = _AimCancelled()
                     break
                 if aim_res.status == "stamina":
-                    outcome, recovery_frame = "stamina", aim_res.frame
+                    loop_outcome = CastStamina(frame=aim_res.frame)
                 else:
-                    self._last_catch_info = (None, None, None)
-                    self._last_catch_radiant = False
-                    self._last_catch_new = False
-                    outcome, recovery_frame = self._finish_cast_and_reel(
+                    loop_outcome = self._finish_cast_and_reel(
                         runtime,
                         adapter,
                         fishing_vision,
@@ -1354,93 +1138,99 @@ class BazaarBridgeFishingAction(CustomAction):
                         bite_timeout=bite_timeout,
                         reel_timeout=reel_timeout,
                         record_harvest=record_harvest,
-                        harvest_counts=harvest_counts,
-                        cast_idx=casts + casts_added + 1,
+                        cast_idx=casts + counters.casts + 1,
                         detect_reticle=(
                             (lambda img: detect_runtime_reticle(coastal_vision, runtime, img))
-                            if getattr(coastal_vision, "reticle_ready", False)
+                            if coastal_vision.reticle_ready
                             else None
                         ),
                         network_guard=network_guard,
                     )
-                if outcome in ("network_failed", "network_recovered"):
+                if isinstance(loop_outcome, (CastNetworkFailed, CastNetworkRecovered)):
                     break
-                if outcome == "stamina":
-                    recovered, eaten = self._try_fallback_eat(
+                if isinstance(loop_outcome, CastStamina):
+                    eat_res = try_fallback_eat(
                         runtime,
                         food_vision,
-                        recovery_frame,
+                        loop_outcome.frame if loop_outcome.frame is not None else target_frame,
                         auto_eat=auto_eat,
+                        exhausted_recoveries=exhausted_recoveries,
                         reason="抛竿时检测到角色没有力气",
+                        mode=_BAZAAR_MODE_CONFIG,
                         fishing_vision=fishing_vision,
                         adapter=adapter,
                         dialogue_detector=detector,
-                        exhausted_recoveries=exhausted_recoveries,
                     )
-                    if runtime.stopped:
-                        return ("stopped", catches_added, casts_added, eats_added)
-                    if not recovered:
-                        return ("stop", catches_added, casts_added, eats_added)
-                    eats_added += eaten
-                    if stats is not None:
-                        stats["eats"] += int(eaten)
-                    exhausted_recoveries += 1
+                    exhausted_recoveries = eat_res.next_recoveries
+                    if isinstance(eat_res, FallbackEatStopped) or runtime.stopped:
+                        return counters.stopped()
+                    if isinstance(eat_res, FallbackEatUnconfirmed):
+                        runtime.log(f"进食后未能确认体力恢复，{_BAZAAR_MODE_CONFIG.mode_label}安全停止。")
+                        return counters.stop()
+                    if isinstance(eat_res, FallbackEatBlocked):
+                        return counters.stop()
+                    counters.add_eats(eat_res.eaten)
+                    stats["eats"] += eat_res.eaten
                     runtime.log(f"{spot_label}体力已恢复，原地重新确认刚才的鱼影。", detail=True)
                     refreshed = reacquire_nearby_fish(runtime, target, retry_candidates)
                     if refreshed is None:
-                        outcome = "target_lost"
+                        loop_outcome = _CastTargetLost()
                         break
                 else:
-                    casts_added += 1
-                    if stats is not None:
-                        stats["casts"] += 1
-                    if recast_used or outcome not in ("escaped", "miss") or recovery_frame is None:
+                    counters.add_cast()
+                    stats["casts"] += 1
+                    if (
+                        recast_used
+                        or not isinstance(loop_outcome, (CastEscaped, CastMiss))
+                        or loop_outcome.frame is None
+                    ):
                         break
                     refreshed = reacquire_nearby_fish(
                         runtime, target, retry_candidates,
-                        first_frame=recovery_frame, search_radius_px=RECAST_SEARCH_RADIUS_PX,
+                        first_frame=loop_outcome.frame, search_radius_px=RECAST_SEARCH_RADIUS_PX,
                     )
                     if refreshed is None:
                         break
                     recast_used = True
                     consecutive_misses += 1
-                    if stats is not None:
-                        stats["escaped" if outcome == "escaped" else "misses"] += 1
+                    bite_tag = "escaped" if isinstance(loop_outcome, CastEscaped) else "miss"
+                    stats["escaped" if isinstance(loop_outcome, CastEscaped) else "misses"] += 1
                     submit_aim_samples(
                         sampler,
                         aim_res,
                         pre_aim_frame=target_frame,
                         target=target,
-                        bite_outcome=outcome,
+                        bite_outcome=bite_tag,
                         extra_meta=bazaar_extra_meta,
                     )
                     sampler.submit(
-                        recovery_frame,
+                        loop_outcome.frame,
                         "bazaar_cast_escape",
-                        meta={**bazaar_extra_meta, "bite_outcome": outcome},
+                        meta={**bazaar_extra_meta, "bite_outcome": bite_tag},
                     )
                     runtime.log(f"{spot_label}收竿后重新找到附近鱼影，原地补抛。", detail=True)
                 target, target_frame = refreshed
                 if avoid_competition and self._confirm_other_player_cast(runtime, fishing_vision, target_frame, side=side):
                     runtime.log(f"{spot_label}补抛前检测到其他玩家已出竿，前往下一个点位。")
-                    return ("avoided", catches_added, casts_added, eats_added)
+                    return counters.avoided()
 
-            if outcome == "stopped" or runtime.stopped:
-                return ("stopped", catches_added, casts_added, eats_added)
-            if outcome in ("network_failed", "network_recovered"):
-                return (outcome, catches_added, casts_added, eats_added)
-            if outcome == "target_lost":
+            if isinstance(loop_outcome, CastStopped) or (runtime.stopped and not isinstance(loop_outcome, CastCaught)):
+                return counters.stopped()
+            if isinstance(loop_outcome, CastNetworkFailed):
+                return counters.network_failed(loop_outcome.message)
+            if isinstance(loop_outcome, CastNetworkRecovered):
+                return counters.network_recovered()
+            if isinstance(loop_outcome, _CastTargetLost):
                 runtime.log(f"{spot_label}进食后附近未找到原鱼影，重新搜索运河。", detail=True)
                 continue
-            if outcome == "cancelled":
+            if isinstance(loop_outcome, _AimCancelled):
                 if aim_res.cancel_reason == "other_player_cast":
                     runtime.log(
                         f"{spot_label}瞄准期间检测到其他玩家已出竿，放弃抛竿并前往下一个点位。"
                     )
-                    return ("avoided", catches_added, casts_added, eats_added)
-                if stats is not None:
-                    stats["aim_cancels"] += 1
-                    stats[f"cancel:{aim_res.cancel_reason or 'timeout'}"] += 1
+                    return counters.avoided()
+                stats["aim_cancels"] += 1
+                stats[f"cancel:{aim_res.cancel_reason or 'timeout'}"] += 1
                 submit_aim_samples(
                     sampler,
                     aim_res,
@@ -1457,68 +1247,80 @@ class BazaarBridgeFishingAction(CustomAction):
                 consecutive_misses += 1
                 runtime.sleep(0.35)
                 if consecutive_misses >= 3:
-                    return ("done", catches_added, casts_added, eats_added)
+                    return counters.done()
                 continue
 
-            c_name, c_rarity, c_badge_bgr = getattr(self, "_last_catch_info", (None, None, None))
-            submit_aim_samples(
-                sampler,
-                aim_res,
-                pre_aim_frame=target_frame,
-                target=target,
-                bite_outcome=outcome,
-                catch_name=c_name,
-                catch_rarity=c_rarity,
-                catch_badge_bgr=c_badge_bgr,
-                extra_meta=bazaar_extra_meta,
-            )
-            if outcome == "caught":
-                catches_added += 1
-                if stats is not None:
-                    stats["catches"] += 1
-                    if target.is_gold:
-                        stats["gold_catches"] += 1
-                if stats_tracker is not None:
-                    try_bind_tracker_account(stats_tracker, runtime)
-                    stats_tracker.note_catch_rarity(c_name, c_rarity)
-                    is_radiant_catch = bool(getattr(self, "_last_catch_radiant", False))
-                    if is_radiant_catch:
-                        stats_tracker.note_catch_radiant(c_name)
-                    if getattr(self, "_last_catch_new", False):
-                        stats_tracker.new_catches += 1
-                    stats_tracker.note_last_catch(
-                        c_name,
-                        rarity=c_rarity,
-                        is_radiant=is_radiant_catch,
-                        cast_no=casts + casts_added,
-                    )
-                    stats_tracker.sync(
-                        casts=casts + casts_added,
-                        catches=catches + catches_added,
-                        fish=harvest_counts,
-                    )
-                    stats_tracker.flush(force=True)
+            if isinstance(loop_outcome, CastCaught):
+                submit_aim_samples(
+                    sampler,
+                    aim_res,
+                    pre_aim_frame=target_frame,
+                    target=target,
+                    bite_outcome="caught",
+                    catch_name=loop_outcome.name,
+                    catch_rarity=loop_outcome.rarity,
+                    catch_badge_bgr=loop_outcome.badge_bgr,
+                    extra_meta=bazaar_extra_meta,
+                )
+                counters.add_catch()
+                stats["catches"] += 1
+                if record_harvest and loop_outcome.name:
+                    harvest_counts[loop_outcome.name] += 1
+                if target.is_gold:
+                    stats["gold_catches"] += 1
+                stats_tracker.try_detect_account(runtime)
+                stats_tracker.note_catch_rarity(loop_outcome.name, loop_outcome.rarity)
+                if loop_outcome.is_radiant:
+                    stats_tracker.note_catch_radiant(loop_outcome.name)
+                if loop_outcome.is_new:
+                    stats_tracker.new_catches += 1
+                stats_tracker.note_last_catch(
+                    loop_outcome.name,
+                    rarity=loop_outcome.rarity,
+                    is_radiant=loop_outcome.is_radiant,
+                    cast_no=casts + counters.casts,
+                )
+                stats_tracker.sync(
+                    casts=casts + counters.casts,
+                    catches=catches + counters.catches,
+                    fish=harvest_counts,
+                )
+                stats_tracker.flush(force=True)
                 consecutive_misses = 0
+                if loop_outcome.stopped or runtime.stopped:
+                    return counters.stopped()
             else:
-                if stats is not None:
-                    if outcome == "escaped":
-                        stats["escaped"] += 1
-                    else:
-                        stats["misses"] += 1
-                if outcome in ("escaped", "miss"):
+                bite_tag = (
+                    "escaped"
+                    if isinstance(loop_outcome, CastEscaped)
+                    else ("duration_reached" if isinstance(loop_outcome, CastDurationReached) else "miss")
+                )
+                submit_aim_samples(
+                    sampler,
+                    aim_res,
+                    pre_aim_frame=target_frame,
+                    target=target,
+                    bite_outcome=bite_tag,
+                    extra_meta=bazaar_extra_meta,
+                )
+                if isinstance(loop_outcome, CastEscaped):
+                    stats["escaped"] += 1
+                else:
+                    stats["misses"] += 1
+                if isinstance(loop_outcome, (CastEscaped, CastMiss)):
                     sampler.submit(
                         runtime.capture(),
                         "bazaar_cast_escape",
-                        meta={**bazaar_extra_meta, "bite_outcome": outcome},
+                        meta={**bazaar_extra_meta, "bite_outcome": bite_tag},
                     )
                 consecutive_misses += 1
                 if consecutive_misses >= 3:
-                    return ("done", catches_added, casts_added, eats_added)
+                    return counters.done()
 
             runtime.sleep(0.35)
-            self._pitch_to_top_down(runtime, adapter, steps=3, dy_step=160)
+            pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=3, dy_step=160)
 
-        return ("stopped", catches_added, casts_added, eats_added)
+        return counters.stopped()
 
     def _navigate_to_spot(
         self,
@@ -1695,11 +1497,19 @@ class BazaarBridgeFishingAction(CustomAction):
 
     def run(self, context, argv):
         runtime = Runtime(context)
-        fishing_vision = FishingVision(fullscreen=runtime.display_profile == DisplayProfile.FULLSCREEN)
+        fishing_vision = FishingVision(
+            fullscreen=runtime.display_profile == DisplayProfile.FULLSCREEN,
+            horizontal_scale_fn=lambda: runtime.capture_horizontal_scale,
+        )
         coastal_vision = CoastalVision()
         localizer = BazaarBridgeLocalizer()
-        detector = DialogueDetector(vertical_scale_fn=lambda: runtime.capture_vertical_scale)
-        food_vision = FoodVision()
+        detector = DialogueDetector(
+            vertical_scale_fn=lambda: runtime.capture_vertical_scale,
+            horizontal_scale_fn=lambda: runtime.capture_horizontal_scale,
+        )
+        food_vision = FoodVision(
+            horizontal_scale_fn=lambda: getattr(runtime, "capture_horizontal_scale", 1.0)
+        )
         sampler = CoastalSampleCollector(mode="bazaar", controller=runtime.controller)
         adapter = runtime._foreground_input()
 
@@ -1735,8 +1545,7 @@ class BazaarBridgeFishingAction(CustomAction):
         avoided_spots = 0
         pose_lost_failure = False
         network_error_reason = ""
-        self._last_network_error = ""
-        network_guard = NetworkReconnectGuard.from_context(getattr(runtime, "context", context), params=params)
+        network_guard = NetworkReconnectGuard.from_context(context, params=params)
         harvest_counts: Counter[str] = Counter()
         spot_stats: Counter[str] = Counter()
         stats_tracker = FishingSessionTracker(
@@ -1763,37 +1572,42 @@ class BazaarBridgeFishingAction(CustomAction):
 
         try:
             startup_frame = runtime.capture()
-            try_bind_tracker_account(stats_tracker, runtime, frame=startup_frame)
-            startup_net = network_guard.check_and_recover(
-                runtime,
-                startup_frame,
-                fishing_vision=fishing_vision,
-                adapter=adapter,
-                require_visual_hint=True,
-                dismiss_overlay_fn=lambda img: bool(dismiss_fishing_blocking_popup(runtime, img)[0]),
+            stats_tracker.try_detect_account(runtime, frame=startup_frame)
+            startup_net = check_network_guard(
+                network_guard, runtime, startup_frame, fishing_vision, adapter,
             )
-            if startup_net.fatal:
-                network_error_reason = startup_net.message
-                return False
-            if startup_net.status == "stopped" or runtime.stopped:
-                return False
+            match startup_net:
+                case NetworkFatal(message=msg):
+                    network_error_reason = msg
+                    return False
+                case NetworkStopped():
+                    return False
+                case NetworkRecovered() | NetworkOk() if runtime.stopped:
+                    return False
+                case NetworkRecovered():
+                    stats_tracker.try_detect_account(runtime)
+                case NetworkOk():
+                    pass
+                case _ as unreachable:
+                    assert_never(unreachable)
 
             if not ensure_fishing_rod_equipped(runtime, adapter, fishing_vision):
                 return False
             if runtime.stopped:
                 return False
 
-            self._pitch_to_top_down(runtime, adapter, steps=7, dy_step=200)
+            pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=7, dy_step=200)
             if runtime.stopped:
                 return False
 
-            pose = self._acquire_initial_pose(runtime, adapter, localizer)
+            init_pose = self._acquire_initial_pose(runtime, adapter, localizer)
             if runtime.stopped:
                 return False
-            if pose is None:
+            if init_pose is None:
                 sampler.submit(runtime.capture(), "bazaar_pose_lost", meta={"frame_kind": "startup"}, priority=True)
                 runtime.log("未能通过拱桥视觉定位当前位置，请站在星空街市蓝金色拱桥附近后重试。")
                 return False
+            pose = init_pose
             sampler.submit(runtime.capture(), "bazaar_startup", meta={"frame_kind": "startup"})
 
             # Pick initial bank and starting corner directly from true metric world coordinates.
@@ -1815,11 +1629,12 @@ class BazaarBridgeFishingAction(CustomAction):
 
                 plan = _BANK_PLANS[bank_idx % 2]
                 spots = plan["spots"]
+                stop_patrol = False
 
                 for spot_i in range(start_spot_idx, len(spots)):
                     spot = spots[spot_i]
                     runtime.log(f"前往 {spot['label']} 钓点……", detail=True)
-                    pose = self._navigate_to_spot(
+                    nav_pose = self._navigate_to_spot(
                         runtime,
                         adapter,
                         localizer,
@@ -1832,46 +1647,57 @@ class BazaarBridgeFishingAction(CustomAction):
                     )
                     if runtime.stopped:
                         return False
-                    if pose is None:
-                        nav_net = network_guard.check_and_recover(
-                            runtime,
-                            runtime.capture(),
-                            fishing_vision=fishing_vision,
-                            adapter=adapter,
-                            require_visual_hint=False,
-                            dismiss_overlay_fn=lambda img: bool(dismiss_fishing_blocking_popup(runtime, img)[0]),
-                        )
-                        if nav_net.fatal:
-                            network_error_reason = nav_net.message
-                            break
-                        if nav_net.status == "stopped" or runtime.stopped:
-                            return False
-                        if nav_net.recovered:
-                            if not ensure_fishing_rod_equipped(runtime, adapter, fishing_vision):
-                                return False
-                            self._pitch_to_top_down(runtime, adapter, steps=7, dy_step=200)
-                        cleared = nav_net.recovered or bool(dismiss_fishing_blocking_popup(runtime)[0])
-                        if cleared and not runtime.stopped:
+                    if nav_pose is None:
+                        def _reacquire_and_navigate() -> BazaarPose | None:
+                            if runtime.stopped:
+                                return None
                             recovered = self._acquire_initial_pose(runtime, adapter, localizer)
-                            if recovered is not None:
-                                pose = self._navigate_to_spot(
-                                    runtime,
-                                    adapter,
-                                    localizer,
-                                    recovered,
-                                    spot_x=spot["x"],
-                                    spot_y=spot["y"],
-                                    approach_y=plan["approach_y"],
-                                    bank_yaw=plan["yaw"],
-                                    approach_x=spot.get("approach_x"),
-                                )
-                    if pose is None:
+                            if recovered is None:
+                                return None
+                            return self._navigate_to_spot(
+                                runtime,
+                                adapter,
+                                localizer,
+                                recovered,
+                                spot_x=spot["x"],
+                                spot_y=spot["y"],
+                                approach_y=plan["approach_y"],
+                                bank_yaw=plan["yaw"],
+                                approach_x=spot.get("approach_x"),
+                            )
+
+                        nav_net = check_network_guard(
+                            network_guard, runtime, runtime.capture(), fishing_vision, adapter,
+                            require_visual_hint=False,
+                        )
+                        match nav_net:
+                            case NetworkFatal(message=msg):
+                                network_error_reason = msg
+                                stop_patrol = True
+                                break
+                            case NetworkStopped():
+                                return False
+                            case NetworkRecovered() | NetworkOk() if runtime.stopped:
+                                return False
+                            case NetworkRecovered():
+                                if not ensure_fishing_rod_equipped(runtime, adapter, fishing_vision):
+                                    return False
+                                pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=7, dy_step=200)
+                                nav_pose = _reacquire_and_navigate()
+                            case NetworkOk():
+                                if dismiss_fishing_blocking_popup(runtime)[0]:
+                                    nav_pose = _reacquire_and_navigate()
+                            case _ as unreachable:
+                                assert_never(unreachable)
+                    if nav_pose is None:
                         sampler.submit(runtime.capture(), "bazaar_pose_lost")
                         pose_lost_failure = True
                         runtime.log(f"前往 {spot['label']} 时丢失拱桥定位，街市绕桥钓鱼安全停止。")
+                        stop_patrol = True
                         break
+                    pose = nav_pose
 
-                    status, c_add, cast_add, eat_add = self._fish_current_spot(
+                    spot_res = self._fish_current_spot(
                         runtime,
                         adapter,
                         coastal_vision,
@@ -1894,12 +1720,13 @@ class BazaarBridgeFishingAction(CustomAction):
                         stats_tracker=stats_tracker,
                         network_guard=network_guard,
                     )
-                    catches += c_add
-                    casts += cast_add
-                    eats += eat_add
-                    if status == "avoided":
+                    catches += spot_res.catches
+                    casts += spot_res.casts
+                    eats += spot_res.eats
+                    if isinstance(spot_res, SpotAvoided):
                         avoided_spots += 1
-                    if c_add > 0 or cast_add > 0:
+                    if spot_res.catches > 0 or spot_res.casts > 0:
+                        stats_tracker.try_detect_account(runtime)
                         stats_tracker.sync(
                             casts=casts,
                             catches=catches,
@@ -1915,26 +1742,26 @@ class BazaarBridgeFishingAction(CustomAction):
                             },
                         )
                         stats_tracker.flush(force=True)
-                    if status == "stopped":
+                    if isinstance(spot_res, SpotStopped):
                         return False
-                    if status == "network_failed":
-                        network_error_reason = self._last_network_error or "网络断线重连失败"
-                        pose = None
+                    if isinstance(spot_res, SpotNetworkFailed):
+                        network_error_reason = spot_res.message or "网络断线重连失败"
+                        stop_patrol = True
                         break
-                    if status == "network_recovered":
+                    if isinstance(spot_res, SpotNetworkRecovered):
                         if not ensure_fishing_rod_equipped(runtime, adapter, fishing_vision):
                             return False
-                        self._pitch_to_top_down(runtime, adapter, steps=7, dy_step=200)
+                        pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=7, dy_step=200)
                         re_pose = self._acquire_initial_pose(runtime, adapter, localizer)
                         if re_pose is not None:
                             pose = re_pose
                             continue
-                        pose = None
                         pose_lost_failure = True
                         runtime.log("断线重连后未能重新定位街市拱桥，街市绕桥钓鱼安全停止。")
+                        stop_patrol = True
                         break
-                    if status == "stop":
-                        pose = None
+                    if isinstance(spot_res, SpotStop):
+                        stop_patrol = True
                         break
 
                     # Refresh metric pose after fishing (in case micro-sliding shifted us along curb).
@@ -1943,11 +1770,11 @@ class BazaarBridgeFishingAction(CustomAction):
                         pose = refreshed
 
                 start_spot_idx = 0
-                if pose is None or (max_catches > 0 and catches >= max_catches):
+                if stop_patrol or (max_catches > 0 and catches >= max_catches):
                     break
 
                 runtime.log(f"{plan['bank']}两点位已巡检完毕，过桥并原地转满 180° 前往对岸……", detail=True)
-                pose = self._cross_bridge_to_opposite_bank(
+                next_pose = self._cross_bridge_to_opposite_bank(
                     runtime,
                     adapter,
                     localizer,
@@ -1960,32 +1787,36 @@ class BazaarBridgeFishingAction(CustomAction):
                 )
                 if runtime.stopped:
                     return False
-                if pose is None:
-                    cross_net = network_guard.check_and_recover(
-                        runtime,
-                        runtime.capture(),
-                        fishing_vision=fishing_vision,
-                        adapter=adapter,
+                if next_pose is None:
+                    cross_net = check_network_guard(
+                        network_guard, runtime, runtime.capture(), fishing_vision, adapter,
                         require_visual_hint=False,
-                        dismiss_overlay_fn=lambda img: bool(dismiss_fishing_blocking_popup(runtime, img)[0]),
                     )
-                    if cross_net.fatal:
-                        network_error_reason = cross_net.message
-                        break
-                    if cross_net.status == "stopped" or runtime.stopped:
-                        return False
-                    if cross_net.recovered:
-                        if not ensure_fishing_rod_equipped(runtime, adapter, fishing_vision):
+                    match cross_net:
+                        case NetworkFatal(message=msg):
+                            network_error_reason = msg
+                            break
+                        case NetworkStopped():
                             return False
-                        self._pitch_to_top_down(runtime, adapter, steps=7, dy_step=200)
-                    cleared = cross_net.recovered or bool(dismiss_fishing_blocking_popup(runtime)[0])
-                    if cleared and not runtime.stopped:
-                        pose = self._acquire_initial_pose(runtime, adapter, localizer)
-                if pose is None:
+                        case NetworkRecovered() | NetworkOk() if runtime.stopped:
+                            return False
+                        case NetworkRecovered():
+                            if not ensure_fishing_rod_equipped(runtime, adapter, fishing_vision):
+                                return False
+                            pitch_to_top_down(runtime, adapter, _BAZAAR_MODE_CONFIG, steps=7, dy_step=200)
+                            if not runtime.stopped:
+                                next_pose = self._acquire_initial_pose(runtime, adapter, localizer)
+                        case NetworkOk():
+                            if dismiss_fishing_blocking_popup(runtime)[0] and not runtime.stopped:
+                                next_pose = self._acquire_initial_pose(runtime, adapter, localizer)
+                        case _ as unreachable:
+                            assert_never(unreachable)
+                if next_pose is None:
                     sampler.submit(runtime.capture(), "bazaar_pose_lost")
                     pose_lost_failure = True
                     runtime.log("过桥或 180° 掉头后未能重新定位拱桥位姿，街市绕桥钓鱼安全停止。")
                     break
+                pose = next_pose
                 crossings += 1
                 bank_idx += 1
         finally:
@@ -1993,6 +1824,8 @@ class BazaarBridgeFishingAction(CustomAction):
             casts = max(casts, int(spot_stats["casts"]))
             catches = max(catches, int(spot_stats["catches"]))
             eats = max(eats, int(spot_stats["eats"]))
+            if (casts > 0 or catches > 0) and not runtime.stopped:
+                stats_tracker.try_detect_account(runtime)
             stats_tracker.finish(
                 status=(
                     "stopped"

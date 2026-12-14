@@ -10,6 +10,12 @@ InstallDirRegKey HKCU "Software\MaaPetit" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\MaaPetit"
+!ifndef APP_PROJECT
+  !define APP_PROJECT "MaaPetit"
+!endif
+!ifndef RUN_REG_KEY
+  !define RUN_REG_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
+!endif
 !define MUI_ICON "${APP_ICON}"
 !define MUI_UNICON "${APP_ICON}"
 !define MUI_ABORTWARNING
@@ -39,8 +45,10 @@ LangString Running ${LANG_SIMPCHINESE} "MaaPetit 或其内置 Python 正在运�
 LangString Running ${LANG_ENGLISH} "MaaPetit or its embedded Python runtime is running. Close it before installing or uninstalling."
 LangString InvalidPath ${LANG_SIMPCHINESE} "请选择独立的用户可写目录。不能使用磁盘根目录、系统临时目录或 Program Files。"
 LangString InvalidPath ${LANG_ENGLISH} "Choose a separate writable user folder, outside drive roots, Temp and Program Files."
-LangString KeepData ${LANG_SIMPCHINESE} "是否同时删除本目录中的配置、缓存和日志？选择“否”保留用户数据（推荐）。"
-LangString KeepData ${LANG_ENGLISH} "Also delete configuration, cache and logs in this folder? Choose No to keep your data (recommended)."
+LangString KeepData ${LANG_SIMPCHINESE} "是否同时删除本目录中的配置、缓存、日志、诊断导出包，以及当前 Windows 账户下 MaaPetit 共享的系统凭据与配置加密主密钥（若有便携版共存请选择“否”）？选择“否”保留用户数据（推荐）。"
+LangString KeepData ${LANG_ENGLISH} "Also delete configuration, cache, logs, debug exports, and shared MaaPetit credentials & config master key in this Windows account (choose No if you also use a portable copy)? Choose No to keep your data (recommended)."
+LangString CleanupWarning ${LANG_SIMPCHINESE} "未能自动完成部分自启动计划任务或凭据清理（例如取消了管理员权限确认，或主程序已缺失）。卸载将继续进行；如需彻底清理，请参阅文档中的卸载 FAQ。"
+LangString CleanupWarning ${LANG_ENGLISH} "Some scheduled autostart tasks or credentials could not be cleaned automatically (for example, elevation was cancelled or MaaPetit.exe was missing). Uninstall will continue; see the uninstall FAQ for manual cleanup steps."
 
 ; Unlike NSIS GetFullPathName, the Win32 API accepts directories not yet on disk.
 ; Stack input/output; all registers and the incoming error flag are preserved.
@@ -419,7 +427,7 @@ Section "$(Core)" SEC_CORE
     SetErrorLevel 1
     Abort
   ${EndIf}
-  ; Generated from a clean stage; never installs config/cache/logs/debug.
+  ; Generated from a clean stage; never installs config/cache/logs/debug/debug_exports.
   !include "${INSTALL_FILES}"
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -443,6 +451,80 @@ Section /o "$(Desktop)" SEC_DESKTOP
   CreateShortcut "$DESKTOP\MaaPetit.lnk" "$INSTDIR\MaaPetit.exe"
 SectionEnd
 
+Function un.CleanLegacyRunKeys
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  StrCpy $5 0
+  ${If} ${Errors}
+    StrCpy $5 1
+  ${EndIf}
+  ${If} $R6 != ""
+    StrCpy $0 "$R6\MaaPetit.exe"
+    StrCpy $1 "mxu"
+  clean_run_loop:
+    ClearErrors
+    ReadRegStr $2 HKCU "${RUN_REG_KEY}" "$1"
+    ${IfNot} ${Errors}
+    ${AndIf} $2 != ""
+      StrCpy $3 $2 1 0
+      ${If} $3 == '$\"'
+        StrCpy $4 1
+      find_closing_quote:
+        StrCpy $3 $2 1 $4
+        ${If} $3 == ""
+          Goto clean_run_next
+        ${EndIf}
+        ${If} $3 != '$\"'
+          IntOp $4 $4 + 1
+          Goto find_closing_quote
+        ${EndIf}
+        IntOp $4 $4 - 1
+        ${If} $4 > 0
+          StrCpy $3 $2 $4 1
+          Push $3
+          Call un.NormalizePath
+          Pop $3
+          ${If} $3 != ""
+          ${AndIf} $3 == $0
+            DeleteRegValue HKCU "${RUN_REG_KEY}" "$1"
+          ${EndIf}
+        ${EndIf}
+      ${Else}
+        StrLen $4 $0
+        StrCpy $3 $2 $4 0
+        ${If} $3 == $0
+          StrCpy $3 $2 1 $4
+          ${If} $3 == ""
+          ${OrIf} $3 == " "
+          ${OrIf} $3 == "$\t"
+            DeleteRegValue HKCU "${RUN_REG_KEY}" "$1"
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  clean_run_next:
+    ${If} $1 S== "mxu"
+      StrCpy $1 "MXU"
+      Goto clean_run_loop
+    ${EndIf}
+  ${EndIf}
+  ${If} $5 = 1
+    SetErrors
+  ${Else}
+    ClearErrors
+  ${EndIf}
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
 Function un.onInit
   SetRegView 64
   SetShellVarContext current
@@ -454,25 +536,113 @@ Function un.onInit
     Abort
 FunctionEnd
 Section "Uninstall"
-  ; Delete only the installed runtime manifest, not arbitrary user files.
+  ; 1. Re-check running processes to close TOCTOU window after confirm page.
+  Call un.CheckRunning
+  ; 2. Normalize $INSTDIR into $R6.
+  Push "$INSTDIR"
+  Call un.NormalizePath
+  Pop $R6
+  ; 3. Initialize state flags and ask whether to remove user data.
+  StrCpy $R8 1
+  StrCpy $R5 0
+  ${IfNot} ${Silent}
+    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "$(KeepData)" /SD IDNO IDNO keep_data_choice_done
+    StrCpy $R8 0
+  keep_data_choice_done:
+  ${EndIf}
+  ; 4. Credential cleanup guard: only the registered primary installation may clear shared OS credentials.
+  ; ReadRegStr leaves the destination register untouched when the value is missing,
+  ; so clear it and check the error flag before normalizing (NormalizePath of an
+  ; empty string would resolve to the current directory, not to nothing).
+  StrCpy $R7 0
+  ${If} $R6 != ""
+    StrCpy $0 ""
+    ClearErrors
+    ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+    ${IfNot} ${Errors}
+    ${AndIf} $0 != ""
+      Push $0
+      Call un.NormalizePath
+      Pop $0
+      ${If} $0 != ""
+      ${AndIf} $0 == $R6
+        StrCpy $R7 1
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ; 5. Run maintenance cleanup before deleting MaaPetit.exe and manifest files.
+  ${If} $R6 != ""
+    IfFileExists "$INSTDIR\MaaPetit.exe" 0 missing_main_exe
+      StrCpy $0 1
+      ClearErrors
+      ${If} ${Silent}
+        ExecWait '"$INSTDIR\MaaPetit.exe" --uninstall-cleanup --install-dir "$R6" --project "${APP_PROJECT}" --no-elevation' $0
+      ${ElseIf} $R8 == 0
+      ${AndIf} $R7 == 1
+        ExecWait '"$INSTDIR\MaaPetit.exe" --uninstall-cleanup --install-dir "$R6" --project "${APP_PROJECT}" --clear-credentials' $0
+      ${Else}
+        ExecWait '"$INSTDIR\MaaPetit.exe" --uninstall-cleanup --install-dir "$R6" --project "${APP_PROJECT}"' $0
+      ${EndIf}
+      ${If} ${Errors}
+      ${OrIf} $0 != 0
+        StrCpy $R5 1
+        ClearErrors
+      ${EndIf}
+      Goto cleanup_helper_done
+    missing_main_exe:
+      StrCpy $R5 1
+    cleanup_helper_done:
+    ${If} $R5 == 1
+      Call un.CleanLegacyRunKeys
+      ${IfNot} ${Silent}
+        MessageBox MB_OK|MB_ICONEXCLAMATION "$(CleanupWarning)"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ; 6. Delete only the installed runtime manifest, not arbitrary user files.
   !include "${UNINSTALL_FILES}"
   Delete "$SMPROGRAMS\MaaPetit\MaaPetit.lnk"
   RMDir "$SMPROGRAMS\MaaPetit"
   Delete "$DESKTOP\MaaPetit.lnk"
   Delete "$INSTDIR\Uninstall.exe"
+  ; 7. Delete runtime data directories only when user opted in interactively.
   IfSilent keep_data
-  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "$(KeepData)" /SD IDNO IDNO keep_data
+  StrCmp $R8 1 keep_data
   RMDir /r "$INSTDIR\config"
   RMDir /r "$INSTDIR\cache"
   RMDir /r "$INSTDIR\logs"
   RMDir /r "$INSTDIR\debug"
+  RMDir /r "$INSTDIR\debug_exports"
 keep_data:
-  ; A portable copy must not remove another installation's registry entry.
+  ; 8. A portable copy must not remove another installation's registry entry.
+  ; Same rule as step 4: clear the register and honor the read error before normalizing.
+  StrCpy $0 ""
+  ClearErrors
   ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
-  StrCmp $0 $INSTDIR 0 +2
-    DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  ${IfNot} ${Errors}
+  ${AndIf} $0 != ""
+    Push $0
+    Call un.NormalizePath
+    Pop $0
+    ${If} $R6 != ""
+    ${AndIf} $0 != ""
+    ${AndIf} $0 == $R6
+      DeleteRegKey HKCU "${UNINSTALL_KEY}"
+    ${EndIf}
+  ${EndIf}
+  StrCpy $0 ""
+  ClearErrors
   ReadRegStr $0 HKCU "Software\MaaPetit" "InstallDir"
-  StrCmp $0 $INSTDIR 0 +2
-    DeleteRegKey HKCU "Software\MaaPetit"
+  ${IfNot} ${Errors}
+  ${AndIf} $0 != ""
+    Push $0
+    Call un.NormalizePath
+    Pop $0
+    ${If} $R6 != ""
+    ${AndIf} $0 != ""
+    ${AndIf} $0 == $R6
+      DeleteRegKey HKCU "Software\MaaPetit"
+    ${EndIf}
+  ${EndIf}
   RMDir "$INSTDIR"
 SectionEnd

@@ -10,6 +10,8 @@ import { getInterfaceLangKey } from '@/i18n';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ModalPortal } from './ui/Modal';
 import { computeAnchoredPopoverStyle } from './shell/popoverPosition';
+import { useIsMobile } from '@/hooks/useIsMobile';
+import { MobileSheet } from './shell/MobileSheet';
 
 interface RecentlyClosedPanelProps {
   onClose: () => void;
@@ -130,10 +132,12 @@ export function RecentlyClosedPanel({ onClose, anchorRef }: RecentlyClosedPanelP
     })),
   );
 
+  const isMobile = useIsMobile();
   const langKey = getInterfaceLangKey(language);
 
   // 计算面板位置（兼容左侧栏、底栏与右上角定位，自动防越界）
   useEffect(() => {
+    if (isMobile) return;
     const updatePosition = () => {
       if (anchorRef.current) {
         const rect = anchorRef.current.getBoundingClientRect();
@@ -143,11 +147,11 @@ export function RecentlyClosedPanel({ onClose, anchorRef }: RecentlyClosedPanelP
     updatePosition();
     window.addEventListener('resize', updatePosition);
     return () => window.removeEventListener('resize', updatePosition);
-  }, [anchorRef]);
+  }, [anchorRef, isMobile]);
 
   // 点击外部关闭（确认弹窗打开时暂停监听，避免先于确认按钮 click 触发卸载）
   useEffect(() => {
-    if (showClearConfirm) return;
+    if (showClearConfirm || isMobile) return;
     const handleClickOutside = (e: MouseEvent) => {
       if (
         panelRef.current &&
@@ -160,11 +164,11 @@ export function RecentlyClosedPanel({ onClose, anchorRef }: RecentlyClosedPanelP
 
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [onClose, anchorRef, showClearConfirm]);
+  }, [onClose, anchorRef, showClearConfirm, isMobile]);
 
   // ESC 键关闭
   useEffect(() => {
-    if (showClearConfirm) return;
+    if (showClearConfirm || isMobile) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
       if (e.key === 'Escape') {
@@ -174,7 +178,7 @@ export function RecentlyClosedPanel({ onClose, anchorRef }: RecentlyClosedPanelP
 
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [onClose, showClearConfirm]);
+  }, [onClose, showClearConfirm, isMobile]);
 
   const handleReopen = (id: string) => {
     reopenRecentlyClosed(id);
@@ -194,49 +198,9 @@ export function RecentlyClosedPanel({ onClose, anchorRef }: RecentlyClosedPanelP
     setShowClearConfirm(true);
   };
 
-  return (
-    <>
-      <ModalPortal>
-        <div
-          ref={panelRef}
-          className="mxu-overlay-surface fixed z-[145] w-80 bg-bg-elevated rounded-xl shadow-[var(--mp-shadow-popover)] border border-border-strong overflow-hidden animate-in"
-          style={positionStyle}
-        >
-        {/* 标题栏 */}
-        <div className="flex items-center justify-between px-4 py-3 bg-bg-tertiary border-b border-border">
-          <div className="flex items-center gap-2">
-            <History className="w-4 h-4 text-text-secondary" />
-            <span className="text-sm font-medium text-text-primary">
-              {t('recentlyClosed.title')}
-            </span>
-            {recentlyClosed.length > 0 && (
-              <span className="px-1.5 py-0.5 bg-bg-active text-text-muted text-xs rounded-lg">
-                {recentlyClosed.length}
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-1">
-            {recentlyClosed.length > 0 && (
-              <button
-                onClick={handleClearAll}
-                className="p-1 rounded-lg hover:bg-bg-hover transition-colors text-text-muted hover:text-error"
-                title={t('recentlyClosed.clearAll')}
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
-            )}
-            <button
-              onClick={onClose}
-              className="p-1 rounded-lg hover:bg-bg-hover transition-colors"
-            >
-              <X className="w-4 h-4 text-text-muted" />
-            </button>
-          </div>
-        </div>
-
-        {/* 内容区 */}
-        <div className="max-h-80 overflow-y-auto">
-          {recentlyClosed.length === 0 ? (
+  const listBody = (
+    <div className={clsx(isMobile ? 'overflow-y-auto' : 'max-h-80 overflow-y-auto')}>
+      {recentlyClosed.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-8 text-text-muted">
               <History className="w-8 h-8 mb-2 opacity-50" />
               <span className="text-sm">{t('recentlyClosed.empty')}</span>
@@ -260,7 +224,14 @@ export function RecentlyClosedPanel({ onClose, anchorRef }: RecentlyClosedPanelP
                     >
                       {item.name}
                     </div>
-                    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                    <div
+                      className={clsx(
+                        'flex items-center gap-1 transition-opacity shrink-0',
+                        isMobile
+                          ? 'opacity-100'
+                          : 'opacity-0 group-hover:opacity-100 [@media(any-hover:none)]:opacity-100',
+                      )}
+                    >
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -349,10 +320,88 @@ export function RecentlyClosedPanel({ onClose, anchorRef }: RecentlyClosedPanelP
                 </div>
               ))}
             </div>
-          )}
-        </div>
-        </div>
-      </ModalPortal>
+      )}
+    </div>
+  );
+
+  return (
+    <>
+      {isMobile ? (
+        <MobileSheet
+          open
+          onClose={onClose}
+          title={
+            <>
+              <History className="w-4 h-4 text-text-secondary shrink-0" />
+              <span>{t('recentlyClosed.title')}</span>
+              {recentlyClosed.length > 0 && (
+                <span className="px-1.5 py-0.5 bg-bg-active text-text-muted text-xs rounded-lg">
+                  {recentlyClosed.length}
+                </span>
+              )}
+            </>
+          }
+          headerRight={
+            recentlyClosed.length > 0 ? (
+              <button
+                type="button"
+                onClick={handleClearAll}
+                className="w-7 h-7 rounded-[6px] inline-flex items-center justify-center hover:bg-bg-hover transition-colors text-text-muted hover:text-error"
+                title={t('recentlyClosed.clearAll')}
+                aria-label={t('recentlyClosed.clearAll')}
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            ) : undefined
+          }
+          maxHeight="75dvh"
+        >
+          {listBody}
+        </MobileSheet>
+      ) : (
+        <ModalPortal>
+          <div
+            ref={panelRef}
+            className="mxu-overlay-surface fixed z-[145] w-80 bg-bg-elevated rounded-xl shadow-[var(--mp-shadow-popover)] border border-border-strong overflow-hidden animate-in"
+            style={positionStyle}
+          >
+            {/* 标题栏 */}
+            <div className="flex items-center justify-between px-4 py-3 bg-bg-tertiary border-b border-border">
+              <div className="flex items-center gap-2">
+                <History className="w-4 h-4 text-text-secondary" />
+                <span className="text-sm font-medium text-text-primary">
+                  {t('recentlyClosed.title')}
+                </span>
+                {recentlyClosed.length > 0 && (
+                  <span className="px-1.5 py-0.5 bg-bg-active text-text-muted text-xs rounded-lg">
+                    {recentlyClosed.length}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1">
+                {recentlyClosed.length > 0 && (
+                  <button
+                    onClick={handleClearAll}
+                    className="p-1 rounded-lg hover:bg-bg-hover transition-colors text-text-muted hover:text-error"
+                    title={t('recentlyClosed.clearAll')}
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+                <button
+                  onClick={onClose}
+                  className="p-1 rounded-lg hover:bg-bg-hover transition-colors"
+                >
+                  <X className="w-4 h-4 text-text-muted" />
+                </button>
+              </div>
+            </div>
+
+            {/* 内容区 */}
+            {listBody}
+          </div>
+        </ModalPortal>
+      )}
 
       <ConfirmDialog
         open={showClearConfirm}

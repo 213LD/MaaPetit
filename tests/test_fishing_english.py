@@ -7,7 +7,9 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+import numpy as np
 
 from maapetit.agent.action import bazaar_bridge_fishing as bazaar
 from maapetit.agent.daily.runtime import OCRHit, Runtime
@@ -45,7 +47,8 @@ class EnglishCatchTests(unittest.TestCase):
                     return hits
 
                 rt = SimpleNamespace(ocr=ocr)
-                info = vision.recognize_catch_info(rt, toast_frames=(object(),), live_fallback=False)
+                dummy_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+                info = vision.recognize_catch_info(rt, toast_frames=(dummy_frame,), live_fallback=False)
                 self.assertEqual(info, vision.CatchOcrResult(name="皇帝星斑"))
 
     def test_dialogue_matches_caught_species_and_radiant_flag(self) -> None:
@@ -68,7 +71,8 @@ class EnglishCatchTests(unittest.TestCase):
             OCRHit("What a catch! It’s a rare Golden", (436, 568, 392, 25), 0.90),
         ]
         rt = SimpleNamespace(ocr=lambda **_kw: hits, capture_vertical_scale=1.0)
-        info = vision.recognize_catch_info(rt, dialogue_frame=object(), live_fallback=False)
+        dummy_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        info = vision.recognize_catch_info(rt, dialogue_frame=dummy_frame, live_fallback=False)
         self.assertEqual(info, vision.CatchOcrResult(name="金鳟"))
 
     def test_unrelated_hud_or_dialogue_is_not_a_catch(self) -> None:
@@ -99,59 +103,63 @@ class EnglishCatchTests(unittest.TestCase):
 
 
 class EnglishFishingStatusTests(unittest.TestCase):
-    def test_center_toast_matches_english_and_chinese_messages(self) -> None:
-        for keywords, text in (
-            (vision.BAG_FULL_KEYWORDS, "Your Backpack Is Full!"),
-            (vision.NO_STAMINA_KEYWORDS, "You can't use tools when you're out of Strength."),
-            (vision.REJECT_CAST_KEYWORDS, "The bobber is out of position. Please cast again."),
-            (vision.LINE_SNAP_KEYWORDS, "The fishing line has snapped!"),
-            (vision.NO_STAMINA_KEYWORDS, "没有力气，无法使用工具"),
+    def test_stamina_matches_the_confirmed_game_toast(self) -> None:
+        for text, expected in (
+            ("没有力气时无法使用工具，试试摇树或烹饪，获得并食用食物。", True),
+            ("没有力气时无法使用工具", True),
+            ("You can't use tools when you're out of Strength.", True),
+            ("食用食物", False),
+            ("无法使用工具", False),
         ):
             with self.subTest(text=text):
                 hit = OCRHit(text, (280, 118, 460, 28))
                 rt = SimpleNamespace(ocr=lambda **_kw: [hit])
-                self.assertIs(
-                    Runtime.find_text(rt, keywords, roi=vision.CENTER_TOAST_ROI, ignore_case=True), hit
+                result = Runtime.find_text(
+                    rt, vision.NO_STAMINA_KEYWORDS, roi=vision.CENTER_TOAST_ROI, ignore_case=True,
                 )
+                self.assertIs(result, hit if expected else None)
 
-    def test_reel_only_counts_confirmed_escape_and_respects_the_catch_toast(self) -> None:
+    def test_multiplayer_vitality_guard_matches_only_the_supported_toast(self) -> None:
         for text, expected in (
-            ("The line is about to snap! Release the mouse!", False),
-            ("The fish hasn't taken the bait yet.", False),
-            ("The fish got away!", True),
+            ("联机生机值已耗尽", True),
+            ("联机生机值已耗尽！", True),
+            ("背包已满", False),
+            ("鱼竿损坏", False),
+            ("Your Backpack Is Full!", False),
         ):
             with self.subTest(text=text):
-                rt = SimpleNamespace(
-                    capture=lambda: object(),
-                    ocr=lambda **_kw: [OCRHit(text, (280, 118, 460, 28))],
+                hit = OCRHit(text, (280, 118, 460, 28))
+                rt = SimpleNamespace(ocr=lambda **_kw: [hit])
+                result = Runtime.find_text(
+                    rt, vision.MULTIPLAYER_VITALITY_EXHAUSTED_KEYWORDS, roi=vision.CENTER_TOAST_ROI,
                 )
-                rt.find_text = lambda *args, **kwargs: Runtime.find_text(rt, *args, **kwargs)
-                self.assertEqual(vision.is_line_snap_after_reel(rt, toast_detected=False), expected)
-                self.assertFalse(vision.is_line_snap_after_reel(rt, toast_detected=True))
+                self.assertIs(result, hit if expected else None)
 
-    def test_bazaar_accounts_for_a_snap_after_reeling(self) -> None:
+    def test_bazaar_does_not_run_escape_ocr_after_reeling(self) -> None:
         frame = object()
-        hit = OCRHit("The fishing line has snapped!", (280, 118, 460, 28))
         rt = SimpleNamespace(
             stopped=False, capture=lambda: frame, log=lambda *_a, **_kw: None,
-            sleep=lambda _seconds: None, ocr=lambda **_kw: [hit],
+            sleep=lambda _seconds: None, find_text=Mock(return_value=None),
         )
-        rt.find_text = lambda *args, **kwargs: Runtime.find_text(rt, *args, **kwargs)
         fishing_vision = SimpleNamespace(
             tool_tab_ready=True,
+            rod_action_ready=False,
             is_tool_visible=lambda _frame: False,
             detect_bite=lambda _frame: SimpleNamespace(scale=1.0),
         )
-        for toast_detected, expected in ((False, "escaped"), (True, "caught")):
-            with self.subTest(toast_detected=toast_detected):
-                reel = vision.ReelResult("caught", 0, False, toast_detected=toast_detected)
-                with patch.object(bazaar, "run_reel_loop", return_value=reel):
-                    outcome, _ = bazaar.BazaarBridgeFishingAction()._finish_cast_and_reel(
-                        rt, SimpleNamespace(), fishing_vision, SimpleNamespace(detect=lambda _f: None),
-                        SimpleNamespace(), active_side="left", bite_timeout=5.0, reel_timeout=5.0,
-                        record_harvest=False, harvest_counts=Counter(), cast_idx=1,
-                    )
-                self.assertEqual(outcome, expected)
+        network_guard = SimpleNamespace(
+            check_and_recover=lambda *_a, **_kw: bazaar.NetworkOk(frame=frame),
+        )
+        reel = vision.ReelResult("caught", 0, False)
+        with patch.object(vision, "run_reel_loop", return_value=reel):
+            outcome = bazaar.BazaarBridgeFishingAction()._finish_cast_and_reel(
+                rt, SimpleNamespace(), fishing_vision, SimpleNamespace(detect=lambda _f: None),
+                SimpleNamespace(), active_side="left", bite_timeout=5.0, reel_timeout=5.0,
+                record_harvest=False, cast_idx=1,
+                network_guard=network_guard,
+            )
+        self.assertIsInstance(outcome, bazaar.CastCaught)
+        self.assertEqual([call.args for call in rt.find_text.call_args_list], [(vision.NO_STAMINA_KEYWORDS,)])
 
     def test_reward_overlay_requires_a_title_and_an_explicit_prompt(self) -> None:
         classify = vision._matches_blocking_overlay_texts

@@ -13,12 +13,13 @@ import { useTranslation } from 'react-i18next';
 import { useAppStore } from '@/stores/appStore';
 import { isControllerAllowed, isResourceAllowed } from '@/stores/helpers';
 import { useShallow } from 'zustand/react/shallow';
-import { loadIconAsDataUrl, useResolvedContent } from '@/services/contentResolver';
+import { loadIconAsDataUrl, resolveI18nText, useResolvedContent } from '@/services/contentResolver';
 import type { OptionValue, CaseItem, InputItem, OptionDefinition } from '@/types/interface';
 import { findMxuOptionByKey } from '@/types/specialTasks';
 import clsx from 'clsx';
 import {
   AlertCircle,
+  CircleHelp,
   Loader2,
   FileText,
   Link,
@@ -35,9 +36,12 @@ import {
   getInputMinFilled,
   normalizeInputFieldValue,
 } from '@/utils/inputOptionValidation';
+import { screenshotDirectories } from '@/utils/screenshotFolder';
 import { stripInlineRichText } from '@/utils/richText';
+import { matchesPinyinQuery } from '@/utils/pinyinSearch';
 import { SwitchButton, TextInput, FileInput, TimeInput, HotkeyInput } from './FormControls';
 import { GameKeyInput } from './GameKeyInput';
+import { MovementStepsEditor } from './MovementStepsEditor';
 import {
   SelectDropdown,
   useDropdownPosition,
@@ -245,8 +249,48 @@ function OptionDescription({
 }) {
   const { t } = useTranslation();
   const resolved = useResolvedContent(description, basePath, translations);
+  const preview = useRef<HTMLDialogElement>(null);
+  const resolvedText = resolveI18nText(description, translations).trim();
+  const imageOnly = Boolean(resolvedText && /^!\[[^\]]*\]\([^)]+\)$/.test(resolvedText));
 
   if (!description && !resolved.loading) return <>{children}</>;
+
+  // Image-only help needs a visible affordance even outside a group/option row.
+  if (imageOnly) {
+    const illustration = resolved.html ? (
+      <div className="[&_p]:m-0 [&_img]:block [&_img]:mx-auto [&_img]:max-w-full [&_img]:object-contain"
+        dangerouslySetInnerHTML={{ __html: resolved.html }} />
+    ) : resolved.error ? t('optionEditor.loadDescriptionFailed') : t('optionEditor.loadingDescription');
+    return (
+      <>
+        {children}
+        <Tooltip side="right" align="center" maxWidth="max-w-[calc(100vw-2rem)]"
+          content={<div className="w-[min(540px,80vw)] [&_img]:max-h-[70vh]">{illustration}</div>}>
+          <button type="button" aria-label={label} aria-haspopup="dialog"
+            className="inline-flex shrink-0 items-center justify-center rounded p-0.5 text-text-muted hover:text-accent focus-visible:ring-2 focus-visible:ring-accent/50"
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              if (preview.current && !preview.current.open) {
+                preview.current.showModal();
+              }
+            }}>
+            <CircleHelp className="h-4 w-4" />
+          </button>
+        </Tooltip>
+        {createPortal(
+          <dialog ref={preview} aria-label={label}
+            className="m-auto max-w-[94vw] cursor-zoom-out rounded-lg bg-bg-tertiary p-2 backdrop:bg-black/60 [&_img]:max-h-[88vh]"
+            onClick={(event) => {
+              event.stopPropagation();
+              event.currentTarget.close();
+            }}>
+            {illustration}
+          </dialog>, document.body,
+        )}
+      </>
+    );
+  }
 
   return (
     <HelpTip label={label} inverted={inverted} children={children} content={
@@ -295,6 +339,7 @@ function OptionDescription({
 /** 输入字段组件，支持验证 */
 function InputField({
   input,
+  defaultDirectory,
   value,
   onChange,
   langKey,
@@ -308,6 +353,7 @@ function InputField({
   t,
 }: {
   input: InputItem;
+  defaultDirectory?: string;
   value: string;
   onChange: (val: string) => void;
   langKey: string;
@@ -381,8 +427,10 @@ function InputField({
         ) : input.input_type === 'key' ? (
           <GameKeyInput value={value} onChange={onChange} placeholder={inputPlaceholder}
             disabled={disabled} className={controlClassName} />
-        ) : input.input_type === 'file' ? (
+        ) : input.input_type === 'file' || input.input_type === 'directory' ? (
           <FileInput
+            directory={input.input_type === 'directory'}
+            defaultDirectory={defaultDirectory}
             value={value}
             onChange={onChange}
             placeholder={inputPlaceholder}
@@ -823,11 +871,28 @@ export function OptionEditor({
           const rawVal = inputValues[input.name] ?? input.default ?? '';
           const inputValue = typeof rawVal === 'string' ? rawVal : normalizeInputFieldValue(rawVal);
           const isHotkey = optionDef.type === 'hotkey';
+          if (inline && input.input_type === 'movement_steps') {
+            return (
+              <MovementStepsEditor
+                key={input.name}
+                label={labelContent}
+                value={inputValue}
+                error={resolveI18nText(input.pattern_msg, langKey)}
+                disabled={effectiveDisabled}
+                onChange={(steps) => {
+                  if (!effectiveDisabled) {
+                    commitOptionValue({ type: 'input', values: { ...inputValues, [input.name]: steps } });
+                  }
+                }}
+              />
+            );
+          }
 
           return (
             <InputField
               key={input.name}
               input={input}
+              defaultDirectory={screenshotDirectories.get(optionKey)}
               labelContent={inline ? labelContent : undefined}
               value={inputValue}
               isHotkey={isHotkey}
@@ -1024,14 +1089,11 @@ function OptionSelectComboBox({
 
   const selectedOption = options.find((opt) => opt.value === value);
 
-  // 过滤选项：label 可能含行内 Markdown（图标等），按去掉标记的纯文本匹配
+  // 过滤选项：label 可能含行内 Markdown（图标等），按去掉标记的纯文本与拼音匹配
   const filteredOptions = useMemo(() => {
     if (!searchQuery.trim()) return options;
-    const query = searchQuery.toLowerCase();
-    return options.filter(
-      (opt) =>
-        stripInlineRichText(opt.label).toLowerCase().includes(query) ||
-        opt.value.toLowerCase().includes(query),
+    return options.filter((opt) =>
+      matchesPinyinQuery(searchQuery, stripInlineRichText(opt.label), opt.value),
     );
   }, [options, searchQuery]);
 

@@ -14,16 +14,21 @@ from __future__ import annotations
 from collections.abc import Sequence
 import base64
 import math
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import zlib
 
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame, MaskBool, U8Array
 from .terrain_cost import (
     TERRAIN_BRIDGE, TERRAIN_BUILDING, TERRAIN_CLIFF_1, TERRAIN_CLIFF_HIGH, TERRAIN_FLAT,
     TERRAIN_RIVER_NARROW, TERRAIN_TREE_TRUNK, TERRAIN_WATER_DEEP, _apply_hazard_soft_buffer,
 )
+
+
+if TYPE_CHECKING:
+    from .weighted_grid import WeightedTraversableGrid
 
 
 _MASK_MAX_SIDE: int = 64
@@ -38,10 +43,7 @@ def _iter_bbox(obj: Any) -> tuple[int, int, int, int] | None:
     return None
 
 
-_MASK_MAX_SIDE: int = 64
-
-
-def encode_building_mask(mask: np.ndarray) -> dict[str, Any] | None:
+def encode_building_mask(mask: MaskBool | Frame) -> dict[str, Any] | None:
     """base64+zlib 打包二值掩膜（<=64x64），单栋仅数百字节，避免 objects.json 膨胀。"""
     m = (np.asarray(mask) > 0).astype(np.uint8)
     if m.ndim != 2 or m.size == 0:
@@ -50,7 +52,7 @@ def encode_building_mask(mask: np.ndarray) -> dict[str, Any] | None:
     return {"w": int(m.shape[1]), "h": int(m.shape[0]), "z": base64.b64encode(zlib.compress(bits.tobytes(), 9)).decode("ascii")}
 
 
-def decode_building_mask(value: Any) -> np.ndarray | None:
+def decode_building_mask(value: Any) -> U8Array | None:
     """解析 `BuildingObject.mask`（ndarray）或 `to_dict()` 的压缩掩膜；非法/旧数据返回 None。"""
     if isinstance(value, np.ndarray):
         return (value > 0).astype(np.uint8) if value.ndim == 2 else None
@@ -65,7 +67,7 @@ def decode_building_mask(value: Any) -> np.ndarray | None:
     return flat.reshape(hh, ww) if hh > 0 and ww > 0 and flat.size == hh * ww else None
 
 
-def capture_building_mask(mask_local: np.ndarray, x: int, y: int) -> tuple[np.ndarray | None, tuple[tuple[float, float], ...] | None]:
+def capture_building_mask(mask_local: MaskBool | Frame, x: int, y: int) -> tuple[U8Array | None, tuple[tuple[float, float], ...] | None]:
     """降采样掩膜（<=64x64）+ bbox 绝对坐标外凸包，供只封前景像素的紧凑栅格化使用。"""
     m = (np.asarray(mask_local) > 0).astype(np.uint8)
     if m.ndim != 2 or m.size == 0:
@@ -82,12 +84,12 @@ def capture_building_mask(mask_local: np.ndarray, x: int, y: int) -> tuple[np.nd
 
 
 def _extract_water_and_bridge(
-    hsv: np.ndarray,
-    lab_u8: np.ndarray,
+    hsv: Frame,
+    lab_u8: Frame,
     *,
-    bldg_mask: np.ndarray | None = None,
-    valid_mask: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
+    bldg_mask: MaskBool | None = None,
+    valid_mask: MaskBool | None = None,
+) -> tuple[MaskBool, MaskBool]:
     """检测青绿河流、深蓝/暗外海、受限测地补全的瀑布暗水面与棕色木桥（显式打通木桥并保护建筑）。"""
     hh, ss, vv = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
     ll, aa, bb = lab_u8[:, :, 0], lab_u8[:, :, 1], lab_u8[:, :, 2]
@@ -138,7 +140,7 @@ def _extract_water_and_bridge(
               & (ll <= 185) & (aa <= 123)).astype(np.uint8)
     if np.any(grown) and np.any(cand_w):
         for _ in range(16):
-            nxt = grown | (cv2.dilate(grown, k3) & cand_w)
+            nxt = grown | (cv2.dilate(grown, k3).astype(np.uint8, copy=False) & cand_w)
             if np.array_equal(nxt, grown):
                 break
             grown = nxt
@@ -146,13 +148,13 @@ def _extract_water_and_bridge(
 
 
 def _split_narrow_and_wide_water(
-    water_mask: np.ndarray,
+    water_mask: MaskBool,
     max_jump_river_px: float,
     *,
-    cliff_mask: np.ndarray | None = None,
+    cliff_mask: MaskBool | None = None,
     single_tier_px: float = 9.0,
-    valid_mask: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
+    valid_mask: MaskBool | None = None,
+) -> tuple[MaskBool, MaskBool]:
     """分离可跳窄河（`<= max_jump_river_px`）与宽河/深海/瀑布（`cost=inf`）。
 
     - 对图像四边及 `~valid_mask` 裁切边外延水域，防止宽河端头被 `distanceTransform` 误判窄河；
@@ -172,7 +174,7 @@ def _split_narrow_and_wide_water(
         if np.any(invalid):
             ext = wu8.copy()
             for _ in range(pad):
-                nxt = ext | (cv2.dilate(ext, k3) & invalid)
+                nxt = ext | (cv2.dilate(ext, k3).astype(np.uint8, copy=False) & invalid)
                 if np.array_equal(nxt, ext):
                     break
                 ext = nxt
@@ -186,7 +188,7 @@ def _split_narrow_and_wide_water(
     wide = deep_core.astype(np.uint8)
     if np.any(wide):
         for _ in range(max(2, int(math.ceil(half_w * 1.35)))):
-            nxt = cv2.dilate(wide, k3) & wu8
+            nxt = cv2.dilate(wide, k3).astype(np.uint8, copy=False) & wu8
             if np.array_equal(nxt, wide):
                 break
             wide = nxt
@@ -221,7 +223,7 @@ def _split_narrow_and_wide_water(
     return (narrow_bool, wide_bool)
 
 
-def _measure_vertical_run_heights(mask: np.ndarray) -> np.ndarray:
+def _measure_vertical_run_heights(mask: MaskBool) -> Frame:
     h, w = mask.shape
     out = np.zeros((h, w), dtype=np.int16)
     for c in range(w):
@@ -235,9 +237,9 @@ def _measure_vertical_run_heights(mask: np.ndarray) -> np.ndarray:
 
 
 def _detect_cliffs_relative(
-    lab_u8: np.ndarray, hsv: np.ndarray, exclude_mask: np.ndarray,
+    lab_u8: Frame, hsv: Frame, exclude_mask: MaskBool,
     *, single_tier_px: float = 9.0, cliff_dl_thresh: float = 24.0,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[MaskBool, MaskBool]:
     """四向相对亮度骤降检测：垂直 1 层矮崖 / 2 层+ 陡崖 + 水平冷蓝/亮蓝竖直侧崖（免疫暗角与暖米广场）。"""
     h, w = lab_u8.shape[:2]
     hh, ss = hsv[:, :, 0], hsv[:, :, 1]
@@ -246,7 +248,7 @@ def _detect_cliffs_relative(
     # 排除暖米灰亮广场平地面（如 F 区广场北沿），防浅色地砖阴影/接缝误标陡崖。
     warm_flat = (hh <= 26) & (bb >= 130) & (ll >= 115)
 
-    def _refs(shift_px: int, band: int) -> tuple[np.ndarray, np.ndarray]:
+    def _refs(shift_px: int, band: int) -> tuple[Frame, Frame]:
         sh = max(1, min(h - 1, int(shift_px)))
         vavg = cv2.blur(l_f, (1, max(1, int(band))))
         abv, bel = l_f.copy(), l_f.copy()
@@ -304,7 +306,7 @@ def _detect_cliffs_relative(
     return (cleaned & (~cliff_high), cliff_high)
 
 
-def _downsample_ratio(mask: np.ndarray, gh: int, gw: int, res: int) -> np.ndarray:
+def _downsample_ratio(mask: MaskBool, gh: int, gw: int, res: int) -> Frame:
     h, w = mask.shape
     arr = mask.astype(np.float32)
     if gh * res > h or gw * res > w:
@@ -314,10 +316,10 @@ def _downsample_ratio(mask: np.ndarray, gh: int, gw: int, res: int) -> np.ndarra
 
 
 def build_weighted_grid_from_panorama(
-    pano_rect_bgr: np.ndarray, *, buildings: Sequence[Any] = (), trees: Sequence[Any] = (),
+    pano_rect_bgr: Frame, *, buildings: Sequence[Any] = (), trees: Sequence[Any] = (),
     resolution_px: int = 6, max_jump_river_px: float = 26.0, single_tier_px: float = 9.0,
     cliff_dl_thresh: float = 24.0, cliff_cost: float = 2.5, narrow_river_cost: float = 3.5,
-    valid_mask: np.ndarray | None = None,
+    valid_mask: MaskBool | Frame | None = None,
 ) -> WeightedTraversableGrid:
     """从透视拉正后的正北全景图构建加权可行走栅格。"""
     # 延迟导入：容器类定义在 `weighted_grid.py`，顶部导入会形成循环。
@@ -386,7 +388,7 @@ def build_weighted_grid_from_panorama(
     tcode = np.full((gh, gw), TERRAIN_FLAT, dtype=np.uint8)
 
     # 按优先级自低到高覆写；木桥最后写入，确保最高优先级打通水域。
-    layers: tuple[tuple[np.ndarray, float, float, int, int], ...] = (
+    layers: tuple[tuple[MaskBool, float, float, int, int], ...] = (
         (cliff_1, 0.20, float(cliff_cost), 1, TERRAIN_CLIFF_1),
         (narrow_water, 0.25, float(narrow_river_cost), 1, TERRAIN_RIVER_NARROW),
         (cliff_high, 0.25, float("inf"), 0, TERRAIN_CLIFF_HIGH),

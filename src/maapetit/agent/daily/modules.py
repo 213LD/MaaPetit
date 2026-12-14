@@ -1,7 +1,7 @@
 """Modular T0/T1 daily routines and unified module registry for 《星布谷地》."""
 from __future__ import annotations
 
-from typing import Callable
+from typing import Any, Callable
 
 from .catalog import (
     ACTIVITY_DAILY_TABS,
@@ -12,7 +12,7 @@ from .catalog import (
 from .runtime import Runtime
 
 
-def run_vip_card(runtime: Runtime, config: dict) -> ModuleResult:
+def run_vip_card(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     """Claim daily 种星月卡 reward popup or clear startup modals."""
     del config
     runtime.log("【种星月卡】检查每日月卡福利弹窗……")
@@ -29,21 +29,21 @@ def run_vip_card(runtime: Runtime, config: dict) -> ModuleResult:
             max_clicks=3,
         )
         runtime.ui.dismiss_popups(max_attempts=3)
-        return ModuleResult("vip_card", "种星月卡", "done", f"已处理登录月卡领取（操作 {actions} 次）", actions)
+        return ModuleResult("种星月卡", "done", f"已处理登录月卡领取（操作 {actions} 次）")
 
     dismissed = runtime.ui.dismiss_popups(max_attempts=3)
     if dismissed > 0:
-        return ModuleResult("vip_card", "种星月卡", "done", f"已清理启动弹窗 {dismissed} 次，当前无待领月卡弹窗", dismissed)
-    return ModuleResult("vip_card", "种星月卡", "done", "未检测到待领取月卡弹窗（可能今日已领或未开通）", 0)
+        return ModuleResult("种星月卡", "done", f"已清理启动弹窗 {dismissed} 次，当前无待领月卡弹窗")
+    return ModuleResult("种星月卡", "done", "未检测到待领取月卡弹窗（可能今日已领或未开通）")
 
 
-def run_activity_center(runtime: Runtime, config: dict) -> ModuleResult:
+def run_activity_center(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     """Open 活动中心 and claim daily sign-in / milestone rewards (never spends 络米 on 补签)."""
     allow_makeup = bool(config.get("allow_makeup_signin", False))
     runtime.log("【活动中心】打开活动中心并扫描每日签到与进度奖励……")
     if not runtime.ui.open_phone_app("activity_center", extra_aliases=("活动中心", "活动")):
         runtime.diagnostic("activity_center_entry", "未能通过手机或 HUD 打开活动中心")
-        return ModuleResult("activity_center", "活动中心签到", "not_found", "未识别到「活动中心」入口，请确认手机键位或界面语言")
+        return ModuleResult("活动中心签到", "not_found", "未识别到「活动中心」入口，请确认手机键位或界面语言")
 
     forbid = ("已领取", "已签到", "购买", "前往", "充值") if allow_makeup else ("补签", "已领取", "已签到", "购买", "前往", "充值")
     total_claimed = 0
@@ -75,16 +75,16 @@ def run_activity_center(runtime: Runtime, config: dict) -> ModuleResult:
         runtime.ui.ensure_main_hud(max_escapes=4)
 
     summary = f"扫描活动页签 {len(visited_tabs)} 个，领取奖励 {total_claimed} 次"
-    return ModuleResult("activity_center", "活动中心签到", "done", summary, total_claimed)
+    return ModuleResult("活动中心签到", "done", summary)
 
 
-def run_lemi_footprints(runtime: Runtime, config: dict) -> ModuleResult:
+def run_lemi_footprints(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     """Open 络米足迹, inspect today's rotating daily missions, and claim completed rewards."""
     del config
     runtime.log("【络米足迹】打开络米足迹并领取已完成足迹、每日任务与成就奖励……")
     if not runtime.ui.open_phone_app("lemi_footprints", extra_aliases=("络米足迹", "足迹", "每日足迹")):
         runtime.diagnostic("lemi_footprints_entry", "未能打开络米足迹界面")
-        return ModuleResult("lemi_footprints", "络米足迹领奖", "not_found", "未识别到「络米足迹」入口")
+        return ModuleResult("络米足迹领奖", "not_found", "未识别到「络米足迹」入口")
 
     claimed = 0
     detected_missions: list[str] = []
@@ -112,16 +112,16 @@ def run_lemi_footprints(runtime: Runtime, config: dict) -> ModuleResult:
         runtime.ui.ensure_main_hud(max_escapes=4)
 
     mission_note = f"，识别今日任务 {len(detected_missions)} 项" if detected_missions else ""
-    return ModuleResult("lemi_footprints", "络米足迹领奖", "done", f"已领取足迹/成就奖励 {claimed} 次{mission_note}", claimed)
+    return ModuleResult("络米足迹领奖", "done", f"已领取足迹/成就奖励 {claimed} 次{mission_note}")
 
 
-def run_little_corner(runtime: Runtime, config: dict) -> ModuleResult:
+def run_little_corner(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     """Open 小街角, browse/like posts toward daily cap, and claim participation rewards."""
     browse_count = max(1, min(12, int(config.get("little_corner_browse_count", 5))))
     runtime.log(f"【小街角】打开小街角，自动浏览 {browse_count} 屏并领取每日奖励……")
     if not runtime.ui.open_phone_app("little_corner", extra_aliases=("小街角",)):
         runtime.diagnostic("little_corner_entry", "未能打开小街角界面")
-        return ModuleResult("little_corner", "小街角浏览点赞", "not_found", "未识别到「小街角」入口")
+        return ModuleResult("小街角浏览点赞", "not_found", "未识别到「小街角」入口")
 
     browsed = 0
     liked = 0
@@ -145,10 +145,10 @@ def run_little_corner(runtime: Runtime, config: dict) -> ModuleResult:
         runtime.ui.ensure_main_hud(max_escapes=4)
 
     summary = f"浏览 {browsed} 次、互动 {liked} 次、领取奖励 {claimed} 次"
-    return ModuleResult("little_corner", "小街角浏览点赞", "done", summary, browsed + liked + claimed)
+    return ModuleResult("小街角浏览点赞", "done", summary)
 
 
-def run_daily_shop_freebies(runtime: Runtime, config: dict) -> ModuleResult:
+def run_daily_shop_freebies(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     """Claim daily 0-cost freebies (store_id=8101 wheel ticket) and optional daily Star Anchors (store_id=2)."""
     buy_anchors = max(0, min(STAR_ANCHOR_DAILY_LIMIT, int(config.get("buy_star_anchors", 0))))
     anchor_note = f" + 购入星锚上限 {buy_anchors} 个" if buy_anchors > 0 else "（仅领取 0 消耗免费项）"
@@ -156,7 +156,7 @@ def run_daily_shop_freebies(runtime: Runtime, config: dict) -> ModuleResult:
 
     if not runtime.ui.open_phone_app("curio_shop", extra_aliases=("奇物商城", "商城")):
         runtime.diagnostic("curio_shop_entry", "未能打开奇物商城")
-        return ModuleResult("daily_shop", "每日免费项与星锚", "not_found", "未识别到「奇物商城」入口")
+        return ModuleResult("每日免费项与星锚", "not_found", "未识别到「奇物商城」入口")
 
     claimed = 0
     anchors_bought = 0
@@ -187,10 +187,10 @@ def run_daily_shop_freebies(runtime: Runtime, config: dict) -> ModuleResult:
         runtime.ui.ensure_main_hud(max_escapes=4)
 
     anchor_summary = f"，购入星锚 {anchors_bought} 次" if buy_anchors > 0 else ""
-    return ModuleResult("daily_shop", "每日免费项与星锚", "done", f"领取免费项 {claimed} 次{anchor_summary}", claimed + anchors_bought)
+    return ModuleResult("每日免费项与星锚", "done", f"领取免费项 {claimed} 次{anchor_summary}")
 
 
-def run_letter_box(runtime: Runtime, config: dict) -> ModuleResult:
+def run_letter_box(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     """Claim all attachments in 飞件箱 (【一键领取】) and optionally 【删除已读】."""
     delete_read = bool(config.get("delete_read_mail", False))
     runtime.log("【飞件箱】检查飞件箱入口并执行一键领取……")
@@ -204,11 +204,9 @@ def run_letter_box(runtime: Runtime, config: dict) -> ModuleResult:
 
     if not opened:
         return ModuleResult(
-            "letter_box",
             "飞件箱一键领取",
             "skipped",
             "当前画面未检测到飞件箱入口（请靠近家门口飞件箱或后续补充快捷入口模板）",
-            0,
         )
 
     actions = 0
@@ -224,10 +222,10 @@ def run_letter_box(runtime: Runtime, config: dict) -> ModuleResult:
         runtime.ui.ensure_main_hud(max_escapes=4)
 
     note = "并删除已读" if delete_read else ""
-    return ModuleResult("letter_box", "飞件箱一键领取", "done", f"飞件箱处理完成{note}（操作 {actions} 次）", actions)
+    return ModuleResult("飞件箱一键领取", "done", f"飞件箱处理完成{note}（操作 {actions} 次）")
 
 
-def _load_t1_runners() -> dict[str, tuple[str, Callable[[Runtime, dict], ModuleResult]]]:
+def _load_t1_runners() -> dict[str, tuple[str, Callable[[Runtime, dict[str, Any]], ModuleResult]]]:
     from .t1_modules import (
         run_crop_market,
         run_footprint_router,
@@ -249,29 +247,6 @@ def _load_t1_runners() -> dict[str, tuple[str, Callable[[Runtime, dict], ModuleR
         "luca_tree": ("露卡树浇灌检查", run_luca_tree_check),
     }
 
-
-T0_MODULE_ORDER: tuple[str, ...] = (
-    "vip_card",
-    "activity_center",
-    "daily_shop",
-    "little_corner",
-    "letter_box",
-    "lemi_footprints",
-)
-
-T1_MODULE_ORDER: tuple[str, ...] = (
-    "scarecrow_farm",
-    "star_express",
-    "crop_market",
-    "galactic_bazaar",
-    "footprint_router",
-)
-
-T2_MODULE_ORDER: tuple[str, ...] = (
-    "rebel_stone",
-    "npc_social",
-    "luca_tree",
-)
 
 # Optimal execution order:
 #   1) Clear login/VIP & sign-in + grab free wheel ticket/star anchors FIRST
@@ -295,7 +270,7 @@ DEFAULT_MODULE_ORDER: tuple[str, ...] = (
     "lemi_footprints",
 )
 
-MODULE_REGISTRY: dict[str, tuple[str, Callable[[Runtime, dict], ModuleResult]]] = {
+MODULE_REGISTRY: dict[str, tuple[str, Callable[[Runtime, dict[str, Any]], ModuleResult]]] = {
     "vip_card": ("种星月卡", run_vip_card),
     "activity_center": ("活动中心签到", run_activity_center),
     "daily_shop": ("每日免费项与星锚", run_daily_shop_freebies),

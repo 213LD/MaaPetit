@@ -11,6 +11,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame, MaskBool
 from ._panorama_reg import _highpass_map_feature, _to_gray
 
 
@@ -18,7 +19,7 @@ def _wrap_pi(rad: float) -> float:
     return ((float(rad) + math.pi) % (2.0 * math.pi)) - math.pi
 
 
-def _invert_affine_2x3(mat: np.ndarray) -> np.ndarray | None:
+def _invert_affine_2x3(mat: Frame) -> Frame | None:
     m = np.asarray(mat, dtype=np.float64)[:2, :3]
     det = float(m[0, 0] * m[1, 1] - m[0, 1] * m[1, 0])
     if abs(det) < 1e-8:
@@ -28,25 +29,25 @@ def _invert_affine_2x3(mat: np.ndarray) -> np.ndarray | None:
     return np.hstack([a_inv, t_inv[:, None]]).astype(np.float64)
 
 
-def _compose_affine_2x3(left: np.ndarray, right: np.ndarray) -> np.ndarray:
+def _compose_affine_2x3(left: Frame, right: Frame) -> Frame:
     l_m = np.asarray(left, dtype=np.float64)[:2, :3]
     r_m = np.asarray(right, dtype=np.float64)[:2, :3]
     return np.hstack([l_m[:, :2] @ r_m[:, :2], (l_m[:, :2] @ r_m[:, 2] + l_m[:, 2])[:, None]]).astype(np.float64)
 
 
-def _ocean_mask_bgr(bgr: np.ndarray) -> np.ndarray:
+def _ocean_mask_bgr(bgr: Frame) -> MaskBool:
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     h, s, v = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
     return ((h >= 80) & (h <= 126) & (s >= 135)) | ((h >= 85) & (h <= 126) & (v <= 48) & (s >= 100))
 
 
 def _edge_overlap_hp_ncc(
-    hp_u: np.ndarray,
-    val_u: np.ndarray,
-    hp_v: np.ndarray,
-    val_v: np.ndarray,
-    m_u: np.ndarray,
-    m_v: np.ndarray,
+    hp_u: Frame,
+    val_u: MaskBool,
+    hp_v: Frame,
+    val_v: MaskBool,
+    m_u: Frame,
+    m_v: Frame,
 ) -> float | None:
     """在 `u` 局部坐标系降采样 0.5× 计算有效重叠区高通 NCC（用于 6-DOF 前后质量门控）。"""
     mu_inv = _invert_affine_2x3(m_u)
@@ -62,8 +63,8 @@ def _edge_overlap_hp_ncc(
     hv = cv2.resize(hp_v, (sw, sh), interpolation=cv2.INTER_AREA)
     vu = cv2.resize(val_u.astype(np.uint8), (sw, sh), interpolation=cv2.INTER_NEAREST) > 0
     vv = cv2.resize(val_v.astype(np.uint8), (sw, sh), interpolation=cv2.INTER_NEAREST) > 0
-    hv_w = cv2.warpAffine(hv, s_mat, (sw, sh), flags=cv2.INTER_LINEAR, borderValue=0.0)
-    vv_w = cv2.warpAffine(vv.astype(np.uint8), s_mat, (sw, sh), flags=cv2.INTER_NEAREST, borderValue=0) > 0
+    hv_w = cv2.warpAffine(hv, s_mat, (sw, sh), flags=cv2.INTER_LINEAR)
+    vv_w = cv2.warpAffine(vv.astype(np.uint8), s_mat, (sw, sh), flags=cv2.INTER_NEAREST) > 0
     ov = vu & vv_w
     if int(np.count_nonzero(ov)) < 200:
         return None
@@ -74,9 +75,9 @@ def _edge_overlap_hp_ncc(
 
 
 def _check_affine_bounds(
-    m_aff: np.ndarray,
-    m_rig: np.ndarray,
-    t_center: np.ndarray,
+    m_aff: Frame,
+    m_rig: Frame,
+    t_center: Frame,
     *,
     scale_range: tuple[float, float] = (0.96, 1.04),
     max_shear: float = 0.035,
@@ -106,8 +107,8 @@ def _check_affine_bounds(
 
 
 def _find_ocean_reef_centers(
-    ocean_u: np.ndarray,
-    val_u: np.ndarray,
+    ocean_u: MaskBool,
+    val_u: MaskBool,
     ox0: int,
     oy0: int,
     ox1: int,
@@ -151,10 +152,10 @@ def _find_ocean_reef_centers(
 
 def _find_extra_overlapping_pairs(
     nodes: Sequence[int],
-    rigid_transforms: dict[int, np.ndarray],
+    rigid_transforms: dict[int, Frame],
     seen_pairs: set[tuple[int, int]],
-    oceans: dict[int, np.ndarray],
-    vals: dict[int, np.ndarray],
+    oceans: dict[int, MaskBool],
+    vals: dict[int, MaskBool],
     tw: int,
     th: int,
     *,
@@ -218,10 +219,10 @@ def _find_extra_overlapping_pairs(
 
 def _collect_patch_correspondences(
     active_pairs: Sequence[tuple[int, int]],
-    rigid_transforms: dict[int, np.ndarray],
-    hps: dict[int, np.ndarray],
-    vals: dict[int, np.ndarray],
-    oceans: dict[int, np.ndarray],
+    rigid_transforms: dict[int, Frame],
+    hps: dict[int, Frame],
+    vals: dict[int, MaskBool],
+    oceans: dict[int, MaskBool],
     tw: int,
     th: int,
     *,
@@ -330,14 +331,14 @@ def _collect_patch_correspondences(
 
 
 def refine_tiles_affine_6dof(
-    strips: Sequence[np.ndarray],
-    rigid_transforms: dict[int, np.ndarray],
+    strips: Sequence[Frame],
+    rigid_transforms: dict[int, Frame],
     edges: Sequence[tuple[int, int, Any, float]],
     root: int,
     *,
-    tile_valid_mask: np.ndarray | None = None,
-    dyn_masks: Sequence[np.ndarray] | None = None,
-    player_masks: Sequence[np.ndarray | None] | None = None,
+    tile_valid_mask: MaskBool | None = None,
+    dyn_masks: Sequence[MaskBool] | None = None,
+    player_masks: Sequence[MaskBool | None] | None = None,
     grid_rows: int = 4,
     grid_cols: int = 5,
     patch_px: int = 44,
@@ -350,7 +351,7 @@ def refine_tiles_affine_6dof(
     max_shear: float = 0.035,
     max_angle_delta_deg: float = 3.0,
     max_shift_px: float = 22.0,
-) -> tuple[dict[int, np.ndarray], dict[str, Any]]:
+) -> tuple[dict[int, Frame], dict[str, Any]]:
     """重叠非海高纹理区 `4×5` 块模板匹配 + Tikhonov 正则 6-DOF 仿射精配，越界或无增益自动回退刚体解。"""
     nodes = sorted(rigid_transforms.keys())
     if len(nodes) < 2 or not edges:
@@ -366,9 +367,9 @@ def refine_tiles_affine_6dof(
     if tile_valid_mask is not None and tile_valid_mask.shape[:2] == (th, tw):
         base_val &= np.asarray(tile_valid_mask, dtype=bool)
 
-    hps: dict[int, np.ndarray] = {}
-    vals: dict[int, np.ndarray] = {}
-    oceans: dict[int, np.ndarray] = {}
+    hps: dict[int, Frame] = {}
+    vals: dict[int, MaskBool] = {}
+    oceans: dict[int, MaskBool] = {}
     for u in nodes:
         st = strips[u]
         vm = base_val.copy()
@@ -460,7 +461,7 @@ def refine_tiles_affine_6dof(
             return (dict(rigid_transforms), {"applied": False, "corrs": len(corrs), "accepted_tiles": 0})
         p_x, p_y = sol[:, 0], sol[:, 1]
 
-    cand: dict[int, np.ndarray] = {}
+    cand: dict[int, Frame] = {}
     accepted_tiles = rejected_tiles = 0
     for u in nodes:
         b = 3 * idx_map[u]

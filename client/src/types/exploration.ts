@@ -60,6 +60,13 @@ export const explorationFeatures = [
     defaultValue: false,
   },
   {
+    key: 'AssistHarvestStats',
+    category: 'activity' as ExplorationCategory,
+    label: '常驻收获统计',
+    description: '常驻监测左侧获得提示与焕彩对白，自动记录手动或辅助获得的钓鱼、赶海与捕虫收获。',
+    defaultValue: true,
+  },
+  {
     key: 'AssistRhythm',
     category: 'activity' as ExplorationCategory,
     label: '自动节奏挑战',

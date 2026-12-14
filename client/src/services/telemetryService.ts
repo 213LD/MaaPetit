@@ -9,6 +9,7 @@
 import { isDebugVersion } from '@/services/updateService';
 import { createDefaultOptionValue, sanitizeOptionValue } from '@/stores/helpers';
 import type {
+  InputItem,
   OptionDefinition,
   OptionValue,
   ProjectInterface,
@@ -41,7 +42,7 @@ const MAX_OPTION_VALUE_LENGTH = 512;
 const summarizeInputValue = (
   value: string,
   pipelineType?: 'string' | 'int' | 'bool',
-  inputType?: 'text' | 'file' | 'time' | 'key',
+  inputType?: InputItem['input_type'],
   password?: boolean,
 ): string => {
   if (password) return value ? 'filled' : 'empty';

@@ -41,6 +41,7 @@ export interface ClientConfigSnapshotInput {
   hdrCaptureMode?: string;
   hdrBrightness?: number;
   minimizeToTray?: boolean;
+  releaseWindowWhenIdle?: boolean;
   webServerEnabled?: boolean;
   allowLanAccess?: boolean;
   logRetentionDays?: number;
@@ -204,6 +205,7 @@ export function buildClientConfigSnapshot(
   push('hdrCaptureMode', input.hdrCaptureMode);
   push('hdrBrightness', input.hdrBrightness);
   push('minimizeToTray', input.minimizeToTray);
+  push('releaseWindowWhenIdle', input.releaseWindowWhenIdle);
   push('webServerEnabled', input.webServerEnabled);
   push('allowLanAccess', input.allowLanAccess);
   push('logRetentionDays', input.logRetentionDays);
@@ -391,6 +393,7 @@ export async function collectRuntimeDiagnosticContext(): Promise<ClientConfigDia
     hdrCaptureMode: state?.hdrCaptureMode,
     hdrBrightness: state?.hdrBrightness,
     minimizeToTray: state?.minimizeToTray,
+    releaseWindowWhenIdle: state?.releaseWindowWhenIdle,
     webServerEnabled: state?.webServerEnabled,
     allowLanAccess: state?.allowLanAccess,
     logRetentionDays: state?.logRetentionDays,

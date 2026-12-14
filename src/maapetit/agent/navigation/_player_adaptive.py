@@ -19,6 +19,8 @@ import unicodedata
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame
+
 # 固定地图 UI 停用词（全小写用于匹配；绝不包含任何玩家昵称）。
 UI_NAME_STOPWORDS: tuple[str, ...] = (
     "区域负荷显示", "区域负荷", "区域", "负荷", "地图", "返回", "友邻", "设施", "房屋",
@@ -143,7 +145,7 @@ def _edit_distance(a: str, b: str) -> int:
         return abs(len(a) - len(b))
     prev = list(range(len(b) + 1))
     for i, ca in enumerate(a, start=1):
-        curr = [i]
+        curr: list[int] = [i]
         for j, cb in enumerate(b, start=1):
             curr.append(min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + (0 if ca == cb else 1)))
         prev = curr
@@ -199,7 +201,7 @@ def _unit_vec(dx: float, dy: float) -> tuple[float, float]:
     return (round(dx / n, 4), round(dy / n, 4))
 
 
-def _is_floating_name_badge(hsv: np.ndarray, lab: np.ndarray, box: tuple[int, int, int, int]) -> tuple[bool, float]:
+def _is_floating_name_badge(hsv: Frame, lab: Frame, box: tuple[int, int, int, int]) -> tuple[bool, float]:
     """验证文字框是否具有「白字（`S<=55, V>=200`）+ 紧邻深色描边（`L<=142`）」浮动标签特征。"""
     h, w = hsv.shape[:2]
     x, y, bw, bh = box
@@ -224,8 +226,8 @@ def _is_floating_name_badge(hsv: np.ndarray, lab: np.ndarray, box: tuple[int, in
 
 
 def _find_edge_arrow_near_box(
-    hsv: np.ndarray,
-    lab: np.ndarray,
+    hsv: Frame,
+    lab: Frame,
     box: tuple[int, int, int, int],
     vp: tuple[int, int, int, int],
     scale: float,
@@ -301,8 +303,8 @@ def _find_edge_arrow_near_box(
 
 
 def _scan_visual_offscreen_indicators(
-    hsv: np.ndarray,
-    lab: np.ndarray,
+    hsv: Frame,
+    lab: Frame,
     vp: tuple[int, int, int, int],
     scale: float,
     is_full: bool,
@@ -398,7 +400,7 @@ def _scan_visual_offscreen_indicators(
 
 def _extract_ocr_boxes(
     ocr_fn: Callable[..., Any] | None,
-    frame: np.ndarray,
+    frame: Frame,
     vp: tuple[int, int, int, int],
     *,
     planet_name: str | None = None,
@@ -448,7 +450,7 @@ def _boxes_close(a: tuple[int, int, int, int], b: tuple[int, int, int, int], tol
 
 
 def detect_offscreen_name_indicators(
-    frame: np.ndarray | None,
+    frame: Frame | None,
     *,
     ocr_fn: Callable[..., Any] | None = None,
     self_name: str | None = None,
@@ -516,11 +518,11 @@ def _fuse_arrow_heading(
 
 
 def _search_below_name_label(
-    hsv: np.ndarray,
-    lab: np.ndarray,
+    hsv: Frame,
+    lab: Frame,
     box: tuple[int, int, int, int],
     scale: float,
-    extract_yaw_fn: Callable[[np.ndarray, float, float], float | None],
+    extract_yaw_fn: Callable[[Frame, float, float], float | None],
     feet_back_ratio: float,
 ) -> tuple[str, tuple[float, float], tuple[float, float] | None, float | None, float, bool]:
     """先在名字正下方定位 3D 角色方块，再绕方块 360° 完整搜索橙色朝向三角并融合航向。"""
@@ -653,7 +655,7 @@ def _search_below_name_label(
 
 
 def _read_roi_text_scored(
-    ocr_fn: Callable[..., Any], frame: np.ndarray, roi: tuple[int, int, int, int],
+    ocr_fn: Callable[..., Any], frame: Frame, roi: tuple[int, int, int, int],
     fallback_fn: Callable[..., str], min_score: float = 0.60,
 ) -> str:
     try:
@@ -674,11 +676,11 @@ def _read_roi_text_scored(
 
 
 def locate_player_adaptive_impl(
-    frame: np.ndarray | None,
+    frame: Frame | None,
     *,
     detect_poses_fn: Callable[..., list[Any]],
     read_roi_text_fn: Callable[..., str],
-    extract_yaw_fn: Callable[[np.ndarray, float, float], float | None],
+    extract_yaw_fn: Callable[[Frame, float, float], float | None],
     feet_back_ratio: float,
     ocr_fn: Callable[..., Any] | None = None,
     self_name: str | None = None,

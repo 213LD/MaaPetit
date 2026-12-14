@@ -23,6 +23,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame, MaskBool
 from ._player_adaptive import (
     ADAPTIVE_VIEWPORT_1280,
     FIXED_UI_EXCLUSIONS_1280,
@@ -84,7 +85,7 @@ def _scale_roi(roi: tuple[int, int, int, int], w: int, h: int) -> tuple[int, int
     return (x0, y0, x1, y1)
 
 
-def is_star_sea_island(bgr: np.ndarray | None) -> bool:
+def is_star_sea_island(bgr: Frame | None) -> bool:
     """检测右上角 F2 左侧橙黄门形「回家」按钮，区分星海航行岛与主星球（支持任意分辨率）。"""
     if bgr is None or getattr(bgr, "ndim", 0) != 3 or bgr.shape[2] < 3:
         return False
@@ -134,7 +135,7 @@ def is_star_sea_island(bgr: np.ndarray | None) -> bool:
     return ring_ratio <= 0.12 and (ratio - ring_ratio) >= 0.18
 
 
-def _reflection_iou(mask: np.ndarray, v: np.ndarray, idx: int, cx: float, cy: float) -> float:
+def _reflection_iou(mask: Frame, v: Frame, idx: int, cx: float, cy: float) -> float:
     """把 `mask` 关于「顶点 `idx` → 对边中点」这条直线镜像，与自身求 IoU。"""
     other = [j for j in range(3) if j != idx]
     axis = 0.5 * (v[other[0]] + v[other[1]]) - v[idx]
@@ -149,13 +150,13 @@ def _reflection_iou(mask: np.ndarray, v: np.ndarray, idx: int, cx: float, cy: fl
     m[:, :2] = refl
     m[:, 2] = c - refl @ c
     warped = cv2.warpAffine(mask, m, (mask.shape[1], mask.shape[0]),
-                            flags=cv2.INTER_NEAREST, borderValue=0) > 127
+                            flags=cv2.INTER_NEAREST) > 127
     here = mask > 127
     union = int(np.count_nonzero(warped | here))
     return float(np.count_nonzero(warped & here)) / union if union else 0.0
 
 
-def _extract_yaw_from_contour(cnt: np.ndarray, local_cx: float, local_cy: float) -> float | None:
+def _extract_yaw_from_contour(cnt: Frame, local_cx: float, local_cy: float) -> float | None:
     """用 `minEnclosingTriangle` 底边对顶点求正北顺时针罗盘航向 `[0, 360)`。
 
     顶点（底边的对面）由三候选的镜像对称 IoU 决定，不再用长短边比阈值，原因见模块 docstring。
@@ -174,7 +175,7 @@ def _extract_yaw_from_contour(cnt: np.ndarray, local_cx: float, local_cy: float)
     mw = int(np.ceil(v[:, 0].max()) - x0) + 5
     mh = int(np.ceil(v[:, 1].max()) - y0) + 5
     mask = np.zeros((max(1, mh), max(1, mw)), dtype=np.uint8)
-    cv2.fillPoly(mask, [np.round(pts - [x0, y0]).astype(np.int32)], 255)
+    cv2.fillPoly(mask, [np.round(pts - [x0, y0]).astype(np.int32)], (255,))
     vv = v - [x0, y0]
     cxl, cyl = float(local_cx) - x0, float(local_cy) - y0
     scores = [_reflection_iou(mask, vv, i, cxl, cyl) for i in range(3)]
@@ -220,7 +221,7 @@ def _estimate_name_roi(
     return (x0, y0, x1 - x0, y1 - y0)
 
 
-def _build_search_roi_mask(w: int, h: int, apply_ui_mask: bool | None) -> np.ndarray:
+def _build_search_roi_mask(w: int, h: int, apply_ui_mask: bool | None) -> MaskBool:
     use_ui = (w >= 960 and h >= 540 and abs((w / float(h)) - (16.0 / 9.0)) < 0.25) if apply_ui_mask is None else bool(apply_ui_mask)
     if not use_ui:
         return np.ones((h, w), dtype=bool)
@@ -234,7 +235,7 @@ def _build_search_roi_mask(w: int, h: int, apply_ui_mask: bool | None) -> np.nda
 
 
 def detect_map_player_poses(
-    bgr: np.ndarray | None,
+    bgr: Frame | None,
     *,
     apply_ui_mask: bool | None = None,
     min_area: int = 24,
@@ -354,7 +355,7 @@ def detect_map_player_poses(
 
 
 def detect_map_player_pose(
-    bgr: np.ndarray | None,
+    bgr: Frame | None,
     *,
     apply_ui_mask: bool | None = None,
 ) -> PlayerArrowPose | None:
@@ -364,7 +365,7 @@ def detect_map_player_pose(
 
 
 def detect_map_player_arrow(
-    bgr: np.ndarray | None,
+    bgr: Frame | None,
     *,
     apply_ui_mask: bool | None = None,
 ) -> tuple[float, float] | None:
@@ -379,7 +380,7 @@ def _normalize_name(text: str | None) -> str:
     return "".join(str(text or "").split()).lower()
 
 
-def _read_roi_text(ocr_fn: Callable[..., Any], bgr: np.ndarray, roi: tuple[int, int, int, int]) -> str:
+def _read_roi_text(ocr_fn: Callable[..., Any], bgr: Frame, roi: tuple[int, int, int, int]) -> str:
     try:
         raw = ocr_fn(roi=roi, frame=bgr)
     except TypeError:
@@ -398,7 +399,7 @@ def _name_match_score(observed: str, target: str) -> float:
 
 
 def locate_player_adaptive(
-    frame: np.ndarray | None,
+    frame: Frame | None,
     *,
     ocr_fn: Callable[..., Any] | None = None,
     self_name: str | None = None,
@@ -430,7 +431,7 @@ def locate_player_adaptive(
 
 
 def match_self_player_pose(
-    bgr: np.ndarray | None,
+    bgr: Frame | None,
     *,
     ocr_fn: Callable[..., Any] | None = None,
     self_name: str | None = None,

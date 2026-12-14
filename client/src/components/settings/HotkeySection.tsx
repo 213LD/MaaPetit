@@ -5,6 +5,7 @@ import { useAppStore } from '@/stores/appStore';
 import { useShallow } from 'zustand/react/shallow';
 import { SwitchButton, buildHotkeyCombo } from '@/components/FormControls';
 import { DesktopOnlyWrapper } from '@/components/ui/DesktopOnlyWrapper';
+import { isWaylandSession, isWindowsOS } from '@/utils/paths';
 import { HelpTip } from '@/components/ui/HelpTip';
 import { KeycapButton } from '@/components/ui/KeycapButton';
 
@@ -31,7 +32,22 @@ export function HotkeySection() {
     })),
   );
   const globalHotkeyError = useAppStore((state) => state.globalHotkeyError);
+  const backendOS = useAppStore((state) => state.backendOS);
   const [recordingField, setRecordingField] = useState<HotkeyField | null>(null);
+
+  /**
+   * 鼠标侧键 / 中键只能由 Windows 后端消费：Rust 的 `set_mouse_hotkeys` 整个实现包在
+   * `#[cfg(windows)]` 里，其他平台是空函数。Linux 上继续允许录制等于记录一个
+   * 永远不会触发的快捷键，而且界面看不出它没生效 —— 直接不让录。
+   */
+  const mouseKeysSupported = isWindowsOS(backendOS);
+
+  /**
+   * Wayland 会话下全局快捷键不可靠：`tauri-plugin-global-shortcut` 的 Linux 实现是
+   * X11 `XGrabKey`，拿不到 Wayland 原生窗口的按键，注册会“成功”但按下去没反应。
+   * 这里只提示、不禁用 —— X11 会话仍然可用。
+   */
+  const waylandSession = isWaylandSession();
 
   const formatHotkeyDisplay = (value: string): string => {
     if (value === 'MouseMiddle') return t('mouseKey.middleFull');
@@ -78,6 +94,11 @@ export function HotkeySection() {
     const onMouseDown = (e: MouseEvent) => {
       const onActiveKeycap = isTargetActiveKeycap(e.target);
       if (onActiveKeycap) {
+        // 当前平台不支持鼠标键时不要录制，否则会记下一个永远不会触发的快捷键。
+        if (!mouseKeysSupported) {
+          finishRecording();
+          return;
+        }
         const mouseName = MOUSE_BUTTON_NAMES[e.button];
         if (mouseName) {
           e.preventDefault();
@@ -115,7 +136,7 @@ export function HotkeySection() {
       window.removeEventListener('blur', onWindowBlur);
       document.documentElement.dataset.maapetitKeyCapture = String(Date.now() + 300);
     };
-  }, [recordingField, setHotkeys]);
+  }, [recordingField, setHotkeys, mouseKeysSupported]);
 
   const rows: ReadonlyArray<{
     field: HotkeyField;
@@ -138,7 +159,12 @@ export function HotkeySection() {
     {
       field: 'toggleDialogue',
       label: t('residentAssist.hotkeyToggleLabel'),
-      desc: '支持键盘按键、组合键以及鼠标侧键 1 / 侧键 2 / 中键',
+      desc: mouseKeysSupported
+        ? '支持键盘按键、组合键以及鼠标侧键 1 / 侧键 2 / 中键'
+        : t(
+            'settings.hotkeysMouseKeysUnsupported',
+            '当前系统只支持键盘按键与组合键；鼠标侧键与中键仅 Windows 可用',
+          ),
       value: toggleDialogueKey,
     },
   ];
@@ -205,6 +231,13 @@ export function HotkeySection() {
                 />
               </div>
             </div>
+
+            {waylandSession && (hotkeys.globalEnabled ?? false) && (
+              <div className="px-4 py-3 border-t border-border flex items-start gap-2 text-xs leading-5 text-warning">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>{t('settings.hotkeysWaylandWarning')}</span>
+              </div>
+            )}
           </div>
 
           {hasConflict && (
