@@ -1,7 +1,7 @@
 """Explore pending cooking cards through the visible Windows cooking UI."""
-from contextlib import contextmanager
 from uuid import uuid4
 from maapetit.agent import diagnostics
+from maapetit.agent.progress_overlay import progress_overlay
 from maapetit.agent.recipe_history import history_path, load_names, save_names
 from maapetit.agent.recipe_result import finish_cooking, RejectedIngredient, rejected_ingredient
 from maapetit.agent.recipe_inventory import (
@@ -266,37 +266,6 @@ def finish_batch(rt, show, mode, reason, completed=0, skipped=0):
         show(message)
         rt.sleep(.25)
     return not rt.stopped
-
-
-@contextmanager
-def progress_overlay(runtime):
-    info = runtime.controller.info
-    hwnd = info.get("hwnd") if isinstance(info, dict) else None
-    if sys.platform != "win32" or not hwnd:
-        yield lambda text: None
-        return
-
-    from maapetit.agent.recipe_hint_window import (
-        Overlay, configure_dpi, game_is_foreground, restore_dpi, service_messages,
-    )
-
-    prev_dpi = configure_dpi()
-    overlay = None
-    try:
-        overlay = Overlay()
-
-        def show(text):
-            service_messages()
-            if game_is_foreground(hwnd):
-                overlay.display(hwnd, text)
-            else:
-                overlay.hide()
-
-        yield show
-    finally:
-        if overlay is not None:
-            overlay.close()
-        restore_dpi(prev_dpi)
 
 
 def remove_button(frame, center):
