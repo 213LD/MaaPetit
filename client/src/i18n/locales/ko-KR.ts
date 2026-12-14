@@ -2174,6 +2174,8 @@ export default {
     untitledWindow: '(제목 없음)',
     helpTipLabel: '상세 설명',
     helpTipSuffix: '{{label}} 설명',
+    showInput: '{{label}} 표시',
+    hideInput: '{{label}} 숨기기',
     inputFormatError: '입력이 필요한 형식과 일치하지 않습니다',
     invalidDownloadPath: '잘못된 다운로드 경로입니다',
     screencapTimeout: '화면 캡처 시간이 초과되었습니다',

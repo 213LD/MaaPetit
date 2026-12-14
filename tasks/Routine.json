@@ -60,6 +60,26 @@
         }
       ]
     },
+    "StarVisit_Code": {
+      "type": "input",
+      "label": "$option.StarVisit_Code.label",
+      "description": "$option.StarVisit_Code.description",
+      "inputs": [
+        {
+          "name": "star_code",
+          "label": "$option.StarVisit_Code.label",
+          "password": true,
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_StarVisit": {
+          "custom_action_param": {
+            "star_code": "{star_code}"
+          }
+        }
+      }
+    },
     "Redeem_Codes": {
       "type": "input",
       "label": "$option.Redeem_Codes.label",
@@ -598,6 +618,16 @@
         "NpcChat_Rounds",
         "NpcChat_NavMode"
       ]
+    },
+    {
+      "name": "star_visit",
+      "label": "$task.star_visit.label",
+      "description": "$task.star_visit.description",
+      "group": ["experimental"],
+      "default_check": false,
+      "entry": "MaaPetit_StarVisit",
+      "controller": ["petit_windows"],
+      "option": ["StarVisit_Code"]
     },
     {
       "name": "redeem_codes",

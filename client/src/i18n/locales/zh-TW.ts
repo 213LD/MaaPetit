@@ -2144,6 +2144,8 @@ export default {
     untitledWindow: '(無標題)',
     helpTipLabel: '說明',
     helpTipSuffix: '{{label}}說明',
+    showInput: '顯示{{label}}',
+    hideInput: '隱藏{{label}}',
     inputFormatError: '輸入不符合格式要求',
     invalidDownloadPath: '下載路徑無效',
     screencapTimeout: '取得截圖逾時',

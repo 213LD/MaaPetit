@@ -19,6 +19,8 @@ import { findMxuOptionByKey } from '@/types/specialTasks';
 import clsx from 'clsx';
 import {
   AlertCircle,
+  Eye,
+  EyeOff,
   CircleHelp,
   Loader2,
   FileText,
@@ -337,6 +339,48 @@ function OptionDescription({
 }
 
 /** 输入字段组件，支持验证 */
+export function MaskedOptionInput({
+  label, className, disabled, ...props
+}: React.ComponentProps<typeof TextInput> & { label: string }) {
+  const [revealed, setRevealed] = useState(false);
+
+  useEffect(() => {
+    if (disabled) setRevealed(false);
+  }, [disabled]);
+
+  const visible = revealed && !disabled;
+  const hint = i18n.t(visible ? 'taskRuntime.hideInput' : 'taskRuntime.showInput', { label });
+  const Icon = visible ? EyeOff : Eye;
+
+  return (
+    <div
+      className={clsx('relative', className)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setRevealed(false);
+      }}
+    >
+      <TextInput
+        {...props}
+        disabled={disabled}
+        type={visible ? 'text' : 'password'}
+        sensitive
+        className="w-full !pr-9 [&::-ms-reveal]:hidden"
+      />
+      <button
+        type="button"
+        title={hint}
+        aria-label={hint}
+        aria-pressed={visible}
+        disabled={disabled}
+        onClick={() => setRevealed((current) => !current)}
+        className="absolute right-1 top-1/2 -translate-y-1/2 rounded p-1.5 text-text-muted hover:text-text-primary focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+      >
+        <Icon aria-hidden="true" className="h-4 w-4" />
+      </button>
+    </div>
+  );
+}
+
 function InputField({
   input,
   defaultDirectory,
@@ -444,6 +488,16 @@ function InputField({
             disabled={disabled}
             className={controlClassName}
           />
+        ) : input.password ? (
+          <MaskedOptionInput
+            label={stripInlineRichText(inputLabel)}
+            value={value}
+            onChange={onChange}
+            placeholder={inputPlaceholder}
+            disabled={disabled}
+            hasError={!!validationError || forceError}
+            className={controlClassName}
+          />
         ) : (
           <TextInput
             value={value}
@@ -452,13 +506,7 @@ function InputField({
             disabled={disabled}
             hasError={!!validationError || forceError}
             className={controlClassName}
-            type={
-              input.password
-                ? 'password'
-                : input.pipeline_type === 'int' && !useValidatedNumericText
-                  ? 'number'
-                  : 'text'
-            }
+            type={input.pipeline_type === 'int' && !useValidatedNumericText ? 'number' : 'text'}
             inputMode={input.pipeline_type === 'int' ? 'numeric' : undefined}
             step={input.pipeline_type === 'int' && !useValidatedNumericText ? 1 : undefined}
             integerOnly={input.pipeline_type === 'int' && !useValidatedNumericText}
@@ -890,7 +938,7 @@ export function OptionEditor({
 
           return (
             <InputField
-              key={input.name}
+              key={input.password ? [instanceId, taskId, optionKey, input.name].join(':') : input.name}
               input={input}
               defaultDirectory={screenshotDirectories.get(optionKey)}
               labelContent={inline ? labelContent : undefined}

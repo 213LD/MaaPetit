@@ -82,6 +82,7 @@ interface TextInputProps {
   hasError?: boolean;
   className?: string;
   type?: 'text' | 'number' | 'password';
+  sensitive?: boolean;
   inputMode?: React.HTMLAttributes<HTMLInputElement>['inputMode'];
   step?: number;
   integerOnly?: boolean;
@@ -120,6 +121,7 @@ export function TextInput({
   hasError,
   className,
   type = 'text',
+  sensitive = type === 'password',
   inputMode,
   step,
   integerOnly,
@@ -127,7 +129,8 @@ export function TextInput({
   return (
     <input
       type={type}
-      autoComplete={type === 'password' ? 'off' : undefined}
+      autoComplete={sensitive ? 'off' : undefined}
+      spellCheck={sensitive ? false : undefined}
       value={value}
       onChange={(e) => {
         if (!integerOnly) {

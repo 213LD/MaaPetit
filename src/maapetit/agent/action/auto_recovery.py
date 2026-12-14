@@ -13,6 +13,11 @@ from maapetit.agent.daily.runtime import FULL_ROI, OCRHit, Runtime
 from maapetit.agent.navigation.controller import relative_camera
 from maapetit.agent.registration import agent_action
 from maapetit.agent.task_control import task_time
+from maapetit.agent.visit_status import (
+    has_visit_skip_prompt as _has_visit_skip_prompt,
+    visit_rejection as _visit_rejection,
+    visit_status_text as _visit_status_text,
+)
 
 # Coordinates in normalized 1280x720 game frames. Only scan the phone's app grid.
 _PHONE_GRID_ROI = (118, 169, 367, 397)
@@ -23,15 +28,9 @@ _FRIENDS_TAB_ROI = (227, 10, 216, 69)
 _ENTRY_UI_ROI = (118, 10, 367, 556)
 _FRIEND_INTERACT_ROI = (1035, 628, 223, 67)
 _VISIT_PLANET_ROI = (1015, 280, 260, 340)
-_VISIT_REJECTIONS = (
-    (re.compile("该星球正在建设中暂时无法拜访"), "星球正在建设中"),
-    (re.compile("目标星球主人.{0,40}?正忙没有回应拜访请求"), "目标星球主人正忙，没有回应拜访请求"),
-    (re.compile("对方已关闭访问权限"), "对方已关闭访问权限"),
-)
 _VISIT_REQUEST_SENT = "访问请求已发出"
 _VISIT_RESULT_TIMEOUT_S = 90.0
 _VISIT_WARNING_INTERVAL_S = 0.30
-_VISIT_SKIP_ROI = (920, 0, 360, 180)
 _VISIT_WARNING_CLEAR_CHECKS = 14
 _RETURN_HOME_ROI = (740, 43, 155, 57)
 _RETURN_HOME_ICON_OFFSET_Y = 30
@@ -149,36 +148,6 @@ def _click_friend_ui_label(
     if not expired() and not runtime.stopped:
         runtime.log(f"自动复位：未识别到唯一的「{label}」，停止本次操作。")
     return False
-
-
-def _visit_status_text(labels: list[tuple[str, OCRHit]]) -> str:
-    # Ignore punctuation and OCR line splits in the displayed toast.
-    return "".join(ch for label, _ in labels for ch in label if ch.isalnum())
-
-
-def _visit_rejection(text: str) -> str | None:
-    return next((reason for pattern, reason in _VISIT_REJECTIONS if pattern.search(text)), None)
-
-
-def _has_visit_skip_prompt(labels: list[tuple[str, OCRHit]]) -> bool:
-    x, y, w, h = _VISIT_SKIP_ROI
-    escape_keys = []
-    skip_labels = []
-    for label, hit in labels:
-        cx, cy = hit.center
-        if not (x <= cx < x + w and y <= cy < y + h):
-            continue
-        token = "".join(ch for ch in label.casefold() if ch.isalnum())
-        if token == "esc跳过":
-            return True
-        if token == "esc":
-            escape_keys.append((cx, cy))
-        elif token == "跳过":
-            skip_labels.append((cx, cy))
-    return any(
-        0 < sx - ex <= 140 and abs(sy - ey) <= 24
-        for ex, ey in escape_keys for sx, sy in skip_labels
-    )
 
 
 def _wait_for_visit_result(

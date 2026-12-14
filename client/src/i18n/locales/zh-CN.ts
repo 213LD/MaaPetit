@@ -2153,6 +2153,8 @@ export default {
     untitledWindow: '(无标题)',
     helpTipLabel: '说明',
     helpTipSuffix: '{{label}}说明',
+    showInput: '显示{{label}}',
+    hideInput: '隐藏{{label}}',
     inputFormatError: '输入不符合格式要求',
     invalidDownloadPath: '下载路径无效',
     screencapTimeout: '获取截图超时',

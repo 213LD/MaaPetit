@@ -2209,6 +2209,8 @@ export default {
     untitledWindow: '(Untitled)',
     helpTipLabel: 'Details',
     helpTipSuffix: '{{label}} details',
+    showInput: 'Show {{label}}',
+    hideInput: 'Hide {{label}}',
     inputFormatError: 'Input does not match the required format',
     invalidDownloadPath: 'Invalid download path',
     screencapTimeout: 'Screen capture timed out',

@@ -2186,6 +2186,8 @@ export default {
     untitledWindow: '(タイトルなし)',
     helpTipLabel: '詳細',
     helpTipSuffix: '{{label}}の詳細',
+    showInput: '{{label}}を表示',
+    hideInput: '{{label}}を隠す',
     inputFormatError: '入力が指定の形式に一致しません',
     invalidDownloadPath: 'ダウンロードパスが無効です',
     screencapTimeout: 'スクリーンショットの取得がタイムアウトしました',
