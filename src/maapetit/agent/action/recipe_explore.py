@@ -1361,6 +1361,9 @@ class RecipeExploreAction(CustomAction):
     def run(self, context, argv):
         params = parse_custom_param(argv.custom_action_param)
         if params.get("mode") not in ("catalog", "pending", "current"):
+            from maapetit.agent.telemetry import record_task_metrics
+
+            record_task_metrics(mode="hint_overlay")
             return RecipeHintAction().run_overlay(context)
         # Sequential pipeline overrides replace custom_action_param as a whole.
         # Use attach for the independent quality selector so it cannot reset the mode.
@@ -1374,4 +1377,18 @@ class RecipeExploreAction(CustomAction):
             return self.explore(rt, params, show)
 
     def explore(self, rt, params, show):
-        return _ExploreSession(rt, params, show).run()
+        from maapetit.agent.telemetry import record_task_metrics
+
+        session = _ExploreSession(rt, params, show)
+        try:
+            return session.run()
+        finally:
+            record_task_metrics(
+                mode=session.mode,
+                max_quality=session.max_quality,
+                runs=session.runs,
+                new_unlocked=max(0, len(session.history) - len(session.archived)),
+                reused_catalog=session.reuse,
+                missed_cards=len(session.missed),
+                stop_reason=session.failure_reason or ("manual_stop" if rt.stopped else ""),
+            )

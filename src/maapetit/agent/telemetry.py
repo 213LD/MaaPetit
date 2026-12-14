@@ -38,7 +38,7 @@ ROOT = app_root()
 _TELEMETRY_QUOTA_FILE = ROOT / "config" / "telemetry_quota.json"
 _MAX_VERSION_LEN = 24
 _TELEMETRY_QUOTA = DailyQuotaStore(max_version_len=_MAX_VERSION_LEN, once_flag_key="env_sent")
-DAILY_EVENT_LIMIT = 24
+DAILY_EVENT_LIMIT = 40
 
 
 class _FallbackSentinel(enum.Enum):
@@ -336,6 +336,13 @@ def emit_env_profile_once(
     perf = get_perf_summary()
     disp = _read_display_metrics()
     os_name = "windows" if os.name == "nt" else ("macos" if sys.platform == "darwin" else "linux")
+    os_major: str | None = None
+    if os.name == "nt":
+        try:
+            winver = sys.getwindowsversion()
+            os_major = "win11" if (winver.major >= 10 and winver.build >= 22000) else f"win{winver.major}"
+        except Exception:
+            os_major = None
     try:
         from maapetit.agent.ort_ctypes import current_ort_provider
 
@@ -349,6 +356,11 @@ def emit_env_profile_once(
         **disp,
         **perf,
     }
+    if os_major:
+        payload["os_major"] = os_major
+    cpu_cores = os.cpu_count()
+    if isinstance(cpu_cores, int) and cpu_cores > 0:
+        payload["cpu_cores"] = cpu_cores
     if "hdr" in env_meta:
         payload["hdr"] = bool(env_meta["hdr"])
     if "hdr_tonemap" in env_meta:

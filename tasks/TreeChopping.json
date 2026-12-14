@@ -10,6 +10,7 @@
           "name": "line",
           "label": "$option.TreeChopping_Route.case.line",
           "option": [
+            "TreeChopping_LineDetector",
             "TreeChopping_SunHours",
             "TreeChopping_ChopHold",
             "TreeChopping_AutoEat"
@@ -205,6 +206,36 @@
           }
         }
       }
+    },
+    "TreeChopping_LineDetector": {
+      "type": "select",
+      "label": "$option.TreeChopping_LineDetector.label",
+      "description": "$option.TreeChopping_LineDetector.description",
+      "default_case": "cv",
+      "cases": [
+        {
+          "name": "cv",
+          "label": "$option.TreeChopping_LineDetector.case.cv",
+          "pipeline_override": {
+            "MaaPetit_TreeChopping": {
+              "custom_action_param": {
+                "line_detector": "cv"
+              }
+            }
+          }
+        },
+        {
+          "name": "ai",
+          "label": "$option.TreeChopping_LineDetector.case.ai",
+          "pipeline_override": {
+            "MaaPetit_TreeChopping": {
+              "custom_action_param": {
+                "line_detector": "ai"
+              }
+            }
+          }
+        }
+      ]
     },
     "TreeChopping_SunHours": {
       "type": "input",

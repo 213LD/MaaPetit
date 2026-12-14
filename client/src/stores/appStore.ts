@@ -561,6 +561,16 @@ export const useAppStore = create<AppState>()(
       const blocked = isTelemetryBlockedByBuild(get().projectInterface);
       set({ helpImproveCoastalSamples: blocked ? false : enabled });
     },
+    setAllHelpImprove: (enabled) => {
+      const blocked = isTelemetryBlockedByBuild(get().projectInterface);
+      const next = blocked ? false : enabled;
+      set({
+        helpImproveSoftware: next,
+        helpImproveUsageTelemetry: next,
+        helpImproveCoastalSamples: next,
+      });
+      setTelemetryEnabled(next, false);
+    },
     addCustomAccent: (accent) => {
       set((state) => ({
         customAccents: [...state.customAccents, accent],

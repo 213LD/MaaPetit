@@ -230,6 +230,8 @@ export interface AppState {
   setHelpImproveSoftware: (enabled: boolean) => void;
   setHelpImproveUsageTelemetry: (enabled: boolean) => void;
   setHelpImproveCoastalSamples: (enabled: boolean) => void;
+  /** 一键开启或关闭全部「帮助改进软件」遥测与采样开关 */
+  setAllHelpImprove: (enabled: boolean) => void;
   addCustomAccent: (accent: CustomAccent) => void;
   updateCustomAccent: (id: string, accent: CustomAccent) => void;
   removeCustomAccent: (id: string) => void;

@@ -39,6 +39,7 @@ INLAND_SIDE_READY_MIN_Y: float = 275.0
 INLAND_SIDE_READY_MAX_DIST_PX: float = 395.0
 INLAND_LOWER_READY_MIN_Y: float = 430.0
 INLAND_LOWER_READY_MAX_DIST_PX: float = 520.0
+INLAND_BOTTOM_FIRST_Y_WEIGHT: float = 1.5
 
 INLAND_AI_CONF_FISH: float = 0.30
 INLAND_AI_CONF_GOLD: float = 0.36
@@ -242,6 +243,17 @@ def detect_inland_fish_shadows(
     return filtered
 
 
+def _inland_cast_priority_key(fish: FishShadow, *, prioritize_gold: bool) -> tuple[int, float, float]:
+    """Rank ready inland fish bottom-to-top within each quality tier.
+
+    Patrol always advances upward (`-y`), so fish lower on screen (larger `cy`) will scroll out
+    of view first if we step forward, whereas fish higher on screen lie along our upcoming path.
+    """
+    tier = 0 if (prioritize_gold and fish.is_gold) else 1
+    score = float(fish.dist_to_player) - float(fish.cy) * INLAND_BOTTOM_FIRST_Y_WEIGHT
+    return (tier, score, float(fish.dist_to_player))
+
+
 def filter_castable_inland_fishes(
     fishes: Sequence[FishShadow],
     *,
@@ -249,7 +261,7 @@ def filter_castable_inland_fishes(
     skip_zones: Iterable[SkipZone] = (),
     now: float = 0.0,
 ) -> list[FishShadow]:
-    """Apply quality policy, cast-reach limits, and active spatial skip zones."""
+    """Apply quality policy, cast-reach limits, active spatial skip zones, and bottom-to-top ordering."""
     active_zones = [(zx, zy) for zx, zy, exp in skip_zones if exp > now]
     ranked = select_fish_shadows(list(fishes), target_quality=target_quality)
     out: list[FishShadow] = []
@@ -259,6 +271,8 @@ def filter_castable_inland_fishes(
         if any(math.hypot(fish.cx - zx, fish.cy - zy) <= SKIP_ZONE_RADIUS_PX for zx, zy in active_zones):
             continue
         out.append(fish)
+    prioritize_gold = str(target_quality or "all").strip().lower() == "gold_priority"
+    out.sort(key=lambda f: _inland_cast_priority_key(f, prioritize_gold=prioritize_gold))
     return out
 
 

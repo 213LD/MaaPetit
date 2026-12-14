@@ -320,6 +320,7 @@
     "custom_action": "maapetit.tree_chopping",
     "custom_action_param": {
       "route_style": "line",
+      "line_detector": "cv",
       "path_tile": "square_stone",
       "chop_tile": "tan_square",
       "custom_path_hsv": "",

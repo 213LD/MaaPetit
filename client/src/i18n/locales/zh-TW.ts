@@ -687,10 +687,14 @@ export default {
       '回報崩潰堆疊、任務鏈路及失敗任務的日誌與錯誤截圖（自動遮罩右下角 UID），用於快速定位故障。',
     helpImproveUsageTelemetry: '匿名功能與效能統計',
     helpImproveUsageTelemetryHint:
-      '回報不含 UID、路徑或聊天內容的任務成敗、釣魚/砍樹效率與解析度/推論後端統計（每台裝置每日最多 24 條），用於衡量版本品質。',
+      '回報不含 UID、路徑或聊天內容的任務成敗、釣魚/砍樹效率與解析度/推論後端統計（每台裝置每日最多 40 條），用於衡量版本品質。',
     helpImproveCoastalSamples: '視覺場景採樣',
     helpImproveCoastalSamplesHint:
       '在釣魚與白線路線任務中低頻上傳已遮罩右下角 UID 的關鍵幀截圖（每台裝置每日最多 8 張，優先異常與暗光場景），用於持續最佳化魚影與白線識別模型。',
+    helpImproveCardHint:
+      '所有回報均不含帳號或明文敏感資訊、截圖自動遮罩右下角 UID，可一鍵全部關閉或分項獨立開關。',
+    helpImproveDisableAll: '一鍵全部關閉',
+    helpImproveEnableAll: '一鍵全部開啟',
     helpImproveSoftwareDisabledHint: '目前為除錯 / 開發版本，已停用匿名資料回報',
     maxLogsPerInstance: '每個實例保留的日誌上限',
     maxLogsPerInstanceHint: '超出上限會自動丟棄最舊的日誌（建議 500～2000）',

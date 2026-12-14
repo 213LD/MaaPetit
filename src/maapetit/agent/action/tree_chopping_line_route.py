@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass
-from typing import assert_never
+from typing import Any, assert_never
 
 from maapetit.agent.coastal_samples import CoastalSampleCollector
 from maapetit.agent.daily.exploration import DialogueDetector, PickupDetector
@@ -41,6 +41,7 @@ from maapetit.agent.tree_chopping_line import (
     GAME_DEFAULT_SUNSET_H,
     game_hour_now,
     observe_line_route,
+    set_line_segmenter,
 )
 from maapetit.agent.tree_chopping_vision import (
     PLAYER_TILE_CENTER_XY,
@@ -144,6 +145,8 @@ def run_line_route(
     reconnect_guard: NetworkReconnectGuard | None = None,
     sunrise_h: float = GAME_DEFAULT_SUNRISE_H,
     sunset_h: float = GAME_DEFAULT_SUNSET_H,
+    line_detector: str = "cv",
+    line_segmenter: Any | None = None,
 ) -> TreeChoppingResult:
     """Follow the white line from the start tile to the road's end, chopping beside every task tile once.
 
@@ -168,8 +171,34 @@ def run_line_route(
     )
     net_guard = NetworkReconnectGuard() if reconnect_guard is None else reconnect_guard
 
+    req_detector = str(line_detector or "cv").strip().lower()
+    if req_detector not in ("cv", "ai"):
+        req_detector = "cv"
+    active_detector = "cv"
+    seg_backend = "cv"
+    ai_seg: Any | None = None
+    if req_detector == "ai":
+        if line_segmenter is not None:
+            ai_seg = line_segmenter
+        else:
+            from maapetit.agent.inland_ai import get_inland_segmenter
+
+            ai_seg = get_inland_segmenter()
+        if ai_seg is not None:
+            active_detector = "ai"
+            seg_backend = str(getattr(ai_seg, "backend", "ai"))
+        else:
+            seg_backend = "ai_fallback_cv"
+            runtime.log("AI 语义分割模型不可用，自动砍树白线识别已自动回退至经典视觉方案。")
+
+    observe_ms_samples: list[float] = []
+
     def _observe(frame: Frame):
-        return observe_line_route(frame)
+        t0 = time.perf_counter()
+        view = observe_line_route(frame)
+        if len(observe_ms_samples) < 256:
+            observe_ms_samples.append((time.perf_counter() - t0) * 1000.0)
+        return view
 
     nav = LineRouteNavigator(
         observe=_observe,
@@ -183,6 +212,7 @@ def run_line_route(
     food_eaten = 0
     sampler = CoastalSampleCollector(mode="tree_chopping", controller=runtime.controller)
 
+    set_line_segmenter(ai_seg)
     try:
         if not ensure_axe_equipped(runtime, adapter, vision):
             return TreeChoppingResult(False, 0, 0, 0, "axe_equip_failed")
@@ -203,18 +233,36 @@ def run_line_route(
         if not start.ok or start.view is None:
             if start.reason == "empty_frame":
                 runtime.log("未获取到游戏画面，自动砍树停止。")
+            elif start.frame is not None:
+                sampler.submit(
+                    start.frame,
+                    "tree_line_lost",
+                    meta={
+                        "frame_kind": "startup",
+                        "reason": str(start.reason or "no_start_line"),
+                        "line_detector": active_detector,
+                        "seg_backend": seg_backend,
+                    },
+                    priority=True,
+                )
             return TreeChoppingResult(False, 0, 0, 0, start.reason or "no_start_line")
 
         if start.frame is not None:
             sampler.submit(
                 start.frame,
                 "tree_startup",
-                meta={"frame_kind": "startup", "lighting_hint": str(start.view.lighting)},
+                meta={
+                    "frame_kind": "startup",
+                    "lighting_hint": str(start.view.lighting),
+                    "line_detector": active_detector,
+                    "seg_backend": seg_backend,
+                },
             )
 
         lighting_zh = lighting_label_zh(start.view.lighting)
+        detector_zh = f"AI 语义分割({seg_backend})" if active_detector == "ai" else "经典视觉"
         runtime.log(
-            f"自动砍树已启动（白线路线：耕种土路 + 绿茵场白线，{lighting_zh}，"
+            f"自动砍树已启动（白线路线：耕种土路 + 绿茵场白线，{detector_zh}，{lighting_zh}，"
             f"{_light_zh(start.light, sunrise_h, sunset_h, now_hour=game_hour_now())}；"
             f"{tc.chop_plan_zh(chop_hits, chop_interval_s, chop_hold_s)}，长按拾取 {float(pickup_hold_s):.1f}s）。"
         )
@@ -314,7 +362,13 @@ def run_line_route(
                 sampler.submit(
                     frame,
                     "tree_line_lost",
-                    meta={"frame_kind": "patrol", "grid_steps": nav.grid_steps, "trees_chopped": trees_chopped},
+                    meta={
+                        "frame_kind": "patrol",
+                        "grid_steps": nav.grid_steps,
+                        "trees_chopped": trees_chopped,
+                        "line_detector": active_detector,
+                        "seg_backend": seg_backend,
+                    },
                     priority=True,
                 )
                 runtime.log(
@@ -464,5 +518,17 @@ def run_line_route(
             tc._log_stopped_summary(runtime, trees_chopped)
         raise
     finally:
+        set_line_segmenter(None)
         nav.close()
         adapter.release()
+        from maapetit.agent.telemetry import record_task_metrics
+
+        obs_p50: float | None = None
+        if observe_ms_samples:
+            ordered = sorted(observe_ms_samples)
+            obs_p50 = round(ordered[len(ordered) // 2], 1)
+        record_task_metrics(
+            line_detector=req_detector,
+            seg_backend=seg_backend,
+            observe_ms_p50=obs_p50,
+        )

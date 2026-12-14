@@ -20,6 +20,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import cached_property
+from typing import Any
 
 import cv2
 import numpy as np
@@ -428,6 +429,45 @@ class _LineScene:
 
 
 _LINE_CACHE: list[tuple[object, _LineScene]] = []
+_ai_segmenter: Any | None = None
+
+
+def set_line_segmenter(segmenter: Any | None) -> None:
+    """Opt into an AI semantic segmenter (4-class `inland_seg.onnx`) for white-line & soil masks.
+
+    Pass `None` to restore the default classic OpenCV HSV pipeline.
+    """
+    global _ai_segmenter
+    _ai_segmenter = segmenter
+
+
+def _filter_line_components(mask: Frame) -> Frame:
+    h, w = mask.shape[:2]
+    cleaned = mask.copy()
+    cleaned[build_chop_hud_mask(h, w) > 0] = 0
+    n, labels, stats, _ = cv2.connectedComponentsWithStats((cleaned > 0).astype(np.uint8), connectivity=8)
+    out = np.zeros((h, w), np.uint8)
+    for i in range(1, n):
+        if max(stats[i, 2], stats[i, 3]) >= LINE_MIN_EXTENT_PX and stats[i, 4] >= LINE_MIN_AREA_PX:
+            out[labels == i] = 255
+    return out
+
+
+def _segment_line_route_with_ai(frame: Frame, light: LineLight, segmenter: Any) -> tuple[Frame, Frame, Frame]:
+    seg_res = segmenter.segment(frame)
+    if seg_res is None:
+        return _segment_line_route_uncached(frame, light)
+    h, w = frame.shape[:2]
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    line = _filter_line_components(seg_res.white_line_mask)
+    soil_raw = getattr(seg_res, "soil_mask", None)
+    soil_px = int(getattr(seg_res, "soil_px", 0) or 0)
+    if soil_raw is not None and soil_px >= 600:
+        soil = (soil_raw > 0).astype(np.uint8) * 255
+        soil[build_chop_hud_mask(h, w) > 0] = 0
+    else:
+        _, soil, _ = _segment_line_route_uncached(frame, light)
+    return line, soil, hsv
 
 
 def segment_line_route(frame: Frame) -> tuple[Frame, Frame, Frame]:
@@ -437,15 +477,17 @@ def segment_line_route(frame: Frame) -> tuple[Frame, Frame, Frame]:
 
 def _line_scene(frame: Frame) -> _LineScene:
     light = _light
+    seg = _ai_segmenter
+    seg_tag = 0 if seg is None else id(seg)
     try:
-        key = (frame.shape, frame.dtype.str, zlib.crc32(np.ascontiguousarray(frame)), light)
+        key = (frame.shape, frame.dtype.str, zlib.crc32(np.ascontiguousarray(frame)), light, seg_tag)
     except Exception:
         key = None
     if key is not None:
         for cached_key, cached in _LINE_CACHE:
             if cached_key == key:
                 return cached
-    masks = _segment_line_route_uncached(frame, light)
+    masks = _segment_line_route_with_ai(frame, light, seg) if seg is not None else _segment_line_route_uncached(frame, light)
     for m in masks:
         m.flags.writeable = False
     out = _LineScene(masks, light)

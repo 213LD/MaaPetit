@@ -867,7 +867,10 @@ class SunHoursOptionTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         task_cfg = json.loads((root / "tasks" / "TreeChopping.json").read_text(encoding="utf-8"))
         cases = {c["name"]: c for c in task_cfg["option"]["TreeChopping_Route"]["cases"]}
-        self.assertEqual(cases["line"]["option"], ["TreeChopping_SunHours", "TreeChopping_ChopHold", "TreeChopping_AutoEat"])
+        self.assertEqual(
+            cases["line"]["option"],
+            ["TreeChopping_LineDetector", "TreeChopping_SunHours", "TreeChopping_ChopHold", "TreeChopping_AutoEat"],
+        )
         opt = task_cfg["option"]["TreeChopping_SunHours"]
         defaults = [(i["name"], i["default"]) for i in opt["inputs"]]
         self.assertEqual(defaults, [("sunrise", "07:00"), ("sunset", "16:00")])
@@ -876,10 +879,162 @@ class SunHoursOptionTests(unittest.TestCase):
         common = json.loads((root / "resource" / "pipeline" / "common.json").read_text(encoding="utf-8-sig"))
         param = common["MaaPetit_TreeChopping"]["custom_action_param"]
         self.assertEqual((param["sunrise"], param["sunset"]), ("07:00", "16:00"))
+        self.assertEqual(param["line_detector"], "cv")
         for lang in ("zh_cn", "en_us"):
             i18n = json.loads((root / "resource" / "i18n" / f"{lang}.json").read_text(encoding="utf-8"))
             for key in ("label", "description", "input.sunrise.label", "input.sunset.label", "pattern_msg"):
                 self.assertIn(f"option.TreeChopping_SunHours.{key}", i18n)
+
+
+class AiLineDetectorOptionTests(unittest.TestCase):
+    def test_line_detector_option_and_i18n_wiring(self) -> None:
+        import json
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1]
+        task_cfg = json.loads((root / "tasks" / "TreeChopping.json").read_text(encoding="utf-8"))
+        opt = task_cfg["option"]["TreeChopping_LineDetector"]
+        self.assertEqual(opt["type"], "select")
+        self.assertEqual(opt["default_case"], "cv")
+        cases = {c["name"]: c for c in opt["cases"]}
+        self.assertEqual(
+            cases["cv"]["pipeline_override"]["MaaPetit_TreeChopping"]["custom_action_param"],
+            {"line_detector": "cv"},
+        )
+        self.assertEqual(
+            cases["ai"]["pipeline_override"]["MaaPetit_TreeChopping"]["custom_action_param"],
+            {"line_detector": "ai"},
+        )
+        for lang in ("zh_cn", "en_us"):
+            i18n = json.loads((root / "resource" / "i18n" / f"{lang}.json").read_text(encoding="utf-8"))
+            for key in ("label", "description", "case.cv", "case.ai"):
+                self.assertIn(f"option.TreeChopping_LineDetector.{key}", i18n)
+
+    def test_ai_line_segmenter_isolated_from_cv_cache_and_resets_cleanly(self) -> None:
+        from maapetit.agent.inland_ai import InlandSegResult
+        from maapetit.agent.tree_chopping_line import (
+            observe_line_route,
+            segment_line_route,
+            set_line_segmenter,
+        )
+
+        # Dark solid frame where classic CV finds zero white line.
+        frame = np.full((720, 1280, 3), 24, dtype=np.uint8)
+        cv_view = observe_line_route(frame)
+        self.assertIsNone(cv_view.rail_x)
+        self.assertEqual(cv_view.line_px, 0)
+
+        wl = np.zeros((720, 1280), dtype=np.uint8)
+        wl[140:680, 632:648] = 255
+        soil = np.zeros((720, 1280), dtype=np.uint8)
+        soil[120:700, 600:680] = 255
+
+        class _FakeSeg:
+            backend = "dml"
+
+            def __init__(self, result):
+                self._result = result
+                self.calls = 0
+
+            def segment(self, _bgr):
+                self.calls += 1
+                return self._result
+
+        seg = _FakeSeg(
+            InlandSegResult(
+                white_line_mask=wl,
+                water_mask=np.zeros((720, 1280), dtype=np.uint8),
+                white_line_px=int(np.count_nonzero(wl)),
+                water_px=0,
+                soil_mask=soil,
+                soil_px=int(np.count_nonzero(soil)),
+            )
+        )
+        try:
+            set_line_segmenter(seg)
+            ai_view = observe_line_route(frame)
+            self.assertIsNotNone(ai_view.rail_x)
+            self.assertAlmostEqual(float(ai_view.rail_x or 0.0), 639.5, delta=2.0)
+            self.assertGreater(ai_view.line_px, 4000)
+            # Second call on the same frame must hit cache without re-running ONNX.
+            segment_line_route(frame)
+            self.assertEqual(seg.calls, 1)
+            # If segment() returns None, gracefully falls back to classic CV.
+            set_line_segmenter(_FakeSeg(None))
+            fb_view = observe_line_route(frame)
+            self.assertEqual(fb_view.line_px, 0)
+        finally:
+            set_line_segmenter(None)
+
+        # After reset, classic CV cache still returns 0.
+        self.assertEqual(observe_line_route(frame).line_px, 0)
+
+    def test_run_line_route_ai_mode_records_telemetry_and_fallback(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from maapetit.agent import tree_chopping_line as tcl
+        from maapetit.agent.action.tree_chopping_line_route import run_line_route
+        from maapetit.agent.inland_ai import InlandSegResult
+        from maapetit.agent.telemetry import telemetry_scope
+
+        fake_vision = SimpleNamespace(tool_tab_ready=False)
+
+        # 1) AI mode with injected segmenter -> records line_detector="ai", seg_backend="dml", observe_ms_p50
+        world = _line_world({(0, 0): "chop"}, {})
+        empty_mask = np.zeros((720, 1280), dtype=np.uint8)
+
+        class _FakeEmptySeg:
+            backend = "dml"
+
+            def segment(self, _bgr):
+                return InlandSegResult(
+                    white_line_mask=empty_mask,
+                    water_mask=empty_mask,
+                    white_line_px=0,
+                    water_px=0,
+                    soil_mask=empty_mask,
+                    soil_px=0,
+                )
+
+        with (
+            telemetry_scope() as metrics,
+            patch("maapetit.agent.action.tree_chopping_line_route.ensure_axe_equipped", return_value=True),
+        ):
+            res = run_line_route(
+                world,
+                world,
+                fake_vision,  # type: ignore[arg-type]
+                align_camera=False,
+                auto_eat=False,
+                line_detector="ai",
+                line_segmenter=_FakeEmptySeg(),
+            )
+        self.assertFalse(res.succeeded)
+        self.assertEqual(res.stop_reason, "no_start_line")
+        self.assertEqual(metrics.get("line_detector"), "ai")
+        self.assertEqual(metrics.get("seg_backend"), "dml")
+        self.assertIsNotNone(metrics.get("observe_ms_p50"))
+        self.assertIsNone(tcl._ai_segmenter)
+
+        # 2) AI mode when model unavailable -> records seg_backend="ai_fallback_cv" and logs fallback
+        world2 = _line_world({(0, 0): "chop"}, {})
+        with (
+            telemetry_scope() as metrics2,
+            patch("maapetit.agent.action.tree_chopping_line_route.ensure_axe_equipped", return_value=True),
+            patch("maapetit.agent.inland_ai.get_inland_segmenter", return_value=None),
+        ):
+            run_line_route(
+                world2,
+                world2,
+                fake_vision,  # type: ignore[arg-type]
+                align_camera=False,
+                auto_eat=False,
+                line_detector="ai",
+            )
+        self.assertEqual(metrics2.get("line_detector"), "ai")
+        self.assertEqual(metrics2.get("seg_backend"), "ai_fallback_cv")
+        self.assertTrue(any("回退" in m for m in world2.logs), world2.logs)
+        self.assertIsNone(tcl._ai_segmenter)
 
 
 if __name__ == "__main__":

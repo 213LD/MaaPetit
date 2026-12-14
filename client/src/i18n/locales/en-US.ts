@@ -691,10 +691,14 @@ export default {
       'Send crash stacks, task traces, and failure logs/screenshots (with bottom-right UID masked) for troubleshooting.',
     helpImproveUsageTelemetry: 'Anonymous Usage & Performance Telemetry',
     helpImproveUsageTelemetryHint:
-      'Report PII-free task outcomes, fishing/logging efficiency, and display/inference backend stats (at most 24 events/day per device, no UID or paths).',
+      'Report PII-free task outcomes, fishing/logging efficiency, and display/inference backend stats (at most 40 events/day per device, no UID or paths).',
     helpImproveCoastalSamples: 'Visual Scene Sampling',
     helpImproveCoastalSamplesHint:
       'Occasionally upload UID-masked key frames during fishing and white-line route tasks (at most 8/day per device, prioritizing misses and dark scenes) to improve fish shadow and white-line vision models.',
+    helpImproveCardHint:
+      'No account info or sensitive plaintext is collected, and screenshots automatically mask the bottom-right UID. Disable all in one click or toggle individually.',
+    helpImproveDisableAll: 'Disable all',
+    helpImproveEnableAll: 'Enable all',
     helpImproveSoftwareDisabledHint:
       'Anonymous data reporting is disabled in debug / development builds.',
     maxLogsPerInstance: 'Max logs per instance',

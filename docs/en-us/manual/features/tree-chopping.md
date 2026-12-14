@@ -138,6 +138,7 @@ The task stops when it reaches the end of the line, when the game reports multip
 | Option | Default | Description |
 | --- | --- | --- |
 | **Route Layout** | `Tilled Soil Road + Green Field Line (Recommended)` | The layout described on this page. The other choice, **Colored Tiles (Old)**, will be removed later. |
+| **White-Line Detector** | `Classic Vision (Default)` | Defaults to the classic OpenCV pipeline for tilled soil and white-line detection; can optionally switch to **AI Semantic Segmentation (Experimental)** to evaluate the 4-class model across dusk, shade, night, and corners (auto-falls back to classic vision if unavailable). |
 | **In-game Daylight (Sunrise / Sunset)** | `07:00` / `16:00` | The sunrise and sunset set in the game's Weather Clock → Daylight, in server time. Keep the default if you never changed it; see [Setting the Daylight Hours](#setting-the-daylight-hours). |
 | **Swing Hold Time (s)** | `3.5` | Seconds the attack button is held at each tree, about one swing per 0.95 s, so 3.5 s gives 4 swings. Raise it if pickup starts before the tree falls; lower it if the axe keeps swinging after the tree is down. Accepts 1 to 15. |
 | **Auto-Eat Food at 0 Stamina** | `On` | Presses `Z` to eat quick-bar food when out of stamina, then finishes the remaining swing time; stops safely when no food is left. |

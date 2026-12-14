@@ -688,10 +688,14 @@ export default {
       '충돌 스택, 작업 추적 및 실패한 작업의 로그와 스크린샷(우측 하단 UID 마스킹 적용)을 전송하여 문제 해결에 활용합니다.',
     helpImproveUsageTelemetry: '익명 기능 및 성능 통계',
     helpImproveUsageTelemetryHint:
-      'UID나 파일 경로가 포함되지 않은 작업 성패, 낚시/벌목 효율 및 해상도/추론 백엔드 통계를 전송하여(기기당 하루 최대 24건) 버전 품질 개선에 활용합니다.',
+      'UID나 파일 경로가 포함되지 않은 작업 성패, 낚시/벌목 효율 및 해상도/추론 백엔드 통계를 전송하여(기기당 하루 최대 40건) 버전 품질 개선에 활용합니다.',
     helpImproveCoastalSamples: '시각 장면 샘플링',
     helpImproveCoastalSamplesHint:
       '낚시 및 백선 경로 작업 중 우측 하단 UID를 마스킹한 주요 프레임 스크린샷을 저빈도로 업로드하여(기기당 하루 최대 8장, 이상/어두운 장면 우선) 물고기 그림자 및 백선 인식 모델 개선에 활용합니다.',
+    helpImproveCardHint:
+      '계정 정보나 민감한 평문은 수집하지 않으며 스크린샷의 우측 하단 UID는 자동 마스킹됩니다. 원클릭 일괄 끄기 또는 항목별 설정이 가능합니다.',
+    helpImproveDisableAll: '모두 끄기',
+    helpImproveEnableAll: '모두 켜기',
     helpImproveSoftwareDisabledHint: '디버그 / 개발 버전에서는 익명 데이터 전송이 비활성화됩니다',
     maxLogsPerInstance: '인스턴스당 로그 최대 개수',
     maxLogsPerInstanceHint: '한도를 초과하면 가장 오래된 로그가 자동으로 삭제됩니다(권장 500~2000)',

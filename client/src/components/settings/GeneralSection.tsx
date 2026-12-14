@@ -53,6 +53,7 @@ export function GeneralSection() {
     setHelpImproveSoftware,
     setHelpImproveUsageTelemetry,
     setHelpImproveCoastalSamples,
+    setAllHelpImprove,
     projectInterface,
     backendOS,
   } = useAppStore(
@@ -94,6 +95,7 @@ export function GeneralSection() {
       setHelpImproveSoftware: state.setHelpImproveSoftware,
       setHelpImproveUsageTelemetry: state.setHelpImproveUsageTelemetry,
       setHelpImproveCoastalSamples: state.setHelpImproveCoastalSamples,
+      setAllHelpImprove: state.setAllHelpImprove,
       projectInterface: state.projectInterface,
       backendOS: state.backendOS,
     })),
@@ -108,6 +110,9 @@ export function GeneralSection() {
 
   // 调试 / 开发版本禁用遥测开关（不可开启）
   const telemetryBlocked = isTelemetryBlockedByBuild(projectInterface);
+  const anyTelemetryEnabled =
+    !telemetryBlocked &&
+    (helpImproveSoftware || helpImproveUsageTelemetry || helpImproveCoastalSamples);
 
   // 开机自启动状态（直接从 Tauri 插件查询，不走 store）
   const [autoStartEnabled, setAutoStartEnabled] = useState(false);
@@ -345,28 +350,46 @@ export function GeneralSection() {
         </div>
       </div>
 
-      {/* 帮助改进软件（三个独立子开关） */}
+      {/* 帮助改进软件（支持一键关闭全部，也可分项独立开关） */}
       <div className="mp-card">
-        <div className="mp-card-head">
-          <div className="inline-flex items-center gap-1">
+        <div className="mp-card-head flex items-center justify-between gap-3">
+          <div className="inline-flex items-center gap-1 min-w-0">
             <h3 className="mp-card-title">{t('settings.helpImproveSoftware')}</h3>
             <HelpTip
               alwaysVisible
               content={
                 telemetryBlocked
                   ? t('settings.helpImproveSoftwareDisabledHint')
-                  : '自动遮罩右下角 UID，可随时独立开关'
+                  : t('settings.helpImproveCardHint')
               }
             />
           </div>
+          {!telemetryBlocked && (
+            <button
+              type="button"
+              onClick={() => setAllHelpImprove(!anyTelemetryEnabled)}
+              className={clsx(
+                'mp-btn mp-btn-sm shrink-0',
+                anyTelemetryEnabled
+                  ? 'mp-btn-ghost text-text-secondary hover:text-error'
+                  : 'mp-btn-ghost text-accent',
+              )}
+            >
+              {anyTelemetryEnabled
+                ? t('settings.helpImproveDisableAll')
+                : t('settings.helpImproveEnableAll')}
+            </button>
+          )}
         </div>
 
         <div className="mp-set-row">
           <div className="mp-set-row-left">
             <div className="mp-set-row-label">
               <span>{t('settings.helpImproveDiagnostics')}</span>
-              <HelpTip alwaysVisible content={t('settings.helpImproveDiagnosticsHint')} />
             </div>
+            <p className="text-xs text-text-muted mt-0.5 leading-relaxed">
+              {t('settings.helpImproveDiagnosticsHint')}
+            </p>
           </div>
           <div className="mp-set-row-right">
             <SwitchButton
@@ -381,8 +404,10 @@ export function GeneralSection() {
           <div className="mp-set-row-left">
             <div className="mp-set-row-label">
               <span>{t('settings.helpImproveUsageTelemetry')}</span>
-              <HelpTip alwaysVisible content={t('settings.helpImproveUsageTelemetryHint')} />
             </div>
+            <p className="text-xs text-text-muted mt-0.5 leading-relaxed">
+              {t('settings.helpImproveUsageTelemetryHint')}
+            </p>
           </div>
           <div className="mp-set-row-right">
             <SwitchButton
@@ -397,8 +422,10 @@ export function GeneralSection() {
           <div className="mp-set-row-left">
             <div className="mp-set-row-label">
               <span>{t('settings.helpImproveCoastalSamples')}</span>
-              <HelpTip alwaysVisible content={t('settings.helpImproveCoastalSamplesHint')} />
             </div>
+            <p className="text-xs text-text-muted mt-0.5 leading-relaxed">
+              {t('settings.helpImproveCoastalSamplesHint')}
+            </p>
           </div>
           <div className="mp-set-row-right">
             <SwitchButton

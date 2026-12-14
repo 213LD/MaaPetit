@@ -2509,7 +2509,14 @@ class TreeChoppingAction(CustomAction):
                     f"游戏日照设置无效（日出 {params.get('sunrise')!s}，日落 {params.get('sunset')!s}；"
                     "日落要晚于日出，白昼和夜晚都至少 6 小时），按游戏默认日出 07:00、日落 16:00 识别。"
                 )
-            line_kwargs = {"sunrise_h": sunrise, "sunset_h": sunset}
+            line_detector = str(params.get("line_detector") or "cv").strip().lower()
+            if line_detector not in ("cv", "ai"):
+                line_detector = "cv"
+            line_kwargs = {
+                "sunrise_h": sunrise,
+                "sunset_h": sunset,
+                "line_detector": line_detector,
+            }
         pickup_hold_s = max(0.20, float(params.get("pickup_hold_s", DEFAULT_PICKUP_HOLD_S)))
         walk_step_s = max(0.08, float(params.get("walk_step_s", DEFAULT_WALK_STEP_S)))
         auto_eat = bool(params.get("auto_eat", True))

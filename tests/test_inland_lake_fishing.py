@@ -34,7 +34,12 @@ from maapetit.agent.fishing_vision import (
     BLOCKING_PROMPT_ROI,
     radiant_screenshot_dir,
 )
-from maapetit.agent.inland_ai import InlandSegResult, extract_soil_sandwich_white_line
+from maapetit.agent.inland_ai import (
+    InlandSegResult,
+    _gate_cv_components_by_neural_seed,
+    extract_soil_guided_white_line,
+    extract_soil_sandwich_white_line,
+)
 from maapetit.agent.inland_fishing_vision import (
     detect_inland_bobber,
     detect_inland_fish_shadows,
@@ -332,6 +337,30 @@ class InlandFishingVisionTests(unittest.TestCase):
         shifted = shift_skip_zones([(350.0, 300.0, 100.0), (200.0, 200.0, 10.0)], shift_dx=10.0, shift_dy=80.0, now=50.0)
         self.assertEqual(shifted, [(360.0, 380.0, 100.0)])
 
+    def test_bottom_to_top_fish_ordering_and_lateral_shore_approach(self) -> None:
+        ahead_fish = FishShadow(
+            cx=470.0, cy=290.0, area_px=900, peak_contrast=70.0,
+            box=(440, 270, 60, 40), dist_to_player=214.0, is_gold=False, source="ai_fish",
+        )
+        lower_side_fish = FishShadow(
+            cx=420.0, cy=510.0, area_px=900, peak_contrast=70.0,
+            box=(390, 490, 60, 40), dist_to_player=238.0, is_gold=False, source="ai_fish",
+        )
+        same_band_far_fish = FishShadow(
+            cx=230.0, cy=525.0, area_px=900, peak_contrast=70.0,
+            box=(200, 505, 60, 40), dist_to_player=423.0, is_gold=False, source="ai_fish",
+        )
+        ordered = filter_castable_inland_fishes([ahead_fish, same_band_far_fish, lower_side_fish], target_quality="all")
+        self.assertEqual([round(f.cy) for f in ordered], [510, 525, 290])
+
+        # Side-ahead target should step purely sideways instead of walking forward past lower fish.
+        self.assertEqual(ilf._choose_shore_approach_keys(ahead_fish), ("left",))
+        far_ahead_center = FishShadow(
+            cx=650.0, cy=240.0, area_px=900, peak_contrast=70.0,
+            box=(620, 220, 60, 40), dist_to_player=180.0, is_gold=False, source="ai_fish",
+        )
+        self.assertEqual(ilf._choose_shore_approach_keys(far_ahead_center), ("forward",))
+
     def test_sprint_and_steering_rules_for_white_line_contour(self) -> None:
         straight = LineContour2DPlan(
             found=True, at_dead_end=False, bearing_deg=3.0, preview_bearing_deg=5.0,
@@ -400,6 +429,112 @@ class InlandFishingVisionTests(unittest.TestCase):
         self.assertLess(neutral.bearing_deg, -45.0)
         self.assertGreater(locked_right.bearing_deg, 45.0)
         self.assertLess(locked_left.bearing_deg, -45.0)
+
+    def test_soil_guided_white_line_recovers_cool_blue_night_track_and_rejects_waterfall(self) -> None:
+        import cv2
+
+        # Large-water night scene (60% pond + bright cyan waterfall foam) where global grass percentiles fail.
+        frame = np.full((720, 1280, 3), (42, 92, 48), dtype=np.uint8)
+        water = np.zeros((720, 1280), dtype=np.uint8)
+        water[:420, :] = 255
+        frame[water > 0] = (110, 95, 45)
+        # Bright cyan-white waterfall edge along the upper pond cliff (must yield 0 pixels!)
+        cv2.line(frame, (120, 390), (1160, 390), (255, 200, 115), 22)
+
+        # Bottom tilled soil corner + cool-blue night white line (HSV S ~ 105, BGR=(226, 175, 135))
+        pts = np.array([(460, 710), (540, 580), (960, 680)], dtype=np.int32)
+        cv2.polylines(frame, [pts], False, (78, 66, 72), 76)  # dark night charcoal-brown soil
+        cv2.polylines(frame, [pts], False, (226, 175, 135), 16)  # cool-blue night white line
+
+        soil_mask = np.zeros((720, 1280), dtype=np.uint8)
+        cv2.polylines(soil_mask, [pts], False, 255, 76)
+        # Carve out the centerline as neural tilled_soil (class 3) sits beside white_line (class 1)
+        cv2.polylines(soil_mask, [pts], False, 0, 16)
+
+        wl = extract_soil_guided_white_line(frame, soil_mask, water_mask=water)
+        self.assertGreater(int(np.count_nonzero(wl[540:, :])), 3000)
+        self.assertEqual(int(np.count_nonzero(wl[:440, :])), 0)
+
+    def test_offtrack_reacquire_recovers_overshot_corner_but_preserves_true_dead_end(self) -> None:
+        import cv2
+
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        # Case 1: Player overshot onto grass (~160 px above a 90-deg corner track below feet)
+        corner_mask = np.zeros((720, 1280), dtype=np.uint8)
+        pts = np.array([(480, 710), (560, 595), (980, 690)], dtype=np.int32)
+        cv2.polylines(corner_mask, [pts], False, 255, 18)
+        plan_reacq = plan_white_line_contour_2d(frame, seg_white_line_mask=corner_mask)
+        self.assertTrue(plan_reacq.found)
+        self.assertFalse(plan_reacq.at_dead_end)
+        self.assertGreater(plan_reacq.bearing_deg, 60.0)
+        self.assertGreater(plan_reacq.dist_to_line_px, 100.0)
+
+        # Case 2: True straight dead-end (narrow vertical tail directly under feet, nothing ahead)
+        dead_end_mask = np.zeros((720, 1280), dtype=np.uint8)
+        dead_end_mask[465:710, 631:649] = 255
+        plan_end = plan_white_line_contour_2d(frame, seg_white_line_mask=dead_end_mask)
+        self.assertFalse(plan_end.found)
+        self.assertTrue(plan_end.at_dead_end)
+
+    def test_pivot_lock_does_not_force_180_uturn_on_zbend_or_overshoot(self) -> None:
+        from types import SimpleNamespace
+        from maapetit.agent.action.inland_lake_fishing import _ContinuousLinePatrol
+        from maapetit.agent.navigation.line_contour import LineContour2DPlan
+
+        cam_moves: list[int] = []
+        patrol = _ContinuousLinePatrol(
+            plan_fn=lambda _f: LineContour2DPlan(found=False, at_dead_end=False),
+            camera_move_fn=lambda _c, dx, _dy=0: cam_moves.append(int(dx)),
+        )
+        runtime = SimpleNamespace(stopped=False, controller=object(), sleep=lambda _s: None, log=lambda *_a, **_kw: None)
+        adapter = SimpleNamespace(
+            foreground=lambda: True,
+            bindings={},
+            wait=lambda *_a, **_kw: None,
+            _down=lambda *_a, **_kw: None,
+            _up=lambda *_a, **_kw: None,
+        )
+        blank = np.zeros((720, 1280, 3), dtype=np.uint8)
+        # Tick 1: sharp left corner (-82 deg) locks left (-1)
+        p_left = LineContour2DPlan(found=True, at_dead_end=False, bearing_deg=-82.0, preview_bearing_deg=-82.0, reach_px=180.0)
+        patrol.step(runtime, adapter, blank, p_left, now=1.0, align_camera=True, loop_at_end=True, has_fish_candidate=False, enable_sprint=False)
+        self.assertLess(cam_moves[-1], 0)
+        # Tick 2: symmetric horizontal opposite arm (+82 deg) stays monotonic left (anti-oscillation)
+        p_sym = LineContour2DPlan(found=True, at_dead_end=False, bearing_deg=82.0, preview_bearing_deg=82.0, reach_px=180.0)
+        patrol.step(runtime, adapter, blank, p_sym, now=1.2, align_camera=True, loop_at_end=True, has_fish_candidate=False, enable_sprint=False)
+        self.assertLess(cam_moves[-1], 0)
+        # Tick 3: after corner completes, a Z-bend / overshoot arm at +65 deg (< 75 deg) MUST unlock and turn right (NOT keep spinning left 180°!)
+        p_zbend = LineContour2DPlan(found=True, at_dead_end=False, bearing_deg=65.0, preview_bearing_deg=65.0, reach_px=180.0)
+        patrol.step(runtime, adapter, blank, p_zbend, now=1.4, align_camera=True, loop_at_end=True, has_fish_candidate=False, enable_sprint=False)
+        self.assertGreater(cam_moves[-1], 0)
+
+    def test_issue_497_cv_spatial_gating_drops_disconnected_bridge_island_and_keeps_connected_corner(self) -> None:
+        wl_nn = np.zeros((720, 1280), dtype=np.uint8)
+        wl_nn[300:680, 632:648] = 255  # true neural white line along shore
+        wl_cv = np.zeros((720, 1280), dtype=np.uint8)
+        # Connected 90-deg corner extension touching wl_nn (must be kept!)
+        wl_cv[300:316, 640:840] = 255
+        # Standalone wooden teak bridge island far from wl_nn (must be dropped!)
+        wl_cv[220:360, 200:240] = 255
+
+        gated = _gate_cv_components_by_neural_seed(wl_cv, wl_nn)
+        self.assertGreater(int(np.count_nonzero(gated[295:320, 660:830])), 1500)
+        self.assertEqual(int(np.count_nonzero(gated[215:365, 195:245])), 0)
+
+    def test_issue_497_short_forward_corner_stub_turns_into_side_arm_instead_of_false_dead_end(self) -> None:
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        mask = np.zeros((720, 1280), dtype=np.uint8)
+        # Rear vertical tail behind player feet (triggers rear_px >= 900)
+        mask[465:700, 632:648] = 255
+        # Tiny (<52 px) corner stub just ahead of feet so best_comp is NOT None
+        mask[395:425, 632:658] = 255
+        # Continuing 90-deg right side arm right beside/just behind feet
+        mask[445:465, 730:920] = 255
+
+        plan = plan_white_line_contour_2d(frame, seg_white_line_mask=mask)
+        self.assertTrue(plan.found)
+        self.assertFalse(plan.at_dead_end)
+        self.assertGreater(plan.bearing_deg, 60.0)
 
 
 class InlandLakeFishingLoopTests(unittest.TestCase):

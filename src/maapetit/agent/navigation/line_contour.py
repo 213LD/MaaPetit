@@ -157,10 +157,11 @@ def _check_overshot_side_arm(
     rear_px: int,
     mask_px: int,
     preferred_side_sign: int = 0,
+    include_feet_row: bool = False,
 ) -> LineContour2DPlan | None:
-    """Detect a horizontal 90° bend just behind the player's feet after a slight overshoot."""
+    """Detect a horizontal 90° bend just behind (or beside) the player's feet after a slight overshoot."""
     sh, sw = ribbon.shape[:2]
-    y0 = min(sh, py_s + 3)
+    y0 = max(0, py_s - 10) if include_feet_row else min(sh, py_s + 3)
     y1 = min(sh, py_s + 26)
     if y1 <= y0:
         return None
@@ -193,6 +194,81 @@ def _check_overshot_side_arm(
     )
 
 
+def _check_offtrack_reacquire(
+    ribbon: Frame,
+    *,
+    px_s: int,
+    py_s: int,
+    scale: int,
+    player_xy: tuple[float, float],
+    rear_px: int,
+    mask_px: int,
+    preferred_side_sign: int = 0,
+) -> LineContour2DPlan | None:
+    """Recover when the player overshot a corner onto grass and the entire ribbon sits behind/off-axis.
+
+    Distinguishes a genuine straight dead-end (narrow vertical tail directly under feet, `dmin < 62 px`,
+    horizontal width `< 140 px`) from an off-track / corner overshoot (`dmin >= 62 px` or wide lateral
+    bend `bw >= 180 px` within `280 px` of feet).
+    """
+    num_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(ribbon, connectivity=8)
+    best_cand: tuple[float, float, float, float, float, float] | None = None
+    for lbl in range(1, num_lbl):
+        area = int(stats[lbl, cv2.CC_STAT_AREA])
+        bw_px = float(stats[lbl, cv2.CC_STAT_WIDTH]) * scale
+        bh_px = float(stats[lbl, cv2.CC_STAT_HEIGHT]) * scale
+        span_px = math.hypot(bw_px, bh_px)
+        if area < 18 or span_px < 100.0:
+            continue
+        ys, xs = np.where(labels == lbl)
+        dists = np.hypot((xs - px_s) * scale, (ys - py_s) * scale)
+        idx = int(np.argmin(dists))
+        dmin = float(dists[idx])
+        if dmin > 280.0:
+            continue
+        # Reject a narrow vertical rear tail or brief forward blink on-track — only reacquire when
+        # genuinely off-track onto grass with a clear lateral/corner track span in view.
+        if dmin < 85.0 or bw_px < 180.0:
+            continue
+        # Pick the arm direction extending further sideways from the nearest point so the camera turns
+        # cleanly toward the continuing corner leg rather than oscillating.
+        sx_px = float(xs[idx]) * scale
+        sy_px = float(ys[idx]) * scale
+        left_count = int(np.count_nonzero(xs < px_s - 4))
+        right_count = int(np.count_nonzero(xs > px_s + 4))
+        if preferred_side_sign < 0 and left_count >= 6:
+            sign = -1.0
+        elif preferred_side_sign > 0 and right_count >= 6:
+            sign = 1.0
+        elif abs(right_count - left_count) >= 4:
+            sign = 1.0 if right_count > left_count else -1.0
+        else:
+            sign = 1.0 if sx_px >= player_xy[0] else -1.0
+        if best_cand is None or dmin < best_cand[0]:
+            best_cand = (dmin, sx_px, sy_px, sign, span_px, bw_px)
+
+    if best_cand is None:
+        return None
+    dmin, sx_px, sy_px, sign, span_px, _ = best_cand
+    px, py = player_xy
+    # Pivot strongly toward the continuing track arm so subsequent frames re-center the line ahead.
+    bearing = sign * 95.0
+    tx = px + sign * 180.0
+    return LineContour2DPlan(
+        found=True,
+        at_dead_end=False,
+        bearing_deg=bearing,
+        preview_bearing_deg=bearing,
+        seed_xy=(sx_px, sy_px),
+        target_xy=(tx, sy_px),
+        preview_xy=(tx, sy_px),
+        dist_to_line_px=dmin,
+        reach_px=min(span_px, 200.0),
+        rear_px=rear_px,
+        mask_px=mask_px,
+    )
+
+
 def plan_white_line_contour_2d(
     frame: Frame,
     *,
@@ -213,9 +289,12 @@ def plan_white_line_contour_2d(
         else (float(player_xy[0]), float(player_xy[1]))
     )
 
-    raw_mask = detect_route_line(frame) if line_mask is None else line_mask
-    if seg_white_line_mask is not None and seg_white_line_mask.shape[:2] == raw_mask.shape[:2]:
-        raw_mask = cv2.bitwise_or(raw_mask, seg_white_line_mask)
+    if line_mask is not None:
+        raw_mask = line_mask
+    elif seg_white_line_mask is not None and seg_white_line_mask.shape[:2] == (h, w):
+        raw_mask = seg_white_line_mask
+    else:
+        raw_mask = detect_route_line(frame)
     clean = _mask_hud_and_player(raw_mask)
     mask_px = int(np.count_nonzero(clean))
     if mask_px < 120:
@@ -263,7 +342,7 @@ def plan_white_line_contour_2d(
             seed_dx = (float(xs[idx]) - px_s) * scale
             comp_dx = (float(np.mean(xs)) - px_s) * scale
             if seed_dx * preferred_side_sign < -18.0 and comp_dx * preferred_side_sign < -35.0:
-                score += 220.0
+                score += 95.0
         if score < best_score:
             best_score = score
             best_comp = lbl
@@ -283,6 +362,18 @@ def plan_white_line_contour_2d(
         )
         if overshot is not None:
             return overshot
+        reacquire = _check_offtrack_reacquire(
+            ribbon,
+            px_s=px_s,
+            py_s=py_s,
+            scale=scale,
+            player_xy=(px, py),
+            rear_px=rear_px,
+            mask_px=mask_px,
+            preferred_side_sign=preferred_side_sign,
+        )
+        if reacquire is not None:
+            return reacquire
         return LineContour2DPlan(
             found=False,
             at_dead_end=(rear_px >= _REAR_DEAD_END_MIN_PX),
@@ -315,6 +406,23 @@ def plan_white_line_contour_2d(
     ptx, pty, b_far = _sample_frontier_point(dist_map, max_d_cells, far_cells, player_xy=(px, py), scale=scale)
 
     at_dead_end = raw_reach_px < _MIN_FORWARD_REACH_PX and rear_px >= _REAR_DEAD_END_MIN_PX
+    if at_dead_end:
+        # Even when a tiny (<52 px) corner stub remains ahead of the feet (e.g. after returning from
+        # shore-approach fishing right at a 90° bend), check for a continuing lateral side arm before
+        # declaring a dead-end and triggering a false 180° turnaround.
+        side_arm = _check_overshot_side_arm(
+            ribbon,
+            px_s=px_s,
+            py_s=py_s,
+            scale=scale,
+            player_xy=(px, py),
+            rear_px=rear_px,
+            mask_px=mask_px,
+            preferred_side_sign=preferred_side_sign,
+            include_feet_row=True,
+        )
+        if side_arm is not None:
+            return side_arm
     return LineContour2DPlan(
         found=True,
         at_dead_end=at_dead_end,

@@ -1869,6 +1869,11 @@ class BazaarBridgeFishingAction(CustomAction):
                 cancel_reasons=cancel_reasons,
                 escaped=int(spot_stats["escaped"]),
                 misses=int(spot_stats["misses"]),
+                stop_reason=(
+                    "手动停止"
+                    if runtime.stopped
+                    else (network_error_reason or ("拱桥位姿丢失" if pose_lost_failure else ""))
+                ),
             )
             adapter.release()
             if runtime.stopped and casts > 0:

@@ -687,10 +687,14 @@ export default {
       '上报崩溃堆栈、任务链路及失败任务的日志与错误截图（自动遮罩右下角 UID），用于快速定位故障。',
     helpImproveUsageTelemetry: '匿名功能与性能统计',
     helpImproveUsageTelemetryHint:
-      '上报不含 UID、路径或聊天内容的任务成败、钓鱼/砍树效率与分辨率/推理后端统计（每台设备每日最多 24 条），用于衡量版本质量。',
+      '上报不含 UID、路径或聊天内容的任务成败、钓鱼/砍树效率与分辨率/推理后端统计（每台设备每日最多 40 条），用于衡量版本质量。',
     helpImproveCoastalSamples: '视觉场景采样',
     helpImproveCoastalSamplesHint:
       '在钓鱼与白线路线任务中低频上传已遮罩右下角 UID 的关键帧截图（每台设备每日最多 8 张，优先异常与暗光场景），用于持续优化鱼影与白线识别模型。',
+    helpImproveCardHint:
+      '所有上报均不含账号或明文敏感信息、截图自动遮罩右下角 UID，可一键全部关闭或分项独立开关。',
+    helpImproveDisableAll: '一键全部关闭',
+    helpImproveEnableAll: '一键全部开启',
     helpImproveSoftwareDisabledHint: '当前为调试 / 开发版本，已禁用匿名数据上报',
     maxLogsPerInstance: '每个自动流保留的日志上限',
     maxLogsPerInstanceHint: '超过上限会自动丢弃最旧的日志（建议 500～2000）',

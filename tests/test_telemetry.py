@@ -1104,6 +1104,11 @@ class TestStructuredTelemetry(unittest.TestCase):
         data = posted[0]["data"]
         self.assertIn(data["os"], ("windows", "linux", "macos"))
         self.assertIn(data["ort_provider"], ("dml", "dml_fallback_cpu", "cpu", "dml_requested", "cpu_default", "unknown"))
+        self.assertGreaterEqual(tm.DAILY_EVENT_LIMIT, 40)
+        if os.cpu_count():
+            self.assertGreater(int(data.get("cpu_cores", 0)), 0)
+        if os.name == "nt":
+            self.assertTrue(str(data.get("os_major", "")).startswith("win"))
 
     def test_inland_tree_and_auto_recovery_record_task_metrics(self) -> None:
         from types import SimpleNamespace

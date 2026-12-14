@@ -688,10 +688,14 @@ export default {
       'クラッシュ情報、タスクトレース、失敗時のログとスクリーンショット（右下 UID マスク済み）を送信して問題調査に役立てます。',
     helpImproveUsageTelemetry: '匿名機能・パフォーマンス統計',
     helpImproveUsageTelemetryHint:
-      'UID やパスを含まないタスク成否、釣り・伐採効率、解像度や推論バックエンド統計を送信（1 端末あたり 1 日最大 24 件）し、品質改善に役立てます。',
+      'UID やパスを含まないタスク成否、釣り・伐採効率、解像度や推論バックエンド統計を送信（1 端末あたり 1 日最大 40 件）し、品質改善に役立てます。',
     helpImproveCoastalSamples: '視覚シーンサンプリング',
     helpImproveCoastalSamplesHint:
       '釣りや白線ルート実行中に右下 UID をマスクしたキーフレーム画像を低頻度で送信（1 端末あたり 1 日最大 8 枚、異常・暗所優先）し、魚影や白線認識モデルの改善に役立てます。',
+    helpImproveCardHint:
+      'アカウント情報や機密平文は送信せず、スクリーンショットは右下 UID を自動マスクします。一括オフや項目別の切り替えが可能です。',
+    helpImproveDisableAll: 'すべてオフ',
+    helpImproveEnableAll: 'すべてオン',
     helpImproveSoftwareDisabledHint: 'デバッグ / 開発版のため、匿名データ送信は無効になっています',
     maxLogsPerInstance: 'インスタンスあたりのログ上限',
     maxLogsPerInstanceHint: '上限を超えると古いログから自動的に破棄します（推奨 500～2000）',
