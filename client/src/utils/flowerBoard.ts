@@ -10,6 +10,7 @@ import {
 } from './flowerHybrid';
 
 export type FlowerInventory = Record<string, number>;
+export const MAX_FLOWER_STOCK = 99;
 export const FLOWER_INVENTORY_KEY = 'maapetit-flower-inventory-v1';
 export const KNOWN_FLOWER_KEYS = new Set(FLOWER_FAMILIES.flatMap(({ id }) =>
   getFamilyColorTiers(id).map(({ color }) => flowerKey(id, color)),
@@ -17,7 +18,19 @@ export const KNOWN_FLOWER_KEYS = new Set(FLOWER_FAMILIES.flatMap(({ id }) =>
 
 export function clampQty(value: number): number {
   if (!Number.isFinite(value)) return 0;
-  return Math.max(0, Math.min(99, Math.trunc(value)));
+  return Math.max(0, Math.min(MAX_FLOWER_STOCK, Math.trunc(value)));
+}
+
+export function updateFlowerStock(
+  inventory: FlowerInventory, family: FlowerFamilyId, color: FlowerColorId, value: number,
+): FlowerInventory {
+  const key = flowerKey(family, color);
+  const qty = clampQty(value);
+  if ((inventory[key] ?? 0) === qty) return inventory;
+  const next = { ...inventory };
+  if (qty === 0) delete next[key];
+  else next[key] = qty;
+  return next;
 }
 
 export function readInventory(): FlowerInventory {
@@ -38,19 +51,76 @@ export function readInventory(): FlowerInventory {
   }
 }
 
-function hasParents({ family, parentA, parentB }: FlowerRecipe, inventory: FlowerInventory) {
-  const a = inventory[flowerKey(family, parentA)] ?? 0;
-  return parentA === parentB ? a >= 2 : a >= 1 && (inventory[flowerKey(family, parentB)] ?? 0) >= 1;
+function hasParents({ parentA, parentB }: FlowerRecipe, a: number, b: number) {
+  return parentA === parentB ? a >= 2 : a >= 1 && b >= 1;
 }
 
-/** 保留所有已选亲本的库存显示，只把当前有足够亲本的配方交给求解器。 */
-export function getInventoryLayoutInputs(recipes: readonly FlowerRecipe[], inventory: FlowerInventory) {
-  const colorCounts: Partial<Record<FlowerColorId, number>> = {};
-  for (const { family, parentA, parentB } of recipes) {
-    colorCounts[parentA] = inventory[flowerKey(family, parentA)] ?? 0;
-    colorCounts[parentB] = inventory[flowerKey(family, parentB)] ?? 0;
+type ParentCounts = Partial<Record<FlowerColorId, number>>;
+
+/** 看板改过的花色以最新库存为准，保留其余试算值（包括 0）。 */
+export function syncParentDraft(
+  family: FlowerFamilyId, parents: readonly FlowerColorId[], draft: ParentCounts,
+  previous: FlowerInventory, next: FlowerInventory,
+) {
+  const changed = (color: FlowerColorId) => {
+    const key = flowerKey(family, color);
+    return previous[key] !== next[key];
+  };
+  const overrides = (Object.keys(draft) as FlowerColorId[]).filter(changed);
+  const remaining = overrides.length ? { ...draft } : draft;
+  for (const color of overrides) delete remaining[color];
+  return { affectsPlan: parents.some(changed), remaining };
+}
+
+/** 只预览当前可见亲本。任一数量超限时，不生成可保存的库存。 */
+export function getParentStockUpdate(
+  inventory: FlowerInventory, family: FlowerFamilyId, visible: ParentCounts,
+) {
+  let pending = inventory;
+  for (const color of Object.keys(visible) as FlowerColorId[]) {
+    const count = visible[color]!;
+    if (count > MAX_FLOWER_STOCK) return { pending: null, exceedsStockLimit: true };
+    pending = updateFlowerStock(pending, family, color, count);
   }
-  return { colorCounts, recipes: recipes.filter(recipe => hasParents(recipe, inventory)) };
+  return { pending: pending === inventory ? null : pending, exceedsStockLimit: false };
+}
+
+/** 输入区保留全部亲本，求解器只接收满足数量要求的配方和对应亲本。 */
+export function getInventoryLayoutInputs(
+  recipes: readonly FlowerRecipe[],
+  inventory: FlowerInventory,
+  draft: ParentCounts = {},
+  limit = Infinity,
+) {
+  const displayCounts: ParentCounts = {};
+  const editedCounts: ParentCounts = {};
+  const cappedStock = new Map<FlowerColorId, number>();
+  const colorCounts: ParentCounts = {};
+  const available: FlowerRecipe[] = [];
+  const missing: FlowerRecipe[] = [];
+  const count = (family: FlowerFamilyId, color: FlowerColorId) => {
+    const stock = inventory[flowerKey(family, color)] ?? 0;
+    const value = Math.min(limit, draft[color] ?? stock);
+    if (draft[color] === undefined && stock > limit) cappedStock.set(color, stock);
+    // 上限只约束试算，未手动修改的库存不能因截断而被写回。
+    if (draft[color] !== undefined && draft[color] !== stock) editedCounts[color] = value;
+    return value;
+  };
+  for (const recipe of recipes) {
+    const { family, parentA, parentB } = recipe;
+    const a = count(family, parentA);
+    const b = count(family, parentB);
+    displayCounts[parentA] = a;
+    displayCounts[parentB] = b;
+    if (!hasParents(recipe, a, b)) {
+      missing.push(recipe);
+      continue;
+    }
+    available.push(recipe);
+    colorCounts[parentA] = a;
+    colorCounts[parentB] = b;
+  }
+  return { displayCounts, editedCounts, cappedStock, colorCounts, recipes: available, missing };
 }
 
 export interface BreedRecommendation {
@@ -74,7 +144,10 @@ export function buildBreedRecommendations(inventory: FlowerInventory): BreedReco
   const seen = new Set<string>();
   const list: BreedRecommendation[] = [];
   for (const recipe of FLOWER_RECIPES) {
-    if (!hasParents(recipe, inventory)) continue;
+    const { family, parentA, parentB } = recipe;
+    const a = inventory[flowerKey(family, parentA)] ?? 0;
+    const b = inventory[flowerKey(family, parentB)] ?? 0;
+    if (!hasParents(recipe, a, b)) continue;
     const selfCross = recipe.parentA === recipe.parentB;
     const id = `${recipe.family}:${recipe.parentA}+${recipe.parentB}->${recipe.result}`;
     if (seen.has(id)) continue;

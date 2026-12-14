@@ -25,7 +25,9 @@ import {
   type FlowerFamilyId,
   type FlowerRecipe,
 } from '@/utils/flowerHybrid';
-import { buildBreedRecommendations, clampQty, type BreedRecommendation, type FlowerInventory } from '@/utils/flowerBoard';
+import {
+  MAX_FLOWER_STOCK, buildBreedRecommendations, updateFlowerStock, type BreedRecommendation, type FlowerInventory,
+} from '@/utils/flowerBoard';
 import { matchesPinyinQuery } from '@/utils/pinyinSearch';
 
 interface Props {
@@ -60,13 +62,8 @@ export function FlowerBreedBoard({ inventory, focusFamily, onInventoryChange, on
   }, [focusFamily]);
 
   const setQty = (family: FlowerFamilyId, color: FlowerColorId, raw: number) => {
-    const key = flowerKey(family, color);
-    const qty = clampQty(raw);
-    if ((inventory[key] ?? 0) === qty) return;
-    const next = { ...inventory };
-    if (qty === 0) delete next[key];
-    else next[key] = qty;
-    onInventoryChange(next);
+    const next = updateFlowerStock(inventory, family, color, raw);
+    if (next !== inventory) onInventoryChange(next);
   };
 
   // 数字输入的草稿：手机端退格会先经过空串，若立刻把 0 写进库存，配合「只看已填」整块花色会当场消失、
@@ -191,7 +188,7 @@ export function FlowerBreedBoard({ inventory, focusFamily, onInventoryChange, on
                           <input
                             type="number"
                             min={0}
-                            max={99}
+                            max={MAX_FLOWER_STOCK}
                             inputMode="numeric"
                             value={
                               qtyDraft[flowerKey(family.id, tier.color)]

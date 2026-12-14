@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FLOWER_INVENTORY_KEY, getInventoryLayoutInputs, readInventory } from '@/utils/flowerBoard';
+import {
+  FLOWER_INVENTORY_KEY, getInventoryLayoutInputs, getParentStockUpdate, readInventory,
+  syncParentDraft, updateFlowerStock,
+} from '@/utils/flowerBoard';
 import {
   estimateYieldDistribution,
   evaluateGarden,
@@ -11,11 +14,13 @@ import {
 } from '@/utils/flowerHybrid';
 import {
   FLOWER_PLAN_KEY,
+  canEditFlowerLayout,
   defaultFlowerPlan,
   defaultFlowerTrial,
   flowerPlanSettings,
   getTargetPriority,
   loadFlowerPlan,
+  switchFlowerFamily,
   type FlowerPlan,
   type TargetPriority,
 } from '@/utils/flowerPlan';
@@ -143,6 +148,150 @@ describe('flower layout target priority', () => {
   });
 });
 
+describe('parent quantities before solving', () => {
+  const stock = {
+    'winter_adonis:white': 41, 'winter_adonis:orange': 7, 'winter_adonis:cream': 4,
+    'winter_adonis:sky_blue': 4, 'daisy:white': 12,
+  };
+
+  it('keeps a trial zero editable and excludes only the affected recipes and budgets', () => {
+    const trial = (cream: number) => getInventoryLayoutInputs(winter.recipes, stock, { cream });
+    const partial = trial(0);
+    expect(partial.displayCounts.cream).toBe(0);
+    expect(partial.missing.map(r => r.result)).toEqual(['sky_blue']);
+    expect(partial.recipes.map(r => r.result)).toEqual(['cream', 'frostwhite']);
+    expect(partial.colorCounts).toEqual({ white: 41, orange: 7, sky_blue: 4 });
+    expect(run({ ...winter, ...partial }, 'quality').layout.usedByColor.cream).toBeUndefined();
+    expect(trial(5).recipes).toEqual(winter.recipes);
+    expect(trial(5).colorCounts.cream).toBe(5);
+    expect(stock['winter_adonis:cream']).toBe(4);
+  });
+
+  it('passes no recipes or parent budgets when the shared parent is zero', () => {
+    const empty = getInventoryLayoutInputs(winter.recipes, stock, { white: 0 });
+    expect(empty.recipes).toEqual([]);
+    expect(empty.colorCounts).toEqual({});
+    expect(empty.displayCounts).toEqual({ white: 0, orange: 7, cream: 4, sky_blue: 4 });
+    expect(run({ ...winter, ...empty }, 'quality').layout.totalUsed).toBe(0);
+    expect(getInventoryLayoutInputs(winter.recipes, stock).colorCounts).toEqual(winter.colorCounts);
+  });
+
+  it('skips self-crosses in trials until two plants are available', () => {
+    const self = getFamilyRecipes('daisy').find(r => r.parentA === r.parentB)!;
+    const trial = (n: number) => getInventoryLayoutInputs([self], stock, { [self.parentA]: n });
+    for (const n of [0, 1]) {
+      expect(trial(n).displayCounts[self.parentA]).toBe(n);
+      expect(trial(n).recipes).toEqual([]);
+      expect(trial(n).colorCounts).toEqual({});
+    }
+    expect(trial(2).recipes).toEqual([self]);
+  });
+
+  it('previews edits without filling missing stock or overwriting another family', () => {
+    const draft = { orange: 8, cream: 0, sky_blue: 108 };
+    const trial = getInventoryLayoutInputs(winter.recipes, stock, draft);
+    expect(trial.displayCounts).toEqual({ white: 41, ...draft });
+    expect(getInventoryLayoutInputs(winter.recipes, stock).displayCounts).toEqual(winter.colorCounts);
+    expect(getInventoryLayoutInputs(winter.recipes, {}).recipes).toEqual([]);
+    const saved = updateFlowerStock(stock, winter.family, 'orange', draft.orange);
+    expect(saved).toEqual({ ...stock, 'winter_adonis:orange': 8 });
+    expect(saved['daisy:white']).toBe(12);
+  });
+
+  it('replaces only drafts whose own board counts changed, including a change to zero', () => {
+    const draft = { orange: 10, cream: 12, sky_blue: 0 };
+    const next = { ...stock, 'winter_adonis:orange': 6, 'daisy:white': 7 };
+    const parents: FlowerColorId[] = ['white', 'orange', 'cream', 'sky_blue'];
+    const { affectsPlan, remaining } = syncParentDraft(winter.family, parents, draft, stock, next);
+    expect(affectsPlan).toBe(true);
+    expect(remaining).toEqual({ cream: 12, sky_blue: 0 });
+    expect(getInventoryLayoutInputs(winter.recipes, next, remaining).displayCounts).toEqual({
+      white: 41, orange: 6, cream: 12, sky_blue: 0,
+    });
+    const withoutCream = updateFlowerStock(next, winter.family, 'cream', 0);
+    expect(syncParentDraft(winter.family, parents, remaining, next, withoutCream).remaining).toEqual({ sky_blue: 0 });
+    const unrelated = updateFlowerStock(next, 'daisy', 'white', 0);
+    const unchanged = syncParentDraft(winter.family, parents, remaining, next, unrelated);
+    expect(unchanged.affectsPlan).toBe(false);
+    expect(unchanged.remaining).toBe(remaining);
+    expect(draft).toEqual({ orange: 10, cream: 12, sky_blue: 0 });
+  });
+
+  it('caps the trial without truncating untouched inventory when saving a different parent', () => {
+    const board = { ...stock, 'winter_adonis:white': 80 };
+    const capped = getInventoryLayoutInputs(winter.recipes, board, {}, 50);
+    expect(capped.displayCounts.white).toBe(50);
+    expect(capped.colorCounts.white).toBe(50);
+    expect(getParentStockUpdate(board, winter.family, capped.editedCounts).pending).toBeNull();
+    const trial = getInventoryLayoutInputs(winter.recipes, board, { orange: 0, cream: 12 }, 10);
+    expect(trial.displayCounts).toMatchObject({ white: 10, orange: 0, cream: 10 });
+    expect(trial.missing.map(r => r.result)).toEqual(['cream']);
+    const { pending } = getParentStockUpdate(board, winter.family, trial.editedCounts);
+    expect(pending?.['winter_adonis:white']).toBe(80);
+    expect(pending?.['winter_adonis:orange']).toBeUndefined();
+    expect(pending?.['winter_adonis:cream']).toBe(10);
+    expect(getInventoryLayoutInputs(winter.recipes, board, {}, 100).displayCounts.white).toBe(80);
+  });
+
+  it('reports only capped board counts, once per visible color, and clears the hint when edited or uncapped', () => {
+    const board = {
+      ...stock, 'winter_adonis:white': 80, 'winter_adonis:cream': 51, 'winter_adonis:red': 99,
+    };
+    const capped = getInventoryLayoutInputs(winter.recipes, board, {}, 50);
+    expect(capped.cappedStock).toEqual(new Map([['white', 80], ['cream', 51]]));
+    const edited = getInventoryLayoutInputs(winter.recipes, board, { white: 0 }, 50);
+    expect([...edited.cappedStock]).toEqual([['cream', 51]]);
+    expect(getInventoryLayoutInputs(winter.recipes, board, {}, 80).cappedStock.size).toBe(0);
+  });
+
+  it('saves visible changes together, with no partial updates above the board limit', () => {
+    const edit = (cream: number) => getParentStockUpdate(stock, winter.family, {
+      white: 41, orange: 0, cream,
+    });
+    const { pending, exceedsStockLimit } = edit(99);
+    expect(exceedsStockLimit).toBe(false);
+    expect(pending).toEqual({
+      'winter_adonis:white': 41, 'winter_adonis:cream': 99, 'winter_adonis:sky_blue': 4, 'daisy:white': 12,
+    });
+    expect(edit(100)).toEqual({ pending: null, exceedsStockLimit: true });
+    expect(getParentStockUpdate(stock, winter.family, { white: 41 })).toEqual({
+      pending: null, exceedsStockLimit: false,
+    });
+    expect(stock['winter_adonis:orange']).toBe(7);
+  });
+
+  it('uses the full board range and removes zero quantities', () => {
+    const next = updateFlowerStock(stock, winter.family, 'cream', 80);
+    expect(getInventoryLayoutInputs(winter.recipes, next).colorCounts.cream).toBe(80);
+    const empty = updateFlowerStock(next, winter.family, 'cream', 0);
+    expect(empty['winter_adonis:cream']).toBeUndefined();
+    expect(empty['daisy:white']).toBe(12);
+    expect(getInventoryLayoutInputs(winter.recipes, empty).displayCounts.cream).toBe(0);
+    expect(updateFlowerStock(empty, winter.family, 'cream', 0)).toBe(empty);
+    expect(stock['winter_adonis:cream']).toBe(4);
+  });
+});
+
+describe('editing a deferred flower layout', () => {
+  const plan: FlowerPlan = {
+    ...defaultFlowerPlan(), simFamily: winter.family, spaceMode: 'custom',
+    customRows: 3, customCols: 5, customObstacles: new Array<boolean>(15).fill(false),
+  };
+  const solved: SolveMultiRecipeParams = { ...winter, spaceMode: 'custom', rows: 3, cols: 5 };
+
+  it('waits for the matching custom grid even when the previous grid has the same area', () => {
+    expect(canEditFlowerLayout(plan, { ...solved, spaceMode: 'unbounded' })).toBe(false);
+    expect(canEditFlowerLayout(plan, { ...solved, rows: 5, cols: 3 })).toBe(false);
+    expect(canEditFlowerLayout(plan, { ...solved, cols: 4 })).toBe(false);
+    expect(canEditFlowerLayout(plan, solved)).toBe(true);
+  });
+
+  it('does not paint the previous family or an unbounded grid', () => {
+    expect(canEditFlowerLayout({ ...plan, simFamily: 'lily' }, solved)).toBe(false);
+    expect(canEditFlowerLayout({ ...plan, spaceMode: 'unbounded' }, solved)).toBe(false);
+  });
+});
+
 describe('last flower layout', () => {
   afterEach(() => vi.unstubAllGlobals());
 
@@ -191,17 +340,83 @@ describe('last flower layout', () => {
     };
     const settings = flowerPlanSettings(plan);
     expect(settings).toEqual({
-      simFamily: winter.family, activeTargets: ['cream', 'sky_blue', 'frostwhite'],
+      simFamily: winter.family, activeTargets: ['cream', 'sky_blue', 'frostwhite'], otherFamilies: {},
       customOrder: ['sky_blue', 'cream', 'frostwhite'], priorityMode: 'custom', objective: 'max_expected',
       spaceMode: 'custom', boundaryMode: 'walled', customRows: 7, customCols: 7, customObstacles,
     });
-    const old = restore({ plan, showSimulator: true, layout: run(winter, 'quality').layout });
+    const old = restore({
+      plan: { ...plan, otherFamilies: undefined }, showSimulator: true, layout: run(winter, 'quality').layout,
+    });
     const current = restore({ plan: settings, showSimulator: true });
     expect(old).toEqual(current);
     expect(current).toEqual({
       plan: { ...defaultFlowerPlan(), ...settings, brushColor: winter.recipes[0].parentA },
       showSimulator: true,
     });
+  });
+
+  it('restores each family’s targets and custom order across switches and a reload', () => {
+    const ice: FlowerPlan = {
+      ...defaultFlowerPlan(), simFamily: winter.family, activeTargets: winter.recipes.map(r => r.result),
+      priorityMode: 'custom', customOrder: ['sky_blue', 'frostwhite', 'cream'],
+      quantityMode: 'fixed_pair', colorCounts: { white: 0 }, manualCells: new Array(49).fill(null),
+    };
+    expect(switchFlowerFamily(ice, winter.family)).toBe(ice);
+    const lily = switchFlowerFamily(ice, 'lily');
+    expect(lily).toMatchObject({
+      activeTargets: ['golden_yellow'], priorityMode: 'quality', customOrder: [],
+      quantityMode: 'fixed_pair', colorCounts: {}, manualCells: null,
+    });
+    expect(lily.otherFamilies[winter.family]).toEqual({
+      activeTargets: ice.activeTargets, customOrder: ice.customOrder, priorityMode: 'custom',
+    });
+    const settings = flowerPlanSettings({ ...lily, activeTargets: ['mauve'], priorityMode: 'balanced' });
+    const reopened = restore({ plan: settings, showSimulator: true });
+    const restored = switchFlowerFamily(reopened.plan, winter.family);
+    expect(restored).toMatchObject({
+      activeTargets: ice.activeTargets, customOrder: ice.customOrder, priorityMode: 'custom',
+      quantityMode: 'fixed_pair', colorCounts: {}, brushColor: winter.recipes[0].parentA,
+    });
+    expect(restored.otherFamilies[winter.family]).toBeUndefined();
+    const back = switchFlowerFamily(restored, 'lily');
+    expect(back).toMatchObject({ activeTargets: ['mauve'], priorityMode: 'balanced', brushColor: 'teal' });
+    expect(flowerPlanSettings(back)).toEqual(settings);
+  });
+
+  it('drops only invalid family memories and keeps the most recent selection', () => {
+    const saved = { activeTargets: ['mauve'], priorityMode: 'quality', customOrder: ['mauve', 'obsolete'] };
+    const plan = {
+      ...flowerPlanSettings(defaultFlowerPlan()),
+      otherFamilies: {
+        lily: saved, daisy: saved, unknown: saved,
+        moon_rose: { ...saved, activeTargets: [] },
+        winter_adonis: { ...saved, activeTargets: ['cream', 'cream'] },
+      },
+    };
+    const restored = restore({ plan, showSimulator: true });
+    expect(restored.showSimulator).toBe(true);
+    expect(restored.plan.otherFamilies).toEqual({ lily: { ...saved, customOrder: ['mauve'] } });
+    expect(switchFlowerFamily(restored.plan, 'lily').activeTargets).toEqual(['mauve']);
+    expect(switchFlowerFamily(restored.plan, 'daisy').activeTargets).toEqual(['pastel_pink']);
+  });
+
+  it('resets only the active family when its recipe disappears, including after another save', () => {
+    const ice = {
+      activeTargets: winter.recipes.map(r => r.result),
+      priorityMode: 'custom', customOrder: ['sky_blue', 'frostwhite', 'cream'],
+    };
+    const plan = {
+      ...flowerPlanSettings(defaultFlowerPlan()), simFamily: 'lily', activeTargets: ['obsolete'],
+      objective: 'max_expected', boundaryMode: 'walled', otherFamilies: { winter_adonis: ice },
+    };
+    const restored = restore({ plan, showSimulator: true });
+    expect(restored.showSimulator).toBe(true);
+    expect(restored.plan).toMatchObject({
+      simFamily: 'lily', activeTargets: ['golden_yellow'], brushColor: 'yellow',
+      objective: 'max_expected', boundaryMode: 'walled', otherFamilies: { winter_adonis: ice },
+    });
+    const reloaded = restore({ plan: flowerPlanSettings(restored.plan), showSimulator: true });
+    expect(switchFlowerFamily(reloaded.plan, winter.family)).toMatchObject(ice);
   });
 
   it('recomputes a three-target layout from the latest board counts and respects the inventory key', () => {
@@ -230,7 +445,7 @@ describe('last flower layout', () => {
     expect(fromBoard().layout.totalUsed).toBe(0);
   });
 
-  it('uses actual board stock above the manual slider limit and requires two parents for self-crosses', () => {
+  it('uses the full board count and requires two parents for self-crosses', () => {
     const self = getFamilyRecipes('daisy').find(r => r.parentA === r.parentB)!;
     const key = flowerKey(self.family, self.parentA);
     const inputs = (n: number) => getInventoryLayoutInputs([self], { [key]: n });

@@ -6,7 +6,9 @@ import {
   type FlowerColorId,
   type FlowerFamilyId,
   type FlowerPlantCell,
+  type FlowerRecipe,
   type QuantityMode,
+  type SolveMultiRecipeParams,
   type SolveObjective,
   type SpaceMode,
 } from './flowerHybrid';
@@ -19,13 +21,17 @@ export const MAX_MAX_FLOWER_COUNT = 300;
 
 export type TargetPriority = 'balanced' | 'quality' | 'custom';
 
-export interface FlowerPlan {
-  simFamily: FlowerFamilyId;
+interface FlowerSelection {
   // 每个花系的产物花色唯一，保存它可以避免配方表调整顺序后 ID 失效。
   activeTargets: FlowerColorId[];
   priorityMode: TargetPriority;
   customOrder: FlowerColorId[];
-  quantityMode: QuantityMode | 'inventory';
+}
+
+export interface FlowerPlan extends FlowerSelection {
+  simFamily: FlowerFamilyId;
+  otherFamilies: Partial<Record<FlowerFamilyId, FlowerSelection>>;
+  quantityMode: QuantityMode;
   colorCounts: Partial<Record<FlowerColorId, number>>;
   totalCount: number;
   strictNoByproduct: boolean;
@@ -43,21 +49,36 @@ export interface FlowerPlan {
   manualCells: Array<FlowerPlantCell | null> | null;
 }
 
-/** 只保存所选花系、目标花色、优先级和地形。库存从看板读取，试算和手动摆花仅在本次使用。 */
+/** 只保存配方、优先级和地形。库存从看板读取，试算和手动摆花仅在本次使用。 */
 export function flowerPlanSettings({
-  simFamily, activeTargets, priorityMode, customOrder, objective,
+  simFamily, activeTargets, priorityMode, customOrder, otherFamilies, objective,
   spaceMode, customRows, customCols, customObstacles, boundaryMode,
 }: FlowerPlan) {
   return {
-    simFamily, activeTargets, priorityMode, customOrder, objective,
+    simFamily, activeTargets, priorityMode, customOrder, otherFamilies, objective,
     spaceMode, customRows, customCols, customObstacles, boundaryMode,
   };
+}
+
+export function selectedFlowerRecipes(recipes: readonly FlowerRecipe[], targets: readonly FlowerColorId[]) {
+  return recipes.filter(recipe => targets.includes(recipe.result));
+}
+
+function familySettings(family: FlowerFamilyId, saved?: FlowerSelection | null) {
+  const recipes = getFamilyRecipes(family);
+  const first = saved ? selectedFlowerRecipes(recipes, saved.activeTargets)[0] : recipes[0];
+  const selection: FlowerSelection = saved ?? {
+    activeTargets: first ? [first.result] : [],
+    priorityMode: 'quality',
+    customOrder: [],
+  };
+  return { simFamily: family, ...selection, brushColor: first?.parentA ?? null };
 }
 
 /** 切离工作台只清除试算和摆花，防串色及浇水参数保留到本次使用结束。 */
 export function defaultFlowerTrial(brushColor: FlowerColorId | null) {
   return {
-    quantityMode: 'inventory' as const,
+    quantityMode: 'fixed_pair' as const,
     colorCounts: {},
     totalCount: 10,
     customTool: 'obstacle' as const,
@@ -67,13 +88,11 @@ export function defaultFlowerTrial(brushColor: FlowerColorId | null) {
 }
 
 export function defaultFlowerPlan(): FlowerPlan {
-  const first = getFamilyRecipes('moon_rose')[0];
+  const first = familySettings('moon_rose');
   return {
-    simFamily: first.family,
-    activeTargets: [first.result],
-    priorityMode: 'quality',
-    customOrder: [],
-    ...defaultFlowerTrial(first.parentA),
+    ...first,
+    otherFamilies: {},
+    ...defaultFlowerTrial(first.brushColor),
     strictNoByproduct: false,
     objective: 'max_judgments',
     guestWaterCount: 0,
@@ -85,6 +104,27 @@ export function defaultFlowerPlan(): FlowerPlan {
     customObstacles: new Array<boolean>(49).fill(false),
     boundaryMode: 'open_grass',
   };
+}
+
+/** 下拉切换时只交换花系的目标和优先级，数量从新花系的看板读取。 */
+export function switchFlowerFamily(plan: FlowerPlan, family: FlowerFamilyId): FlowerPlan {
+  if (family === plan.simFamily) return plan;
+  const { [family]: saved, ...others } = plan.otherFamilies;
+  const { activeTargets, priorityMode, customOrder } = plan;
+  return {
+    ...plan,
+    ...familySettings(family, saved),
+    otherFamilies: { ...others, [plan.simFamily]: { activeTargets, priorityMode, customOrder } },
+    quantityMode: 'fixed_pair',
+    colorCounts: {},
+    manualCells: null,
+  };
+}
+
+// 延迟求解期间仍显示上次的画布。行列互换时格数相同，但格子索引已改变。
+export function canEditFlowerLayout(plan: FlowerPlan, solved: SolveMultiRecipeParams) {
+  return plan.spaceMode === 'custom' && solved.spaceMode === 'custom' &&
+    plan.customRows === solved.rows && plan.customCols === solved.cols && plan.simFamily === solved.family;
 }
 
 const QUALITY_ORDER = ['common', 'blue', 'purple', 'gold'];
@@ -118,6 +158,20 @@ export function getTargetPriority(
 
 const inRange = (n: number, min: number, max: number) => Number.isInteger(n) && n >= min && n <= max;
 
+function readSelection(family: FlowerFamilyId, value?: FlowerSelection): FlowerSelection | null {
+  if (!value || !Array.isArray(value.activeTargets) || !Array.isArray(value.customOrder) ||
+      !['balanced', 'quality', 'custom'].includes(value.priorityMode)) return null;
+  const recipes = getFamilyRecipes(family);
+  const selected = selectedFlowerRecipes(recipes, value.activeTargets);
+  if (selected.length !== value.activeTargets.length || (recipes.length && !selected.length) ||
+      getMultiRecipeTopology(selected).kind === 'disconnected') return null;
+  return {
+    activeTargets: value.activeTargets,
+    priorityMode: value.priorityMode,
+    customOrder: value.customOrder.filter(color => recipes.some(r => r.result === color)),
+  };
+}
+
 /** 兼容旧版完整排阵，但不再恢复其中的数量、布局或临时试算参数。 */
 export function loadFlowerPlan() {
   const fallback = { plan: defaultFlowerPlan(), showSimulator: false };
@@ -126,11 +180,14 @@ export function loadFlowerPlan() {
     if (!raw) return fallback;
     const { plan, showSimulator } = JSON.parse(raw) as { plan: FlowerPlan; showSimulator: boolean };
     if (!plan || !FLOWER_FAMILIES.some(f => f.id === plan.simFamily)) return fallback;
-    const recipes = getFamilyRecipes(plan.simFamily);
-    if (!Array.isArray(plan.activeTargets) || !Array.isArray(plan.customOrder)) return fallback;
-    const selected = recipes.filter(r => plan.activeTargets.includes(r.result));
-    if (selected.length !== plan.activeTargets.length || (recipes.length && !selected.length) ||
-        getMultiRecipeTopology(selected).kind === 'disconnected') return fallback;
+    // 当前花系的配方失效时，只回退该花系，避免重新保存时抹掉其他花系。
+    const current = readSelection(plan.simFamily, plan);
+    const otherFamilies: FlowerPlan['otherFamilies'] = {};
+    for (const { id } of FLOWER_FAMILIES) {
+      if (id === plan.simFamily) continue;
+      const saved = readSelection(id, plan.otherFamilies?.[id]);
+      if (saved) otherFamilies[id] = saved;
+    }
 
     const { customRows, customCols, customObstacles } = plan;
     const size = customRows * customCols;
@@ -140,7 +197,6 @@ export function loadFlowerPlan() {
         !customObstacles.every(v => typeof v === 'boolean') ||
         !['unbounded', 'custom'].includes(plan.spaceMode) ||
         !['open_grass', 'walled'].includes(plan.boundaryMode) ||
-        !['balanced', 'quality', 'custom'].includes(plan.priorityMode) ||
         !['max_judgments', 'max_expected'].includes(plan.objective)) {
       return fallback;
     }
@@ -148,8 +204,7 @@ export function loadFlowerPlan() {
     return {
       plan: {
         ...fallback.plan, ...flowerPlanSettings(plan),
-        customOrder: plan.customOrder.filter(color => recipes.some(r => r.result === color)),
-        brushColor: selected[0]?.parentA ?? null,
+        ...familySettings(plan.simFamily, current), otherFamilies,
       },
       showSimulator: showSimulator === true,
     };
