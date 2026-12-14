@@ -38,7 +38,7 @@ from maapetit.agent.game_keys import GameKeys
 from maapetit.agent.food_vision import FoodStatus, perform_safe_eat
 from maapetit.agent.game_keys import Binding, GameKeys
 from maapetit.agent.game_view import DisplayProfile
-from maapetit.agent.navigation.beacon_nav import MAP_CLOSE_PT, VK_M
+from maapetit.agent.navigation.beacon_nav import MAP_CLOSE_PT, MAP_HEADER_ROI, MAP_TABS_ROI, VK_M, _is_map_open
 from maapetit.agent.navigation.controller import Win32ForegroundInput, swipe_controller
 from maapetit.agent.task_control import TaskStopped
 
@@ -657,6 +657,15 @@ class TestCoastalFishingSafety(unittest.TestCase):
                 action._bypass_pier_obstacle(rt, _BoomAdapter(), "left", tracker=cf_mod.CoastalAdaptiveTracker(), desired_offset_px=140.0, init_frame=np.zeros((720, 1280, 3), dtype=np.uint8), init_ocean=np.zeros((720, 1280), dtype=np.uint8))
 
         self.assertEqual(release_calls, 2)
+
+    def test_english_map_ocr_respects_header_and_tab_regions(self) -> None:
+        frame = _make_map_overlay_frame()
+        for region, label in ((MAP_HEADER_ROI, "Display Area Load"), (MAP_TABS_ROI, "Facilities")):
+            with self.subTest(label=label):
+                runtime = SimpleNamespace(
+                    find_text=lambda patterns, *, roi, frame: label if roi == region and label in patterns else None,
+                )
+                self.assertTrue(_is_map_open(runtime, frame))
 
     def test_dismiss_stuck_map_overlay_prefers_vk_m_and_rechecks_ocr_before_click(self) -> None:
         map_frame = _make_map_overlay_frame()

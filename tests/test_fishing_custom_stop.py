@@ -524,6 +524,20 @@ class CoastalFishingCustomStopTests(unittest.TestCase):
         self.assertEqual(stats.finished_kwargs["stop_reason"], "连续 5 分钟未有鱼获")
         self.assertTrue(any("异常停止：连续 5 分钟未有鱼获" in log for log in runtime.logs))
 
+    def test_unlimited_patrol_reports_failed_coast_search_as_interrupted(self) -> None:
+        with (
+            patch.object(cf_mod.CoastalFishingAction, "_walk_guarded", return_value="stalled"),
+            patch.object(cf_mod.CoastalFishingAction, "_reacquire_lost_coast", return_value=(None, False)),
+        ):
+            result, runtime, _, stats = self._run_coastal(
+                {"auto_recover": False, "no_catch_stop_minutes": 0},
+                clock=_FakeClock(), outcomes=[], lost_coast=True,
+            )
+        self.assertEqual(stats.finished_kwargs["status"], "interrupted")
+        self.assertIn("海岸巡逻安全停止", stats.finished_kwargs["stop_reason"])
+        self.assertIn(stats.finished_kwargs["stop_reason"], runtime.logs)
+        self.assertFalse(result)
+
     def test_repeated_coast_loss_is_bounded_even_without_a_no_catch_timer(self) -> None:
         for minutes in (0, 5):
             clock = _FakeClock()

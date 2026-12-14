@@ -135,9 +135,10 @@ def is_in_bazaar(runtime: Runtime, frame: Frame) -> bool:
 
 
 def _is_map_open(runtime: RuntimeProtocol, frame: Frame) -> bool:
-    if runtime.find_text(("区域负荷显示", "区域负荷"), roi=MAP_HEADER_ROI, frame=frame) is not None:
+    if runtime.find_text(("区域负荷显示", "区域负荷", "Display Area Load"), roi=MAP_HEADER_ROI, frame=frame) is not None:
         return True
-    return runtime.find_text(("友邻", "设施", "房屋"), roi=MAP_TABS_ROI, frame=frame) is not None
+    tabs = ("友邻", "设施", "房屋", "Neighbors", "Facilities", "Houses")
+    return runtime.find_text(tabs, roi=MAP_TABS_ROI, frame=frame) is not None
 
 
 def _slot_has_portrait(frame: Frame, cx: int, cy: int = MAP_PORTRAIT_Y) -> bool:

@@ -3451,6 +3451,7 @@ class CoastalFishingAction(CustomAction):
         stop_reason = ""
         budget: TimeBudget | None = None
         pier_recovery_failed = False
+        coast_search_failed = False
         no_catch_stopped = False
         recovery_used_since_catch = False
         auto_recoveries = 0
@@ -3679,6 +3680,12 @@ class CoastalFishingAction(CustomAction):
                 else:
                     runtime.log(f"已满足停止条件（{reason}），海岸巡逻自动钓鱼安全收尾。")
             return reason
+
+        def _abort_coast_search(reason: str) -> None:
+            nonlocal coast_search_failed, stop_reason
+            coast_search_failed = True
+            stop_reason = reason
+            runtime.log(reason)
 
         def _timed_stop_pending() -> bool:
             return stop_ctrl.timed_stop() is not None
@@ -5078,7 +5085,7 @@ class CoastalFishingAction(CustomAction):
                                 meta={"sub_event": "lost_coast_abort", "frame_kind": "patrol", "ocean_side": ocean_side},
                                 priority=True,
                             )
-                            runtime.log("掉头后视野内仍未重新发现海面，海岸巡逻安全停止，避免在障碍物处卡住。")
+                            _abort_coast_search("掉头后视野内仍未重新发现海面，海岸巡逻安全停止，避免在障碍物处卡住。")
                         return False
                     return True
 
@@ -5629,7 +5636,7 @@ class CoastalFishingAction(CustomAction):
                             meta={"sub_event": "lost_coast_abort", "frame_kind": "patrol", "ocean_side": ocean_side},
                             priority=True,
                         )
-                        runtime.log("已偏离海岸较远且周围未重新发现海面，海岸巡逻安全停止，避免在障碍物处卡住。")
+                        _abort_coast_search("已偏离海岸较远且周围未重新发现海面，海岸巡逻安全停止，避免在障碍物处卡住。")
                         break
                     # Gently yaw in place toward the expected ocean side to re-acquire shoreline.
                     debug_hud.update_fishing(
@@ -6356,13 +6363,10 @@ class CoastalFishingAction(CustomAction):
             if not runtime.stopped and last_patrol_frame is not None:
                 _brake_live_sprint()
             sprint_sync.last_toggled_frame = None
+            interrupted = bool(network_error_reason) or overlay_blocked or no_catch_stopped or pier_recovery_failed or coast_search_failed
             if stats_tracker is not None:
                 stats_tracker.finish(
-                    status=(
-                        "stopped"
-                        if runtime.stopped
-                        else ("interrupted" if network_error_reason or overlay_blocked or no_catch_stopped or pier_recovery_failed else "completed")
-                    ),
+                    status="stopped" if runtime.stopped else "interrupted" if interrupted else "completed",
                     stop_reason=network_error_reason or stop_reason or ("手动停止" if runtime.stopped else ""),
                     casts=casts,
                     catches=catches,
@@ -6426,7 +6430,7 @@ class CoastalFishingAction(CustomAction):
             if runtime.stopped and stats_tracker is not None and casts > 0:
                 runtime.log(_summary("已停止", stats_tracker), after_stop=True)
 
-        if network_error_reason or overlay_blocked or no_catch_stopped or pier_recovery_failed:
+        if interrupted:
             return False
 
         if pier_shuttle_test:
