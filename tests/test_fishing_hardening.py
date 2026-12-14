@@ -35,7 +35,7 @@ from maapetit.agent.fishing_vision import (
 )
 from maapetit.agent import food_vision as food_mod
 from maapetit.agent.game_keys import GameKeys
-from maapetit.agent.food_vision import FoodStatus, VK_Z, perform_safe_eat
+from maapetit.agent.food_vision import FoodStatus, perform_safe_eat
 from maapetit.agent.game_keys import Binding, GameKeys
 from maapetit.agent.game_view import DisplayProfile
 from maapetit.agent.navigation.beacon_nav import MAP_CLOSE_PT, VK_M
@@ -805,7 +805,7 @@ class TestInputEatAndCompetitionHardening(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(eaten, 0)
         self.assertEqual(latest, "hud_clear")
-        self.assertEqual(keys, [VK_Z])
+        self.assertEqual(keys, ["food"])
 
     def test_fallback_eat_wires_stamina_toast_callback_across_actions(self) -> None:
         rt = _make_stub_runtime(find_text_fn=lambda *a, **kw: SimpleNamespace(text="没有力气"))
@@ -901,7 +901,7 @@ class TestFishingStaminaRetry(unittest.TestCase):
                     nonlocal tired, dialogue_open
                     meals.append(True)
                     tired = False
-                    self.assertEqual(pre_eat_settle_s, 0.12)
+                    self.assertEqual(pre_eat_settle_s, 0.35)
                     dialogue_open = True
                     self.assertFalse(pre_eat_ready_fn(frame))
                     dialogue_open = False

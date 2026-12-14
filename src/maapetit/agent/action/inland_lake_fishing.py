@@ -247,6 +247,7 @@ class _SessionCounters:
     timeouts: int = 0
     stop_reason: str = ""
     telemetry_stop_reason: str = ""
+    post_eat_grace_until: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -1153,6 +1154,7 @@ def _fish_confirmed_target(
                 counters.stop_reason = "体力耗尽"
                 return _FishAttemptOutcome("stop")
             counters.eats += eat_res.eaten
+            counters.post_eat_grace_until = task_time.monotonic() + 5.0
             runtime.log("体力已恢复，原地重新确认刚才的鱼影。", detail=True)
             refreshed = reacquire_nearby_fish(runtime, cur_target, _retry_candidates)
             if refreshed is None:
@@ -1322,6 +1324,9 @@ def _guard_patrol_frame(
         runtime.log("检测到「联机生机值已耗尽」提示，鱼塘自动钓鱼安全停止。")
         return ("stop", frame)
 
+    # 与海岸巡逻一致，忽略进食动画尾部短暂重现的 0；抛竿时的体力不足提示仍正常处理。
+    if task_time.monotonic() < counters.post_eat_grace_until:
+        return ("ok", frame)
     stam = ensure_stamina(
         runtime,
         adapter,
@@ -1334,10 +1339,15 @@ def _guard_patrol_frame(
     )
     if isinstance(stam, StaminaExhausted):
         patrol.stop_walk(adapter)
+        if runtime.stopped:
+            counters.stop_reason = "手动停止"
+            return ("stopped", stam.frame)
         counters.stop_reason = "体力耗尽"
         return ("stop", frame)
-    if stam.eats_added > 0:
-        patrol.stop_walk(adapter)
+    # 即使未消耗食物（例如取消过饱确认），ensure_stamina 也已释放前进键。
+    if stam.released:
+        patrol.walking = False
+        counters.post_eat_grace_until = task_time.monotonic() + 5.0
     counters.eats += stam.eats_added
     return ("ok", stam.frame)
 
@@ -1523,14 +1533,23 @@ def run_inland_lake_fishing(
     """Execute smooth 2D Pure Pursuit white-line inland-lake auto-fishing loop."""
     del observe_route  # retained in signature for backwards compatibility
     f_vision = (
-        FishingVision(fullscreen=runtime.display_profile == DisplayProfile.FULLSCREEN)
+        FishingVision(
+            fullscreen=runtime.display_profile == DisplayProfile.FULLSCREEN,
+            horizontal_scale_fn=lambda: runtime.capture_horizontal_scale,
+        )
         if fishing_vision is None
         else fishing_vision
     )
     c_vision = CoastalVision() if coastal_vision is None else coastal_vision
-    fd_vision = FoodVision() if food_vision is None else food_vision
+    fd_vision = (
+        FoodVision(horizontal_scale_fn=lambda: runtime.capture_horizontal_scale)
+        if food_vision is None else food_vision
+    )
     detector = (
-        DialogueDetector(vertical_scale_fn=lambda: runtime.capture_vertical_scale)
+        DialogueDetector(
+            vertical_scale_fn=lambda: runtime.capture_vertical_scale,
+            horizontal_scale_fn=lambda: runtime.capture_horizontal_scale,
+        )
         if dialogue_detector is None
         else dialogue_detector
     )

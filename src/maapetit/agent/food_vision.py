@@ -22,11 +22,11 @@ if TYPE_CHECKING:
 import cv2
 import numpy as np
 
-from maapetit.agent.game_view import hud_roi, panel_roi
+from maapetit.agent.game_view import horizontal_scale_of, hud_roi, panel_roi
 from maapetit.agent.img_types import Frame
 from maapetit.agent.daily.runtime import RESOURCE
 from maapetit.agent.task_control import task_time
-from maapetit.agent.vision import anisotropic_scale
+from maapetit.agent.vision import anisotropic_scale, prepared_template
 
 
 VK_Z = ord("Z")
@@ -216,6 +216,64 @@ def _matches_ocr_lines(texts: Iterable[str], keywords: Iterable[str]) -> bool:
 def is_miracle_food_confirm_texts(texts: Iterable[str]) -> bool:
     """Return True if OCR lines indicate the miracle-dish confirmation prompt (TextMap 4692)."""
     return _matches_ocr_lines(texts, MIRACLE_FOOD_CONFIRM_KEYWORDS)
+
+
+def is_food_bag(frame: Frame, horizontal_scale: float = 1.0) -> bool:
+    """Long-Z quick-food editor: selected consumables tab AND a quick-slot control."""
+    if not isinstance(frame, np.ndarray) or frame.shape != (720, 1280, 3):
+        return False
+    scale = round(horizontal_scale, 3)
+
+    def matches(name: str, roi: tuple[int, int, int, int]) -> bool:
+        x, y, w, h = hud_roi(roi, scale)
+        crop = frame[y:y+h, x:x+w]
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        path = RESOURCE / "image" / "exploration" / f"food_bag_{name}.png"
+        for sy in (1.0, 0.90, 1.06):
+            try:
+                tpl = prepared_template(path, scale=sy, scale_x=scale / sy, grayscale=True).image
+            except (OSError, ValueError):
+                return False
+            scores = cv2.matchTemplate(gray, tpl, cv2.TM_CCOEFF_NORMED)
+            _, score, _, (px, py) = cv2.minMaxLoc(scores)
+            if score < 0.84:
+                continue
+            if name == "remove":
+                # All slots occupied: require the orange minus badge, not an arbitrary white dash.
+                badge = crop[py:py+tpl.shape[0], px:px+tpl.shape[1]]
+                orange = cv2.inRange(
+                    cv2.cvtColor(badge, cv2.COLOR_BGR2HSV), np.array((3, 115, 160)), np.array((26, 255, 255))
+                )
+                if cv2.countNonZero(orange) < 0.3 * orange.size:
+                    continue
+            return True
+        return False
+
+    return matches("tab", (1160, 148, 112, 135)) and (
+        matches("slot", (70, 528, 327, 148)) or matches("remove", (105, 510, 283, 133))
+    )
+
+
+@dataclass
+class FoodBagGuard:
+    """One post-Z window. Three consecutive matches per Esc, at most two Esc presses."""
+
+    hits: int = 0
+    presses: int = 0
+    retry_at: float = 0.0
+    POLL_S = 0.18
+
+    def should_close(self, visible: bool, now: float) -> bool:
+        if not visible or now < self.retry_at or self.presses >= 2:
+            self.hits = 0
+            return False
+        self.hits += 1
+        if self.hits < 3:
+            return False
+        self.hits = 0
+        self.presses += 1
+        self.retry_at = now + 1.0
+        return True
 
 
 def is_overeat_confirm_texts(texts: Iterable[str]) -> bool:
@@ -460,8 +518,10 @@ class _SafeEatSession:
     pre_eat_ready_fn: Callable[[Frame], bool] | None = None
     pre_eat_timeout_s: float = 2.6
     pre_eat_settle_s: float = 0.0
+    eat_rejected_fn: Callable[[Frame], bool] | None = None
     ref_st: FoodStatus = field(init=False)
     started_from_toast: bool = field(init=False, default=False)
+    saw_animation: bool = field(init=False, default=False)
 
     def __post_init__(self) -> None:
         self.ref_st = self.food_vision.inspect(self.latest)
@@ -621,26 +681,41 @@ class _SafeEatSession:
         仅当调用方显式传入 `pre_eat_ready_fn` 时启用，保持既有 `idle_hud_ready_fn` 行为零变更。
         """
         step_s = max(0.10, min(0.20, float(self.poll_interval_s)))
+        settled = False
+        blocked = False
         pre_deadline = task_time.monotonic() + max(0.0, float(self.pre_eat_timeout_s))
         while not self.runtime.stopped:
-            if bool(pre_eat_ready_fn(self.latest)):
+            # 仅靠体力条归零触发时，首次按键前必须仍能看见快捷栏；隐藏不是零体力。
+            needs_visible_slot = not self.saw_animation and (
+                attempt_idx > 1 or (self.ref_st.hunger_zero and not self.started_from_toast)
+            )
+            blocked = self.eat_rejected_fn is not None and self.eat_rejected_fn(self.latest)
+            if not blocked and pre_eat_ready_fn(self.latest) and (
+                not needs_visible_slot or self.food_vision.is_hud_visible(self.latest)
+            ):
+                # 松键或等上一口动画结束时，体力可能已经恢复。力气不足提示可在非零时
+                # 触发，不能仅因数值非零跳过该分支。先看恢复，再判断最后一份是否用完。
                 st_pre = self.food_vision.inspect(self.latest)
+                if (
+                    self.ref_st.hunger_zero
+                    and not self.started_from_toast
+                    and not st_pre.low_stamina_toast
+                    and (st_pre.hud_visible or self.saw_animation)
+                    and self._is_recovered(self.latest, st_pre)
+                ):
+                    return (True, int(self.saw_animation), self.latest)
                 if st_pre.hud_visible and not st_pre.food_configured:
                     return (False, 0, self.latest)
-                # 首次尝试允许短暂稳定等待并复抓确认，防止刚松开移动键或界面恰好弹出时误按 Z。
-                if attempt_idx == 1 and float(self.pre_eat_settle_s) > 0.0:
-                    self.runtime.sleep(float(self.pre_eat_settle_s))
-                    if self.runtime.stopped:
-                        return (False, 0, self.latest)
-                    self.latest = self.runtime.capture()
-                    if bool(pre_eat_ready_fn(self.latest)):
-                        st_re = self.food_vision.inspect(self.latest)
-                        if st_re.hud_visible and not st_re.food_configured:
-                            return (False, 0, self.latest)
-                        return None
-                else:
+                if self.pre_eat_settle_s <= 0.0 or settled:
                     return None
+                self.runtime.sleep(self.pre_eat_settle_s)
+                if self.runtime.stopped:
+                    return (False, 0, self.latest)
+                self.latest = self.runtime.capture()
+                settled = True
+                continue
             else:
+                settled = False
                 dismissed_pre, settled_pre = self._try_dismiss_blocking_dialog(
                     inspect_bubble=True, require_hud_hidden=True
                 )
@@ -656,7 +731,8 @@ class _SafeEatSession:
                 return (False, 0, self.latest)
             self.latest = self.runtime.capture()
         if not self.runtime.stopped:
-            self.runtime.log("进食前等待空闲主界面超时（仍在使用工具或存在界面遮挡），本次跳过按 Z。", detail=True)
+            reason = "当前状态无法打开界面" if blocked else "工具未空闲、快捷栏不可见或界面被遮挡"
+            self.runtime.log(f"进食前等待超时（{reason}），第 {attempt_idx} 次尝试跳过按 Z。")
         return (False, 0, self.latest)
 
     def _check_occluding_modal(
@@ -687,6 +763,35 @@ class _SafeEatSession:
                 return _ModalOvereatDismissed(settled=self._after_overeat_dismiss(was_miracle=False))
         return _ModalNone()
 
+    def _close_food_bag(self, guard: FoodBagGuard) -> bool:
+        """The third matching frame is current. Reconfirm the bag before any second Esc."""
+        self._send_bag_escape(guard)
+        for _ in range(20):
+            if self.runtime.stopped:
+                return False
+            self.runtime.sleep(guard.POLL_S)
+            if self.runtime.stopped:
+                return False
+            self.latest = self.runtime.capture()
+            st = self.food_vision.inspect(self.latest)
+            visible = not st.hud_visible and is_food_bag(self.latest, horizontal_scale_of(self.runtime))
+            if guard.should_close(visible, task_time.monotonic()):
+                self._send_bag_escape(guard)
+            if not st.hud_visible or not self._is_gameplay_hud_visible(self.latest):
+                continue
+            if self.pre_eat_ready_fn is not None and not self.pre_eat_ready_fn(self.latest):
+                continue
+            return st.food_configured
+        self.runtime.log("食物背包退出后未确认快捷栏恢复，跳过补按。")
+        return False
+
+    def _send_bag_escape(self, guard: FoodBagGuard) -> None:
+        if self.runtime.stopped:
+            return
+        sent = self.runtime.press_key("menu", post_delay=0.0)
+        status = "已发送" if sent else "发送失败"
+        self.runtime.log(f"进食误开食物背包，第 {guard.presses} 次 Esc {status}，等待快捷栏恢复。")
+
     def _run_single_attempt(
         self,
         attempt_idx: int,
@@ -697,18 +802,27 @@ class _SafeEatSession:
             if early is not None:
                 return (False, early)
 
+        self.saw_animation = False
+        bag = FoodBagGuard()
         press_at = task_time.monotonic()
-        self.runtime.press_key(VK_Z, post_delay=0.0)
+        sent = self.runtime.press_key("food", post_delay=0.0)
+        if sent is False:
+            self.runtime.log(f"第 {attempt_idx} 次进食按键发送失败。")
+            if self.runtime.stopped:
+                return (False, (False, 0, self.latest))
+            self.latest = self.runtime.capture()
+            return (False, None)
+        self.runtime.log(f"已发送第 {attempt_idx} 次进食按键，等待体力恢复。", detail=True)
         deadline = task_time.monotonic() + max(0.5, float(self.settle_timeout_s))
         saw_modal = False
-        saw_eat_anim = False
         miracle_confirm_clicks = 0
         toast_wait_polls = 0
         max_toast_wait_polls = max(1, math.ceil(0.9 / max(0.15, float(self.poll_interval_s))))
 
         while not self.runtime.stopped:
             remaining = deadline - task_time.monotonic()
-            sleep_s = min(max(0.15, float(self.poll_interval_s)), max(0.0, remaining))
+            interval = bag.POLL_S if bag.hits else max(0.15, float(self.poll_interval_s))
+            sleep_s = min(interval, max(0.0, remaining))
             if sleep_s > 0:
                 self.runtime.sleep(sleep_s)
             if self.runtime.stopped:
@@ -718,14 +832,32 @@ class _SafeEatSession:
             self.latest = curr
             z_hud_up = self.food_vision.is_hud_visible(curr)
             hud_up = self._is_gameplay_hud_visible(curr, z_hud_visible=z_hud_up)
+            in_bag = not z_hud_up and is_food_bag(curr, horizontal_scale_of(self.runtime))
+            if bag.should_close(in_bag, task_time.monotonic()):
+                self.saw_animation = False
+                if not self._close_food_bag(bag):
+                    return (True, (False, 0, self.latest))
+                return (True, None)
+            if in_bag:
+                self.saw_animation = False
+                if task_time.monotonic() >= deadline:
+                    return (True, (False, 0, self.latest))
+                continue
             st = self.food_vision.inspect(curr)
-            if (
-                (not hud_up)
-                or (not z_hud_up)
-                or (bool(self.ref_st.hunger_zero) != bool(st.hunger_zero))
-            ):
-                saw_eat_anim = True
-
+            if self.eat_rejected_fn is not None and self.eat_rejected_fn(curr):
+                self.saw_animation = False
+                self.runtime.log(f"第 {attempt_idx} 次进食被游戏拒绝：当前状态无法打开界面。")
+                # 交回下一次按键前的守卫，等提示消失再复核，不额外增加按键次数。
+                return (False, None)
+            # 快捷栏单独消失不代表进食。工具栏也消失后才允许用满体力隐藏 Z 判定恢复。
+            if not hud_up and self.idle_hud_ready_fn is not None:
+                self.saw_animation = True
+            visible_change = st.hud_visible and self.ref_st.hunger_zero and not st.hunger_zero
+            has_evidence = self.saw_animation or visible_change
+            if hud_up and not z_hud_up and not has_evidence:
+                if task_time.monotonic() >= deadline:
+                    break
+                continue
             if self._is_recovered(curr, st, hud_visible=hud_up):
                 # 由力气不足 toast 触发且启用进食前守卫时，若按 Z 后 <0.9s toast 就自然消失且从未见到
                 # HUD 隐藏/饥饿值变化，继续短暂观察避免把工具残余提示淡出误判为吃成功。
@@ -733,7 +865,7 @@ class _SafeEatSession:
                 if (
                     self.started_from_toast
                     and self.pre_eat_ready_fn is not None
-                    and (not saw_eat_anim)
+                    and (not has_evidence)
                     and toast_wait_polls < max_toast_wait_polls
                     and (now_poll - press_at) < 0.9
                     and now_poll < deadline
@@ -750,7 +882,7 @@ class _SafeEatSession:
                 )
                 if isinstance(modal_outcome, _ModalMiracleConfirmed):
                     miracle_confirm_clicks += 1
-                    saw_eat_anim = True
+                    self.saw_animation = True
                     deadline = modal_outcome.new_deadline
                     continue
                 if isinstance(modal_outcome, _ModalOvereatDismissed):
@@ -760,6 +892,8 @@ class _SafeEatSession:
                     break
 
             if task_time.monotonic() >= deadline:
+                if not has_evidence and st.hud_visible and st.hunger_zero and st.food_configured:
+                    self.runtime.log(f"第 {attempt_idx} 次按 Z 后快捷栏仍有食物，体力仍为 0，未观察到进食动画。")
                 break
         return (saw_modal, None)
 
@@ -769,7 +903,8 @@ class _SafeEatSession:
         if settled_0 is not None:
             return settled_0
 
-        for attempt_idx in range(1, max(1, int(self.max_attempts)) + 1):
+        attempts = max(1, int(self.max_attempts))
+        for attempt_idx in range(1, attempts + 1):
             if self.runtime.stopped:
                 return (False, 0, self.latest)
             saw_modal, result = self._run_single_attempt(attempt_idx)
@@ -803,6 +938,7 @@ def perform_safe_eat(
     pre_eat_ready_fn: Callable[[Frame], bool] | None = None,
     pre_eat_timeout_s: float = 2.6,
     pre_eat_settle_s: float = 0.0,
+    eat_rejected_fn: Callable[[Frame], bool] | None = None,
 ) -> tuple[bool, int, Frame]:
     """Press `[Z]` patiently to recover from 0 hunger while preventing double-Z overeat popups.
 
@@ -829,6 +965,7 @@ def perform_safe_eat(
         pre_eat_ready_fn=pre_eat_ready_fn,
         pre_eat_timeout_s=pre_eat_timeout_s,
         pre_eat_settle_s=pre_eat_settle_s,
+        eat_rejected_fn=eat_rejected_fn,
     ).run()
 
 

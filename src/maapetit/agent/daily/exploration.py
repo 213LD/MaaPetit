@@ -1787,7 +1787,7 @@ class Exploration(Runtime):
                 self.log("缺少咬钩图标模板（resource/image/fishing/bite_icon.png），自动提竿将跳过。")
                 fishing_on = False
         if auto_eat_on:
-            from maapetit.agent.food_vision import FoodVision, VK_Z, dismiss_overeat_confirm
+            from maapetit.agent.food_vision import FoodBagGuard, FoodVision, dismiss_overeat_confirm, is_food_bag
             self._food_vision = FoodVision(
                 horizontal_scale_fn=lambda: getattr(self, "capture_horizontal_scale", 1.0)
             )
@@ -1795,7 +1795,6 @@ class Exploration(Runtime):
                 self.log("缺少食物状态识别模板（resource/image/exploration/food_*.png），自动吃食物将跳过。")
                 auto_eat_on = False
         else:
-            VK_Z = ord("Z")
             dismiss_overeat_confirm = None
         if auto_jump_on:
             from maapetit.agent.jump_vision import has_jump_prompt
@@ -2057,6 +2056,7 @@ class Exploration(Runtime):
         eat_pending_verify = False
         eat_started_from_zero = False
         eat_retry_armed = False
+        bag_guard = FoodBagGuard() if auto_eat_on else None
         eat_cooldown_until = 0.0
         last_dialogue_seen_at = 0.0
         dialogue_burst_active = False
@@ -2540,7 +2540,7 @@ class Exploration(Runtime):
 
                 def _check_auto_eat(*, force_schedule_mark: bool = False) -> bool:
                     nonlocal eats, eat_stall_streak, eat_pending_verify, eat_started_from_zero, eat_retry_armed
-                    nonlocal last_eat_at, eat_confirmed_at, eat_cooldown_until
+                    nonlocal last_eat_at, eat_confirmed_at, eat_cooldown_until, bag_guard
                     if self._food_vision is None or frame_cache.eat_checked:
                         return frame_cache.eat_blocks_stamina_tools
                     frame_cache.mark_eat_checked()
@@ -2554,6 +2554,34 @@ class Exploration(Runtime):
                     if in_eat_anim:
                         frame_cache.set_eat_blocked(True)
                     if frame is not None and adapter.foreground() and not self.stopped:
+                        # 仅本轮 Z 后接管背包。跨帧确认，不阻塞常驻其他功能。
+                        if eat_pending_verify and bag_guard is not None:
+                            age = now_e - last_eat_at
+                            visible = (
+                                0 <= age < (5.2 if bag_guard.presses else self.AUTO_EAT_GUARD)
+                                and not self._food_vision.is_hud_visible(frame)
+                                and is_food_bag(frame, self.capture_horizontal_scale)
+                            )
+                            if bag_guard.should_close(visible, now_e):
+                                eat_retry_armed = False
+                                closed = self._press_escape(adapter, foreground=True)
+                                self.log("自动吃食物误开背包，已发送 Esc。" if closed else "食物背包关闭按键发送失败。")
+                            if bag_guard.presses and not visible:
+                                ready = self._food_vision.is_hud_visible(frame) and self._is_auto_eat_hud_clear(
+                                    frame, tab_visible=_get_tab_visible()
+                                )
+                                if ready or age >= 5.2:
+                                    eat_pending_verify = False
+                                    eat_stall_streak += 1
+                                    delay = self.AUTO_EAT_RETRY_COOLDOWN if ready and eat_stall_streak == 1 else self.AUTO_EAT_COOLDOWN
+                                    eat_cooldown_until = now_e + delay
+                                    if not ready:
+                                        self.log("食物背包关闭后未确认快捷栏恢复，停止本轮补按。")
+                            if visible or bag_guard.presses:
+                                schedule.cooldowns["auto_eat"] = bag_guard.POLL_S
+                                schedule.checked("auto_eat", now_e, acted=True)
+                                frame_cache.set_eat_blocked(True)
+                                return True
                         # The overeat prompt ("现在似乎还不是很饿，需要吃饭吗？" + 继续食用/取消)
                         # renders as a dialogue choice bubble, so `dialogue_active_now` is True
                         # while it is open. Check and cancel it BEFORE the `in_dialogue_guard`
@@ -2624,10 +2652,11 @@ class Exploration(Runtime):
                                 if not hud_clear or eat_pending_verify:
                                     pass
                                 elif fast_retry or now_e >= eat_cooldown_until:
-                                    eat_acted = bool(self.controller.post_click_key(VK_Z).wait().succeeded)
+                                    eat_acted = self._tap_food(self.game_keys.get("food").code)
                                     if eat_acted:
                                         eats += 1
                                         last_eat_at = wall_time.monotonic()
+                                        bag_guard = FoodBagGuard()
                                         eat_pending_verify = True
                                         eat_started_from_zero = food_st.hunger_zero
                                         eat_retry_armed = not rejected

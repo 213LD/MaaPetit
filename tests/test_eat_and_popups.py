@@ -31,6 +31,7 @@ from maapetit.agent.food_vision import (
     VK_ESCAPE,
     VK_Z,
     dismiss_overeat_confirm,
+    is_food_bag,
     is_miracle_food_confirm_texts,
     is_overeat_confirm_texts,
     perform_safe_eat,
@@ -88,7 +89,7 @@ class _FakeRuntime:
 
     def press_key(self, target, *, post_delay: float = 0.0) -> bool:
         del post_delay
-        self.keys.append(target)
+        self.keys.append(VK_Z if target == "food" else target)
         return True
 
     def click(self, x: int, y: int, *, post_delay: float = 0.0, hold_alt: bool = False) -> bool:
@@ -152,6 +153,19 @@ class _FakeFishingVision:
 
 
 class TestSafeEatingAndOvereatRecovery(unittest.TestCase):
+    def test_food_bag_needs_both_consumables_and_quick_slot(self) -> None:
+        vision = FoodVision()
+        for scale in (1.0, 0.744):
+            frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+            for name, x, y in (("tab", 1195, 189), ("slot", 114, 587)):
+                icon = anisotropic_scale(vision._load_gray(f"food_bag_{name}.png"), 1.0, scale)
+                h, w = icon.shape
+                x = hud_x(x, scale)
+                frame[y:y+h, x:x+w] = icon[:, :, None]
+                self.assertEqual(is_food_bag(frame, scale), name == "slot")
+            frame[:, 1080:] = 0
+            self.assertFalse(is_food_bag(frame, scale))
+
     def test_overeat_confirm_text_matching(self) -> None:
         self.assertTrue(is_overeat_confirm_texts(["现在似乎还不是很饿，", "需要吃饭吗？"]))
         self.assertTrue(is_overeat_confirm_texts(["似乎还是很饱，", "即便再吃也无法增"]))
@@ -1137,9 +1151,7 @@ class TestMonthlyCardAndBlockingPopupRecovery(unittest.TestCase):
         self.assertNotIn(0, adapter.buttons)
 
     def test_dismiss_fishing_blocking_popup_closes_phone_menu_and_quick_food_panel(self) -> None:
-        from maapetit.agent.food_vision import VK_ESCAPE
-
-        pressed: list[int] = []
+        pressed: list[str] = []
 
         class _MenuRuntime:
             stopped = False
@@ -1149,6 +1161,9 @@ class TestMonthlyCardAndBlockingPopupRecovery(unittest.TestCase):
                 self._frames = list(frames)
                 self._ocr_map = ocr_map
 
+            def sleep(self, seconds):
+                pass
+
             def capture(self):
                 return _labeled_frame(self._frames.pop(0) if self._frames else "hud_rod")
 
@@ -1156,7 +1171,7 @@ class TestMonthlyCardAndBlockingPopupRecovery(unittest.TestCase):
                 del roi
                 return list(self._ocr_map.get(str(frame), ()))
 
-            def press_key(self, vk: int, *, post_delay: float = 0.0) -> bool:
+            def press_key(self, vk: str, *, post_delay: float = 0.0) -> bool:
                 del post_delay
                 pressed.append(vk)
                 return True
@@ -1169,7 +1184,7 @@ class TestMonthlyCardAndBlockingPopupRecovery(unittest.TestCase):
 
         # 1. Left-side Phone menu (`Esc`) closes via Esc and lets ensure_fishing_rod_equipped succeed.
         rt_phone = _MenuRuntime(
-            frames=["hud_rod"],
+            frames=["phone", "phone", "hud_rod", "hud_rod"],
             ocr_map={
                 "phone": [
                     _FakeOCRHit("奇物商城", box=(130, 240, 60, 20)),
@@ -1182,7 +1197,7 @@ class TestMonthlyCardAndBlockingPopupRecovery(unittest.TestCase):
         fv = _FakeFishingVision(equipped_frames={"hud_rod"}, tab_visible_frames={"hud_rod"})
         ok = ensure_fishing_rod_equipped(rt_phone, adapter=object(), vision=fv, frame=_labeled_frame("phone"))
         self.assertTrue(ok)
-        self.assertEqual(pressed, [VK_ESCAPE])
+        self.assertEqual(pressed, ["menu"])
 
         # 2. Right-side gameplay HUD keywords (box.x >= 560) must NOT falsely trigger phone_menu Esc.
         pressed.clear()
@@ -1202,7 +1217,7 @@ class TestMonthlyCardAndBlockingPopupRecovery(unittest.TestCase):
 
         # 3. Quick-food / backpack panel ("力气耗尽时可依次食用") closes via Esc.
         rt_food = _MenuRuntime(
-            frames=["hud_rod"],
+            frames=["food_panel", "food_panel", "food_panel", "hud_rod", "hud_rod"],
             ocr_map={
                 "food_panel": [_FakeOCRHit("力气耗尽时可依次食用", box=(200, 541, 173, 18))],
                 "hud_rod": [],
@@ -1211,7 +1226,20 @@ class TestMonthlyCardAndBlockingPopupRecovery(unittest.TestCase):
         cleared_food, latest_food = dismiss_fishing_blocking_popup(rt_food, _labeled_frame("food_panel"))
         self.assertTrue(cleared_food)
         self.assertEqual(str(latest_food), "hud_rod")
-        self.assertEqual(pressed, [VK_ESCAPE])
+        self.assertEqual(pressed, ["menu"])
+
+        # Already gone on the live frame: another Esc would open the phone.
+        pressed.clear()
+        cleared, latest = dismiss_fishing_blocking_popup(rt_food, _labeled_frame("food_panel"))
+        self.assertFalse(cleared)
+        self.assertEqual(str(latest), "hud_rod")
+        self.assertEqual(pressed, [])
+
+        # A stuck menu must not trigger an Esc burst or a false dismissal.
+        rt_phone._frames = ["phone"] * 12
+        cleared, _ = dismiss_fishing_blocking_popup(rt_phone, _labeled_frame("phone"))
+        self.assertFalse(cleared)
+        self.assertEqual(pressed, ["menu"])
 
     def test_coastal_reel_dismiss_popup_callback_handles_tuple_and_bool(self) -> None:
         from collections import Counter

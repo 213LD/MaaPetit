@@ -3262,6 +3262,51 @@ def _default_friend_summary_close_xy(runtime: RuntimeProtocol) -> tuple[int, int
     return (cx, int(round(360 + (cy - 360) * v)))
 
 
+def _fishing_menu_kind(hits: Sequence[OCRHit]) -> str | None:
+    kind = _matches_blocking_overlay_texts(h.text for h in hits)
+    if kind == "phone_menu":
+        left = "".join(h.text for h in hits if h.box[0] < 560)
+        return kind if sum(kw in left for kw in PHONE_MENU_APP_KEYWORDS) >= 2 else None
+    return kind if kind == "quick_food_panel" else None
+
+
+def _dismiss_fishing_menu(runtime: RuntimeProtocol, kind: str, frame: Frame) -> tuple[bool, Frame]:
+    """Esc toggles the phone on an idle HUD. Never repeat it from a closing animation."""
+    def current_menu(img: Frame) -> str | None:
+        if _is_map_blocking(runtime, img):
+            return None
+        modal = runtime.ocr(roi=BLOCKING_MODAL_ROI, frame=img)
+        prompt = runtime.ocr(roi=BLOCKING_PROMPT_ROI, frame=img)
+        return _fishing_menu_kind([*modal, *prompt])
+
+    # The caller's initial frame can predate a manual dismissal or an earlier auto-eat Esc.
+    runtime.sleep(0.25)
+    if runtime.stopped:
+        return False, frame
+    live = runtime.capture()
+    if current_menu(live) != kind or runtime.stopped:
+        return False, live
+    label = "手机菜单" if kind == "phone_menu" else "快捷食物/背包栏"
+    if not runtime.press_key("menu", post_delay=0.0):
+        runtime.log(f"{label}关闭按键发送失败。", detail=True)
+        return False, live
+    # FramePool can still return the pre-Esc frame after 600 ms. Observe only, even if
+    # the next frame looks like a different overlay. Never chain Esc in this pass.
+    absent = 0
+    for _ in range(7):
+        runtime.sleep(0.30)
+        if runtime.stopped:
+            return False, live
+        live = runtime.capture()
+        observed = current_menu(live)
+        absent = absent + 1 if observed is None else 0
+        if absent >= 2:
+            runtime.log(f"已按 Esc，连续两帧未见{label}，恢复钓鱼。", detail=True)
+            return True, live
+    runtime.log(f"按 Esc 后仍未确认{label}消失，本轮不再按键。", detail=True)
+    return False, live
+
+
 def dismiss_fishing_blocking_popup(
     runtime: RuntimeProtocol,
     frame: Frame | None = None,
@@ -3325,14 +3370,8 @@ def dismiss_fishing_blocking_popup(
             prompt_click_xy = _find_safe_prompt_click_xy(prompt_hits)
             if kind == "guide_confirm":
                 guide_click_xy = _find_guide_confirm_click_xy((*prompt_hits, *modal_hits))
-            if kind == "phone_menu":
-                left_joined = "".join(
-                    h.text
-                    for h in modal_hits
-                    if h.box[0] < 560
-                )
-                if sum(1 for kw in PHONE_MENU_APP_KEYWORDS if kw in left_joined) < 2:
-                    kind = None
+            if kind in ("phone_menu", "quick_food_panel"):
+                kind = _fishing_menu_kind([*modal_hits, *prompt_hits])
         if kind is None:
             # A pill was seen but no safe acknowledgement label was read: never click blindly.
             if not guide_hint_logged and detect_guide_confirm_popup(curr) is not None:
@@ -3362,14 +3401,8 @@ def dismiss_fishing_blocking_popup(
             continue
 
         if kind in ("phone_menu", "quick_food_panel"):
-            prev_overlay_kind = None
-            same_overlay_attempts = 0
-            runtime.press_key(VK_ESCAPE, post_delay=0.60)
-            dismissed_any = True
-            label = "手机菜单" if kind == "phone_menu" else "快捷食物/背包栏"
-            runtime.log(f"检测到{label}处于打开状态，已自动按 Esc 关闭并继续挂机。", detail=True)
-            curr = runtime.capture()
-            continue
+            closed, curr = _dismiss_fishing_menu(runtime, kind, curr)
+            return dismissed_any or closed, curr
 
         if kind == "friend_summary":
             prev_overlay_kind = None

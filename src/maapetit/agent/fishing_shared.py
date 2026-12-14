@@ -113,6 +113,29 @@ class StaminaExhausted:
 EnsureStaminaOutcome = StaminaReady | StaminaExhausted
 
 
+def _perform_fishing_eat(
+    runtime: RuntimeProtocol,
+    food_vision: FoodVisionProtocol,
+    frame: Frame,
+    fishing_vision: FishingVisionProtocol,
+    dialogue_detector: DialogueDetectorProtocol | None,
+    *,
+    toast_check: Callable[[Frame], bool] | None = None,
+) -> tuple[bool, int, Frame]:
+    return _food_v.perform_safe_eat(
+        runtime, food_vision, frame,
+        max_attempts=MAX_EAT_ATTEMPTS,
+        stamina_toast_active_fn=toast_check,
+        eat_rejected_fn=food_vision.eat_rejected if food_vision.ready else None,
+        idle_hud_ready_fn=_fv.make_idle_hud_ready_fn(fishing_vision),
+        pre_eat_ready_fn=_fv.make_pre_eat_ready_fn(
+            fishing_vision, dialogue_detector=dialogue_detector
+        ),
+        pre_eat_timeout_s=5.2,
+        pre_eat_settle_s=0.35,
+    )
+
+
 def ensure_stamina(
     runtime: RuntimeProtocol,
     adapter: ForegroundInputProtocol,
@@ -138,24 +161,24 @@ def ensure_stamina(
         runtime.log(f"检测到饥饿值为 0，但快捷栏未配置食物，{mode.mode_label}安全停止。")
         return StaminaExhausted(frame=frame)
     with timed("eat"):
-        ate_ok, eaten_now, latest = _food_v.perform_safe_eat(
-            runtime,
-            food_vision,
-            frame,
-            max_attempts=MAX_EAT_ATTEMPTS,
-            idle_hud_ready_fn=_fv.make_idle_hud_ready_fn(fishing_vision),
-            pre_eat_ready_fn=_fv.make_pre_eat_ready_fn(
-                fishing_vision, dialogue_detector=dialogue_detector
-            ),
-            pre_eat_settle_s=0.12,
+        ate_ok, eaten_now, latest = _perform_fishing_eat(
+            runtime, food_vision, frame, fishing_vision, dialogue_detector,
         )
     if ate_ok:
         if eaten_now > 0:
             runtime.log("检测到饥饿值为 0，已自动按 Z 补充食物。", detail=True)
         return StaminaReady(frame=latest, eats_added=eaten_now, released=True)
-    runtime.log(
-        f"连续 2 次按 Z 后饥饿值仍为 0（餐食已耗尽或处于冷却），{mode.mode_label}安全停止。"
-    )
+    if not runtime.stopped:
+        final = food_vision.inspect(latest)
+        if final.hud_visible and not final.food_configured:
+            reason = "快捷栏已无食物"
+        elif (fishing_vision.tool_tab_ready or fishing_vision.rod_action_ready) and not _fv.is_idle_hud(
+            fishing_vision, latest
+        ):
+            reason = "进食时未能等到工具空闲或界面恢复"
+        else:
+            reason = "自动进食未能确认体力恢复，请检查界面遮挡和快捷食物状态"
+        runtime.log(f"{reason}，{mode.mode_label}安全停止。")
     return StaminaExhausted(frame=latest)
 
 
@@ -224,17 +247,8 @@ def try_fallback_eat(
         )
         is not None
     )
-    recovered, eaten, _ = _food_v.perform_safe_eat(
-        runtime,
-        food_vision,
-        ref_frame,
-        max_attempts=1,
-        stamina_toast_active_fn=toast_chk,
-        idle_hud_ready_fn=_fv.make_idle_hud_ready_fn(fishing_vision),
-        pre_eat_ready_fn=_fv.make_pre_eat_ready_fn(
-            fishing_vision, dialogue_detector=dialogue_detector
-        ),
-        pre_eat_settle_s=0.12 if adapter is not None else 0.0,
+    recovered, eaten, _ = _perform_fishing_eat(
+        runtime, food_vision, ref_frame, fishing_vision, dialogue_detector, toast_check=toast_chk,
     )
     if runtime.stopped:
         return FallbackEatStopped(next_recoveries=next_recoveries)

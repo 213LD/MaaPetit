@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 ROOT = app_root()
 RESOURCE = ROOT / "resource"
 FULL_ROI = (0, 0, 1280, 720)
+_FOOD_TAP_S = 0.032
 
 
 @dataclass(frozen=True)
@@ -499,6 +500,25 @@ class Runtime:
             self.sleep(post_delay)
         return succeeded
 
+    def _tap_food(self, code: int, *, background: bool = False) -> bool:
+        """游戏长按餐食键会打开背包。按下和松开之间不要等待任务、截图或按下回执。"""
+        if self.stopped:
+            return False
+        if background:
+            return self._foreground_input().click_window_key(code, seconds=_FOOD_TAP_S)
+        started = _wall_time.monotonic()
+        down = self.controller.post_key_down(code)
+        try:
+            remaining = _FOOD_TAP_S - (_wall_time.monotonic() - started)
+            if remaining > 0:
+                _wall_time.sleep(remaining)
+        finally:
+            # 先排入松键，避免卡顿时等待按下回执人为延长按键。
+            released = self.controller.post_key_up(code).wait().succeeded
+            if not released:
+                released = self.controller.post_key_up(code).wait().succeeded
+        return bool(down.wait().succeeded and released)
+
     def press_key(
         self,
         target: str | int,
@@ -523,6 +543,8 @@ class Runtime:
             if binding.kind == "mouse":
                 self._foreground_guard(require_foreground=True)
                 succeeded = self._foreground_input().click_mouse(binding.code)
+            elif target == "food":
+                succeeded = self._tap_food(binding.code, background=use_bg)
             elif use_bg:
                 adapter = self._foreground_input()
                 succeeded = bool(

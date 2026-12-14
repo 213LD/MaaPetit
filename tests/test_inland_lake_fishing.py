@@ -25,7 +25,7 @@ from maapetit.agent.coastal_vision import (
     FishShadow,
     aim_and_cast_reticle,
 )
-from maapetit.agent.fishing_shared import CastCaught, CastEscaped
+from maapetit.agent.fishing_shared import CastCaught, CastEscaped, StaminaReady
 from maapetit.agent.fishing_stats import VALID_MODES, FishingSessionTracker
 from maapetit.agent.fishing_stop import parse_fishing_stop_policy
 from maapetit.agent.fishing_vision import radiant_screenshot_dir
@@ -398,6 +398,31 @@ class InlandFishingVisionTests(unittest.TestCase):
 
 
 class InlandLakeFishingLoopTests(unittest.TestCase):
+    def test_eat_releases_walk_and_ignores_lingering_zero_only_briefly(self) -> None:
+        from ._fishing_fakes import FakeForegroundInput, FakeRuntime, make_blank_frame
+
+        frame = make_blank_frame()
+        patrol = ilf._ContinuousLinePatrol()
+        patrol.walking = True
+        counters = ilf._SessionCounters()
+        runtime = FakeRuntime()
+        adapter = FakeForegroundInput()
+        with (
+            patch.object(ilf, "ensure_stamina", return_value=StaminaReady(frame, released=True)) as check,
+            patch.object(ilf, "task_time") as clock,
+        ):
+            for now, calls in ((1.0, 1), (2.0, 1), (6.1, 2)):
+                clock.monotonic.return_value = now
+                status, _ = ilf._guard_patrol_frame(
+                    runtime, adapter, patrol, frame, f_vision=_DummyFishingVision(), fd_vision=_DummyFoodVision(),
+                    detector=_DummyDialogueDetector(), net_guard=_DummyNetworkGuard(), counters=counters,
+                    skip_zones=[], auto_eat=True,
+                )
+                self.assertEqual(status, "ok")
+                self.assertFalse(patrol.walking)
+                self.assertEqual(check.call_count, calls)
+        self.assertEqual(counters.eats, 0)
+
     def _run_world(
         self,
         world: _VirtualTileWorld,
