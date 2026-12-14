@@ -37,6 +37,10 @@ class ToolError(Exception):
     """A problem the AI can explain to the user or correct."""
 
 
+class InvalidParamsError(Exception):
+    """The request parameters cannot be passed to an MCP method."""
+
+
 def read_json(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
@@ -675,7 +679,12 @@ def schema(name, entry):
 
 
 def handle(message):
-    method, params = message.get("method"), message.get("params") or {}
+    method = message.get("method")
+    params = message.get("params")
+    if params is None:
+        params = {}
+    elif not isinstance(params, dict):
+        raise InvalidParamsError("params must be an object")
     if method == "initialize":
         return {"protocolVersion": PROTOCOL_VERSION, "capabilities": {"tools": {}},
                 "serverInfo": {"name": "maapetit", "version": load_interface()["version"]},
@@ -685,11 +694,25 @@ def handle(message):
     if method == "tools/list":
         return {"tools": [schema(name, entry) for name, entry in tools().items()]}
     if method == "tools/call":
-        entry = tools().get(params.get("name"))
+        name = params.get("name")
+        if not isinstance(name, str):
+            return text_result("工具名 name 需要是字符串。", True)
+        entry = tools().get(name)
         if not entry:
-            return text_result(f"没有工具 {params.get('name')}。", True)
+            return text_result(f"没有工具 {name}。", True)
+        arguments = params.get("arguments")
+        if arguments is None:
+            arguments = {}
+        elif not isinstance(arguments, dict):
+            return text_result("工具参数 arguments 需要是 JSON 对象。", True)
+        handler, _, properties, required = entry
+        for key, value in arguments.items():
+            if value is None and key not in required:
+                continue  # Optional page and section accept null as their default.
+            if properties.get(key, {}).get("type") == "string" and not isinstance(value, str):
+                return text_result(f"{key} 需要是字符串。", True)
         try:
-            return text_result(json.dumps(entry[0](params.get("arguments") or {}), ensure_ascii=False, indent=2))
+            return text_result(json.dumps(handler(arguments), ensure_ascii=False, indent=2))
         except ToolError as error:
             return text_result(str(error), True)
         except KeyError as error:
@@ -720,11 +743,13 @@ def main():
             message = json.loads(line)
         except ValueError:
             continue
-        if "id" not in message:
-            continue  # Notifications need no reply.
+        if not isinstance(message, dict) or "id" not in message:
+            continue  # Ignore non-object frames and notifications.
         reply = {"jsonrpc": "2.0", "id": message["id"]}
         try:
             reply["result"] = handle(message)
+        except InvalidParamsError as error:
+            reply["error"] = {"code": -32602, "message": str(error)}
         except LookupError:
             reply["error"] = {"code": -32601, "message": f"Method not found: {message.get('method')}"}
         print(json.dumps(reply, ensure_ascii=False), flush=True)

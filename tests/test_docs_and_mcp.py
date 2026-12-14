@@ -470,6 +470,64 @@ class McpReadManualTests(unittest.TestCase):
 
 
 
+class McpRequestTests(unittest.TestCase):
+    def test_invalid_requests_do_not_interrupt_the_stdio_session(self):
+        import subprocess
+        import sys
+
+        messages = [
+            None, 123, ["id"], {"method": "notifications/initialized"},
+            {"id": 1, "method": "tools/call", "params": "bad"},
+            {"id": 2, "method": "tools/call", "params": {"name": ["list_tasks"]}},
+            {"id": 3, "method": "tools/call", "params": {"name": "list_tasks", "arguments": []}},
+            {"id": 4, "method": "tools/call", "params": {
+                "name": "get_task_options", "arguments": {"task": ["claim_mail"]},
+            }},
+            {"id": 5, "method": "unknown"},
+            {"id": 6, "method": "tools/call", "params": {"name": "list_tasks"}},
+            {"id": "last", "method": "ping"},
+        ]
+        lines = [
+            json.dumps({"jsonrpc": "2.0", **message} if isinstance(message, dict) else message)
+            for message in messages
+        ]
+        result = subprocess.run(
+            [sys.executable, "-m", "maapetit.mcp"], cwd=ROOT,
+            input="\n".join(lines) + "\n", capture_output=True, encoding="utf-8", timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        replies = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual([reply["id"] for reply in replies], [1, 2, 3, 4, 5, 6, "last"])
+        self.assertEqual(replies[0]["error"]["code"], -32602)
+        for reply in replies[1:4]:
+            self.assertTrue(reply["result"]["isError"], reply)
+        self.assertEqual(replies[4]["error"]["code"], -32601)
+        self.assertFalse(replies[5]["result"]["isError"])
+        self.assertEqual(replies[6]["result"], {})
+
+    def test_optional_null_arguments_keep_their_defaults(self):
+        for name, arguments in (
+            ("read_manual", {"section": None}),
+            ("get_task_options", {"task": "claim_mail", "page": None}),
+        ):
+            with self.subTest(name=name):
+                result = mcp_server.handle({
+                    "method": "tools/call", "params": {"name": name, "arguments": arguments},
+                })
+                self.assertFalse(result["isError"], result)
+
+    def test_invalid_task_name_is_rejected_before_a_write_tool_runs(self):
+        with mock.patch.object(mcp_server, "ALLOW_WRITE", True), \
+             mock.patch.object(mcp_server, "writable_config") as writable:
+            result = mcp_server.handle({
+                "method": "tools/call",
+                "params": {"name": "add_task", "arguments": {"page": "默认", "task": {}}},
+            })
+        writable.assert_not_called()
+        self.assertTrue(result["isError"])
+        self.assertIn("task", result["content"][0]["text"])
+
+
 class McpProcessAndDeveloperGuardTests(unittest.TestCase):
     def test_linux_running_detects_maapetit_and_mxu_in_proc(self):
         with tempfile.TemporaryDirectory() as tmp:
