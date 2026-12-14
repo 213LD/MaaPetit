@@ -363,6 +363,14 @@ export default {
     "cardView": "卡片檢視",
     "listView": "清單檢視",
     "identityTitle": "本機常用身分",
+    "myPosts": {
+        "title": "我的發佈",
+        "hint": "只顯示在本裝置發佈、且本裝置仍保存著管理憑證的內容。換電腦、重新安裝到新目錄或清除瀏覽器資料後，先前的發佈不會出現在這裡。",
+        "empty": "本裝置上沒有可管理的發佈。",
+        "pending": "審核中",
+        "cannotDelist": "特色花卉無法下架",
+        "delisted": "已下架「{{name}}」"
+    },
     "identityHint": "僅儲存在此裝置，用於自動填寫發佈資訊。本人管理憑證也只儲存在此裝置。",
     "identitySaved": "常用身分已儲存",
     "identityLabel": "身分備註（選填）",

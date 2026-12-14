@@ -25,6 +25,8 @@ const SNAPSHOT_BYTES: usize = 1536 * 1024;
 const SNAPSHOT_ENTRIES: usize = 32;
 const ICON_BYTES: usize = 2 * 1024 * 1024;
 const ICON_ORIGIN: &str = "https://patchwiki.biligame.com/images/xbgd/";
+/// Upper bound per channel; batch publishes share one token, so this is rarely reached.
+const MY_POSTS_TOKENS_PER_GROUP: usize = 200;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -40,6 +42,7 @@ pub enum AggregatorEndpoint {
     ConsignmentItems,
     WantedItems,
     WantedOffers,
+    MyPosts,
 }
 impl AggregatorEndpoint {
     fn name(self) -> &'static str {
@@ -54,6 +57,7 @@ impl AggregatorEndpoint {
             Self::ConsignmentItems => "consignment_items",
             Self::WantedItems => "wanted_items",
             Self::WantedOffers => "wanted_offers",
+            Self::MyPosts => "my_posts",
         }
     }
     fn path(self) -> &'static str {
@@ -68,6 +72,7 @@ impl AggregatorEndpoint {
             Self::ConsignmentItems => "/api/shop/consignment/items",
             Self::WantedItems => "/api/shop/wanted/items",
             Self::WantedOffers => "/api/shop/wanted/items",
+            Self::MyPosts => "/api/my-posts",
         }
     }
     fn parse(s: &str) -> Result<Self, AggregatorError> {
@@ -92,6 +97,60 @@ pub struct AggregatorFetchRequest {
     pub force_refresh: Option<bool>,
     pub id: Option<String>,
     pub owner_token: Option<String>,
+    /// Only for `my_posts`: owner tokens this device holds, grouped like the site expects.
+    pub owner_tokens: Option<AggregatorOwnerTokens>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AggregatorOwnerTokens {
+    #[serde(default)]
+    pub tickets: Vec<String>,
+    #[serde(default)]
+    pub shop: Vec<String>,
+    #[serde(default)]
+    pub wanted: Vec<String>,
+    #[serde(default)]
+    pub consignment: Vec<String>,
+    #[serde(default)]
+    pub featured_flowers: Vec<String>,
+}
+impl AggregatorOwnerTokens {
+    fn is_empty(&self) -> bool {
+        self.groups().iter().all(|group| group.is_empty())
+    }
+    fn groups(&self) -> [&Vec<String>; 5] {
+        [&self.tickets, &self.shop, &self.wanted, &self.consignment, &self.featured_flowers]
+    }
+}
+/// Trim, drop empties and duplicates, and bound every group before anything leaves the process.
+fn normalize_owner_tokens(tokens: &AggregatorOwnerTokens) -> Result<AggregatorOwnerTokens, AggregatorError> {
+    let group = |values: &Vec<String>| -> Result<Vec<String>, AggregatorError> {
+        let mut out: Vec<String> = Vec::new();
+        for value in values {
+            let value = value.trim();
+            if value.is_empty() {
+                continue;
+            }
+            if value.len() > 512 {
+                return Err(AggregatorError::invalid("Invalid owner token"));
+            }
+            if !out.iter().any(|v| v == value) {
+                if out.len() >= MY_POSTS_TOKENS_PER_GROUP {
+                    return Err(AggregatorError::invalid("Too many owner tokens"));
+                }
+                out.push(value.to_owned());
+            }
+        }
+        Ok(out)
+    };
+    Ok(AggregatorOwnerTokens {
+        tickets: group(&tokens.tickets)?,
+        shop: group(&tokens.shop)?,
+        wanted: group(&tokens.wanted)?,
+        consignment: group(&tokens.consignment)?,
+        featured_flowers: group(&tokens.featured_flowers)?,
+    })
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -217,6 +276,7 @@ fn normalize(r: &AggregatorFetchRequest) -> Result<Normalized, AggregatorError> 
             | AggregatorEndpoint::ShopItemCatalog
             | AggregatorEndpoint::VegetableExport
             | AggregatorEndpoint::WantedOffers
+            | AggregatorEndpoint::MyPosts
     ) {
         q.insert(
             "page".into(),
@@ -288,7 +348,7 @@ fn normalize(r: &AggregatorFetchRequest) -> Result<Normalized, AggregatorError> 
         AggregatorEndpoint::ShopItems => 120_000,
         AggregatorEndpoint::VegetablePrices => 90_000,
         AggregatorEndpoint::VegetableExport => 30_000,
-        AggregatorEndpoint::WantedOffers => 0,
+        AggregatorEndpoint::WantedOffers | AggregatorEndpoint::MyPosts => 0,
     };
     let key = format!(
         "{}:{}",
@@ -885,9 +945,12 @@ fn purge_windows(inner: &mut Inner, now: i64) -> bool {
             keep
         });
     }
-    // wanted_offers must never survive a snapshot, even if a file was hand-edited.
+    // Token-scoped reads must never survive a snapshot, even if a file was hand-edited.
     inner.entries.retain(|_, entry| {
-        let keep = entry.response.endpoint != AggregatorEndpoint::WantedOffers;
+        let keep = !matches!(
+            entry.response.endpoint,
+            AggregatorEndpoint::WantedOffers | AggregatorEndpoint::MyPosts
+        );
         dirty |= !keep;
         keep
     });
@@ -897,7 +960,9 @@ fn purge_windows(inner: &mut Inner, now: i64) -> bool {
 fn persistable(entry: &CacheEntry) -> bool {
     if matches!(
         entry.response.endpoint,
-        AggregatorEndpoint::WantedOffers | AggregatorEndpoint::ShopItemCatalog
+        AggregatorEndpoint::WantedOffers
+            | AggregatorEndpoint::MyPosts
+            | AggregatorEndpoint::ShopItemCatalog
     ) {
         return false;
     }
@@ -1260,6 +1325,59 @@ impl AggregatorState {
             data,
         })
     }
+    /// Lists posts the caller owns. Tokens go only to the site that issued them; the
+    /// result is never cached, persisted or counted against the shared backoff.
+    async fn fetch_my_posts(
+        &self,
+        request: AggregatorFetchRequest,
+        n: Normalized,
+    ) -> Result<AggregatorFetchResponse, AggregatorError> {
+        let tokens = normalize_owner_tokens(&request.owner_tokens.unwrap_or_default())?;
+        let now = self.now();
+        let mut response = AggregatorFetchResponse {
+            endpoint: n.endpoint,
+            cache_key: n.endpoint.name().into(),
+            source: "network_fresh".into(),
+            stale: false,
+            degraded_reason: None,
+            fetched_at: now,
+            expires_at: now,
+            cooldown_until: now,
+            etag: None,
+            upstream_status: None,
+            window_key: String::new(),
+            data: json!({"items": []}),
+        };
+        if tokens.is_empty() {
+            return Ok(response);
+        }
+        let _permit = self.upstream_semaphore.acquire().await.map_err(|_| AggregatorError::upstream(503, 0))?;
+        {
+            self.inner.lock().await.total_upstream_requests += 1;
+        }
+        let upstream = self
+            .client
+            .post(format!("{}{}", self.origin(), n.endpoint.path()))
+            .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+            .json(&json!({ "tokens": tokens }))
+            .send()
+            .await
+            .map_err(|_| AggregatorError::upstream(503, 0))?;
+        let status = upstream.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(AggregatorError::upstream(status, 0));
+        }
+        let body = read_bounded_body(upstream).await?;
+        let data = normalize_body(
+            n.endpoint,
+            serde_json::from_slice(&body).map_err(|_| AggregatorError::upstream(502, 0))?,
+        )?;
+        let items = data.get("items").filter(|v| v.is_array()).cloned().unwrap_or_else(|| json!([]));
+        response.upstream_status = Some(status);
+        response.fetched_at = self.now();
+        response.data = json!({ "items": items });
+        Ok(response)
+    }
     pub async fn fetch(
         self: &Arc<Self>,
         request: AggregatorFetchRequest,
@@ -1273,6 +1391,10 @@ impl AggregatorState {
         if n.endpoint == AggregatorEndpoint::WantedOffers {
             drop(i);
             return self.fetch_offers(request, n).await;
+        }
+        if n.endpoint == AggregatorEndpoint::MyPosts {
+            drop(i);
+            return self.fetch_my_posts(request, n).await;
         }
         let cached = i.entries.get(&n.key).cloned();
         if i.backoff_until > now {
@@ -2394,6 +2516,78 @@ mod tests {
                 m.requests.lock().unwrap()[0].1,
                 "/api/shop/wanted/items/safe-id/offers?ownerToken=caller-fixture"
             );
+        });
+    }
+    fn my_posts_request(tokens: Value) -> AggregatorFetchRequest {
+        serde_json::from_value(json!({"endpoint":"my_posts","ownerTokens":tokens})).unwrap()
+    }
+    #[test]
+    fn my_posts_sends_grouped_tokens_once_and_never_caches_them() {
+        runtime(async {
+            let dir = std::env::temp_dir().join(format!(
+                "aggregator-my-posts-test-{}-{}",
+                std::process::id(),
+                now_ms()
+            ));
+            let (s, m) = fixture(Some(dir.clone())).await;
+            *m.body.lock().unwrap() = json!({"success":true,"data":{"items":[{"id":"post-1","type":"gelian_shop","title":"fixture","ownerToken":"secret","nested":{"owner_token":"secret"}}],"matchedByStarCode":false}});
+            let r = my_posts_request(json!({
+                "tickets":[" ticket-owner ","ticket-owner",""],
+                "shop":["shop-owner"],
+                "consignment":["consignment-owner"],
+                "featuredFlowers":["flower-owner"]
+            }));
+            for _ in 0..2 {
+                let result = s.fetch(r.clone()).await.unwrap();
+                assert_eq!(result.source, "network_fresh");
+                assert_eq!(result.cache_key, "my_posts");
+                assert!(result.etag.is_none());
+                assert_eq!(result.data["items"][0]["id"], "post-1");
+                assert!(result.data.get("matchedByStarCode").is_none());
+                assert!(!serde_json::to_string(&result).unwrap().contains("secret"));
+            }
+            assert_eq!(m.calls.load(Ordering::Relaxed), 2);
+            let (method, path, body) = m.requests.lock().unwrap()[0].clone();
+            assert_eq!((method.as_str(), path.as_str()), ("POST", "/api/my-posts"));
+            assert_eq!(
+                body,
+                json!({"tokens":{"tickets":["ticket-owner"],"shop":["shop-owner"],"wanted":[],"consignment":["consignment-owner"],"featuredFlowers":["flower-owner"]}})
+            );
+            assert_eq!(s.status().await.memory_entries, 0);
+            assert!(!dir.join("snapshot.json").exists());
+        });
+    }
+    #[test]
+    fn my_posts_without_tokens_skips_the_network() {
+        runtime(async {
+            let (s, m) = fixture(None).await;
+            for tokens in [json!({}), json!({"shop":["  "],"wanted":[]})] {
+                let result = s.fetch(my_posts_request(tokens)).await.unwrap();
+                assert_eq!(result.data, json!({"items":[]}));
+            }
+            let result = s.fetch(request(AggregatorEndpoint::MyPosts)).await.unwrap();
+            assert_eq!(result.data, json!({"items":[]}));
+            assert_eq!(m.calls.load(Ordering::Relaxed), 0);
+        });
+    }
+    #[test]
+    fn my_posts_rejects_bad_tokens_before_network_and_skips_backoff() {
+        runtime(async {
+            let (s, m) = fixture(None).await;
+            assert!(serde_json::from_value::<AggregatorFetchRequest>(
+                json!({"endpoint":"my_posts","ownerTokens":{"evil":["x"]}})
+            )
+            .is_err());
+            let too_many: Vec<String> = (0..=MY_POSTS_TOKENS_PER_GROUP).map(|i| format!("owner-{i}")).collect();
+            for tokens in [json!({"shop":["x".repeat(513)]}), json!({"wanted":too_many})] {
+                let error = s.fetch(my_posts_request(tokens)).await.unwrap_err();
+                assert_eq!(error.code, "INVALID_REQUEST");
+            }
+            assert_eq!(m.calls.load(Ordering::Relaxed), 0);
+            m.status.store(500, Ordering::Relaxed);
+            let error = s.fetch(my_posts_request(json!({"shop":["owner"]}))).await.unwrap_err();
+            assert_eq!(error.code, "UPSTREAM_UNAVAILABLE");
+            assert!(s.status().await.backoff_until.is_none());
         });
     }
     #[test]

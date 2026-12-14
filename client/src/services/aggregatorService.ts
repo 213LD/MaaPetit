@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { apiGet, apiPost } from '@/utils/backendApi';
 import { isTauri } from '@/utils/paths';
 import { matchesPinyinQuery } from '@/utils/pinyinSearch';
-import type { AggregatorCacheStatus, AggregatorEndpoint, AggregatorFetchRequest, AggregatorFetchResponse, AggregatorItem, AggregatorIdentity, AggregatorIdentityProfile, AggregatorIdentityStore, AggregatorMutateRequest, AggregatorMutateResponse, ShopItemCatalogData, ShopItemCatalogEntry } from '@/types/aggregator';
+import type { AggregatorCacheStatus, AggregatorEndpoint, AggregatorFetchRequest, AggregatorFetchResponse, AggregatorItem, AggregatorIdentity, AggregatorIdentityProfile, AggregatorIdentityStore, AggregatorMutateRequest, AggregatorMutateResponse, AggregatorOwnerTokens, ShopItemCatalogData, ShopItemCatalogEntry } from '@/types/aggregator';
 
 const paths: Record<AggregatorEndpoint, string> = {
   shop_items: '/shop/shop/items', shop_hot: '/shop/shop/items/hot',
@@ -10,7 +10,30 @@ const paths: Record<AggregatorEndpoint, string> = {
   vegetable_preset: '/admin/vegetable-preset/public', vegetable_prices: '/tickets',
   vegetable_export: '/tickets/vegetable-prices/export', wanted_offers: '/shop/wanted/items',
   featured_flowers: '/featured-flowers', consignment_items: '/shop/consignment/items', wanted_items: '/shop/wanted/items',
+  my_posts: '/my-posts',
 };
+const MY_POSTS_TOKEN_GROUPS = ['tickets', 'shop', 'wanted', 'consignment', 'featuredFlowers'] as const;
+export const MY_POSTS_TOKENS_PER_GROUP = 200;
+/** Mirrors Rust: trimmed, de-duplicated, at most 200 tokens of at most 512 chars per group. */
+export function normalizeAggregatorOwnerTokens(tokens: AggregatorOwnerTokens | undefined): Required<AggregatorOwnerTokens> {
+  const result = { tickets: [], shop: [], wanted: [], consignment: [], featuredFlowers: [] } as Required<AggregatorOwnerTokens>;
+  if (tokens !== undefined && (!tokens || typeof tokens !== 'object' || Array.isArray(tokens) || Object.keys(tokens).some(key => !(MY_POSTS_TOKEN_GROUPS as readonly string[]).includes(key)))) throw new Error('Invalid owner tokens');
+  for (const group of MY_POSTS_TOKEN_GROUPS) {
+    const values = tokens?.[group] ?? [];
+    if (!Array.isArray(values)) throw new Error('Invalid owner tokens');
+    for (const raw of values) {
+      if (typeof raw !== 'string') throw new Error('Invalid owner token');
+      const value = raw.trim();
+      if (!value) continue;
+      if (value.length > 512) throw new Error('Invalid owner token');
+      if (!result[group].includes(value)) {
+        if (result[group].length >= MY_POSTS_TOKENS_PER_GROUP) throw new Error('Too many owner tokens');
+        result[group].push(value);
+      }
+    }
+  }
+  return result;
+}
 const clamp = (value: number | undefined, fallback: number, max: number) =>
   Math.max(1, Math.min(max, Number.isFinite(value) ? Math.trunc(value!) : fallback));
 const text = (value: string | undefined, max: number) => Array.from(value?.trim() ?? '').slice(0, max).join('');
@@ -21,7 +44,7 @@ export function normalizeAggregatorRequest(r: AggregatorFetchRequest) {
   const limit = clamp(r.limit, e === 'shop_hot' ? 10 : e === 'shop_item_catalog' ? 8 : ['vegetable_prices', 'featured_flowers'].includes(e) ? 30 : 24, e === 'shop_hot' || e === 'shop_item_catalog' ? 20 : 50);
   const habitat = e === 'shop_items' && r.habitat === true;
   const query: Record<string, string> = {};
-  if (!['vegetable_preset', 'shop_hot', 'shop_item_catalog', 'vegetable_export', 'wanted_offers'].includes(e)) {
+  if (!['vegetable_preset', 'shop_hot', 'shop_item_catalog', 'vegetable_export', 'wanted_offers', 'my_posts'].includes(e)) {
     query.page = String(habitat ? 1 : page); query.limit = String(habitat ? 50 : limit);
   }
   if (!habitat && ['shop_items', 'wanted_items', 'consignment_items'].includes(e) && text(r.search, 64)) query.search = text(r.search, 64);
@@ -41,11 +64,14 @@ export function normalizeAggregatorRequest(r: AggregatorFetchRequest) {
     if (text(r.crop, 32)) query.crop = text(r.crop, 32);
   }
   const sorted = Object.fromEntries(Object.entries(query).sort(([a], [b]) => a.localeCompare(b)));
-  const ttl = e === 'wanted_offers' ? 0 : e === 'vegetable_export' ? 30_000 : e === 'vegetable_preset' ? 900_000 : e === 'shop_hot' ? 600_000 : e === 'shop_item_catalog' ? 300_000 : habitat ? 300_000 : e === 'shop_items' ? 120_000 : e === 'vegetable_prices' ? 90_000 : 180_000;
+  const ttl = e === 'wanted_offers' || e === 'my_posts' ? 0 : e === 'vegetable_export' ? 30_000 : e === 'vegetable_preset' ? 900_000 : e === 'shop_hot' ? 600_000 : e === 'shop_item_catalog' ? 300_000 : habitat ? 300_000 : e === 'shop_items' ? 120_000 : e === 'vegetable_prices' ? 90_000 : 180_000;
   if (e === 'wanted_offers') {
     validateAggregatorId(r.id ?? '');
     if (!r.ownerToken || r.ownerToken.length > 512) throw new Error('Owner token required');
     return { endpoint: e, path: `${paths[e]}/${r.id}/offers`, query: { ownerToken: r.ownerToken }, key: `wanted_offers:${r.id}`, page, limit, habitat, ttl, search: text(r.search, 64).toLocaleLowerCase() };
+  }
+  if (e === 'my_posts') {
+    return { endpoint: e, path: paths[e], query: {}, key: 'my_posts', page, limit, habitat, ttl, search: '', body: { tokens: normalizeAggregatorOwnerTokens(r.ownerTokens) } };
   }
   return { endpoint: e, path: paths[e], query: sorted, key: `${e}:${JSON.stringify(sorted)}`, page, limit, habitat, ttl, search: text(r.search, 64).toLocaleLowerCase() };
 }
@@ -193,6 +219,20 @@ export function createAggregatorDevClient(fetcher: typeof fetch = (...args) => f
     async fetch<T = unknown>(request: AggregatorFetchRequest): Promise<AggregatorFetchResponse<T>> {
       purge();
       const n = normalizeAggregatorRequest(request), now = clock(), old = cache.get(n.key);
+      if (n.body) {
+        // Token-scoped read: no cache, no shared backoff, nothing sent when there is nothing to ask.
+        const empty = Object.values(n.body.tokens).every(group => group.length === 0);
+        let items: unknown = [], upstreamStatus: number | null = null;
+        if (!empty) {
+          requests++;
+          const resp = await fetcher(`/xbgd-dev-api${n.path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(n.body), redirect: 'error', signal: AbortSignal.timeout(20_000) });
+          if (!resp.ok) throw new Error(`Aggregator upstream unavailable (${resp.status})`);
+          const data = normalizeBody(n.endpoint, await resp.json(), now) as Record<string, unknown>;
+          items = Array.isArray(data?.items) ? data.items : []; upstreamStatus = resp.status;
+        }
+        const timestamp = clock();
+        return { endpoint: n.endpoint, cacheKey: n.key, source: 'network_fresh', stale: false, degradedReason: null, fetchedAt: timestamp, expiresAt: timestamp, cooldownUntil: timestamp, etag: null, upstreamStatus, windowKey: '', data: { items } as T };
+      }
       const requestedWindow = aggregatorWindowKey(n.endpoint, now);
       if (backoffUntil > now) { if (old) hits++; return present(stale(old, new Error(`Upstream backoff until ${backoffUntil}`), backoffStatus), n) as AggregatorFetchResponse<T>; }
       if (old && old.windowKey === aggregatorWindowKey(n.endpoint, now) && ((!request.forceRefresh && now < old.expiresAt) || now < old.cooldownUntil)) {
@@ -626,7 +666,7 @@ export function setAggregatorIdentity(identity: AggregatorIdentity): AggregatorI
   }
   writeLocal('identity', normalized); return normalized;
 }
-type OwnerChannel = Exclude<AggregatorEndpoint, 'shop_hot' | 'shop_item_catalog' | 'vegetable_preset' | 'vegetable_export' | 'wanted_offers'>;
+type OwnerChannel = Exclude<AggregatorEndpoint, 'shop_hot' | 'shop_item_catalog' | 'vegetable_preset' | 'vegetable_export' | 'wanted_offers' | 'my_posts'>;
 /** Periodic channels discard previous-window ownership as soon as read or written. */
 export function getAggregatorOwnerTokens(endpoint: OwnerChannel, now = Date.now()): Record<string, string> {
   const stored = readLocal<{ windowKey?: string; tokens?: Record<string, unknown> } | null>(`owners.${endpoint}`, null);

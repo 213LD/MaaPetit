@@ -363,6 +363,14 @@ export default {
     "cardView": "卡片视图",
     "listView": "列表视图",
     "identityTitle": "本机常用身份",
+    "myPosts": {
+        "title": "我的发布",
+        "hint": "只显示在本设备发布、且本设备仍保存着管理凭证的内容。换电脑、重装到新目录或清除浏览器数据后，之前的发布不会出现在这里。",
+        "empty": "本设备上没有可管理的发布。",
+        "pending": "审核中",
+        "cannotDelist": "特色花卉无法下架",
+        "delisted": "已下架「{{name}}」"
+    },
     "identityHint": "仅保存在此设备，用于自动填写发布信息。本人管理凭证也只保存在此设备。",
     "identitySaved": "常用身份已保存",
     "identityLabel": "身份备注（选填）",

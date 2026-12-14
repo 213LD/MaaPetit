@@ -363,6 +363,14 @@ export default {
     "cardView": "Card view",
     "listView": "List view",
     "identityTitle": "Saved identity",
+    "myPosts": {
+        "title": "My posts",
+        "hint": "Only posts published on this device, with their ownership credential still saved here, are listed. After switching computers, reinstalling to a new folder or clearing browser data, earlier posts no longer show up here.",
+        "empty": "No posts from this device to manage.",
+        "pending": "Under review",
+        "cannotDelist": "Featured flowers can't be taken down",
+        "delisted": "Took down “{{name}}”"
+    },
     "identityHint": "Saved on this device to prefill posts. Ownership credentials also stay on this device.",
     "identitySaved": "Identity saved",
     "identityLabel": "Label (optional)",
