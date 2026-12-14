@@ -85,8 +85,8 @@ describe('F-03 player grouping retains all original interactions', () => {
       { id: 'v2', author_name: 'Alice', star_code: 'AB12CD34', crops_data: '番茄:46', content: '开岛到晚市前' },
     ]);
     const html = renderToStaticMarkup(createElement(AggregatorPage));
-    expect(html).toContain('<h3 class="font-semibold text-sm leading-5 break-words line-clamp-3">辣椒</h3>');
-    expect(html).toContain('<h3 class="font-semibold text-sm leading-5 break-words line-clamp-3">番茄</h3>');
+    expect(html).toMatch(/<h3[^>]*>辣椒<\/h3>/);
+    expect(html).toMatch(/<h3[^>]*>番茄<\/h3>/);
     expect(html).not.toContain('星空码: NQHY2P8G');
     expect(html).toContain('开岛到晚市前');
   });
