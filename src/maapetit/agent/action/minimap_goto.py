@@ -1,6 +1,6 @@
 """小地图实时定点寻路测试动作（`maapetit.minimap_goto`）。
 
-支持在小地图上任意点击目标坐标（或通过任务参数/MCP 写入 `cache/runtime/minimap_nav_target.json`）：
+支持在小地图上任意点击目标坐标（或通过任务参数写入 `cache/runtime/minimap_nav_target.json`）：
 1. 加载已对齐 16×16 世界栅格与 3D 高度跳边（`HeightTerrain`）的岛屿缓存；
 2. 自动打开 `M` 大地图闭环定位角色当前精确位置与镜头航向；
 3. 执行 2.5D 加权 A* 路线规划，实时向任务日志与悬浮小地图输出路线摘要、路点/跳跃点明细与进度；
@@ -29,11 +29,13 @@ from maapetit.agent.navigation.map_panorama import ISLAND_2D_CONFIG, IslandPanor
 from maapetit.agent.navigation.map_session import MapViewSession
 from maapetit.agent.navigation.metric_field import MetricField
 from maapetit.agent.navigation.minimap_bridge import MinimapStatePublisher, read_minimap_nav_target
+from maapetit.agent.navigation.models import GameWindowClosed
 from maapetit.agent.navigation.motion import JumpThrottler, pitch_to_top_down
 from maapetit.agent.navigation.odometry import StallDetector, VisualOdometry2D, scene_motion
 from maapetit.agent.navigation.pose_fusion import PoseConfig, PoseEstimator2D, reprobe_player_on_map
 from maapetit.agent.navigation.weighted_grid import WeightedPath, WeightedTraversableGrid, weighted_astar_plan
 from maapetit.agent.registration import agent_action
+from maapetit.agent.task_control import TaskStopped
 
 from ._island_flat import attach_terrain_from_meta
 
@@ -155,6 +157,8 @@ def _try_build_motion_driver(runtime: Any) -> Any | None:
             runtime,
             ForegroundInput(runtime.controller, lambda: runtime.stopped, bindings=getattr(runtime, "game_keys", None)),
         )
+    except (TaskStopped, GameWindowClosed):
+        raise
     except Exception:
         return None
 
@@ -603,11 +607,6 @@ class MinimapGotoAction(CustomAction):
         tx = float(raw_x) if raw_x not in (None, "") else None
         ty = float(raw_y) if raw_y not in (None, "") else None
         standby = float(params.get("standby_sec", 25.0) if params.get("standby_sec") not in (None, "") else 25.0)
-        # 点击悬浮小地图会使游戏短暂失焦，强制将 FocusLost 设为 return 自动切回游戏前台，绝不挂起干等。
-        try:
-            context.override_pipeline({"MaaPetit_FocusLost": {"custom_action_param": {"mode": "return"}}})
-        except Exception:
-            pass
         runtime = Runtime(context)
         return run_minimap_goto(
             runtime,

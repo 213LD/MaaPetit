@@ -17,6 +17,7 @@ import time
 from typing import Any
 
 from maapetit.agent.client_config import mxu_config, node_action_params
+from maapetit.agent.task_control import TaskStopped
 from maapetit.paths import app_root
 
 from .axis_intersection_calibrator import AxisIntersectionCalibrator
@@ -28,7 +29,7 @@ from .map_player_locator import (
     to_normalized_1280x720,
 )
 from .map_session import close_map_safe
-from .models import PlayerPosition3D, PlayerPositionCalibrator
+from .models import GameWindowClosed, PlayerPosition3D, PlayerPositionCalibrator
 
 
 class PositionCalibrationMode(StrEnum):
@@ -104,6 +105,8 @@ def resolve_position_calibration_mode(
             from_ctx = _normalize_mode(params.get("mode"))
             if from_ctx:
                 return from_ctx
+        except (TaskStopped, GameWindowClosed):
+            raise
         except Exception:
             pass
 
@@ -241,9 +244,11 @@ class ImageRecognitionCalibrator:
                 )
             return None
         finally:
-            if close_on_finish:
+            if close_on_finish and not getattr(runtime, "stopped", False):
                 try:
                     close_map_safe(runtime, prefer_vk_m=True)
+                except (TaskStopped, GameWindowClosed):
+                    raise
                 except Exception:
                     pass
 

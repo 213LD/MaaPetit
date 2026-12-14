@@ -26,6 +26,9 @@ from maa.custom_action import CustomAction
 from maapetit.agent.img_types import Frame, MaskBool, U8Array
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.daily.runtime import Runtime
+from maapetit.agent.diagnostics import diagnostic_image
+from maapetit.agent.navigation.models import GameWindowClosed
+from maapetit.agent.task_control import TaskStopped
 from maapetit.agent.navigation.island_cache import (
     IslandCacheStore, default_calibration, default_overrides, load_player_name,
     save_player_name, shift_overrides_rects,
@@ -116,6 +119,8 @@ def read_planet_name(runtime: Any, map_frame: Frame | None) -> str:
         return "home"
     try:
         hits = ocr_fn(roi=PLANET_NAME_ROI, frame=map_frame) or ()
+    except (TaskStopped, GameWindowClosed):
+        raise
     except Exception:
         return "home"
     for hit in hits:
@@ -137,6 +142,8 @@ def _read_self_name(runtime: Any, frame: Frame, pose: PlayerArrowPose | None) ->
         return ""
     try:
         hits = ocr_fn(roi=pose.name_roi, frame=frame) or ()
+    except (TaskStopped, GameWindowClosed):
+        raise
     except Exception:
         return ""
     valid_parts: list[str] = []
@@ -405,7 +412,7 @@ def _format_rejection_summary(meta: dict[str, Any], rejections: list[tuple[int, 
 
 
 def _dump_debug_tiles(target_dir: Path, tiles: list[Frame], *, max_tiles: int = 48) -> str:
-    """将原始拉正瓦片以原子 PNG 写入 `debug_tiles/`（最多 48 块，覆盖旧目录）供实机排障。"""
+    """将调试瓦片经 `diagnostic_image(..., full_frame=True)` 右下角 UID 脱敏后原子写入 `debug_tiles/`（最多 48 块）。"""
     if not tiles:
         return ""
     try:
@@ -413,7 +420,10 @@ def _dump_debug_tiles(target_dir: Path, tiles: list[Frame], *, max_tiles: int = 
             shutil.rmtree(target_dir, ignore_errors=True)
         target_dir.mkdir(parents=True, exist_ok=True)
         for idx, tile in enumerate(tiles[: max(1, int(max_tiles))]):
-            ok, enc = cv2.imencode(".png", tile)
+            if tile is None or not getattr(tile, "size", 0):
+                continue
+            sanitized, _ = diagnostic_image(tile, full_frame=True)
+            ok, enc = cv2.imencode(".png", sanitized)
             if not ok or enc is None:
                 continue
             dst = target_dir / f"tile_{idx:02d}.png"
@@ -544,6 +554,8 @@ def _rectify_pano_by_chunk_grid(
                     f"（gx={wg_c.gx_min}..{wg_c.gx_min + wg_c.width}, gz={wg_c.gz_min}..{wg_c.gz_min + wg_c.height}，"
                     f"逐格核验偏差=({res_dc:+d},{res_dr:+d}) 格，匹配分={align_score:.3f}）"
                 )
+        except (TaskStopped, GameWindowClosed):
+            raise
         except Exception as exc:
             runtime.log(f"[警告] 区块与游戏缓存对齐回退纯视觉网格（{exc}）。")
 
@@ -1057,6 +1069,8 @@ def _try_build_motion_driver(runtime: Runtime) -> Any | None:
             runtime,
             ForegroundInput(runtime.controller, lambda: runtime.stopped, bindings=getattr(runtime, "game_keys", None)),
         )
+    except (TaskStopped, GameWindowClosed):
+        raise
     except Exception:
         return None
 

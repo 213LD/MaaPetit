@@ -99,7 +99,7 @@ export function MinimapToolbarButtons({ desktopHeaderMode = false }: { desktopHe
         zoom: minimap.zoom,
         language: i18n.resolvedLanguage || i18n.language,
         windowMode: minimap.windowMode ?? 'overlay',
-        allowCapture: minimap.allowCapture ?? true,
+        allowCapture: minimap.allowCapture ?? false,
       },
       broadcast: true,
     }).catch((err) => {

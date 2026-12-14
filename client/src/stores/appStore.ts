@@ -631,7 +631,7 @@ export const useAppStore = create<AppState>()(
       zoom: 1.5,
       editHotkey: 'Alt+Shift+M',
       windowMode: 'overlay',
-      allowCapture: true,
+      allowCapture: false,
     },
     updateMinimapSettings: (patch) =>
       set((state) => ({ minimapSettings: { ...state.minimapSettings, ...patch } })),
@@ -1730,7 +1730,7 @@ export const useAppStore = create<AppState>()(
           zoom: 1.5,
           editHotkey: 'Alt+Shift+M',
           windowMode: 'overlay',
-          allowCapture: true,
+          allowCapture: false,
           ...(config.settings.minimap ?? {}),
         },
         releaseWindowWhenIdle: config.settings.releaseWindowWhenIdle ?? true,

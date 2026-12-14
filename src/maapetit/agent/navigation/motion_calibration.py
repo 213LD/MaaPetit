@@ -22,8 +22,10 @@ from numpy.typing import NDArray
 
 from maapetit.agent.img_types import Frame, MaskBool
 from maapetit.agent.game_keys import Binding
+from maapetit.agent.task_control import TaskStopped
 
 from ._panorama_spherical import clamp_reprobe_grid
+from .models import GameWindowClosed
 from .island_cache import (
     DEFAULT_CALIBRATION,
     DEG_PER_MOUSE_PX_MAX,
@@ -699,12 +701,16 @@ def run_multi_speed_calibration(
                     v_walk = round(v_x_solved, 3)
                     _log(f"[cal][axis] 正交双段联立解 v_x={v_x_solved:.2f} v_y={v_y_solved:.2f} px/s -> sy={y_scale_cal:.3f}")
     finally:
-        if slow_toggled:
-            try:
-                _tap_vk(motion_driver, runtime, VK_LCONTROL, hold_s=0.05)
-            except Exception:
-                pass
-        motion_driver.release_all()
+        try:
+            if slow_toggled and not getattr(runtime, "stopped", False):
+                try:
+                    _tap_vk(motion_driver, runtime, VK_LCONTROL, hold_s=0.05)
+                except (TaskStopped, GameWindowClosed):
+                    raise
+                except Exception:
+                    pass
+        finally:
+            motion_driver.release_all()
 
     if not (V_WALK_MIN_PX_S <= v_walk <= V_WALK_MAX_PX_S):
         return _fallback("speed_out_of_range")

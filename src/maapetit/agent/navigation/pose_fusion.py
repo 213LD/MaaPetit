@@ -14,6 +14,7 @@ import time
 from typing import Any
 
 from maapetit.agent.img_types import Frame
+from maapetit.agent.task_control import TaskStopped
 from ._pose_reprobe import (
     DetailedPanoLocate, _strip_player_mask, _tile_preproc, locate_player_on_pano_720p, locate_player_on_pano_detailed,
 )
@@ -21,7 +22,7 @@ from .island_cache import DEFAULT_CALIBRATION, dpp_source_of
 from .map_panorama import IslandPanoramaCache, MAP_ZOOM_IN_PT, MAP_ZOOM_OUT_PT
 from .map_session import MapViewSession, _settle_center_roi
 from .metric_field import MetricField
-from .models import CoordinateMapper
+from .models import CoordinateMapper, GameWindowClosed
 from .odometry import VisualOdometry2D
 from .player_locator import build_spiral_offsets, compute_directed_swipes, locate_player_adaptive  # 兼容旧测试/外部 patch
 
@@ -738,6 +739,8 @@ def reprobe_player_on_map(
                     ensure_map_open=True,
                     close_on_finish=True,
                 )
+            except (TaskStopped, GameWindowClosed):
+                raise
             except Exception as exc:
                 pos3d = None
                 if callable(log_fn := getattr(runtime, "log", None)):

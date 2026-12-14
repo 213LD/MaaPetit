@@ -30,7 +30,7 @@ export interface MinimapSettings {
   editHotkey: string;
   /** 窗口形态：overlay=透明置顶悬浮 / windowed=独立原生标题栏窗口 */
   windowMode: MinimapWindowMode;
-  /** 悬浮模式下是否允许被截屏工具捕获（窗口模式下恒允许） */
+  /** 悬浮模式下是否允许被截屏工具捕获（默认 false 开启防截屏保护；窗口模式下恒允许） */
   allowCapture: boolean;
 }
 
@@ -44,7 +44,7 @@ export const DEFAULT_MINIMAP_SETTINGS: MinimapSettings = {
   zoom: 1.5,
   editHotkey: 'Alt+Shift+M',
   windowMode: 'overlay',
-  allowCapture: true,
+  allowCapture: false,
 };
 
 export interface MinimapPose {

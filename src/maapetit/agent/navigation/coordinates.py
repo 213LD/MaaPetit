@@ -5,7 +5,7 @@
 - `models.py` 保持零 numpy/cv2 运行时依赖；
 - 本模块将 `WorldGrid` 连续零半格映射、`ChunkGrid`、NavMesh 高程真值与视觉悬崖层高推断
   收口到统一 `IslandElevationProvider` 与 `IslandCoordinateMapper`，供图像识别、两线相交校准、
-  实时位姿融合与 MCP 工具共享同一套 `(x, y, z)` 口径。
+  实时位姿融合与上层定位接口共享同一套 `(x, y, z)` 口径。
 """
 from __future__ import annotations
 
@@ -17,11 +17,12 @@ import numpy as np
 from numpy.typing import NDArray
 
 from maapetit.agent.img_types import F32Array, U8Array
+from maapetit.agent.task_control import TaskStopped
 from .flat_map import ChunkGrid
 from .game_cache import WorldGrid
 from .island_cache import IslandCacheStore
 from .jump_edges import LEVEL_M
-from .models import ElevationProvider, PlayerPosition3D
+from .models import ElevationProvider, GameWindowClosed, PlayerPosition3D
 from .terrain_cost import (
     SEA_HEIGHT_M,
     TERRAIN_CLIFF_1,
@@ -351,6 +352,8 @@ class IslandCoordinateMapper:
             try:
                 from maapetit.agent.action._island_flat import attach_terrain_from_meta
                 attach_terrain_from_meta(runtime, grid, meta)
+            except (TaskStopped, GameWindowClosed):
+                raise
             except Exception:
                 pass
 

@@ -24,6 +24,8 @@ import cv2
 import numpy as np
 
 from maapetit.agent.img_types import Frame, MaskBool
+from maapetit.agent.task_control import TaskStopped
+from .models import GameWindowClosed
 from ._player_adaptive import (
     ADAPTIVE_VIEWPORT_1280,
     FIXED_UI_EXCLUSIONS_1280,
@@ -452,6 +454,8 @@ def match_self_player_pose(
         for pose in poses:
             try:
                 obs = _read_roi_text(ocr_fn, bgr, pose.name_roi)
+            except (TaskStopped, GameWindowClosed):
+                raise
             except Exception:
                 continue
             sim = _name_match_score(obs, target)

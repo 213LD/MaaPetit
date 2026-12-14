@@ -133,14 +133,6 @@ async function runMinimapNav(signal: AbortSignal): Promise<void> {
       resource.name,
       state.globalOptionValues,
     );
-    let overrideEntries: unknown[] = [];
-    try {
-      const parsed: unknown = JSON.parse(baseOverrides || '[]');
-      overrideEntries = Array.isArray(parsed) ? parsed : [parsed];
-    } catch {
-      overrideEntries = [];
-    }
-    overrideEntries.push({ MaaPetit_FocusLost: { custom_action_param: { mode: 'return' } } });
     const ids = await maaService.startTasks(
       INSTANCE_ID,
       [
@@ -148,7 +140,7 @@ async function runMinimapNav(signal: AbortSignal): Promise<void> {
           entry: 'MaaPetit_MinimapGoto',
           task_name: 'minimap_goto',
           selected_task_id: INSTANCE_ID,
-          pipeline_override: JSON.stringify(overrideEntries),
+          pipeline_override: baseOverrides,
         },
       ],
       normalizeAgentConfigs(pi.agent),

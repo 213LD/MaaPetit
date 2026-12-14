@@ -640,3 +640,103 @@ def test_drag_content_normalizes_1080p_and_settings_nested_global_option() -> No
             encoding="utf-8",
         )
         assert resolve_position_calibration_mode(root=fake_root) == "axis_intersection"
+
+
+def test_axis_intersection_returns_none_when_edge_not_reached() -> None:
+    chunks_x, chunks_y, chunk_px = 8, 6, 256
+    cell_px = chunk_px / 16.0
+    world_img = _build_synthetic_world(chunks_x, chunks_y, chunk_px)
+    wg = WorldGrid(width=chunks_x * 16, height=chunks_y * 16)
+    mapper = IslandCoordinateMapper(world_grid=wg, cell_px=cell_px, island_id="synth_isle", planet_name="测试岛")
+
+    # 1) 垂直轴步数上限不足无法触边：应直接返回 None（并跳过水平轴滑动），不再返回低置信度假坐标。
+    rt_v = _VirtualMapRuntime(
+        world_img,
+        player_world_px=(64.0 * cell_px, 48.0 * cell_px),
+        cam_center_px=(64.0 * cell_px, 48.0 * cell_px),
+        map_open=True,
+    )
+    cal_short = AxisIntersectionCalibrator(settle_s=0.0, max_edge_steps=1)
+    assert cal_short.calibrate(rt_v, coord_mapper=mapper, edge_pair="top_left", ensure_map_open=False, close_on_finish=False) is None
+
+    # 2) 垂直轴触边但水平轴未触边：同样必须返回 None 交由上层回退。
+    from maapetit.agent.navigation.axis_intersection_calibrator import AxisSlideResult, ChunkFrameMeasurement
+    rt_h = _VirtualMapRuntime(
+        world_img,
+        player_world_px=(64.0 * cell_px, 48.0 * cell_px),
+        cam_center_px=(64.0 * cell_px, 48.0 * cell_px),
+        map_open=True,
+    )
+    dummy_frame = rt_h.capture()
+    empty_m = ChunkFrameMeasurement(None, None, (), ())
+    v_ok = AxisSlideResult(
+        direction="north", steps=3, reached_edge=True, sum_dx=10.0, sum_dy=200.0,
+        last_frame=dummy_frame, chunk_dx_samples=(256.0,), chunk_dy_samples=(256.0,), last_measurement=empty_m,
+    )
+    h_fail = AxisSlideResult(
+        direction="west", steps=5, reached_edge=False, sum_dx=120.0, sum_dy=5.0,
+        last_frame=dummy_frame, chunk_dx_samples=(256.0,), chunk_dy_samples=(256.0,), last_measurement=empty_m,
+    )
+    cal_h = AxisIntersectionCalibrator(settle_s=0.0, max_edge_steps=5)
+    with mock.patch(
+        "maapetit.agent.navigation.axis_intersection_calibrator.slide_to_map_edge",
+        side_effect=[v_ok, h_fail],
+    ):
+        assert cal_h.calibrate(rt_h, coord_mapper=mapper, edge_pair="top_left", ensure_map_open=False, close_on_finish=False) is None
+
+
+def test_reprobe_and_calibrators_propagate_task_stopped() -> None:
+    from types import SimpleNamespace
+    from maapetit.agent.navigation.map_panorama import IslandPanoramaCache
+    from maapetit.agent.navigation.pose_fusion import reprobe_player_on_map
+    from maapetit.agent.navigation.positioning import ImageRecognitionCalibrator
+    from maapetit.agent.task_control import TaskStopped
+
+    class _StopCalibrator:
+        mode = "stop_probe_test"
+
+        def calibrate(self, runtime: Any, **_kw: Any) -> Any:
+            raise TaskStopped("用户已停止任务")
+
+    register_position_calibrator(_StopCalibrator(), mode="stop_probe_test")
+    try:
+        rt = SimpleNamespace(stopped=False, log=lambda *_a, **_kw: None)
+        pc = IslandPanoramaCache()
+        with pytest.raises(TaskStopped):
+            reprobe_player_on_map(
+                rt, pc, np.eye(3, dtype=np.float64),
+                calibration_mode="stop_probe_test",
+            )
+    finally:
+        unregister_position_calibrator("stop_probe_test")
+
+    # 校验校准器 finally 中的 close_map_safe 若抛出 TaskStopped 也不会被吞掉。
+    rt_close = SimpleNamespace(stopped=False, log=lambda *_a, **_kw: None)
+    with mock.patch("maapetit.agent.navigation.positioning.locate_player_on_map_closed_loop") as loc_m, \
+         mock.patch("maapetit.agent.navigation.positioning.close_map_safe", side_effect=TaskStopped("stop_on_close")):
+        loc_m.return_value = SimpleNamespace(
+            succeeded=False,
+            final_state=SimpleNamespace(value="not_found"),
+            pan_steps=0,
+            zoomed_to_max=False,
+            reached_boundary=False,
+            elapsed_seconds=0.1,
+            message="miss",
+            frame=None,
+            detection=None,
+        )
+        with pytest.raises(TaskStopped):
+            ImageRecognitionCalibrator().calibrate(rt_close, close_on_finish=True)
+
+
+def test_dump_debug_tiles_masks_bottom_right_uid(tmp_path: Path) -> None:
+    from maapetit.agent.action.island_map import _dump_debug_tiles
+
+    full_frame = np.full((720, 1280, 3), (200, 210, 220), dtype=np.uint8)
+    out_dir = _dump_debug_tiles(tmp_path / "debug_tiles", [full_frame])
+    assert out_dir
+    saved = cv2.imread(str(Path(out_dir) / "tile_00.png"), cv2.IMREAD_COLOR)
+    assert saved is not None and saved.shape == (720, 1280, 3)
+    # 右下角 UID 区域 [1140:1280, 700:720] 必须被 diagnostic_image(..., full_frame=True) 彻底遮黑。
+    assert int(saved[700:720, 1140:1280].max()) == 0
+    assert int(saved[300:320, 600:620].min()) >= 190

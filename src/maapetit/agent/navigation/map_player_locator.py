@@ -22,6 +22,8 @@ import numpy as np
 
 from maapetit.agent.img_types import Frame
 from maapetit.agent.navigation import beacon_nav as _bn
+from maapetit.agent.navigation.models import GameWindowClosed
+from maapetit.agent.task_control import TaskStopped
 
 REF_HEIGHT: float = 1080.0
 TARGET_CENTER_X: float = 0.50
@@ -994,6 +996,8 @@ def _read_nameplate_crop(
         return None
     try:
         raw = ocr_reader(frame_bgr, (rx0, ry0, rx1 - rx0, ry1 - ry0))
+    except (TaskStopped, GameWindowClosed):
+        raise
     except Exception:
         return None
     if not raw:
@@ -1596,12 +1600,14 @@ def locate_player_on_map_closed_loop(
             frame=last_frame,
         )
     finally:
-        if close_on_finish:
+        if close_on_finish and not getattr(runtime, "stopped", False):
             try:
                 cur = runtime.capture()
                 if _bn._is_map_open(runtime, cur):
                     close_key: Any = "map" if hasattr(runtime, "game_keys") else _bn.VK_M
                     runtime.press_key(close_key, post_delay=0.3)
+            except (TaskStopped, GameWindowClosed):
+                raise
             except Exception:
                 pass
 

@@ -23,7 +23,8 @@ import cv2
 import numpy as np
 
 from maapetit.agent.img_types import Frame, MaskBool
-from .models import MapPose
+from maapetit.agent.task_control import TaskStopped
+from .models import GameWindowClosed, MapPose
 from ._panorama_graph import (
     blend_translation_tiles, compute_outer_border_land_ratios, solve_tile_positions_graph,
     solve_tile_transforms_rigid_graph, sweep_2d_grid_adaptive,
@@ -601,6 +602,8 @@ class IslandPanoramaCache:
         roi = (0, 55, 1280, 445) if allow_vertical else (0, 80, 1280, 410)
         try:
             hits = ocr_fn(roi=roi, frame=map_frame) or ()
+        except (TaskStopped, GameWindowClosed):
+            raise
         except Exception:
             return None
         for hit in hits:

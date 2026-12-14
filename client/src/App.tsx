@@ -1630,7 +1630,7 @@ function App() {
         zoom: minimapSettings.zoom,
         language: resolvedMinimapLang,
         windowMode: minimapSettings.windowMode ?? 'overlay',
-        allowCapture: minimapSettings.allowCapture ?? true,
+        allowCapture: minimapSettings.allowCapture ?? false,
       },
       broadcast,
     }).catch(() => {});

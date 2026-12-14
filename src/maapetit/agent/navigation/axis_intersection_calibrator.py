@@ -20,6 +20,7 @@ import cv2
 import numpy as np
 
 from maapetit.agent.img_types import Frame
+from maapetit.agent.task_control import TaskStopped
 from .coordinates import IslandCoordinateMapper
 from .flat_map import _fit_axis_lattice, _prominent_peaks, estimate_translation
 from .game_cache import WorldGrid
@@ -30,7 +31,7 @@ from .map_player_locator import (
     locate_map_player, to_normalized_1280x720,
 )
 from .map_session import close_map_safe, is_map_visible, open_map as open_map_session
-from .models import PlayerPosition3D
+from .models import GameWindowClosed, PlayerPosition3D
 
 EdgePair = Literal["auto", "top_left", "bottom_right"]
 
@@ -493,10 +494,27 @@ class AxisIntersectionCalibrator:
                 runtime, aligned_frame, v_dir, max_steps=self.max_edge_steps,
                 edge_stop_px=self.edge_stop_px, settle_s=self.settle_s, period_min=period_min,
             )
+            if not v_slide.reached_edge:
+                if callable(log_fn := getattr(runtime, "log", None)):
+                    log_fn(
+                        f"[axis_intersection] 垂直轴({v_dir})未确认到达地图边界"
+                        f"（步数={v_slide.steps}/{self.max_edge_steps}），放弃求交交由上层回退。",
+                        detail=True,
+                    )
+                return None
+
             h_slide = slide_to_map_edge(
                 runtime, v_slide.last_frame, h_dir, max_steps=self.max_edge_steps,
                 edge_stop_px=self.edge_stop_px, settle_s=self.settle_s, period_min=period_min,
             )
+            if not h_slide.reached_edge:
+                if callable(log_fn := getattr(runtime, "log", None)):
+                    log_fn(
+                        f"[axis_intersection] 水平轴({h_dir})未确认到达地图边界"
+                        f"（步数={h_slide.steps}/{self.max_edge_steps}），放弃求交交由上层回退。",
+                        detail=True,
+                    )
+                return None
 
             all_dx = list(v_slide.chunk_dx_samples) + list(h_slide.chunk_dx_samples) + ([start_m.chunk_dx_px] if start_m.chunk_dx_px is not None else [])
             all_dy = list(v_slide.chunk_dy_samples) + list(h_slide.chunk_dy_samples) + ([start_m.chunk_dy_px] if start_m.chunk_dy_px is not None else [])
@@ -512,8 +530,7 @@ class AxisIntersectionCalibrator:
                 chunk_size=mapper.chunk_size, corner_measurement=h_slide.last_measurement, edge_margins=edge_margins,
             )
 
-            edges_ok = v_slide.reached_edge and h_slide.reached_edge
-            conf = max(0.15, min(0.99, float(aligned_det.confidence) * (0.95 if (edges_ok and (all_dx or all_dy)) else 0.72)))
+            conf = max(0.15, min(0.99, float(aligned_det.confidence) * (0.95 if (all_dx or all_dy) else 0.80)))
             diag_meta: dict[str, Any] = {
                 "swipes_used": coarse_drags + fine_drags + v_slide.steps + h_slide.steps,
                 "elapsed_seconds": round(time.monotonic() - t0, 2),
@@ -535,9 +552,11 @@ class AxisIntersectionCalibrator:
                 confidence=conf, timestamp=time.time(), meta=diag_meta,
             )
         finally:
-            if close_on_finish:
+            if close_on_finish and not getattr(runtime, "stopped", False):
                 try:
                     close_map_safe(runtime, prefer_vk_m=True)
+                except (TaskStopped, GameWindowClosed):
+                    raise
                 except Exception:
                     pass
 

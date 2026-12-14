@@ -1,5 +1,5 @@
 //! Tauri v2 小地图独立窗口（悬浮穿透 / 独立可截屏窗口双模式）、防截图保护切换、
-//! 截图保存、原子覆写回写与轻量 `minimap_state.json` 轮询推送（零新增 Cargo 依赖）。
+//! 截图保存、原子覆写回写与轻量 `minimap_state.json` 轮询推送。
 use super::minimap_logic::{
     default_overrides_value, normalize_window_mode, validate_png_data_url, DEFAULT_H, DEFAULT_W,
     FALLBACK_MARGIN, MAX_SIZE, MIN_SIZE,
@@ -8,7 +8,7 @@ pub use super::minimap_logic::{
     clamp_rect_to_monitors, merge_overrides_json, validate_island_id, MinimapOverridesPatch,
     MinimapSyncedSettings, MonitorRect, WindowRect,
 };
-use super::utils::{get_exe_directory, write_atomic};
+use super::utils::{get_app_data_dir, write_atomic};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -64,7 +64,7 @@ impl Default for MinimapInner {
             zoom: 1.5,
             language: None,
             window_mode: "overlay".to_string(),
-            allow_capture: true,
+            allow_capture: false,
         }
     }
 }
@@ -82,11 +82,11 @@ fn lock_inner(state: &MinimapState) -> std::sync::MutexGuard<'_, MinimapInner> {
 }
 
 fn islands_root_dir() -> Result<PathBuf, String> {
-    Ok(get_exe_directory()?.join("cache").join("islands"))
+    Ok(get_app_data_dir()?.join("cache").join("islands"))
 }
 
 fn state_json_path() -> Result<PathBuf, String> {
-    Ok(get_exe_directory()?.join("cache").join("runtime").join("minimap_state.json"))
+    Ok(get_app_data_dir()?.join("cache").join("runtime").join("minimap_state.json"))
 }
 
 fn resolve_island_dir(id: &str) -> Result<PathBuf, String> {
@@ -213,7 +213,7 @@ fn ensure_minimap_window(app: &AppHandle, state: &Arc<MinimapState>, geom: Optio
     {
         // 复用主窗同源便携目录 cache/webview_data：wry-0.53.5 中 transparent 仅作用于 controller 背景色，
         // 不影响 WebView2 Environment 选项，复用可避免双环境初始化冲突并降低内存与首开延迟。
-        if let Ok(app_dir) = super::utils::get_app_data_dir() {
+        if let Ok(app_dir) = get_app_data_dir() {
             let data_dir = app_dir.join("cache").join("webview_data");
             if let Err(err) = std::fs::create_dir_all(&data_dir) {
                 log::warn!("创建小地图 WebView2 数据目录失败 ({}): {}", data_dir.display(), err);
@@ -495,7 +495,7 @@ pub fn save_minimap_screenshot(data_url: String) -> Result<String, String> {
     if bytes.len() < 8 || bytes.len() > MAX_PANO_BYTES as usize || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
         return Err("截图数据不是合法的 PNG 文件或体积超限。".to_string());
     }
-    let dir = get_exe_directory()?.join("cache").join("runtime");
+    let dir = get_app_data_dir()?.join("cache").join("runtime");
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建截图输出目录失败: {e}"))?;
     let unix_ms = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -758,7 +758,7 @@ pub fn request_minimap_navigate(
     if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
         return Err("目标坐标非法。".into());
     }
-    let dir = get_exe_directory()?.join("cache").join("runtime");
+    let dir = get_app_data_dir()?.join("cache").join("runtime");
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建运行时缓存目录失败: {e}"))?;
     let seq = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -781,4 +781,16 @@ pub fn request_minimap_navigate(
     let _ = app.emit_to(MINIMAP_WINDOW_LABEL, "minimap:navigate-requested", &payload);
     log::info!("已下发小地图定点寻路指令: island={}, xy=({:.1}, {:.1}), seq={}", valid_id, x, y, seq);
     Ok(payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_overlay_enables_capture_protection() {
+        let inner = MinimapInner::default();
+        assert_eq!(inner.window_mode, "overlay");
+        assert!(!inner.allow_capture);
+    }
 }

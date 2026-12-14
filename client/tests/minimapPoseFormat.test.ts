@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { formatMinimapPoseDisplay } from '@/windows/minimapPoseFormat';
-import type { MinimapPose } from '@/windows/minimapTypes';
+import { DEFAULT_MINIMAP_SETTINGS, type MinimapPose } from '@/windows/minimapTypes';
 import type { ProjectInterface, SelectedTask } from '@/types/interface';
 import { initializeAllOptionValues } from '@/stores/helpers';
 import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
@@ -140,5 +140,10 @@ describe('PlayerPositionCalibration global_option override compatibility', () =>
         custom_action_param: { mode: 'axis_intersection' },
       },
     });
+  });
+
+  it('enables capture protection by default in overlay minimap settings', () => {
+    expect(DEFAULT_MINIMAP_SETTINGS.windowMode).toBe('overlay');
+    expect(DEFAULT_MINIMAP_SETTINGS.allowCapture).toBe(false);
   });
 });

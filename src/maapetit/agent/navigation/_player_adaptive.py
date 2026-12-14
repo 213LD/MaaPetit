@@ -20,6 +20,8 @@ import cv2
 import numpy as np
 
 from maapetit.agent.img_types import Frame
+from maapetit.agent.task_control import TaskStopped
+from .models import GameWindowClosed
 
 # 固定地图 UI 停用词（全小写用于匹配；绝不包含任何玩家昵称）。
 UI_NAME_STOPWORDS: tuple[str, ...] = (
@@ -413,6 +415,8 @@ def _extract_ocr_boxes(
     roi = (vx0, vy0, vx1 - vx0, vy1 - vy0)
     try:
         raw = ocr_fn(roi=roi, frame=frame) or ()
+    except (TaskStopped, GameWindowClosed):
+        raise
     except Exception:
         return []
     if isinstance(raw, str):
@@ -716,6 +720,8 @@ def locate_player_adaptive_impl(
             try:
                 raw_txt = _read_roi_text_scored(ocr_fn, frame, p.name_roi, read_roi_text_fn)
                 pname = clean_player_name_token(raw_txt, planet_name=planet_name, exclude_names=exclude_names)
+            except (TaskStopped, GameWindowClosed):
+                raise
             except Exception:
                 pname = ""
         # 三角上方读不出名字 = 不是角色（篝火/装饰箭头/图标），直接丢掉。
