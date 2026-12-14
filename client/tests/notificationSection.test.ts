@@ -5,6 +5,7 @@ import { NotificationSection } from '@/components/settings/NotificationSection';
 import { defaultExternalNotificationSettings } from '@/types/config';
 
 const settings = vi.hoisted(() => ({
+  webhook: false,
   markdown: false,
   detailLevel: 'detailed' as 'detailed' | 'compact',
 }));
@@ -22,11 +23,17 @@ vi.mock('@/stores/appStore', async () => {
   const { defaultExternalNotificationSettings } = await import('@/types/config');
   return {
     useAppStore: (select: (state: unknown) => unknown) => select({
-      notificationDeliveryHistory: { generation: 0, pendingTests: new Map(), channels: {}, latest: null },
+      notificationDeliveryHistory: {
+        generation: 0, pendingTests: new Map(), channels: {},
+        latest: settings.webhook ? { at: 0, source: 'test', results: [] } : null,
+      },
       externalNotification: {
         configs: settings.markdown ? [
           { id: 'sample', type: 'qqBot', appId: '', appSecret: '', userOpenid: '', format: 'markdown' },
-        ] : [],
+        ] : settings.webhook ? ['first', 'second'].map((id) => ({
+          id, type: 'customWebhook', enabled: id === 'second',
+          url: `https://user:private@example.org/private/${id}?token=private`, headers: '', body: '',
+        })) : [],
         delivery: { ...defaultExternalNotificationSettings.delivery, detailLevel: settings.detailLevel },
       },
     }),
@@ -38,6 +45,22 @@ function fishingToggle(markup: string): string | undefined {
     /<button[^>]*aria-label="notificationReport\.includeFishingStats"[^>]*>/,
   )?.[0];
 }
+
+it('keeps a paused channel testable above the results and report without exposing its URL', () => {
+  settings.webhook = true;
+  try {
+    const markup = renderToStaticMarkup(createElement(NotificationSection));
+    expect(markup).toContain('https://example.org');
+    expect(markup).not.toContain('private');
+    expect(markup).toContain('aria-checked="false" aria-label="notification.channelCustomWebhook #1 · notification.channelAutomatic"');
+    expect(markup).toContain('aria-checked="true" aria-label="notification.channelCustomWebhook #2 · notification.channelAutomatic"');
+    expect(markup).toContain('>notification.channelCustomWebhook #1</span>');
+    expect(markup).toContain('>notification.channelCustomWebhook #2</span>');
+    expect(markup).toMatch(/notification\.channelAutomatic.*notification\.sendTest.*notification\.lastSend.*notificationReport\.detailLevel.*notificationReport\.includeFishingStats.*notificationReport\.previewTitle/s);
+  } finally {
+    settings.webhook = false;
+  }
+});
 
 function activeDetailLabel(markup: string): string | undefined {
   return markup.match(

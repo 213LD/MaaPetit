@@ -52,3 +52,23 @@ it('isolates invalid fields from neighboring channels and test sends', async () 
   await testExternalNotification(invalidPlain, 'zh-CN');
   expect(invoke).toHaveBeenCalledExactlyOnceWith('test_external_notification_v2', { config: plain, locale: 'zh-CN' });
 });
+
+it('skips disabled channels for automatic sends but still lets them send a test', async () => {
+  const disabled = { ...qq, enabled: false } as const;
+  const hook = { id: 'hook', type: 'customWebhook', url: 'https://example.org', headers: '', body: '' } as const;
+  invoke.mockClear().mockResolvedValueOnce([]);
+  await dispatchExternalNotification([disabled, hook], 'title', 'content', 'radiant');
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('send_external_notifications_v2', {
+    configs: [hook], title: 'title', content: 'content',
+  });
+
+  invoke.mockClear();
+  await dispatchExternalNotification([disabled], 'title', 'content', 'run');
+  expect(invoke).not.toHaveBeenCalled();
+
+  invoke.mockResolvedValueOnce({ id: qq.id, type: qq.type, success: true });
+  await testExternalNotification(disabled, 'zh-CN');
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('test_external_notification_v2', {
+    config: disabled, locale: 'zh-CN',
+  });
+});

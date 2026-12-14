@@ -37,9 +37,10 @@ export function dispatchExternalNotification(
   source: DeliverySource = 'run',
   context?: { report: NotificationReport; delivery: ExternalNotificationDeliverySettings },
 ): Promise<void> {
-  return deliver(configs, source, () => {
+  const enabledConfigs = configs.filter((config) => config.enabled !== false);
+  return deliver(enabledConfigs, source, () => {
     let markdown: string | undefined;
-    const channels = configs.map((raw) => {
+    const channels = enabledConfigs.map((raw) => {
       const config = withFieldDefaults(raw);
       if (config.type !== 'qqBot' || config.format !== 'markdown') return config;
       markdown ??= context

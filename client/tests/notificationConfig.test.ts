@@ -236,3 +236,18 @@ it('keeps manual stop notifications off by default and persists opt-in', () => {
   const externalNotification = serializeExternalNotificationSettings(settings);
   expect(loadExternalNotificationSettings({ externalNotification }).delivery.sendWhenStopped).toBe(true);
 });
+
+it('round-trips an explicit channel opt-out while leaving absent and malformed flags unset', () => {
+  const old = { id: 'old', type: 'customWebhook', url: 'https://example.org', headers: '', body: '' } as const;
+  const qq = { id: 'qq', type: 'qqBot', appId: '', appSecret: '', userOpenid: '', enabled: false } as const;
+  const malformed = { ...old, id: 'malformed', enabled: 'false' };
+  const runtime = loadExternalNotificationSettings({
+    externalNotification: {
+      ...defaultExternalNotificationSettings,
+      configs: [old, qq, malformed],
+    } as unknown as ExternalNotificationSettings,
+  });
+  const saved = serializeExternalNotificationSettings(runtime);
+  expect(saved.configs.map((config) => config.enabled)).toEqual([undefined, false, undefined]);
+  expect(loadExternalNotificationSettings({ externalNotification: saved })).toEqual(runtime);
+});

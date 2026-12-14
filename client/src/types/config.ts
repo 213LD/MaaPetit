@@ -249,6 +249,8 @@ export interface HotkeySettings {
 // 运行时为明文；落盘由 Rust 使用系统凭据库中的密钥加密。
 export interface CustomWebhookNotificationConfig {
   id: string;
+  /** Automatic delivery is enabled when omitted. */
+  enabled?: boolean;
   type: 'customWebhook';
   url: string;
   /** 每行一个 "名称: 值" 形式的请求头，可为空 */
@@ -264,6 +266,8 @@ export interface CustomWebhookNotificationConfig {
  */
 export interface QqBotNotificationConfig {
   id: string;
+  /** Automatic delivery is enabled when omitted. */
+  enabled?: boolean;
   type: 'qqBot';
   format?: 'plain' | 'markdown';
   appId: string;

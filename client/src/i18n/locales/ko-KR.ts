@@ -2101,6 +2101,7 @@ export default {
     stoppedTitle: '작업 수동 중지',
     sendWhenComplete: '실패 기록 없이 실행이 끝나면 전송',
     sendWhenError: '작업 실패 시 전송',
+    channelAutomatic: '자동 전송',
     channelCustomWebhook: 'Custom Webhook',
     channelQqBot: 'QQ 봇',
     qqBindButton: 'QR 코드로 연동',
