@@ -25,10 +25,15 @@ from maapetit.agent.coastal_vision import (
     FishShadow,
     aim_and_cast_reticle,
 )
+from maapetit.agent.daily.runtime import FULL_ROI, OCRHit
 from maapetit.agent.fishing_shared import CastCaught, CastEscaped, StaminaReady
 from maapetit.agent.fishing_stats import VALID_MODES, FishingSessionTracker
 from maapetit.agent.fishing_stop import parse_fishing_stop_policy
-from maapetit.agent.fishing_vision import radiant_screenshot_dir
+from maapetit.agent.fishing_vision import (
+    BLOCKING_MODAL_ROI,
+    BLOCKING_PROMPT_ROI,
+    radiant_screenshot_dir,
+)
 from maapetit.agent.inland_ai import InlandSegResult, extract_soil_sandwich_white_line
 from maapetit.agent.inland_fishing_vision import (
     detect_inland_bobber,
@@ -1272,6 +1277,819 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
 
         self.assertEqual(_collect_sprint_wants(False), [False, False, False, False, False])
         self.assertTrue(any(_collect_sprint_wants(True)))
+
+
+class _PopupVisionStub:
+    """Configurable HUD vision stub supporting opaque and blurred-rod-occluded modal frames."""
+
+    bite_ready = True
+    tool_tab_ready = True
+    rod_action_ready = True
+
+    def __init__(
+        self,
+        *,
+        idle_frames: set[int] | None = None,
+        blurred_frames: set[int] | None = None,
+    ) -> None:
+        self._idle_ids: set[int] = set() if idle_frames is None else set(idle_frames)
+        self._blurred_ids: set[int] = set() if blurred_frames is None else set(blurred_frames)
+
+    def is_tool_visible(self, frame, _runtime=None, **_kw) -> bool:
+        fid = id(frame)
+        return fid in self._idle_ids or fid in self._blurred_ids
+
+    def is_fishing_rod_equipped(self, frame, _runtime=None) -> bool:
+        return id(frame) in self._idle_ids
+
+    def is_fishing_rod_active(self, _frame, _runtime=None) -> bool:
+        return False
+
+
+class _PopupReplayRuntime:
+    """Minimal replay runtime driving real `dismiss_fishing_blocking_popup` & `recover_unknown_fishing_overlay`."""
+
+    stopped = False
+    capture_vertical_scale = 1.0
+    controller = None
+
+    def __init__(self, frame_fn, ocr_fn, on_click=None) -> None:
+        self._frame_fn = frame_fn
+        self._ocr_fn = ocr_fn
+        self._on_click = on_click
+        self.clicks: list[tuple[int, int, bool]] = []
+        self.keys: list[object] = []
+        self.logs: list[str] = []
+        self.diagnostics: list[tuple[str, str]] = []
+        self.sleeps: list[float] = []
+
+    def capture(self):
+        return self._frame_fn()
+
+    def ocr(self, *, roi, frame):
+        return self._ocr_fn(roi=roi, frame=frame)
+
+    def find_text(self, *_a, **_kw):
+        return None
+
+    def click(self, x: int, y: int, *, post_delay: float = 0.0, hold_alt: bool = False) -> bool:
+        del post_delay
+        self.clicks.append((int(x), int(y), bool(hold_alt)))
+        if self._on_click is not None:
+            self._on_click(int(x), int(y), bool(hold_alt))
+        return True
+
+    def press_key(self, key, *, post_delay: float = 0.0) -> None:
+        del post_delay
+        self.keys.append(key)
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(float(seconds))
+
+    def log(self, message: str, **_kwargs) -> None:
+        self.logs.append(message)
+
+    def diagnostic(self, event: str, detail: str = "") -> None:
+        self.diagnostics.append((event, detail))
+
+
+class _PopupAdapterStub:
+    def __init__(self) -> None:
+        self.bindings = SimpleNamespace(get=lambda _name: SimpleNamespace(kind="key", code=0x57))
+        self.released = 0
+
+    def foreground(self) -> bool:
+        return True
+
+    def check(self) -> None:
+        return None
+
+    def _down(self, _b) -> None:
+        return None
+
+    def _up(self, _b) -> None:
+        self.released += 1
+
+    def release_key(self, _code: int) -> None:
+        self.released += 1
+
+    def release_mouse(self, _code: int) -> None:
+        self.released += 1
+
+    def wait(self, _s: float, restore: bool = False) -> None:
+        del restore
+
+    def release(self) -> None:
+        self.released += 1
+
+
+class InlandLakeBlockingPopupTests(unittest.TestCase):
+    def _make_patrol(self, pitch_calls: list[int]) -> ilf._ContinuousLinePatrol:
+        patrol = ilf._ContinuousLinePatrol(
+            plan_fn=lambda _img: LineContour2DPlan(
+                found=True,
+                at_dead_end=False,
+                bearing_deg=0.0,
+                preview_bearing_deg=0.0,
+                dist_to_line_px=0.0,
+                reach_px=300.0,
+                rear_px=800,
+                mask_px=8000,
+            ),
+            camera_move_fn=lambda *_a, **_kw: True,
+        )
+        patrol.walking = True
+        patrol.missing_ticks = 5
+
+        def _fake_restore(_rt, _ad) -> None:
+            pitch_calls.append(1)
+
+        patrol.restore_pitch_quick = _fake_restore  # type: ignore[method-assign]
+        patrol.sync_sprint = lambda *_a, **_kw: False  # type: ignore[method-assign]
+        return patrol
+
+    def test_patrol_guard_dismisses_monthly_and_season_cards_with_defer_flag(self) -> None:
+        card_frame = np.full((720, 1280, 3), 24, dtype=np.uint8)
+        reward_frame = np.full((720, 1280, 3), 48, dtype=np.uint8)
+        idle_frame = np.full((720, 1280, 3), 120, dtype=np.uint8)
+        stage = ["card"]
+
+        card_modal = [
+            OCRHit("种星月卡每日福利", (360, 220, 210, 30)),
+            OCRHit("季卡每日赠礼", (690, 220, 180, 30)),
+        ]
+        card_prompt = [OCRHit("点击任意处领取奖励", (520, 620, 220, 30))]
+        reward_modal = [OCRHit("获得物品", (550, 180, 160, 35))]
+        reward_prompt = [OCRHit("点击屏幕继续", (555, 640, 170, 32))]
+
+        def _ocr(*, roi, frame):
+            if frame is card_frame:
+                return {
+                    BLOCKING_MODAL_ROI: card_modal,
+                    BLOCKING_PROMPT_ROI: card_prompt,
+                    FULL_ROI: card_modal + card_prompt,
+                }.get(roi, [])
+            if frame is reward_frame:
+                return {
+                    BLOCKING_MODAL_ROI: reward_modal,
+                    BLOCKING_PROMPT_ROI: reward_prompt,
+                    FULL_ROI: reward_modal + reward_prompt,
+                }.get(roi, [])
+            return []
+
+        def _on_click(_x: int, _y: int, _hold_alt: bool) -> None:
+            if stage[0] == "card":
+                stage[0] = "reward"
+            elif stage[0] == "reward":
+                stage[0] = "idle"
+
+        def _capture():
+            return {"card": card_frame, "reward": reward_frame, "idle": idle_frame}[stage[0]]
+
+        rt = _PopupReplayRuntime(_capture, _ocr, on_click=_on_click)
+        adapter = _PopupAdapterStub()
+        pitch_calls: list[int] = []
+        patrol = self._make_patrol(pitch_calls)
+        vision = _PopupVisionStub(idle_frames={id(idle_frame)})
+        counters = ilf._SessionCounters()
+        popup_state = ilf._PatrolPopupState()
+
+        status, out_frame = ilf._guard_patrol_frame(
+            rt,  # type: ignore[arg-type]
+            adapter,  # type: ignore[arg-type]
+            patrol,
+            card_frame,
+            f_vision=vision,  # type: ignore[arg-type]
+            fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+            detector=_DummyDialogueDetector(),  # type: ignore[arg-type]
+            net_guard=_DummyNetworkGuard(),  # type: ignore[arg-type]
+            counters=counters,
+            skip_zones=[],
+            auto_eat=False,
+            popup_state=popup_state,
+        )
+
+        self.assertEqual(status, "continue")
+        self.assertIs(out_frame, idle_frame)
+        self.assertFalse(patrol.walking)
+        self.assertEqual(patrol.missing_ticks, 0)
+        self.assertEqual(len(pitch_calls), 1)
+        # First click targets the verified claim prompt center (630, 635), second clears the reward screen.
+        self.assertEqual(rt.clicks[0], (630, 635, False))
+        self.assertEqual(len(rt.clicks), 2)
+
+    def test_patrol_guard_recovers_stacked_guide_over_monthly_card_via_unknown_overlay(self) -> None:
+        stacked_frame = np.full((720, 1280, 3), 24, dtype=np.uint8)
+        card_frame = np.full((720, 1280, 3), 40, dtype=np.uint8)
+        idle_frame = np.full((720, 1280, 3), 120, dtype=np.uint8)
+        stage = ["stacked"]
+
+        title = OCRHit("种星月卡每日福利", (460, 220, 210, 30))
+        claim = OCRHit("点击空白处领取奖励", (520, 620, 220, 30))
+        skip_btn = OCRHit("跳过", (1110, 642, 48, 25))
+
+        def _ocr(*, roi, frame):
+            if frame is stacked_frame:
+                return {
+                    BLOCKING_MODAL_ROI: [title],
+                    BLOCKING_PROMPT_ROI: [claim],
+                    FULL_ROI: [title, claim, skip_btn],
+                }.get(roi, [])
+            if frame is card_frame:
+                return {
+                    BLOCKING_MODAL_ROI: [title],
+                    BLOCKING_PROMPT_ROI: [claim],
+                    FULL_ROI: [title, claim],
+                }.get(roi, [])
+            return []
+
+        def _on_click(x: int, y: int, hold_alt: bool) -> None:
+            if stage[0] == "stacked" and (x, y) == (1134, 654) and hold_alt:
+                stage[0] = "card"
+            elif stage[0] == "card" and hold_alt:
+                stage[0] = "idle"
+
+        def _capture():
+            return {"stacked": stacked_frame, "card": card_frame, "idle": idle_frame}[stage[0]]
+
+        force_ocr_calls: list[bool] = []
+
+        class _TrackingNetGuard:
+            def check_and_recover(self, _rt, frame, **kwargs):
+                from maapetit.agent.network_recovery import NetworkOk
+
+                if kwargs.get("force_ocr"):
+                    force_ocr_calls.append(True)
+                return NetworkOk(frame=frame)
+
+        rt = _PopupReplayRuntime(_capture, _ocr, on_click=_on_click)
+        adapter = _PopupAdapterStub()
+        pitch_calls: list[int] = []
+        patrol = self._make_patrol(pitch_calls)
+        vision = _PopupVisionStub(idle_frames={id(idle_frame)})
+        counters = ilf._SessionCounters()
+        popup_state = ilf._PatrolPopupState()
+
+        # Ticks 1..11 defer stacked guide cleanly without walking/losing line or clicking monthly card early.
+        for tick in range(1, 12):
+            status, _ = ilf._guard_patrol_frame(
+                rt,  # type: ignore[arg-type]
+                adapter,  # type: ignore[arg-type]
+                patrol,
+                stacked_frame,
+                f_vision=vision,  # type: ignore[arg-type]
+                fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+                detector=_DummyDialogueDetector(),  # type: ignore[arg-type]
+                net_guard=_TrackingNetGuard(),  # type: ignore[arg-type]
+                counters=counters,
+                skip_zones=[],
+                auto_eat=False,
+                popup_state=popup_state,
+            )
+            self.assertEqual(status, "continue")
+            self.assertEqual(popup_state.hidden_hud_miss_streak, tick)
+            self.assertEqual(rt.clicks, [])
+
+        # Tick 12 escalates to force-OCR network check + recover_unknown_fishing_overlay: skips guide then claims card.
+        status, out_frame = ilf._guard_patrol_frame(
+            rt,  # type: ignore[arg-type]
+            adapter,  # type: ignore[arg-type]
+            patrol,
+            stacked_frame,
+            f_vision=vision,  # type: ignore[arg-type]
+            fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+            detector=_DummyDialogueDetector(),  # type: ignore[arg-type]
+            net_guard=_TrackingNetGuard(),  # type: ignore[arg-type]
+            counters=counters,
+            skip_zones=[],
+            auto_eat=False,
+            popup_state=popup_state,
+        )
+        self.assertEqual(status, "continue")
+        self.assertIs(out_frame, idle_frame)
+        self.assertEqual(force_ocr_calls, [True])
+        self.assertEqual(rt.diagnostics, [("inland_hidden_hud_stuck", "主界面工具栏持续被未知界面遮挡")])
+        self.assertEqual(rt.clicks, [(1134, 654, True), (640, 675, True)])
+        self.assertEqual(popup_state.hidden_hud_miss_streak, 0)
+        self.assertEqual(patrol.missing_ticks, 0)
+        self.assertEqual(len(pitch_calls), 1)
+
+    def test_patrol_guard_detects_translucent_blurred_monthly_card_and_stacked_guide(self) -> None:
+        # Case A: Translucent monthly/season card where Tab remains visible (`is_idle_hud=True`)
+        # while the crisp rod icon disappears (`is_fishing_rod_equipped=False`).
+        blur_card = np.full((720, 1280, 3), 36, dtype=np.uint8)
+        idle_frame = np.full((720, 1280, 3), 120, dtype=np.uint8)
+        stage = ["blur"]
+        title = OCRHit("季卡每日赠礼", (490, 220, 180, 30))
+        claim = OCRHit("点击空白处领取奖励", (520, 620, 220, 30))
+
+        def _ocr_a(*, roi, frame):
+            if frame is blur_card:
+                return {
+                    BLOCKING_MODAL_ROI: [title],
+                    BLOCKING_PROMPT_ROI: [claim],
+                    FULL_ROI: [title, claim],
+                }.get(roi, [])
+            return []
+
+        rt_a = _PopupReplayRuntime(
+            lambda: blur_card if stage[0] == "blur" else idle_frame,
+            _ocr_a,
+            on_click=lambda *_a: stage.__setitem__(0, "idle"),
+        )
+        pitch_a: list[int] = []
+        patrol_a = self._make_patrol(pitch_a)
+        vision_a = _PopupVisionStub(idle_frames={id(idle_frame)}, blurred_frames={id(blur_card)})
+        state_a = ilf._PatrolPopupState()
+        for expected_streak in (1, 2, 3):
+            st, _ = ilf._guard_patrol_frame(
+                rt_a,  # type: ignore[arg-type]
+                _PopupAdapterStub(),  # type: ignore[arg-type]
+                patrol_a,
+                blur_card,
+                f_vision=vision_a,  # type: ignore[arg-type]
+                fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+                detector=_DummyDialogueDetector(),  # type: ignore[arg-type]
+                net_guard=_DummyNetworkGuard(),  # type: ignore[arg-type]
+                counters=ilf._SessionCounters(),
+                skip_zones=[],
+                auto_eat=False,
+                popup_state=state_a,
+            )
+            self.assertEqual(st, "ok")
+            self.assertEqual(state_a.blurred_rod_occluded_streak, expected_streak)
+            self.assertEqual(rt_a.clicks, [])
+
+        # 4th consecutive blurred-occluded frame triggers dismissal and restores pitch.
+        st, out = ilf._guard_patrol_frame(
+            rt_a,  # type: ignore[arg-type]
+            _PopupAdapterStub(),  # type: ignore[arg-type]
+            patrol_a,
+            blur_card,
+            f_vision=vision_a,  # type: ignore[arg-type]
+            fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+            detector=_DummyDialogueDetector(),  # type: ignore[arg-type]
+            net_guard=_DummyNetworkGuard(),  # type: ignore[arg-type]
+            counters=ilf._SessionCounters(),
+            skip_zones=[],
+            auto_eat=False,
+            popup_state=state_a,
+        )
+        self.assertEqual(st, "continue")
+        self.assertIs(out, idle_frame)
+        self.assertEqual(rt_a.clicks, [(630, 635, False)])
+        self.assertEqual(state_a.blurred_rod_occluded_streak, 0)
+        self.assertEqual(len(pitch_a), 1)
+
+        # Case B: Translucent monthly card WITH stacked Skip guide escalates to full-screen recovery.
+        blur_stacked = np.full((720, 1280, 3), 38, dtype=np.uint8)
+        skip_btn = OCRHit("跳过", (1110, 642, 48, 25))
+        stage_b = ["stacked"]
+
+        def _ocr_b(*, roi, frame):
+            if frame is blur_stacked:
+                return {
+                    BLOCKING_MODAL_ROI: [title],
+                    BLOCKING_PROMPT_ROI: [claim],
+                    FULL_ROI: [title, claim, skip_btn],
+                }.get(roi, [])
+            if frame is blur_card:
+                return {
+                    BLOCKING_MODAL_ROI: [title],
+                    BLOCKING_PROMPT_ROI: [claim],
+                    FULL_ROI: [title, claim],
+                }.get(roi, [])
+            return []
+
+        def _on_click_b(x: int, y: int, hold_alt: bool) -> None:
+            if stage_b[0] == "stacked" and (x, y) == (1134, 654) and hold_alt:
+                stage_b[0] = "card"
+            elif stage_b[0] == "card" and hold_alt:
+                stage_b[0] = "idle"
+
+        rt_b = _PopupReplayRuntime(
+            lambda: {"stacked": blur_stacked, "card": blur_card, "idle": idle_frame}[stage_b[0]],
+            _ocr_b,
+            on_click=_on_click_b,
+        )
+        vision_b = _PopupVisionStub(
+            idle_frames={id(idle_frame)},
+            blurred_frames={id(blur_stacked), id(blur_card)},
+        )
+        state_b = ilf._PatrolPopupState(blurred_rod_occluded_streak=3)
+        st_b, out_b = ilf._guard_patrol_frame(
+            rt_b,  # type: ignore[arg-type]
+            _PopupAdapterStub(),  # type: ignore[arg-type]
+            self._make_patrol([]),
+            blur_stacked,
+            f_vision=vision_b,  # type: ignore[arg-type]
+            fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+            detector=_DummyDialogueDetector(),  # type: ignore[arg-type]
+            net_guard=_DummyNetworkGuard(),  # type: ignore[arg-type]
+            counters=ilf._SessionCounters(),
+            skip_zones=[],
+            auto_eat=False,
+            popup_state=state_b,
+        )
+        self.assertEqual(st_b, "continue")
+        self.assertIs(out_b, idle_frame)
+        self.assertEqual(rt_b.clicks, [(1134, 654, True), (640, 675, True)])
+
+        # Case C: No modal text (e.g. player simply unequipped rod) never clicks and never aborts.
+        rt_c = _PopupReplayRuntime(lambda: blur_card, lambda **_: [])
+        state_c = ilf._PatrolPopupState(blurred_rod_occluded_streak=3)
+        st_c, _ = ilf._guard_patrol_frame(
+            rt_c,  # type: ignore[arg-type]
+            _PopupAdapterStub(),  # type: ignore[arg-type]
+            self._make_patrol([]),
+            blur_card,
+            f_vision=vision_a,  # type: ignore[arg-type]
+            fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+            detector=_DummyDialogueDetector(),  # type: ignore[arg-type]
+            net_guard=_DummyNetworkGuard(),  # type: ignore[arg-type]
+            counters=ilf._SessionCounters(),
+            skip_zones=[],
+            auto_eat=False,
+            popup_state=state_c,
+        )
+        self.assertEqual(st_c, "ok")
+        self.assertEqual(rt_c.clicks, [])
+        self.assertGreater(state_c.next_blurred_recovery_at, 0.0)
+
+    def test_patrol_guard_dialogue_false_positive_escalates_to_daily_card_dismissal(self) -> None:
+        card_frame = np.full((720, 1280, 3), 24, dtype=np.uint8)
+        idle_frame = np.full((720, 1280, 3), 120, dtype=np.uint8)
+        cleared_flag = [False]
+        title = OCRHit("种星月卡每日福利", (460, 220, 210, 30))
+        claim = OCRHit("点击任意处领取奖励", (520, 620, 220, 30))
+
+        class _WarmModalDetector:
+            def detect(self, frame):
+                if frame is card_frame:
+                    return SimpleNamespace(kind="dialogue")
+                return None
+
+        rt = _PopupReplayRuntime(
+            lambda: idle_frame if cleared_flag[0] else card_frame,
+            lambda *, roi, frame: (
+                {
+                    BLOCKING_MODAL_ROI: [title],
+                    BLOCKING_PROMPT_ROI: [claim],
+                    FULL_ROI: [title, claim],
+                }.get(roi, [])
+                if frame is card_frame
+                else []
+            ),
+            on_click=lambda *_a: cleared_flag.__setitem__(0, True),
+        )
+        pitch_calls: list[int] = []
+        patrol = self._make_patrol(pitch_calls)
+        vision = _PopupVisionStub(idle_frames={id(idle_frame)})
+        state = ilf._PatrolPopupState()
+
+        # First 2 ticks press skip; 3rd tick escalates to blocking-popup dismissal and claims the card.
+        for expected_skips in (1, 2):
+            st, _ = ilf._guard_patrol_frame(
+                rt,  # type: ignore[arg-type]
+                _PopupAdapterStub(),  # type: ignore[arg-type]
+                patrol,
+                card_frame,
+                f_vision=vision,  # type: ignore[arg-type]
+                fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+                detector=_WarmModalDetector(),  # type: ignore[arg-type]
+                net_guard=_DummyNetworkGuard(),  # type: ignore[arg-type]
+                counters=ilf._SessionCounters(),
+                skip_zones=[],
+                auto_eat=False,
+                popup_state=state,
+            )
+            self.assertEqual(st, "continue")
+            self.assertEqual(len(rt.keys), expected_skips)
+            self.assertEqual(rt.clicks, [])
+
+        st, out = ilf._guard_patrol_frame(
+            rt,  # type: ignore[arg-type]
+            _PopupAdapterStub(),  # type: ignore[arg-type]
+            patrol,
+            card_frame,
+            f_vision=vision,  # type: ignore[arg-type]
+            fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+            detector=_WarmModalDetector(),  # type: ignore[arg-type]
+            net_guard=_DummyNetworkGuard(),  # type: ignore[arg-type]
+            counters=ilf._SessionCounters(),
+            skip_zones=[],
+            auto_eat=False,
+            popup_state=state,
+        )
+        self.assertEqual(st, "continue")
+        self.assertIs(out, idle_frame)
+        self.assertEqual(len(rt.keys), 2)
+        self.assertEqual(rt.clicks, [(630, 635, False)])
+        self.assertEqual(state.consecutive_skip_ticks, 0)
+        self.assertEqual(len(pitch_calls), 1)
+
+    def test_unrecoverable_unsafe_overlay_stops_cleanly_as_overlay_blocked(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -4, -1)}
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        blocked_frame = np.full((720, 1280, 3), 20, dtype=np.uint8)
+        capture_idx = [0]
+        world_capture = world.capture
+        clicks: list[tuple[int, int, bool]] = []
+
+        def _capture():
+            capture_idx[0] += 1
+            # Let startup see the clean white line, then show an unsafe payment overlay during patrol.
+            if capture_idx[0] <= 2:
+                return world_capture()
+            return blocked_frame
+
+        def _ocr(*, roi, frame):
+            del roi
+            if frame is blocked_frame:
+                return [
+                    OCRHit("种星月卡每日福利", (460, 220, 210, 30)),
+                    OCRHit("立即续费", (560, 560, 160, 36)),
+                    OCRHit("支付", (560, 620, 120, 36)),
+                ]
+            return []
+
+        world.capture = _capture  # type: ignore[method-assign]
+        world.ocr = _ocr  # type: ignore[attr-defined]
+        world.click = lambda x, y, **kw: (clicks.append((int(x), int(y), bool(kw.get("hold_alt", False)))), True)[1]  # type: ignore[attr-defined]
+        world.sleep = lambda _s: None  # type: ignore[method-assign]
+
+        class _LiveVision:
+            bite_ready = True
+            tool_tab_ready = True
+            rod_action_ready = True
+
+            def is_tool_visible(self, frame, *_a, **_kw) -> bool:
+                return frame is not blocked_frame
+
+            def is_fishing_rod_equipped(self, frame, *_a, **_kw) -> bool:
+                return frame is not blocked_frame
+
+            def is_fishing_rod_active(self, _frame, *_a, **_kw) -> bool:
+                return False
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tracker = FishingSessionTracker("inland_lake", record_harvest=True, root=Path(tmpdir), min_flush_interval_s=999.0)
+            with (
+                patch("maapetit.agent.navigation.controller.relative_camera", return_value=True),
+                patch("maapetit.agent.action.inland_lake_fishing.relative_camera", return_value=True),
+                patch("maapetit.agent.action.inland_lake_fishing.ensure_fishing_rod_equipped", return_value=True),
+            ):
+                res = run_inland_lake_fishing(
+                    world,  # type: ignore[arg-type]
+                    world,  # type: ignore[arg-type]
+                    {"route_end_mode": "stop", "max_grid_steps": 30, "no_catch_stop_minutes": 0},
+                    fishing_vision=_LiveVision(),  # type: ignore[arg-type]
+                    coastal_vision=_DummyCoastalVision(),  # type: ignore[arg-type]
+                    food_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+                    dialogue_detector=_DummyDialogueDetector(),  # type: ignore[arg-type]
+                    network_guard=_DummyNetworkGuard(),  # type: ignore[arg-type]
+                    fish_detector_fn=lambda _f: [],
+                    stats_tracker=tracker,
+                )
+
+            self.assertFalse(res.succeeded)
+            self.assertEqual(res.stop_reason, "overlay_blocked")
+            self.assertEqual(clicks, [])
+            self.assertTrue(any("页面被阻挡,无法继续运行" in msg for msg in world.logs))
+
+    def test_run_inland_lake_fishing_clears_startup_season_card_before_line_scan(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -4, -1)}
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        card_frame = np.full((720, 1280, 3), 24, dtype=np.uint8)
+        card_active = [True]
+        world_capture = world.capture
+        clicks: list[tuple[int, int, bool]] = []
+        equip_calls = [0]
+
+        def _capture():
+            return card_frame if card_active[0] else world_capture()
+
+        def _ocr(*, roi, frame):
+            if frame is not card_frame:
+                return []
+            title = OCRHit("季卡每日赠礼", (490, 220, 180, 30))
+            claim = OCRHit("点击任意处领取奖励", (520, 620, 220, 30))
+            return {
+                BLOCKING_MODAL_ROI: [title],
+                BLOCKING_PROMPT_ROI: [claim],
+                FULL_ROI: [title, claim],
+            }.get(roi, [])
+
+        def _click(x: int, y: int, *, post_delay: float = 0.0, hold_alt: bool = False) -> bool:
+            del post_delay
+            clicks.append((int(x), int(y), bool(hold_alt)))
+            card_active[0] = False
+            return True
+
+        def _equip(*_a, **_kw) -> bool:
+            equip_calls[0] += 1
+            return not card_active[0]
+
+        world.capture = _capture  # type: ignore[method-assign]
+        world.ocr = _ocr  # type: ignore[attr-defined]
+        world.click = _click  # type: ignore[attr-defined]
+        world.sleep = lambda _s: None  # type: ignore[method-assign]
+
+        class _StartupVision:
+            bite_ready = True
+            tool_tab_ready = True
+            rod_action_ready = True
+
+            def is_tool_visible(self, frame, *_a, **_kw) -> bool:
+                return frame is not card_frame
+
+            def is_fishing_rod_equipped(self, frame, *_a, **_kw) -> bool:
+                return frame is not card_frame
+
+            def is_fishing_rod_active(self, _frame, *_a, **_kw) -> bool:
+                return False
+
+        def _rot_cam(_ctrl, dx: int, dy: int = 0, **_kw):
+            del dy
+            if dx != 0:
+                world.camera_yaw_deg += float(dx) / 17.2
+            return True
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tracker = FishingSessionTracker("inland_lake", record_harvest=True, root=Path(tmpdir), min_flush_interval_s=999.0)
+            with (
+                patch("maapetit.agent.navigation.controller.relative_camera", side_effect=_rot_cam),
+                patch("maapetit.agent.action.inland_lake_fishing.relative_camera", side_effect=_rot_cam),
+                patch("maapetit.agent.action.inland_lake_fishing.ensure_fishing_rod_equipped", side_effect=_equip),
+            ):
+                res = run_inland_lake_fishing(
+                    world,  # type: ignore[arg-type]
+                    world,  # type: ignore[arg-type]
+                    {"route_end_mode": "stop", "max_grid_steps": 40, "no_catch_stop_minutes": 0},
+                    fishing_vision=_StartupVision(),  # type: ignore[arg-type]
+                    coastal_vision=_DummyCoastalVision(),  # type: ignore[arg-type]
+                    food_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+                    dialogue_detector=_DummyDialogueDetector(),  # type: ignore[arg-type]
+                    network_guard=_DummyNetworkGuard(),  # type: ignore[arg-type]
+                    fish_detector_fn=lambda _f: [],
+                    stats_tracker=tracker,
+                )
+
+        self.assertTrue(res.succeeded)
+        self.assertEqual(res.stop_reason, "到达路线终点")
+        self.assertEqual(equip_calls[0], 2)
+        self.assertEqual(clicks, [(630, 635, False)])
+
+    def test_startup_rod_equip_failure_on_unobstructed_hud_skips_blurred_ocr(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -3, -1)}
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        ocr_calls = [0]
+        sleeps: list[float] = []
+
+        def _ocr(*_a, **_kw):
+            ocr_calls[0] += 1
+            return []
+
+        world.ocr = _ocr  # type: ignore[attr-defined]
+        world.sleep = lambda s: sleeps.append(float(s))  # type: ignore[method-assign]
+
+        class _AxeEquippedVision:
+            bite_ready = True
+            tool_tab_ready = True
+            rod_action_ready = True
+
+            def is_tool_visible(self, _frame, *_a, **_kw) -> bool:
+                return True
+
+            def is_fishing_rod_equipped(self, _frame, *_a, **_kw) -> bool:
+                return False
+
+            def is_fishing_rod_active(self, _frame, *_a, **_kw) -> bool:
+                return False
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tracker = FishingSessionTracker("inland_lake", record_harvest=True, root=Path(tmpdir), min_flush_interval_s=999.0)
+            with patch("maapetit.agent.action.inland_lake_fishing.ensure_fishing_rod_equipped", return_value=False):
+                res = run_inland_lake_fishing(
+                    world,  # type: ignore[arg-type]
+                    world,  # type: ignore[arg-type]
+                    {"route_end_mode": "stop", "max_grid_steps": 20, "no_catch_stop_minutes": 0},
+                    fishing_vision=_AxeEquippedVision(),  # type: ignore[arg-type]
+                    coastal_vision=_DummyCoastalVision(),  # type: ignore[arg-type]
+                    food_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+                    dialogue_detector=_DummyDialogueDetector(),  # type: ignore[arg-type]
+                    network_guard=_DummyNetworkGuard(),  # type: ignore[arg-type]
+                    fish_detector_fn=lambda _f: [],
+                    stats_tracker=tracker,
+                )
+
+        self.assertFalse(res.succeeded)
+        self.assertEqual(res.stop_reason, "rod_equip_failed")
+        self.assertEqual(ocr_calls[0], 0)
+        self.assertEqual(sleeps, [])
+
+    def test_patrol_guard_dialogue_false_positive_throttles_ocr_and_converges_to_overlay_blocked(self) -> None:
+        risky_frame = np.full((720, 1280, 3), 24, dtype=np.uint8)
+        idle_frame = np.full((720, 1280, 3), 120, dtype=np.uint8)
+        risky_hits = [
+            OCRHit("种星月卡每日福利", (460, 220, 210, 30)),
+            OCRHit("立即续费", (560, 560, 160, 36)),
+            OCRHit("支付", (560, 620, 120, 36)),
+        ]
+        dismiss_ticks: list[int] = []
+        force_ocr_calls: list[bool] = []
+
+        class _StickyWarmDetector:
+            def detect(self, frame):
+                return SimpleNamespace(kind="dialogue") if frame is risky_frame else None
+
+        class _TrackingNetGuard:
+            def check_and_recover(self, _rt, frame, **kwargs):
+                from maapetit.agent.network_recovery import NetworkOk
+
+                if kwargs.get("force_ocr"):
+                    force_ocr_calls.append(True)
+                return NetworkOk(frame=frame)
+
+        rt = _PopupReplayRuntime(
+            lambda: risky_frame,
+            lambda *, roi, frame: risky_hits if frame is risky_frame else [],
+        )
+        patrol = self._make_patrol([])
+        vision = _PopupVisionStub(idle_frames={id(idle_frame)})
+        counters = ilf._SessionCounters()
+        state = ilf._PatrolPopupState()
+
+        orig_dismiss = ilf.dismiss_fishing_blocking_popup
+
+        def _spy_dismiss(runtime, frame=None, **kwargs):
+            dismiss_ticks.append(state.consecutive_skip_ticks)
+            return orig_dismiss(runtime, frame, **kwargs)
+
+        with patch.object(ilf, "dismiss_fishing_blocking_popup", side_effect=_spy_dismiss):
+            for tick in range(1, 12):
+                st, _ = ilf._guard_patrol_frame(
+                    rt,  # type: ignore[arg-type]
+                    _PopupAdapterStub(),  # type: ignore[arg-type]
+                    patrol,
+                    risky_frame,
+                    f_vision=vision,  # type: ignore[arg-type]
+                    fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+                    detector=_StickyWarmDetector(),  # type: ignore[arg-type]
+                    net_guard=_TrackingNetGuard(),  # type: ignore[arg-type]
+                    counters=counters,
+                    skip_zones=[],
+                    auto_eat=False,
+                    popup_state=state,
+                )
+                self.assertEqual(st, "continue")
+                self.assertEqual(rt.clicks, [])
+                self.assertEqual(len(rt.keys), tick)
+
+            # 12th consecutive tick converges to `overlay_blocked` instead of looping `skip` forever.
+            st, _ = ilf._guard_patrol_frame(
+                rt,  # type: ignore[arg-type]
+                _PopupAdapterStub(),  # type: ignore[arg-type]
+                patrol,
+                risky_frame,
+                f_vision=vision,  # type: ignore[arg-type]
+                fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+                detector=_StickyWarmDetector(),  # type: ignore[arg-type]
+                net_guard=_TrackingNetGuard(),  # type: ignore[arg-type]
+                counters=counters,
+                skip_zones=[],
+                auto_eat=False,
+                popup_state=state,
+            )
+
+        self.assertEqual(st, "overlay_blocked")
+        self.assertEqual(dismiss_ticks, [3, 6, 9, 12])
+        self.assertEqual(force_ocr_calls, [True])
+        self.assertEqual(rt.clicks, [])
+        self.assertEqual(counters.stop_reason, "页面被阻挡,无法继续运行")
+        self.assertEqual(counters.telemetry_stop_reason, "overlay_blocked")
+        self.assertEqual(rt.diagnostics, [("inland_hidden_hud_stuck", "主界面工具栏持续被未知界面遮挡")])
 
 
 if __name__ == "__main__":
