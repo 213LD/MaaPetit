@@ -371,8 +371,10 @@ impl MaaState {
 }
 
 /// Maa回调事件
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub struct MaaCallbackEvent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
     pub message: String,
     pub details: String,
 }

@@ -15,6 +15,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { ContextMenu, useContextMenu, type MenuItem } from './ContextMenu';
 import { isTauri } from '@/utils/paths';
 import { useExportLogs } from '@/utils/useExportLogs';
+import { FailureFeedbackButton } from './FailureFeedbackButton';
 import { ExportLogsModal } from './settings/ExportLogsModal';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { MobileSheet } from './shell/MobileSheet';
@@ -69,10 +70,12 @@ function getLogColor(type: LogType) {
 
 const LogRow = memo(function LogRow({
   log,
+  instanceId,
   locale,
   showDivider,
 }: {
   log: LogEntry;
+  instanceId: string | null;
   locale?: string;
   showDivider: boolean;
 }) {
@@ -109,6 +112,9 @@ const LogRow = memo(function LogRow({
           <span className="min-w-0 flex-1 break-words whitespace-pre-wrap leading-5">
             {log.message}
           </span>
+          {instanceId && log.taskEvent?.kind === 'failed' && (
+            <FailureFeedbackButton instanceId={instanceId} source={{ log }} />
+          )}
         </div>
       )}
       {showDivider && (
@@ -338,6 +344,7 @@ export function LogsPanel({
           <LogRow
             key={log.id}
             log={log}
+            instanceId={activeInstanceId}
             locale={i18n.language}
             showDivider={index < visibleLogs.length - 1}
           />

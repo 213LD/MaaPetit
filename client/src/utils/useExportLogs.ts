@@ -16,8 +16,21 @@ export interface ExportLogsState {
   error?: string;
 }
 
+// 两个导出入口复用同一份桌面诊断包。是否打开所在目录由调用方决定。
+export async function exportDiagnosticLogs() {
+  const { projectInterface } = useAppStore.getState();
+  // 先刷盘，保证导出包包含本次会话最新的前端日志。
+  await flushFileLogs(1500);
+  const clientContext = toExportClientContext(await collectRuntimeDiagnosticContext());
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<string>('export_logs', {
+    projectName: projectInterface?.name,
+    projectVersion: projectInterface?.version,
+    clientContext,
+  });
+}
+
 export function useExportLogs() {
-  const projectInterface = useAppStore((state) => state.projectInterface);
   const [exportModal, setExportModal] = useState<ExportLogsState>({
     show: false,
     status: 'idle',
@@ -31,15 +44,7 @@ export function useExportLogs() {
 
     setExportModal({ show: true, status: 'exporting' });
     try {
-      // 先刷盘，保证导出包包含本次会话最新的前端日志。
-      await flushFileLogs(1500);
-      const clientContext = toExportClientContext(await collectRuntimeDiagnosticContext());
-      const { invoke } = await import('@tauri-apps/api/core');
-      const zipPath = await invoke<string>('export_logs', {
-        projectName: projectInterface?.name,
-        projectVersion: projectInterface?.version,
-        clientContext,
-      });
+      const zipPath = await exportDiagnosticLogs();
       loggers.ui.info('日志已导出:', zipPath);
 
       setExportModal({ show: true, status: 'success', zipPath });
@@ -55,7 +60,7 @@ export function useExportLogs() {
         error: err instanceof Error ? err.message : String(err),
       });
     }
-  }, [projectInterface?.name, projectInterface?.version]);
+  }, []);
 
   const closeExportModal = useCallback(() => {
     setExportModal({ show: false, status: 'idle' });

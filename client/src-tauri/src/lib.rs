@@ -22,16 +22,9 @@ struct TauriEventSink(tauri::AppHandle);
 impl events::EventSink for TauriEventSink {
     fn emit(&self, event: &events::CoreEvent) -> bool {
         let (event_name, result) = match event {
-            events::CoreEvent::MaaCallback { message, details } => (
-                "maa-callback",
-                self.0.emit(
-                    "maa-callback",
-                    core_commands::types::MaaCallbackEvent {
-                        message: message.clone(),
-                        details: details.clone(),
-                    },
-                ),
-            ),
+            events::CoreEvent::MaaCallback(event) => {
+                ("maa-callback", self.0.emit("maa-callback", event))
+            }
             events::CoreEvent::AgentOutput {
                 instance_id,
                 stream,

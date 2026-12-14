@@ -39,6 +39,16 @@ export type LogType = 'info' | 'success' | 'warning' | 'error' | 'agent' | 'focu
 
 /** 日志条目 */
 export interface LogEntry {
+  /** 异步消息到达时同页签的最后一条日志，仅供本次会话核对反馈范围。 */
+  feedbackOrigin?: { afterId: string; taskId?: number };
+  /** 仅本次会话保留，避免重新启动后把复用的框架编号关联到旧日志。 */
+  taskEvent?: {
+    kind: 'started' | 'succeeded' | 'failed' | 'unassigned';
+    sourceInstanceId?: string;
+    taskId?: number;
+    name?: string;
+    error?: string;
+  };
   id: string;
   timestamp: Date;
   type: LogType;
@@ -230,7 +240,7 @@ export interface AppState {
   setCurrentPage: (page: PageView) => void;
 
   /** 进入设置页后需要自动滚动到的分区 id（如 'update'），由 SettingsPage 消费后清空 */
-  settingsTargetSection: string | null;
+  settingsTargetSection: string | { failure: import('@/utils/taskFailureFeedback').FailureFeedback } | null;
   setSettingsTargetSection: (section: string | null) => void;
 
   // 调试选项（不落盘，每次启动默认关闭）

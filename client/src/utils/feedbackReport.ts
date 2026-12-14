@@ -1,0 +1,120 @@
+import type { FailureFeedback } from './taskFailureFeedback';
+import type { AppState } from '@/stores/types';
+import type { ClientConfigDiagnosticSnapshot } from './diagnosticContext';
+import { formatLocalDateTime, redactSensitiveText } from './logFormatter';
+import { notificationSecrets, sanitizeNotificationText } from './notificationText';
+import { STARTUP_FREE_NOTICE_LOG_ID } from './runtimeLogPersistence';
+
+export const feedbackUrl =
+  'https://github.com/architect9331/MaaPetit/issues/new?template=bug_report.yml';
+
+const reportRadius = 10;
+const recentLimit = 2 * reportRadius + 1;
+
+export type FeedbackDraft = Record<'problem' | 'steps' | 'expected' | 'display' | 'phase', string>;
+
+// 先在同一份原文上识别已配置的完整密钥、路径和 URL，以免局部替换后只遮住密钥前半段。
+function cleanFeedbackLine(text: string, maxLength: number, secrets?: string[]) {
+  // Agent 和 Focus 可能将 {image} 展开为原始截图，反馈日志只保留文字。
+  const plain = text.replace(/data:image\/[\w.+-]+;base64,[a-z0-9+/=]+/gi, '***');
+  const cleaned = sanitizeNotificationText(plain, maxLength, secrets);
+  return redactSensitiveText(cleaned).replace(
+    /\b(?:uid|account|user[_-]?name|open[_-]?id|app[_-]?(?:id|secret)|auth|session|token|password|secret|api[_-]?key|cookie|authorization)["']\s*[:=：]\s*(?:"(?:\\.|[^"\\])*"|'[^']*'|[^,;}\]]+)/gi,
+    '***',
+  );
+}
+
+// 只在打开或刷新时读取当前页签。复制时不再读取实时日志，确保复制内容与预览一致。
+export function captureFeedback(
+  state: Pick<
+    AppState,
+    'activeInstanceId' | 'instances' | 'instanceTaskRunStatus' | 'instanceLogs' | 'externalNotification'
+  >,
+  context: ClientConfigDiagnosticSnapshot,
+  failure?: FailureFeedback,
+) {
+  const id = state.activeInstanceId;
+  const active = state.instances.find((item) => item.id === id);
+  const secrets = notificationSecrets(state.externalNotification.configs);
+  const clean = (text: string) => cleanFeedbackLine(text, 300, secrets);
+  const tasks = failure
+    ? [{ name: clean(failure.taskName), status: 'failed' }]
+    : active?.selectedTasks.flatMap((task) => {
+        const status = state.instanceTaskRunStatus[active.id]?.[task.id];
+        return status === 'failed' || status === 'running'
+          ? [{ name: clean(task.taskName), status }]
+          : [];
+      }) ?? [];
+
+  const entries = failure ? failure.logs : [];
+  if (!failure && active) {
+    const recent = state.instanceLogs[active.id] ?? [];
+    for (let i = recent.length - 1; i >= 0 && entries.length < recentLimit; i--) {
+      const entry = recent[i];
+      if (entry.id === STARTUP_FREE_NOTICE_LOG_ID || entry.taskEvent?.kind === 'unassigned') continue;
+      if (entry.type === 'error' || entry.type === 'warning') entries.push(entry);
+    }
+    entries.reverse();
+  }
+  const center = failure ? entries.findIndex((entry) => entry.taskEvent?.kind === 'failed') : -1;
+  const archiveLogs = entries.map(({ type, timestamp, message, taskEvent }, index) => {
+    // 失败行的展示名可能是用户自定义别名。报告只使用任务标识及框架返回的错误。
+    const text = taskEvent?.kind === 'failed'
+      ? ['Tasker.Task.Failed', taskEvent.name, taskEvent.error].filter(Boolean).join(' ')
+      : message;
+    return `${index === center ? '>>> ' : ''}[${formatLocalDateTime(timestamp)}] [${type}] ${clean(text)}`;
+  });
+  const logs = center < 0 ? archiveLogs
+    : archiveLogs.slice(Math.max(0, center - reportRadius), center + reportRadius + 1);
+
+  const values = new Map(context.entries.map(({ key, value }) => [key, value]));
+  const system = ['os', 'osVersion', 'arch'].map((key) => values.get(key)).filter(Boolean).join(' ');
+  const environment = [
+    ['MaaPetit', values.get('projectVersion')],
+    ['MXU', values.get('clientVersion')],
+    ['MaaFramework', values.get('maafwVersion')],
+    ['OS', system],
+    ['Elevated', values.get('elevated')],
+    ['HDR capture', values.get('hdrCaptureMode')],
+  ].flatMap(([key, value]) => value ? [`${key}: ${clean(value)}`] : []);
+  const execution = failure && {
+    taskId: failure.taskId,
+    start: failure.startedAt && formatLocalDateTime(failure.startedAt),
+    end: failure.failedAt && formatLocalDateTime(failure.failedAt),
+  };
+  return { environment, tasks, logs, archiveLogs, execution };
+}
+
+export function formatFeedback(
+  draft: FeedbackDraft,
+  snapshot: ReturnType<typeof captureFeedback>,
+  includeLogs: boolean,
+  t: (key: string) => string,
+) {
+  const block = (key: string, body: string) => `[${t('feedback.' + key)}] ${body.trim() || '—'}`;
+  const clean = (text: string) => text.split(/\r?\n/)
+    .map((line) => cleanFeedbackLine(line, 2000)).join('\n');
+  const tasks = snapshot.tasks.map(({ name, status }) => `${name} (${t('taskItem.status.' + status)})`);
+  const run = snapshot.execution;
+  const sections = [
+    block('problem', clean(draft.problem)),
+    block('steps', clean(draft.steps)),
+    block('expected', clean(draft.expected)),
+    block('environment', [
+      snapshot.environment.join(' · '),
+      `${t('feedback.display')}: ${clean(draft.display).trim() || '—'}`,
+    ].filter(Boolean).join('\n')),
+    block('tasks', [
+      tasks.join(' · '),
+      run?.taskId !== undefined && `task_id: ${run.taskId}`,
+      run?.start && `${t('feedback.startedAt')}: ${run.start}`,
+      run?.end && `${t('feedback.failedAt')}: ${run.end}`,
+      run && !run.start && t('feedback.incomplete'),
+      `${t('feedback.phase')}: ${clean(draft.phase).trim() || '—'}`,
+    ].filter(Boolean).join('\n')),
+  ];
+  if (includeLogs) {
+    sections.push([`[${t(run ? 'feedback.context' : 'feedback.logs')}]`, snapshot.logs.join('\n') || (run ? '—' : t('feedback.noLogs'))].join('\n'));
+  }
+  return sections.join('\n\n');
+}

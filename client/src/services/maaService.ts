@@ -83,6 +83,7 @@ function syncMaaVersionToStore(version: string): void {
 
 /** MaaFramework 回调事件载荷 */
 export interface MaaCallbackEvent {
+  instance_id?: string;
   /** 消息类型，如 "Resource.Loading.Succeeded", "Controller.Action.Succeeded", "Tasker.Task.Succeeded" */
   message: string;
   /** 详细数据 JSON 字符串 */
@@ -738,30 +739,30 @@ export const maaService = {
    * - Node.Action.Starting/Succeeded/Failed - 节点动作状态
    */
   async onCallback(
-    callback: (message: string, details: MaaCallbackDetails) => void,
+    callback: (message: string, details: MaaCallbackDetails, instanceId?: string) => void,
   ): Promise<UnlistenFn> {
     if (!isTauri()) {
       // 浏览器环境：通过 WebSocket 接收 maa-callback 事件
-      return wsService.onMaaCallback((message, details) => {
+      return wsService.onMaaCallback((message, details, instanceId) => {
         try {
           const parsedDetails = JSON.parse(details) as MaaCallbackDetails;
-          callback(message, parsedDetails);
+          callback(message, parsedDetails, instanceId);
         } catch {
           log.warn('Failed to parse WS callback details:', details);
-          callback(message, {});
+          callback(message, {}, instanceId);
         }
       });
     }
 
     return await listen<MaaCallbackEvent>('maa-callback', (event) => {
-      const { message, details } = event.payload;
+      const { message, details, instance_id: instanceId } = event.payload;
 
       try {
         const parsedDetails = JSON.parse(details) as MaaCallbackDetails;
-        callback(message, parsedDetails);
+        callback(message, parsedDetails, instanceId);
       } catch {
         log.warn('Failed to parse callback details:', details);
-        callback(message, {});
+        callback(message, {}, instanceId);
       }
     });
   },

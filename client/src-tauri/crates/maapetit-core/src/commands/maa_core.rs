@@ -19,7 +19,7 @@ use super::types::{
     AdbDevice, ConnectionStatus, ControllerConfig, GamescopeInstance, MaaState, TaskStatus,
     VersionCheckResult, Win32Window,
 };
-use super::utils::{emit_callback_event, get_maafw_dir, handle_task_callback, normalize_path};
+use super::utils::{emit_instance_callback, get_maafw_dir, handle_task_callback, normalize_path};
 use crate::events::EventBus;
 
 /// MaaFramework 最小支持版本
@@ -2072,7 +2072,7 @@ pub fn run_task_impl(
                         msg,
                         detail,
                     );
-                    emit_callback_event(&events_for_sink, msg, detail);
+                    emit_instance_callback(&events_for_sink, &instance_id_for_sink, msg, detail);
                 })
                 .map_err(|e| e.to_string())?;
 
@@ -2082,7 +2082,12 @@ pub fn run_task_impl(
                 .add_context_sink(move |msg, detail| {
                     // 遥测：把失败节点挂到任务 Span 下，形成失败链路
                     super::telemetry::on_node_event(&instance_id_for_context_sink, msg, detail);
-                    emit_callback_event(&events_for_context_sink, msg, detail);
+                    emit_instance_callback(
+                        &events_for_context_sink,
+                        &instance_id_for_context_sink,
+                        msg,
+                        detail,
+                    );
                 })
                 .map_err(|e| e.to_string())?;
 

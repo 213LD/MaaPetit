@@ -168,3 +168,12 @@ it('does not cancel a scheduled clean write when reading corrupt storage', () =>
   vi.advanceTimersByTime(300);
   expect(persistence.loadPersistedRuntimeLogs(100)).toEqual({ tabA: [log] });
 });
+
+it('never stores or restores the local markers used to correlate failure reports', () => {
+  const markers = { feedbackOrigin: { afterId: 'local-only', taskId: 42 }, taskEvent: { kind: 'started' as const, taskId: 42 } };
+  persistence.persistRuntimeLogs({ tab: [{ ...log, ...markers }] }, 100);
+  persistence.flushPersistedRuntimeLogs();
+  expect(contents.get(storageKey)).not.toMatch(/feedbackOrigin|local-only|taskEvent/);
+  seed({ tab: [{ ...rawEntry, ...markers }] });
+  expect(persistence.loadPersistedRuntimeLogs(100)).toEqual({ tab: [log] });
+});

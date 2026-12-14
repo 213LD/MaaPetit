@@ -1,5 +1,6 @@
 import { useAccountStateStore, periodCompleted, periodTaskLabel, crownTargetStars, crownProgress } from '@/stores/accountStateStore';
 import { summarizeRedeemCodes, useRedeemCodesStore } from '@/stores/redeemCodesStore';
+import { FailureFeedbackButton } from './FailureFeedbackButton';
 import { RedeemCodesPanel } from './RedeemCodesPanel';
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -2181,7 +2182,7 @@ export function TaskDetailPanel({
           <div className="flex items-center gap-3.5 min-w-0">
             <TaskMedallion taskName={task.taskName} size="lg" />
             <div className="min-w-0">
-              <div className="flex items-center gap-2 min-w-0">
+              <div className={clsx('flex items-center gap-2 min-w-0', taskRunStatus === 'failed' && 'flex-wrap')}>
                 <h2 className="text-[18px] font-semibold leading-6 tracking-[-0.01em] text-text-primary truncate">
                   {displayName}
                 </h2>
@@ -2200,6 +2201,12 @@ export function TaskDetailPanel({
                   >
                     {t(`taskItem.status.${taskRunStatus}`)}
                   </span>
+                )}
+                {taskRunStatus === 'failed' && (
+                  <FailureFeedbackButton
+                    instanceId={instanceId}
+                    source={{ selectedTaskId: task.id, taskName: task.taskName }}
+                  />
                 )}
               </div>
               <p className="text-[13px] text-text-secondary truncate mt-0.5 max-w-[64ch]">

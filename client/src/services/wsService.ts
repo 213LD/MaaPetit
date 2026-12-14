@@ -15,6 +15,7 @@ const log = createLogger('wsService');
 // ============================================================================
 
 export interface WsMaaCallbackPayload {
+  instance_id?: string;
   message: string;
   details: string;
 }
@@ -36,7 +37,7 @@ export type WsMessage =
 // 订阅者类型
 // ============================================================================
 
-type MaaCallbackHandler = (message: string, details: string) => void;
+type MaaCallbackHandler = (message: string, details: string, instanceId?: string) => void;
 type AgentOutputHandler = (instanceId: string, stream: string, line: string) => void;
 type AgentEventHandler = (payload: unknown) => void;
 type ConfigChangedHandler = () => void;
@@ -201,7 +202,9 @@ function onMessage(event: MessageEvent) {
 
   switch (msg.type) {
     case 'maa-callback':
-      safeInvoke(maaCallbackHandlers, 'maa-callback', msg.payload.message, msg.payload.details);
+      safeInvoke(
+        maaCallbackHandlers, 'maa-callback', msg.payload.message, msg.payload.details, msg.payload.instance_id,
+      );
       break;
     case 'maa-agent-output':
       safeInvoke(

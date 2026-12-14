@@ -66,6 +66,7 @@ import { applyTheme, resolveThemeMode, registerCustomAccent, clearCustomAccents 
 import { Toaster, toast } from 'sonner';
 import { loadWebUIAppearance, loadWebUILayout } from '@/services/appearanceStorage';
 import {
+  STARTUP_FREE_NOTICE_LOG_ID,
   clearPersistedRuntimeLogs,
   flushPersistedRuntimeLogs,
   loadPersistedRuntimeLogs,
@@ -91,7 +92,6 @@ import { RadiantCatchAurora } from '@/components/RadiantCatchAurora';
 
 /** Keep in step with SETUP_VERSION in FirstRunSetup, which stays lazily loaded. */
 const SETUP_VERSION = 1;
-const STARTUP_FREE_NOTICE_LOG_ID = 'maapetit-startup-free-notice';
 import { startGlobalCallbackListener } from './components/connection/callbackCache';
 import { defaultConfig, defaultWindowSize, isValidMxuConfig } from '@/types/config';
 
