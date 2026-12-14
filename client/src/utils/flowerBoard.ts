@@ -1,18 +1,57 @@
-/**
- * 种花看板的纯计算部分（Issue #212）。
- *
- * 只做一件事：给定「花系:颜色 → 持有数量」，跑一遍现有 `FLOWER_RECIPES`，列出当前能实际配出来的组合。
- * 抽成独立模块是为了能离线单测，组件那边只负责渲染。
- */
+/** 种花看板与排阵计算器共用的库存和配方判定。 */
 import {
+  FLOWER_FAMILIES,
   FLOWER_RECIPES,
   flowerKey,
+  getFamilyColorTiers,
   type FlowerColorId,
   type FlowerFamilyId,
   type FlowerRecipe,
 } from './flowerHybrid';
 
 export type FlowerInventory = Record<string, number>;
+export const FLOWER_INVENTORY_KEY = 'maapetit-flower-inventory-v1';
+export const KNOWN_FLOWER_KEYS = new Set(FLOWER_FAMILIES.flatMap(({ id }) =>
+  getFamilyColorTiers(id).map(({ color }) => flowerKey(id, color)),
+));
+
+export function clampQty(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(99, Math.trunc(value)));
+}
+
+export function readInventory(): FlowerInventory {
+  try {
+    const raw = localStorage.getItem(FLOWER_INVENTORY_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const next: FlowerInventory = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (!KNOWN_FLOWER_KEYS.has(key) || typeof value !== 'number') continue;
+      const qty = clampQty(value);
+      if (qty > 0) next[key] = qty;
+    }
+    return next;
+  } catch {
+    return {};
+  }
+}
+
+function hasParents({ family, parentA, parentB }: FlowerRecipe, inventory: FlowerInventory) {
+  const a = inventory[flowerKey(family, parentA)] ?? 0;
+  return parentA === parentB ? a >= 2 : a >= 1 && (inventory[flowerKey(family, parentB)] ?? 0) >= 1;
+}
+
+/** 保留所有已选亲本的库存显示，只把当前有足够亲本的配方交给求解器。 */
+export function getInventoryLayoutInputs(recipes: readonly FlowerRecipe[], inventory: FlowerInventory) {
+  const colorCounts: Partial<Record<FlowerColorId, number>> = {};
+  for (const { family, parentA, parentB } of recipes) {
+    colorCounts[parentA] = inventory[flowerKey(family, parentA)] ?? 0;
+    colorCounts[parentB] = inventory[flowerKey(family, parentB)] ?? 0;
+  }
+  return { colorCounts, recipes: recipes.filter(recipe => hasParents(recipe, inventory)) };
+}
 
 export interface BreedRecommendation {
   /** 去重键：family:父本+母本->子代 */
@@ -35,11 +74,8 @@ export function buildBreedRecommendations(inventory: FlowerInventory): BreedReco
   const seen = new Set<string>();
   const list: BreedRecommendation[] = [];
   for (const recipe of FLOWER_RECIPES) {
-    const aQty = inventory[flowerKey(recipe.family, recipe.parentA)] ?? 0;
+    if (!hasParents(recipe, inventory)) continue;
     const selfCross = recipe.parentA === recipe.parentB;
-    const bQty = selfCross ? aQty : inventory[flowerKey(recipe.family, recipe.parentB)] ?? 0;
-    const affordable = selfCross ? aQty >= 2 : aQty >= 1 && bQty >= 1;
-    if (!affordable) continue;
     const id = `${recipe.family}:${recipe.parentA}+${recipe.parentB}->${recipe.result}`;
     if (seen.has(id)) continue;
     seen.add(id);

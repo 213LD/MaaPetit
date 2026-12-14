@@ -13,12 +13,14 @@ export function ColorChip({
   color,
   size = 'md',
   showFamily = false,
+  quantity,
   className,
 }: {
   family: FlowerFamilyId;
   color: FlowerColorId;
   size?: 'sm' | 'md';
   showFamily?: boolean;
+  quantity?: number;
   className?: string;
 }) {
   const sw = COLOR_SWATCHES[color];
@@ -34,6 +36,7 @@ export function ColorChip({
       <span aria-hidden="true" className="h-2.5 w-2.5 shrink-0 rounded-full border border-border"
         style={{ background: sw.accent ? `linear-gradient(135deg, ${sw.bg} 55%, ${sw.accent} 100%)` : sw.bg }} />
       {label}
+      {quantity !== undefined && <strong className="font-mono tabular-nums">×{quantity}</strong>}
     </span>
   );
 }

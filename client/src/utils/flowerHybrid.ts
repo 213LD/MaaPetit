@@ -204,6 +204,8 @@ export interface MultiRecipeTopology {
 export interface SolveMultiRecipeParams {
   family: FlowerFamilyId;
   recipes: ReadonlyArray<FlowerRecipe>;
+  /** 目标花色的优先级，数字越大越优先。同级目标沿用均衡分配。 */
+  targetRanks?: Partial<Record<FlowerColorId, number>>;
   spaceMode: SpaceMode;
   rows: number;
   cols: number;
@@ -1118,6 +1120,7 @@ export function estimateYieldDistribution(
 
 interface CandidateScore {
   targetJudgments: number;
+  checksByRank?: number[];
   byproductJudgments: number;
   expectedYield: number;
   planted: number;
@@ -1141,27 +1144,19 @@ function isBetterScore(
     }
   }
 
-  if (objective === 'max_expected') {
-    if (Math.abs(a.expectedYield - b.expectedYield) > 1e-6) {
-      return a.expectedYield > b.expectedYield;
-    }
-    if (a.targetJudgments !== b.targetJudgments) {
-      return a.targetJudgments > b.targetJudgments;
-    }
-    if (a.byproductJudgments !== b.byproductJudgments) {
-      return a.byproductJudgments < b.byproductJudgments;
-    }
-  } else {
-    if (a.targetJudgments !== b.targetJudgments) {
-      return a.targetJudgments > b.targetJudgments;
-    }
-    if (a.byproductJudgments !== b.byproductJudgments) {
-      return a.byproductJudgments < b.byproductJudgments;
-    }
-    if (Math.abs(a.expectedYield - b.expectedYield) > 1e-6) {
-      return a.expectedYield > b.expectedYield;
+  const differentYield = Math.abs(a.expectedYield - b.expectedYield) > 1e-6;
+  if (objective === 'max_expected' && differentYield) return a.expectedYield > b.expectedYield;
+  if (a.targetJudgments !== b.targetJudgments) return a.targetJudgments > b.targetJudgments;
+  if (a.byproductJudgments !== b.byproductJudgments) {
+    return a.byproductJudgments < b.byproductJudgments;
+  }
+  // 链式混种不能任意互换亲本。同等总判定和串色下，按目标优先级逐档比较。
+  if (a.checksByRank && b.checksByRank) {
+    for (let i = a.checksByRank.length - 1; i > 0; i--) {
+      if (a.checksByRank[i] !== b.checksByRank[i]) return a.checksByRank[i] > b.checksByRank[i];
     }
   }
+  if (differentYield) return a.expectedYield > b.expectedYield;
 
   if (a.planted !== b.planted) return a.planted < b.planted;
   if (a.bboxArea !== b.bboxArea) return a.bboxArea < b.bboxArea;
@@ -2489,6 +2484,9 @@ interface FastMultiEvalContext {
   stride: number;
   /** 0=无配方, 1=目标配方, 2=副产物配方 */
   pairRel: Int8Array;
+  pairRanks: Uint8Array;
+  rankCount: number;
+  neighborRanks: Uint8Array;
   oneMinusHitByOpen: Float64Array;
   negLogByOpen: Float64Array;
   padCols: number;
@@ -2506,10 +2504,13 @@ function createFastMultiEvalContext(
   parentColors: ReadonlyArray<FlowerColorId>,
   targetColorSet: ReadonlySet<FlowerColorId>,
   effectiveRate: number,
+  targetRanks: SolveMultiRecipeParams['targetRanks'],
 ): FastMultiEvalContext {
   const numColors = parentColors.length;
   const stride = numColors + 1;
   const pairRel = new Int8Array(stride * stride);
+  const pairRanks = new Uint8Array(pairRel.length);
+  const levels = [...new Set([...targetColorSet].map(c => targetRanks?.[c] ?? 0))].sort((a, b) => a - b);
   const famRecipes = getFamilyRecipes(family);
   for (let i = 0; i < numColors; i++) {
     for (let j = i; j < numColors; j++) {
@@ -2520,6 +2521,9 @@ function createFastMultiEvalContext(
         if ((r.parentA === c1 && r.parentB === c2) || (r.parentA === c2 && r.parentB === c1)) {
           if (targetColorSet.has(r.result)) {
             rel = 1;
+            const rank = levels.indexOf(targetRanks?.[r.result] ?? 0);
+            pairRanks[(i + 1) * stride + (j + 1)] = rank;
+            pairRanks[(j + 1) * stride + (i + 1)] = rank;
             break;
           }
           rel = 2;
@@ -2550,6 +2554,9 @@ function createFastMultiEvalContext(
     numColors,
     stride,
     pairRel,
+    pairRanks,
+    rankCount: levels.length,
+    neighborRanks: new Uint8Array(8),
     oneMinusHitByOpen,
     negLogByOpen,
     padCols,
@@ -2560,14 +2567,20 @@ function createFastMultiEvalContext(
   };
 }
 
-/** 通用 K 色零分配高速评估函数（grid: -1=障碍, 0=空位, 1..K=亲本色索引） */
-function fastEvaluateMultiGrid(grid: Int8Array, ctx: FastMultiEvalContext): CandidateScore {
+/** 通用 K 色高速评估函数（grid: -1=障碍, 0=空位, 1..K=亲本色索引） */
+function fastEvaluateMultiGrid(
+  grid: Int8Array,
+  ctx: FastMultiEvalContext,
+  checksByRank = ctx.rankCount > 1 ? new Array<number>(ctx.rankCount) : undefined,
+): CandidateScore {
   const {
     rows,
     cols,
     openGrass,
     stride,
     pairRel,
+    pairRanks,
+    neighborRanks,
     oneMinusHitByOpen,
     negLogByOpen,
     padCols,
@@ -2577,6 +2590,7 @@ function fastEvaluateMultiGrid(grid: Int8Array, ctx: FastMultiEvalContext): Cand
     touchedSlots,
   } = ctx;
 
+  checksByRank?.fill(0);
   let targetJudgments = 0;
   let byproductJudgments = 0;
   let planted = 0;
@@ -2619,12 +2633,17 @@ function fastEvaluateMultiGrid(grid: Int8Array, ctx: FastMultiEvalContext): Cand
           openMask |= 1 << di;
         } else if (nv > 0) {
           const rel = pairRel[vOff + nv];
-          if (rel === 1) cellT++;
-          else if (rel === 2) cellB++;
+          if (rel === 1) {
+            if (checksByRank) neighborRanks[cellT] = pairRanks[vOff + nv];
+            cellT++;
+          } else if (rel === 2) cellB++;
         }
       }
 
       if (openCnt === 0 || (cellT === 0 && cellB === 0)) continue;
+      if (checksByRank) {
+        for (let k = 0; k < cellT; k++) checksByRank[neighborRanks[k]]++;
+      }
       targetJudgments += cellT;
       byproductJudgments += cellB;
 
@@ -2666,6 +2685,7 @@ function fastEvaluateMultiGrid(grid: Int8Array, ctx: FastMultiEvalContext): Cand
 
   return {
     targetJudgments,
+    checksByRank,
     byproductJudgments,
     expectedYield,
     planted,
@@ -2676,32 +2696,26 @@ function fastEvaluateMultiGrid(grid: Int8Array, ctx: FastMultiEvalContext): Cand
 
 /** 通用 K 色（链式 / 含串色风险星形 / 复合多配方）花田阵型求解器 */
 function solveMultiColorOnCanvas(
-  rows: number,
-  cols: number,
+  ctx: FastMultiEvalContext,
   obstacles: ReadonlyArray<boolean>,
-  openGrass: boolean,
-  family: FlowerFamilyId,
-  parentColors: ReadonlyArray<FlowerColorId>,
-  targetColorSet: ReadonlySet<FlowerColorId>,
   quantityMode: QuantityMode,
   perColorBudget: Int32Array,
   totalBudget: number,
   strictNoByproduct: boolean,
   objective: SolveObjective,
-  effectiveRate: number,
+  balancedGrid?: Int8Array,
 ): { grid: Int8Array; score: CandidateScore; counts: Int32Array } {
+  const { rows, cols, openGrass, numColors: K, pairRel, stride } = ctx;
   const total = rows * cols;
-  const K = parentColors.length;
-  const ctx = createFastMultiEvalContext(
-    rows,
-    cols,
-    openGrass,
-    family,
-    parentColors,
-    targetColorSet,
-    effectiveRate,
-  );
-  const { pairRel, stride } = ctx;
+
+  // 局部搜索复用分档计数，只为保留的候选复制快照，避免后续试探改写已有分数。
+  const trialChecks = ctx.rankCount > 1 ? new Array<number>(ctx.rankCount) : undefined;
+  const improvedScore = (grid: Int8Array, best: CandidateScore | null, goal = objective) => {
+    const score = fastEvaluateMultiGrid(grid, ctx, trialChecks);
+    if (best && !isBetterScore(score, best, strictNoByproduct, goal)) return null;
+    if (trialChecks) score.checksByRank = trialChecks.slice();
+    return score;
+  };
 
   const playable: number[] = [];
   for (let i = 0; i < total; i++) {
@@ -3006,9 +3020,9 @@ function solveMultiColorOnCanvas(
         if (g[idx] !== 0) continue;
         for (const col of tryColors) {
           g[idx] = col;
-          const sc = fastEvaluateMultiGrid(g, ctx);
+          const sc = improvedScore(g, chosenSc, stepObjective);
           g[idx] = 0;
-          if (!chosenSc || isBetterScore(sc, chosenSc, strictNoByproduct, stepObjective)) {
+          if (sc) {
             chosenSc = sc;
             chosenIdx = idx;
             chosenCol = col;
@@ -3029,7 +3043,7 @@ function solveMultiColorOnCanvas(
   };
 
   // 构建多色候选起点集
-  const candidates: Int8Array[] = [];
+  const candidates: Int8Array[] = balancedGrid ? [balancedGrid] : [];
   if (!isUnlimited && effMaxTotal <= 36) {
     candidates.push(buildMultiGreedySeed(objective));
     if (objective === 'max_expected') {
@@ -3142,8 +3156,8 @@ function solveMultiColorOnCanvas(
           if (nextTotal > effMaxTotal) continue;
 
           cur[idx] = v;
-          const sc = fastEvaluateMultiGrid(cur, ctx);
-          if (isBetterScore(sc, localBest, strictNoByproduct, objective)) {
+          const sc = improvedScore(cur, localBest);
+          if (sc) {
             localBest = sc;
             bestVal = v;
           }
@@ -3198,9 +3212,9 @@ function solveMultiColorOnCanvas(
             for (const toIdx of activeEmpties) {
               if (cur[toIdx] !== 0) continue;
               cur[toIdx] = col;
-              const sc = fastEvaluateMultiGrid(cur, ctx);
+              const sc = improvedScore(cur, localBest);
               cur[toIdx] = 0;
-              if (isBetterScore(sc, localBest, strictNoByproduct, objective)) {
+              if (sc) {
                 localBest = sc;
                 bestTo = toIdx;
               }
@@ -3232,9 +3246,9 @@ function solveMultiColorOnCanvas(
                 const toIdx = ro + nc;
                 if (toIdx === fromIdx || cur[toIdx] !== 0) continue;
                 cur[toIdx] = col;
-                const sc = fastEvaluateMultiGrid(cur, ctx);
+                const sc = improvedScore(cur, localBest);
                 cur[toIdx] = 0;
-                if (isBetterScore(sc, localBest, strictNoByproduct, objective)) {
+                if (sc) {
                   localBest = sc;
                   bestTo = toIdx;
                 }
@@ -3269,10 +3283,10 @@ function solveMultiColorOnCanvas(
             if (c2 <= 0 || c2 === c1) continue;
             cur[i1] = c2;
             cur[i2] = c1;
-            const sc = fastEvaluateMultiGrid(cur, ctx);
+            const sc = improvedScore(cur, localBest);
             cur[i1] = c1;
             cur[i2] = c2;
-            if (isBetterScore(sc, localBest, strictNoByproduct, objective)) {
+            if (sc) {
               localBest = sc;
               bestJ = i2;
             }
@@ -3305,10 +3319,10 @@ function solveMultiColorOnCanvas(
               if (i2 <= i1 || c2 <= 0 || c2 === c1) continue;
               cur[i1] = c2;
               cur[i2] = c1;
-              const sc = fastEvaluateMultiGrid(cur, ctx);
+              const sc = improvedScore(cur, localBest);
               cur[i1] = c1;
               cur[i2] = c2;
-              if (isBetterScore(sc, localBest, strictNoByproduct, objective)) {
+              if (sc) {
                 localBest = sc;
                 bestJ = i2;
               }
@@ -3350,8 +3364,8 @@ function solveMultiColorOnCanvas(
         }
         if (!hasOpen) {
           cur[idx] = 0;
-          const sc = fastEvaluateMultiGrid(cur, ctx);
-          if (isBetterScore(sc, curScore, strictNoByproduct, objective)) {
+          const sc = improvedScore(cur, curScore);
+          if (sc) {
             curScore = sc;
             cnt[orig]--;
             curTotal--;
@@ -3374,7 +3388,7 @@ function solveMultiColorOnCanvas(
 
 /**
  * 多配方 / 多色杂交阵型统一求解器（自动兼容单配方 2 色、共享亲本星形 3~5 色，以及链式混种）。
- * - 共享亲本无副产物星形：走精确二部图归约 + 按中心邻接度均衡着色，与二色最优同速同优；
+ * - 共享亲本无副产物星形：先求二色布局，再按目标优先级分配高判定位置，同级均衡；
  * - 链式混种或含副产物风险的多配方组合：走通用 K 色拓扑分段 + 局部搜索引擎。
  */
 export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams): SolveMultiRecipeResult {
@@ -3490,6 +3504,12 @@ export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams): So
   if (canUseStarFastPath && topology.hubColor) {
     const hub = topology.hubColor;
     const secondaries = parentColors.slice(1);
+    const rankOf = (color: FlowerColorId) => {
+      const recipe = recipes.find(r => r.parentA === color || r.parentB === color);
+      return recipe ? params.targetRanks?.[recipe.result] ?? 0 : 0;
+    };
+    secondaries.sort((a, b) => rankOf(b) - rankOf(a));
+    const ranks = secondaries.map(rankOf);
     const reqHub = Math.max(1, params.colorCounts[hub] ?? 4);
     const reqSecs = secondaries.map((c) => Math.max(1, params.colorCounts[c] ?? 4));
     const sumReqSecs = reqSecs.reduce((s, v) => s + v, 0);
@@ -3541,11 +3561,20 @@ export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams): So
       });
     }
 
-    // 按接触到的中心亲本邻接度，将骨架中的副亲本格均衡着色到各副亲本颜色
+    // 避免把没有出苗空位的受阻格当成高判定位置。
+    const prioritized = ranks[0] !== ranks[ranks.length - 1];
+    const perCell = prioritized ? evaluateGarden(baseRes.rows, baseRes.cols, baseRes.cells, {
+      obstacles: baseRes.obstacles, boundaryMode: baseRes.boundaryMode,
+      targetFamily: params.family, targetColor: repRecipe.result,
+    }).perCell : undefined;
     const secCells: Array<{ idx: number; hubDeg: number }> = [];
     for (let i = 0; i < baseRes.cells.length; i++) {
       const cell = baseRes.cells[i];
       if (!cell || cell.color === hub) continue;
+      if (perCell) {
+        secCells.push({ idx: i, hubDeg: perCell[i].targetJudgments });
+        continue;
+      }
       const r = Math.floor(i / baseRes.cols);
       const c = i % baseRes.cols;
       let hubDeg = 0;
@@ -3565,7 +3594,20 @@ export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams): So
     const secQuota = new Int32Array(secondaries.length);
     if (effectiveQuantityMode === 'fixed_pair') {
       if (totalSecPlaced >= sumReqSecs) {
-        for (let k = 0; k < secondaries.length; k++) secQuota[k] = reqSecs[k];
+        secQuota.set(reqSecs);
+      } else if (prioritized) {
+        // 先按优先级为每个目标留一株，余位从高到低补齐，同级均分。
+        secQuota.fill(1, 0, totalSecPlaced);
+        for (let n = secondaries.length; n < totalSecPlaced; n++) {
+          let next = -1;
+          for (let k = 0; k < secondaries.length; k++) {
+            if (next !== -1 && ranks[k] < ranks[next]) break;
+            if (secQuota[k] >= reqSecs[k]) continue;
+            if (next === -1 || secQuota[k] < secQuota[next]) next = k;
+          }
+          if (next === -1) break;
+          secQuota[next]++;
+        }
       } else {
         // 空间受限时按原配比等比缩减，确保不超预算且总和等于 totalSecPlaced
         let sumAlloc = 0;
@@ -3601,6 +3643,7 @@ export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams): So
       let bestRatio = Infinity;
       for (let k = 0; k < secondaries.length; k++) {
         if (assignedCnt[k] >= secQuota[k]) continue;
+        if (bestK !== -1 && ranks[k] < ranks[bestK]) break;
         const ratio = assignedDeg[k] / Math.max(1, secQuota[k]);
         if (ratio < bestRatio - 1e-9 || (Math.abs(ratio - bestRatio) <= 1e-9 && assignedCnt[k] < assignedCnt[bestK])) {
           bestRatio = ratio;
@@ -3672,21 +3715,29 @@ export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams): So
     ? new Array<boolean>(workRows * workCols).fill(false)
     : Array.from({ length: workRows * workCols }, (_, i) => Boolean(params.obstacles?.[i]));
 
-  const sol = solveMultiColorOnCanvas(
+  const ctx = createFastMultiEvalContext(
     workRows,
     workCols,
-    workObstacles,
     openGrass,
     params.family,
     parentColors,
     targetColorSet,
+    params.effectiveRate,
+    params.targetRanks,
+  );
+  const solve = (context: FastMultiEvalContext, balancedGrid?: Int8Array) => solveMultiColorOnCanvas(
+    context,
+    workObstacles,
     effectiveQuantityMode,
     perColorBudget,
     targetTotal,
     params.strictNoByproduct,
     params.objective,
-    params.effectiveRate,
+    balancedGrid,
   );
+  // 同分时的优先级会改变局部搜索路径。保留均衡解作为候选，避免降低首要目标。
+  const balancedGrid = ctx.rankCount > 1 ? solve({ ...ctx, rankCount: 1 }).grid : undefined;
+  const sol = solve(ctx, balancedGrid);
 
   let outRows = workRows;
   let outCols = workCols;
