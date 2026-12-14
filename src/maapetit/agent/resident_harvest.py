@@ -73,7 +73,7 @@ class ResidentHarvestCoordinator:
     ) -> str | None:
         if probe_frame is None:
             return self.account_resolver.confirmed_key
-        raw_key = detect_account_key(runtime, frame=probe_frame)
+        raw_key = detect_account_key(runtime, frame=probe_frame, root=self.account_resolver.root)
         detected = self.account_resolver.resolve(raw_key)
         if detected is not None:
             self.last_known_account_key = detected

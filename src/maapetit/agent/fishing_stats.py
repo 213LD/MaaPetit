@@ -64,7 +64,7 @@ POLLUTED_NEW_CATCHES_HIGH_COUNT_THRESHOLD = 10
 UID_OCR_REF_SIZE = (1280, 720)
 UID_OCR_REF_BOX = (240, 40)
 UID_OCR_MIN_SCORE = 0.65
-_UID_LABEL_RE = re.compile(r"(?:[UuJjVv][IiLl1][Dd])\s*[:：;.\-]?\s*(\d{6,15})")
+_UID_LABEL_RE = re.compile(r"(?<![A-Za-z])(?:[UuJjVv]?[IiLl1][Dd])\s*[:：;.\-]?\s*(\d{6,15})")
 
 
 def normalize_account_key(account_key: str | None) -> str:
@@ -93,8 +93,17 @@ def compute_uid_ocr_roi(frame_shape: tuple[int, ...]) -> tuple[int, int, int, in
     return (max(0, width - sw), max(0, height - sh), sw, sh)
 
 
-def extract_uid_from_texts(texts: Iterable[str]) -> str | None:
-    """Extract a player UID string from bottom-right HUD OCR texts, requiring an explicit `UID` prefix."""
+def extract_uid_from_texts(
+    texts: Iterable[str],
+    *,
+    known_uids: Iterable[str] = (),
+) -> str | None:
+    """Extract a player UID string from bottom-right HUD OCR texts.
+
+    Accepts both `UID:` and `ID:` (when the leading `U` is clipped by the
+    bottom-right HUD icon). If the label prefix itself is clipped away, falls
+    back only to an exact match against an already-known local UID (`>= 9` digits).
+    """
     lines = [t.strip() for t in texts if t.strip()]
     if not lines:
         return None
@@ -108,6 +117,17 @@ def extract_uid_from_texts(texts: Iterable[str]) -> str | None:
     if match:
         start, end = match.span(1)
         return joined[start:end]
+    known_set = {
+        cleaned
+        for raw in known_uids
+        if (cleaned := str(raw).strip()).isascii() and cleaned.isdigit() and len(cleaned) >= 9
+    }
+    if known_set:
+        for candidate_text in (*lines, joined):
+            for digit_match in re.finditer(r"\d{9,15}", candidate_text):
+                digits = digit_match.group(0)
+                if digits in known_set:
+                    return digits
     return None
 
 
@@ -116,6 +136,7 @@ def detect_account_key(
     frame: Frame | None = None,
     *,
     min_score: float = UID_OCR_MIN_SCORE,
+    root: Path | None = None,
 ) -> str | None:
     """Best-effort bottom-right HUD UID detection returning `CN:<uid>`, or `None` if unavailable.
 
@@ -139,7 +160,10 @@ def detect_account_key(
         if not ordered:
             return None
         ordered.sort(key=lambda item: item[0])
-        uid = extract_uid_from_texts(text for _, text in ordered)
+        uid = extract_uid_from_texts(
+            (text for _, text in ordered),
+            known_uids=list_known_account_uids(root),
+        )
         if uid:
             return normalize_account_key(f"CN:{uid}")
     except Exception:
@@ -1613,7 +1637,7 @@ class FishingSessionTracker:
     ) -> str:
         """Best-effort UID detection from bottom-right HUD before the first flush."""
         if self.account_key == "default" and not self._flushed_once:
-            raw_detected = detect_account_key(runtime, frame=frame)
+            raw_detected = detect_account_key(runtime, frame=frame, root=self.root)
             detected = self._account_resolver.resolve(raw_detected)
             if detected:
                 self.bind_account_key(detected)

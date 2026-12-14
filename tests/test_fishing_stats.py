@@ -1085,7 +1085,12 @@ class FishingStatsMultiAccountUidTests(unittest.TestCase):
             (["JID:123456789"], "123456789"),
             (["U1D 200000002"], "200000002"),
             (["UID:", "123456789"], "123456789"),
-            # Bare numbers without UID label must never fabricate an account file.
+            # Leading `U` clipped by the bottom-right HUD icon edge -> `ID:` + digits.
+            (["ID:", "123456789"], "123456789"),
+            (["ID:123456789"], "123456789"),
+            (["1D: 200000002"], "200000002"),
+            # Word-ending `id` or bare unknown numbers must never fabricate an account file.
+            (["valid 123456789"], None),
             (["123456789"], None),
             (["FPS 120", "99999999"], None),
             (["UID: 12345"], None),
@@ -1093,6 +1098,58 @@ class FishingStatsMultiAccountUidTests(unittest.TestCase):
         ):
             with self.subTest(texts=texts):
                 self.assertEqual(fs_mod.extract_uid_from_texts(texts), expected)
+
+        # When the entire `UID:` prefix is clipped, allow exact fallback only to a known local >=9-digit UID.
+        known = ("102337275",)
+        for texts, expected in (
+            ([":102337275"], "102337275"),
+            (["102337275"], "102337275"),
+            (["0", "102337275"], "102337275"),
+            (["999999999"], None),
+            (["10233727"], None),
+        ):
+            with self.subTest(texts=texts, known=known):
+                self.assertEqual(fs_mod.extract_uid_from_texts(texts, known_uids=known), expected)
+
+    def test_detect_account_key_clipped_prefix_and_known_uid_fallback(self) -> None:
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        roi = fs_mod.compute_uid_ocr_roi(frame.shape)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Clipped leading `U`: PaddleOCR splits into `ID:` + `102337275`.
+            rt_clipped_u = _FakeRuntime(
+                {
+                    roi: [
+                        _FakeHit("0", (1144, 686, 15, 17), 0.26),
+                        _FakeHit("ID:", (1158, 707, 14, 9), 0.84),
+                        _FakeHit("102337275", (1175, 703, 71, 15), 0.9999),
+                    ]
+                },
+                live_frame=frame,
+            )
+            self.assertEqual(
+                fs_mod.detect_account_key(rt_clipped_u, frame=frame, root=root),
+                "CN:102337275",
+            )
+
+            # Prefix clipped entirely: rejected when no local ledger exists yet, matched once known.
+            rt_bare = _FakeRuntime(
+                {roi: [_FakeHit(":102337275", (1170, 703, 76, 15), 0.95)]},
+                live_frame=frame,
+            )
+            self.assertIsNone(fs_mod.detect_account_key(rt_bare, frame=frame, root=root))
+
+            ledger = fs_mod.stats_path(root, "CN:102337275")
+            ledger.parent.mkdir(parents=True, exist_ok=True)
+            ledger.write_text("{}", encoding="utf-8")
+
+            self.assertEqual(
+                fs_mod.detect_account_key(rt_bare, frame=frame, root=root),
+                "CN:102337275",
+            )
+            tracker = fs_mod.FishingSessionTracker("coastal", root=root, min_flush_interval_s=0.0)
+            self.assertEqual(tracker.try_detect_account(rt_bare, frame=frame), "CN:102337275")
 
     def test_detect_account_key_and_isolated_account_ledgers(self) -> None:
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
