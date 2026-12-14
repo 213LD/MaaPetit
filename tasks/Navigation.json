@@ -60,6 +60,7 @@
       "group": [
         "developer"
       ],
+      "developer_only": true,
       "default_check": false,
       "entry": "MaaPetit_MapPlayerLocate",
       "controller": [
@@ -79,6 +80,7 @@
       "group": [
         "developer"
       ],
+      "developer_only": true,
       "default_check": false,
       "entry": "MaaPetit_MinimapGoto",
       "controller": [
@@ -95,6 +97,7 @@
       "group": [
         "developer"
       ],
+      "developer_only": true,
       "default_check": false,
       "entry": "MaaPetit_CoastalRouteTest",
       "controller": [

@@ -779,10 +779,6 @@ class CoastalRouteTestAction(CustomAction):
         cw = bool(params.get("clockwise", True))
         laps = max(1, int(params.get("laps", 1) or 1))
         export_only = bool(params.get("export_only", False))
-        try:
-            context.override_pipeline({"MaaPetit_FocusLost": {"custom_action_param": {"mode": "return"}}})
-        except Exception:
-            pass
         runtime = Runtime(context)
         return run_coastal_route_test(
             runtime, island_id=str(params.get("island_id") or ""), clockwise=cw, laps=laps, export_only=export_only,
