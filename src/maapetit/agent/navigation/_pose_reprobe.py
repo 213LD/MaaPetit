@@ -129,9 +129,13 @@ def _edge_name_offscreen_fallback(res: Any, fallback_yaw_deg: float) -> Detailed
 
 
 def _fallback_via_map_player_locator(
-    full_720: Frame, *, ocr_fn: Any = None, self_name: str | None = None,
+    full_720: Frame,
+    *,
+    ocr_fn: Any = None,
+    self_name: str | None = None,
+    predicted_frame_xy: tuple[float, float] | None = None,
 ) -> tuple[Any | None, tuple[tuple[float, float], str] | None]:
-    """铭牌锚定色度与纯视觉离屏白箭头兜底（应对边缘景深暗角模糊或无 OCR 离屏箭头）。"""
+    """铭牌锚定色度与纯视觉离屏白箭头兜底（应对边缘景深暗角模糊、无 OCR 离屏箭头或放大后 OCR 漏读）。"""
     reader = None
     if self_name and callable(ocr_fn):
         def _crop_ocr(img: Frame, roi_xywh: tuple[int, int, int, int]) -> str | None:
@@ -146,23 +150,45 @@ def _fallback_via_map_player_locator(
 
     mpl = locate_map_player(full_720, target_name=self_name, ocr_reader=reader, enable_global_fallback=False)
     det = mpl.primary
-    if det is None:
-        return (None, None)
-    if mpl.state == MapPlayerLocateState.OFF_SCREEN and det.white_arrow is not None:
-        return (None, (det.white_arrow.direction_vec, str(det.name_text or "")))
-    if mpl.state == MapPlayerLocateState.IN_VIEW:
-        oa = det.orange_arrow
-        syn = SimpleNamespace(
-            found=True,
-            foot_xy=det.player_pos,
-            yaw_deg=(oa.compass_heading_deg if oa is not None else None),
-            source=det.source,
-            discovered_name=str(det.name_text or ""),
-            ambiguous=False,
-            candidates=(),
-            is_blurred=bool(oa is not None and oa.is_blurred),
-        )
-        return (syn, None)
+    if det is not None:
+        if mpl.state == MapPlayerLocateState.OFF_SCREEN and det.white_arrow is not None:
+            return (None, (det.white_arrow.direction_vec, str(det.name_text or "")))
+        if mpl.state == MapPlayerLocateState.IN_VIEW:
+            oa = det.orange_arrow
+            syn = SimpleNamespace(
+                found=True,
+                foot_xy=det.effective_foot_pos,
+                yaw_deg=(oa.compass_heading_deg if oa is not None else None),
+                source=det.source,
+                discovered_name=str(det.name_text or ""),
+                ambiguous=False,
+                candidates=(),
+                is_blurred=bool(oa is not None and oa.is_blurred),
+            )
+            return (syn, None)
+
+    # 已有先验屏幕坐标（如闭环刚居中放大）但名字 OCR 抖动导致铭牌锚定未命中时，
+    # 启用全局橙箭头搜索并仅接受距 predicted_frame_xy 最近的候选，避免错锁无关装饰。
+    if predicted_frame_xy is not None:
+        mpl_g = locate_map_player(full_720, target_name=None, ocr_reader=None, enable_global_fallback=True)
+        in_view = [d for d in mpl_g.all_detections if d.state == MapPlayerLocateState.IN_VIEW and d.orange_arrow is not None]
+        if in_view:
+            px_p, py_p = float(predicted_frame_xy[0]), float(predicted_frame_xy[1])
+            nearest = min(in_view, key=lambda d: math.hypot(d.effective_foot_pos[0] - px_p, d.effective_foot_pos[1] - py_p))
+            dist = math.hypot(nearest.effective_foot_pos[0] - px_p, nearest.effective_foot_pos[1] - py_p)
+            if dist <= 220.0:
+                oa = nearest.orange_arrow
+                syn = SimpleNamespace(
+                    found=True,
+                    foot_xy=nearest.effective_foot_pos,
+                    yaw_deg=(oa.compass_heading_deg if oa is not None else None),
+                    source="predicted_orange_fallback",
+                    discovered_name=str(nearest.name_text or ""),
+                    ambiguous=False,
+                    candidates=(),
+                    is_blurred=bool(oa is not None and oa.is_blurred),
+                )
+                return (syn, None)
     return (None, None)
 
 
@@ -187,7 +213,9 @@ def locate_player_on_pano_detailed(
                 frame_xy=None, source="offscreen", discovered_name=res.discovered_name,
                 offscreen=True, offscreen_dir_xy=res.offscreen_dir_xy,
             )
-        syn_res, white_off = _fallback_via_map_player_locator(full_720, ocr_fn=ocr_fn, self_name=self_name)
+        syn_res, white_off = _fallback_via_map_player_locator(
+            full_720, ocr_fn=ocr_fn, self_name=self_name, predicted_frame_xy=predicted_frame_xy,
+        )
         if white_off is not None:
             return DetailedPanoLocate(
                 pano_xy=None, yaw_deg=_wrap_deg(fallback_yaw_deg), yaw_known=False, confidence=0.0,

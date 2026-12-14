@@ -60,6 +60,41 @@ def read_minimap_nav_target(cache_root: Path | str | None = None) -> dict[str, A
     }
 
 
+def _append_pose_xyz_fields(out: dict[str, Any], getter: Any) -> dict[str, Any]:
+    """向后兼容透出三维世界坐标与校准元信息：仅在存在有效数据时追加字段，不改变旧快照形态。"""
+    z_val = getter("z", None)
+    z_source = getter("z_source", "")
+    world_xyz = getter("world_xyz", None)
+    grid_cell = getter("grid_cell", None)
+    world_grid_xy = getter("world_grid_xy", None)
+    elevation_tier = getter("elevation_tier", None)
+    calibration_mode = getter("calibration_mode", "")
+
+    if world_xyz is not None and isinstance(world_xyz, (list, tuple)) and len(world_xyz) == 3:
+        wx, wy, wz = world_xyz
+        out["world_xyz"] = [
+            round(float(wx), 3),
+            round(float(wy), 3),
+            round(float(wz), 3) if wz is not None else None,
+        ]
+        out["z"] = round(float(z_val), 3) if z_val is not None else (round(float(wz), 3) if wz is not None else None)
+    elif z_val is not None:
+        out["z"] = round(float(z_val), 3)
+    if z_source and str(z_source) != "none":
+        out["z_source"] = str(z_source)
+    elif "world_xyz" in out:
+        out["z_source"] = str(z_source or "none")
+    if grid_cell is not None and isinstance(grid_cell, (list, tuple)) and len(grid_cell) == 2:
+        out["grid_cell"] = [int(grid_cell[0]), int(grid_cell[1])]
+    if world_grid_xy is not None and isinstance(world_grid_xy, (list, tuple)) and len(world_grid_xy) == 2:
+        out["world_grid_xy"] = [int(world_grid_xy[0]), int(world_grid_xy[1])]
+    if elevation_tier is not None:
+        out["elevation_tier"] = int(elevation_tier)
+    if calibration_mode:
+        out["calibration_mode"] = str(calibration_mode)
+    return out
+
+
 def _serialize_pose(pose: Any | None) -> dict[str, Any] | None:
     if pose is None:
         return None
@@ -67,7 +102,7 @@ def _serialize_pose(pose: Any | None) -> dict[str, Any] | None:
         x, y = pose.get("x"), pose.get("y")
         if x is None or y is None:
             return None
-        return {
+        out: dict[str, Any] = {
             "x": round(float(x), 2),
             "y": round(float(y), 2),
             "yaw_deg": round(float(pose.get("yaw_deg", 0.0) or 0.0), 2),
@@ -77,11 +112,12 @@ def _serialize_pose(pose: Any | None) -> dict[str, Any] | None:
             "source": str(pose.get("source", "")),
             "yaw_known": bool(pose.get("yaw_known", True)),
         }
+        return _append_pose_xyz_fields(out, pose.get)
     x = getattr(pose, "x", None)
     y = getattr(pose, "y", None)
     if x is None or y is None:
         return None
-    return {
+    out = {
         "x": round(float(x), 2),
         "y": round(float(y), 2),
         "yaw_deg": round(float(getattr(pose, "yaw_deg", 0.0) or 0.0), 2),
@@ -91,6 +127,7 @@ def _serialize_pose(pose: Any | None) -> dict[str, Any] | None:
         "source": str(getattr(pose, "source", getattr(pose, "mode", ""))),
         "yaw_known": bool(getattr(pose, "yaw_known", True)),
     }
+    return _append_pose_xyz_fields(out, lambda k, d=None: getattr(pose, k, d))
 
 
 def _serialize_path(current_path: Any) -> list[dict[str, Any]]:

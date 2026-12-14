@@ -5,9 +5,11 @@
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 import json
+import math
 from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
 
@@ -140,9 +142,171 @@ class TerrainMask:
     meta: dict[str, Any] = field(default_factory=dict)
 
 
+def _opt_pair_float(raw: Any) -> tuple[float, float] | None:
+    if isinstance(raw, (list, tuple)) and len(raw) == 2:
+        try:
+            a, b = float(raw[0]), float(raw[1])
+            if math.isfinite(a) and math.isfinite(b):
+                return (a, b)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _opt_pair_int(raw: Any) -> tuple[int, int] | None:
+    if isinstance(raw, (list, tuple)) and len(raw) == 2:
+        try:
+            return (int(raw[0]), int(raw[1]))
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+@dataclass(frozen=True)
+class PlayerPosition3D:
+    """统一岛屿角色三维坐标契约（世界米制 `(x, y, z)` + 全景/栅格/区块映射与校准元信息）。
+
+    坐标轴约定：
+    - `x`: 东西向世界米制（向东为正，对应 Unity `X`）
+    - `y`: 南北向世界米制（向北为正，对应 Unity `Z`）
+    - `z`: 垂直高程米制（向上为正，对应 Unity `Y`；无高程信息时为 `None`）
+    """
+
+    x: float
+    y: float
+    z: float | None = None
+    z_source: str = "none"  # "navmesh" | "inferred_tier" | "none"
+    elevation_tier: int | None = None
+    yaw_deg: float | None = None
+    yaw_known: bool = False
+    pano_xy: tuple[float, float] | None = None
+    cell_xy: tuple[float, float] | None = None
+    grid_cell: tuple[int, int] | None = None
+    world_grid_xy: tuple[int, int] | None = None
+    chunk_xy: tuple[int, int] | None = None
+    island_id: str = ""
+    planet_name: str = ""
+    calibration_mode: str = ""
+    source: str = ""
+    confidence: float = 0.0
+    timestamp: float = 0.0
+    meta: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def xyz(self) -> tuple[float, float, float | None]:
+        """返回 `(x, y, z)`（东向、北向、高程，米）。"""
+        return (self.x, self.y, self.z)
+
+    @property
+    def unity_xyz(self) -> tuple[float, float | None, float]:
+        """返回 Unity Y-up 坐标 `(X, Y_elev, Z)` = `(x, z, y)`。"""
+        return (self.x, self.z, self.y)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "x": round(float(self.x), 3),
+            "y": round(float(self.y), 3),
+            "z": round(float(self.z), 3) if self.z is not None else None,
+            "xyz": [
+                round(float(self.x), 3),
+                round(float(self.y), 3),
+                round(float(self.z), 3) if self.z is not None else None,
+            ],
+            "unity_xyz": [
+                round(float(self.x), 3),
+                round(float(self.z), 3) if self.z is not None else None,
+                round(float(self.y), 3),
+            ],
+            "z_source": str(self.z_source),
+            "elevation_tier": int(self.elevation_tier) if self.elevation_tier is not None else None,
+            "yaw_deg": round(float(self.yaw_deg), 2) if self.yaw_deg is not None else None,
+            "yaw_known": bool(self.yaw_known),
+            "pano_xy": [round(float(self.pano_xy[0]), 2), round(float(self.pano_xy[1]), 2)] if self.pano_xy is not None else None,
+            "cell_xy": [round(float(self.cell_xy[0]), 3), round(float(self.cell_xy[1]), 3)] if self.cell_xy is not None else None,
+            "grid_cell": [int(self.grid_cell[0]), int(self.grid_cell[1])] if self.grid_cell is not None else None,
+            "world_grid_xy": [int(self.world_grid_xy[0]), int(self.world_grid_xy[1])] if self.world_grid_xy is not None else None,
+            "chunk_xy": [int(self.chunk_xy[0]), int(self.chunk_xy[1])] if self.chunk_xy is not None else None,
+            "island_id": str(self.island_id),
+            "planet_name": str(self.planet_name),
+            "calibration_mode": str(self.calibration_mode),
+            "source": str(self.source),
+            "confidence": round(float(self.confidence), 3),
+            "timestamp": round(float(self.timestamp), 3),
+            "meta": dict(self.meta),
+        }
+
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any] | None) -> "PlayerPosition3D | None":
+        if not isinstance(raw, Mapping):
+            return None
+        try:
+            x = float(raw["x"])
+            y = float(raw["y"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return None
+        raw_z = raw.get("z")
+        z: float | None = None
+        if raw_z is not None:
+            try:
+                zf = float(raw_z)
+                if math.isfinite(zf):
+                    z = zf
+            except (TypeError, ValueError):
+                z = None
+        raw_tier = raw.get("elevation_tier")
+        tier: int | None = None
+        if raw_tier is not None:
+            try:
+                tier = int(raw_tier)
+            except (TypeError, ValueError):
+                tier = None
+        raw_yaw = raw.get("yaw_deg")
+        yaw: float | None = None
+        if raw_yaw is not None:
+            try:
+                yf = float(raw_yaw)
+                if math.isfinite(yf):
+                    yaw = yf
+            except (TypeError, ValueError):
+                yaw = None
+        raw_meta = raw.get("meta")
+        meta = dict(raw_meta) if isinstance(raw_meta, Mapping) else {}
+        try:
+            confidence = float(raw.get("confidence", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            confidence = 0.0
+        try:
+            timestamp = float(raw.get("timestamp", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            timestamp = 0.0
+        return cls(
+            x=x,
+            y=y,
+            z=z,
+            z_source=str(raw.get("z_source") or "none"),
+            elevation_tier=tier,
+            yaw_deg=yaw,
+            yaw_known=bool(raw.get("yaw_known", False)),
+            pano_xy=_opt_pair_float(raw.get("pano_xy")),
+            cell_xy=_opt_pair_float(raw.get("cell_xy")),
+            grid_cell=_opt_pair_int(raw.get("grid_cell")),
+            world_grid_xy=_opt_pair_int(raw.get("world_grid_xy")),
+            chunk_xy=_opt_pair_int(raw.get("chunk_xy")),
+            island_id=str(raw.get("island_id") or ""),
+            planet_name=str(raw.get("planet_name") or ""),
+            calibration_mode=str(raw.get("calibration_mode") or ""),
+            source=str(raw.get("source") or ""),
+            confidence=confidence,
+            timestamp=timestamp,
+            meta=meta,
+        )
+
+
 @dataclass(frozen=True)
 class MapPose:
-    """统一地图位姿（兼容 1D 南岸 t、2D 全岛全景坐标、航向角 yaw_deg、离屏方向与星海岛降级）。"""
+    """统一地图位姿（兼容 1D 南岸 t、2D 全岛全景坐标、航向角 yaw_deg、离屏方向、三维世界坐标与星海岛降级）。"""
 
     x: float | None = None  # north_up_pano_px X（或单帧归一化 X）
     y: float | None = None  # north_up_pano_px Y
@@ -152,6 +316,13 @@ class MapPose:
     offscreen_dir: Literal["west", "east", "north", "south"] | None = None
     mode: str = ""  # "name" | "arrow" | "translation" | "pano" | "null"
     yaw_deg: float | None = None  # 正北顺时针罗盘航向 [0, 360)
+    z: float | None = None
+    z_source: str = "none"
+    world_xyz: tuple[float, float, float | None] | None = None
+    grid_cell: tuple[int, int] | None = None
+    world_grid_xy: tuple[int, int] | None = None
+    elevation_tier: int | None = None
+    calibration_mode: str = ""
 
 
 @dataclass(frozen=True)
@@ -242,7 +413,88 @@ class NavStrategy(Protocol):
     def reset(self) -> None: ...
 
 
+@runtime_checkable
+class ElevationProvider(Protocol):
+    """高程采样协议：输入连续单格 `(cell_x, cell_y)` 返回 `(z_m, z_source, elevation_tier)`。"""
+
+    def sample_elevation(self, cell_x: float, cell_y: float) -> tuple[float | None, str, int | None]: ...
+
+
+@runtime_checkable
+class CoordinateMapper(Protocol):
+    """岛屿坐标变换协议：统一全景像素、连续单格与世界三维 `(x, y, z)` 互转。"""
+
+    def pano_to_position3d(
+        self,
+        pano_x: float,
+        pano_y: float,
+        *,
+        yaw_deg: float | None = None,
+        yaw_known: bool = False,
+        calibration_mode: str = "",
+        source: str = "",
+        confidence: float = 0.0,
+        timestamp: float = 0.0,
+        meta: dict[str, Any] | None = None,
+    ) -> PlayerPosition3D: ...
+
+    def cell_to_position3d(
+        self,
+        cell_x: float,
+        cell_y: float,
+        *,
+        yaw_deg: float | None = None,
+        yaw_known: bool = False,
+        calibration_mode: str = "",
+        source: str = "",
+        confidence: float = 0.0,
+        timestamp: float = 0.0,
+        meta: dict[str, Any] | None = None,
+    ) -> PlayerPosition3D: ...
+
+    def world_to_cell(self, world_x: float, world_y: float) -> tuple[float, float]: ...
+
+
+@runtime_checkable
+class PlayerPositionCalibrator(Protocol):
+    """可插拔的实时角色位置校准器协议（图像识别、两线相交校准及自定义扩展）。"""
+
+    @property
+    def mode(self) -> str: ...
+
+    def calibrate(
+        self,
+        runtime: Any,
+        *,
+        cache_root: Path | str | None = None,
+        island_id: str = "",
+        ensure_map_open: bool = True,
+        close_on_finish: bool = True,
+        **kwargs: Any,
+    ) -> PlayerPosition3D | None: ...
+
+
+@runtime_checkable
+class PlayerPositionQueryService(Protocol):
+    """统一对外实时位置查询服务协议（默认实时打开 M 地图按全局配置校准算法计算）。"""
+
+    def query_position(
+        self,
+        runtime: Any,
+        *,
+        context: Any = None,
+        cache_root: Path | str | None = None,
+        island_id: str = "",
+        mode: str | None = None,
+        ensure_map_open: bool = True,
+        close_on_finish: bool = True,
+        **kwargs: Any,
+    ) -> PlayerPosition3D | None: ...
+
+
 __all__ = [
+    "CoordinateMapper",
+    "ElevationProvider",
     "GameWindowClosed",
     "MINIMAP_CENTER",
     "MINIMAP_POSITION_SCORE",
@@ -258,6 +510,9 @@ __all__ = [
     "NavigationError",
     "NavigationStuckError",
     "OdometryTracker",
+    "PlayerPosition3D",
+    "PlayerPositionCalibrator",
+    "PlayerPositionQueryService",
     "Point",
     "Route",
     "TerrainMask",

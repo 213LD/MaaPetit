@@ -512,5 +512,9 @@
   "option.ShopBuy_CustomLoops.label": "自定义循环次数",
   "option.ShopBuy_CustomLoops.input.custom_loops.label": "循环次数",
   "option.ShopBuy_CustomLoops.input.custom_loops.pattern_msg": "请输入 1 到 999 之间的正整数。",
-  "option.GameDisplayProfile.case.Ultrawide": "21:9 超宽屏"
+  "option.GameDisplayProfile.case.Ultrawide": "21:9 超宽屏",
+  "option.PlayerPositionCalibration.label": "实时位置校准方式",
+  "option.PlayerPositionCalibration.description": "选择实时打开 M 大地图计算角色 (x, y, z) 坐标的算法。图像识别：将地图视野与全岛缓存匹配定位，速度更快；两线相交校准：将角色拖至屏幕中心并放大至最大后，依次滑动至相邻地图边界按绿色区块网格周期测距求交，适合底图外观变化或常规纹理匹配受干扰的场景。",
+  "option.PlayerPositionCalibration.case.ImageRecognition": "图像识别",
+  "option.PlayerPositionCalibration.case.AxisIntersection": "两线相交校准"
 }

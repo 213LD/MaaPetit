@@ -113,6 +113,29 @@ class WorldGrid:
         """与客户端 Math.Round 一致的最近单元格索引（Python round 同为银行家舍入）。"""
         return int(round(float(col))), int(round(float(row)))
 
+    def continuous_world_position(self, world_x: float, world_z: float) -> tuple[float, float]:
+        """世界米制 `(world_x, world_z)` -> 连续画布格坐标 `(u, v)`（无半格偏移）。
+
+        采用游戏左闭右开格 `[gx, gx+1) × [gz, gz+1)` 约定：单格 `(col, row)` 中心位于
+        `(col + 0.5, row + 0.5)`，与 0.6 m 视觉画布及 BTID 区块边界零偏移对齐。
+        """
+        u = float(world_x) / self.meters_per_cell + self.origin_gx - self.gx_min
+        v = (self.gz_min + self.height) - (float(world_z) / self.meters_per_cell + self.origin_gz)
+        return (u, v)
+
+    def continuous_cell_to_world(self, u: float, v: float) -> tuple[float, float]:
+        """`continuous_world_position` 的精确逆变换：连续格 `(u, v)` -> 世界米制 `(world_x, world_z)`。"""
+        gx_cont = float(u) + self.gx_min
+        gz_cont = (self.gz_min + self.height) - float(v)
+        return (
+            (gx_cont - self.origin_gx) * self.meters_per_cell,
+            (gz_cont - self.origin_gz) * self.meters_per_cell,
+        )
+
+    def continuous_cell_index(self, u: float, v: float) -> tuple[int, int]:
+        """连续画布格坐标 `(u, v)` -> 所属离散格索引 `(col, row)`（左闭右开 `floor` 语义）。"""
+        return (int(math.floor(float(u))), int(math.floor(float(v))))
+
     def in_bounds(self, col: int, row: int) -> bool:
         return 0 <= col < self.width and 0 <= row < self.height
 

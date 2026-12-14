@@ -22,6 +22,7 @@ from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.jump_vision import has_jump_prompt
 from maapetit.agent.navigation._panorama_spherical import clamp_reprobe_grid
+from maapetit.agent.navigation.coordinates import IslandCoordinateMapper, IslandElevationProvider
 from maapetit.agent.navigation.game_cache import WorldGrid
 from maapetit.agent.navigation.island_cache import IslandCacheStore, load_player_name
 from maapetit.agent.navigation.map_panorama import ISLAND_2D_CONFIG, IslandPanoramaCache
@@ -197,12 +198,14 @@ def _locate_player_anchor(
     self_name: str,
     planet_name: str,
     predicted_xy: tuple[float, float] | None = None,
+    coord_mapper: IslandCoordinateMapper | None = None,
 ) -> Any | None:
     meta = pano_cache.meta or {}
     eff_r, eff_c = clamp_reprobe_grid(meta, 4, 4)
     # WASD 平面拉正底图（flat_wasd_rows / flat_rectified）严格按最大倍率尺度构建，回退 min 缩放只会尺度失配空滑 28 步。
     is_flat_max = bool(meta.get("flat_rectified")) or meta.get("stitch_mode") == "flat_wasd_rows"
     zoom_modes = ("max",) if is_flat_max else ("max", "min")
+    ctx = getattr(runtime, "context", None) or getattr(runtime, "_context", None)
     for zmode in zoom_modes:
         if runtime.stopped:
             return None
@@ -217,6 +220,8 @@ def _locate_player_anchor(
             grid_cols=eff_c,
             map_session=session,
             zoom_mode=zmode,
+            coord_mapper=coord_mapper,
+            context=ctx,
         )
         if anc is not None:
             return anc
@@ -291,6 +296,19 @@ def run_minimap_goto(
         return MinimapGotoResult(False, island_id=cid, reason="no_motion_driver")
 
     pano_cache, h_rect = _build_in_memory_pano_cache(pano, meta, store.root / "_tmp_nav")
+    eff_wg = wg if wg is not None else WorldGrid(width=max(1, int(grid.shape[1])), height=max(1, int(grid.shape[0])))
+    coord_mapper = IslandCoordinateMapper(
+        world_grid=eff_wg,
+        cell_px=float(res_px),
+        elevation_provider=IslandElevationProvider(
+            terrain_height=(grid.terrain.height if grid.terrain is not None else None),
+            terrain_code=grid.terrain_code,
+            world_grid_shape=(eff_wg.height, eff_wg.width),
+        ),
+        island_id=cid,
+        planet_name=planet_name,
+        pano_size=(pw, ph),
+    )
     pub = MinimapStatePublisher(cache_root=runtime_base)
 
     try:
@@ -310,7 +328,8 @@ def run_minimap_goto(
         runtime.sleep(0.12)
 
         anc0 = _locate_player_anchor(
-            runtime, pano_cache, h_rect, session=session, self_name=self_name, planet_name=planet_name,
+            runtime, pano_cache, h_rect, session=session, self_name=self_name,
+            planet_name=planet_name, coord_mapper=coord_mapper,
         )
         if anc0 is None or runtime.stopped:
             runtime.log("定点寻路中止：未能在 M 大地图上定位角色起点。")
@@ -320,7 +339,8 @@ def run_minimap_goto(
         vo = VisualOdometry2D()
         pose = PoseEstimator2D(
             x=anc0.x, y=anc0.y, yaw_deg=anc0.yaw_deg, config=pose_cfg, odometry=vo,
-            metric=MetricField.from_meta({**(meta or {}), **(cal or {})}), yaw_known=bool(anc0.yaw_known),
+            metric=MetricField.from_meta({**(meta or {}), **(cal or {})}),
+            yaw_known=bool(anc0.yaw_known), coord_mapper=coord_mapper,
         )
         pose.apply_map_anchor(anc0.x, anc0.y, anc0.yaw_deg, allow_online_cal=False, yaw_known=bool(anc0.yaw_known))
         runtime.log(
@@ -544,7 +564,7 @@ def run_minimap_goto(
                             runtime.log(f"[闭环避障] 边 {u_cell}→{v_cell} 连续受阻，已临时封边绕行。")
                 anc = _locate_player_anchor(
                     runtime, pano_cache, h_rect, session=session, self_name=self_name,
-                    planet_name=planet_name, predicted_xy=(pose.x, pose.y),
+                    planet_name=planet_name, predicted_xy=(pose.x, pose.y), coord_mapper=coord_mapper,
                 )
                 if anc is not None:
                     pose.apply_map_anchor(anc.x, anc.y, anc.yaw_deg, allow_online_cal=True, now_sec=time.monotonic(), yaw_known=bool(anc.yaw_known))

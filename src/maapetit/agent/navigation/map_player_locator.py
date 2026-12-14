@@ -140,6 +140,12 @@ class MapPlayerDetection:
     confidence: float = 0.0
     source: str = "nameplate_anchor"
     is_near_viewport_edge: bool = False
+    foot_pos: tuple[float, float] | None = None
+
+    @property
+    def effective_foot_pos(self) -> tuple[float, float]:
+        """统一脚底坐标（与 `player_locator.py` 对齐），缺失时回退 `player_pos`。"""
+        return self.foot_pos if self.foot_pos is not None else self.player_pos
 
 
 @dataclass(frozen=True)
@@ -489,6 +495,16 @@ def _extract_orange_arrow(
             # or DOF-blur skew noise: orbital ray from player center resolves heading.
             if anisotropy < 0.12 or dot < 0.65:
                 fx, fy = ox_u, oy_u
+    else:
+        # 无铭牌/中心先验时用 minEnclosingTriangle 顶点镜像对称投票校验，防止近等边三角 180° 翻转。
+        from .player_locator import _extract_yaw_from_contour
+
+        sym_yaw = _extract_yaw_from_contour(cnt, mean_x, mean_y)
+        if sym_yaw is not None:
+            rad_sym = math.radians(sym_yaw)
+            sym_fx, sym_fy = math.sin(rad_sym), -math.cos(rad_sym)
+            if (fx * sym_fx + fy * sym_fy) < 0.0 or anisotropy < 0.14:
+                fx, fy = sym_fx, sym_fy
 
     proj_facing = dx_a * fx + dy_a * fy
     proj_ortho = dx_a * (-fy) + dy_a * fx
@@ -702,6 +718,14 @@ def _find_global_orange_arrows(
         if info is not None and info.confidence >= 0.72:
             results.append(info)
     return results
+
+
+def _estimate_player_foot_pos(orange: MapOrangeArrowInfo) -> tuple[float, float]:
+    """与 `player_locator.py` 对齐的脚底偏移估算（沿箭头反方向退 `0.330 * sqrt(area)`）。"""
+    sq = math.sqrt(max(1.0, float(orange.area)))
+    fx = orange.centroid[0] - orange.facing_vec[0] * (0.330 * sq)
+    fy = orange.centroid[1] - orange.facing_vec[1] * (0.330 * sq)
+    return (round(fx, 1), round(fy, 1))
 
 
 def _estimate_player_center(
@@ -1038,6 +1062,7 @@ def locate_map_player(
         if orange is not None:
             px, py = _estimate_player_center(plate, orange, scale)
             pos = (round(px, 1), round(py, 1))
+            foot = _estimate_player_foot_pos(orange)
             near_edge = _is_near_edge(pos, w_img, h_img)
             name_text = _read_nameplate_crop(frame_bgr, plate, scale, ocr_reader)
             detections.append(
@@ -1051,6 +1076,7 @@ def locate_map_player(
                     confidence=orange.confidence,
                     source="nameplate_anchor",
                     is_near_viewport_edge=near_edge,
+                    foot_pos=foot,
                 )
             )
             continue
@@ -1079,6 +1105,7 @@ def locate_map_player(
             px = orange.centroid[0] - r_orbit * orange.facing_vec[0]
             py = orange.centroid[1] - r_orbit * orange.facing_vec[1]
             pos = (round(px, 1), round(py, 1))
+            foot = _estimate_player_foot_pos(orange)
             detections.append(
                 MapPlayerDetection(
                     state=MapPlayerLocateState.IN_VIEW,
@@ -1090,6 +1117,7 @@ def locate_map_player(
                     confidence=round(orange.confidence * 0.92, 3),
                     source="global_orange_fallback",
                     is_near_viewport_edge=_is_near_edge(pos, w_img, h_img),
+                    foot_pos=foot,
                 )
             )
 

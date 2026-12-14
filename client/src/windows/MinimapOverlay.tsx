@@ -6,6 +6,7 @@ import { emitTo, listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { AppWindow, Camera, Compass, Eye, Layers, Lock, Maximize2, MousePointerClick, Navigation, Shield, SquareDashed, SquareX, Trash2, X } from 'lucide-react';
 import { pickTreeAtScreen, renderMinimapCanvas, screenToWorld } from './minimapCanvas';
+import { formatMinimapPoseDisplay } from './minimapPoseFormat';
 import {
   DEFAULT_MINIMAP_SETTINGS,
   EMPTY_OVERRIDES,
@@ -561,6 +562,27 @@ export const MinimapOverlay: React.FC = () => {
     || (snapshot?.active
       ? snapshot.status_text || snapshot.phase
       : activeIslandMeta ? `${activeIslandMeta.planet_name} (${t('minimap.idle')})` : t('minimap.noCache'));
+  // 仅展示与当前视图同岛（或快照未标注岛屿）的三维坐标，避免编辑态切换预览岛时错显旧岛坐标。
+  const visiblePose =
+    snapshot?.pose && (!snapshot.island_id || snapshot.island_id === activeIslandId)
+      ? snapshot.pose
+      : null;
+  const poseDisplay = useMemo(
+    () =>
+      formatMinimapPoseDisplay(visiblePose, {
+        grid: t('minimap.coordGrid'),
+        worldGrid: t('minimap.coordWorldGrid'),
+        tier: t('minimap.coordTier'),
+        zSource: t('minimap.coordZSource'),
+        calibrationMode: t('minimap.coordCalibrationMode'),
+        modeImageRecognition: t('minimap.modeImageRecognition'),
+        modeAxisIntersection: t('minimap.modeAxisIntersection'),
+        zSourceNavmesh: t('minimap.zSourceNavmesh'),
+        zSourceInferredTier: t('minimap.zSourceInferredTier'),
+        zSourceNone: t('minimap.zSourceNone'),
+      }),
+    [visiblePose, t],
+  );
 
   return (
     <div
@@ -719,6 +741,22 @@ export const MinimapOverlay: React.FC = () => {
           </div>
         )}
       </div>
+
+      {poseDisplay && (
+        <div
+          title={poseDisplay.tooltip}
+          className="flex items-center justify-between gap-2 px-2 py-0.5 bg-slate-950/85 border-t border-slate-800/70 text-[10px] leading-tight shrink-0"
+        >
+          <span className="font-mono tabular-nums tracking-tight text-sky-200 truncate">
+            {poseDisplay.text}
+          </span>
+          {poseDisplay.tierBadge && (
+            <span className="font-mono text-[9px] px-1 rounded bg-slate-800/90 text-slate-200 shrink-0">
+              {poseDisplay.tierBadge}
+            </span>
+          )}
+        </div>
+      )}
 
       <div className="flex items-center justify-between gap-2 px-2 py-0.5 bg-slate-950/75 text-[10px] leading-tight shrink-0">
         <span className="font-mono font-semibold text-amber-300">{done}/{total}</span>

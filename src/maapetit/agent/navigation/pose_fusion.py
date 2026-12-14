@@ -21,6 +21,7 @@ from .island_cache import DEFAULT_CALIBRATION, dpp_source_of
 from .map_panorama import IslandPanoramaCache, MAP_ZOOM_IN_PT, MAP_ZOOM_OUT_PT
 from .map_session import MapViewSession, _settle_center_roi
 from .metric_field import MetricField
+from .models import CoordinateMapper
 from .odometry import VisualOdometry2D
 from .player_locator import build_spiral_offsets, compute_directed_swipes, locate_player_adaptive  # 兼容旧测试/外部 patch
 
@@ -99,7 +100,7 @@ class PoseConfig:
 
 @dataclass(frozen=True)
 class PoseEstimate:
-    """实时位姿快照（正北透视拉正全景坐标）。"""
+    """实时位姿快照（正北透视拉正全景坐标，可选附带世界三维 `(x, y, z)` 与格/高程信息）。"""
 
     x: float
     y: float
@@ -109,13 +110,39 @@ class PoseEstimate:
     confidence: float
     source: str
     yaw_known: bool = True
+    z: float | None = None
+    z_source: str = "none"
+    world_xyz: tuple[float, float, float | None] | None = None
+    grid_cell: tuple[int, int] | None = None
+    world_grid_xy: tuple[int, int] | None = None
+    elevation_tier: int | None = None
+    calibration_mode: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "x": round(float(self.x), 2), "y": round(float(self.y), 2), "yaw_deg": round(float(self.yaw_deg), 2),
             "sigma_xy": round(float(self.sigma_xy), 2), "sigma_yaw": round(float(self.sigma_yaw), 2),
             "confidence": round(float(self.confidence), 3), "source": str(self.source), "yaw_known": bool(self.yaw_known),
         }
+        if self.z is not None:
+            out["z"] = round(float(self.z), 3)
+        if self.z_source and self.z_source != "none":
+            out["z_source"] = str(self.z_source)
+        if self.world_xyz is not None:
+            out["world_xyz"] = [
+                round(float(self.world_xyz[0]), 3),
+                round(float(self.world_xyz[1]), 3),
+                round(float(self.world_xyz[2]), 3) if self.world_xyz[2] is not None else None,
+            ]
+        if self.grid_cell is not None:
+            out["grid_cell"] = [int(self.grid_cell[0]), int(self.grid_cell[1])]
+        if self.world_grid_xy is not None:
+            out["world_grid_xy"] = [int(self.world_grid_xy[0]), int(self.world_grid_xy[1])]
+        if self.elevation_tier is not None:
+            out["elevation_tier"] = int(self.elevation_tier)
+        if self.calibration_mode:
+            out["calibration_mode"] = str(self.calibration_mode)
+        return out
 
 
 @dataclass(frozen=True)
@@ -129,7 +156,7 @@ class ReprobeDecision:
 
 @dataclass(frozen=True)
 class PlayerMapAnchor:
-    """单次 `M` 图闭环纠偏返回的 3-DOF 世界锚点（向后兼容扩展自适应定位元信息）。"""
+    """单次 `M` 图闭环纠偏返回的 3-DOF 世界锚点（向后兼容扩展自适应定位与三维世界坐标信息）。"""
 
     x: float
     y: float
@@ -143,6 +170,13 @@ class PlayerMapAnchor:
     discovered_name: str = ""
     ambiguous: bool = False
     candidates_pano: tuple[tuple[str, float, float], ...] = ()
+    z: float | None = None
+    z_source: str = "none"
+    world_xyz: tuple[float, float, float | None] | None = None
+    grid_cell: tuple[int, int] | None = None
+    world_grid_xy: tuple[int, int] | None = None
+    elevation_tier: int | None = None
+    calibration_mode: str = ""
 
 
 class PoseEstimator2D:
@@ -153,12 +187,21 @@ class PoseEstimator2D:
         config: PoseConfig | None = None, odometry: VisualOdometry2D | None = None, clock_fn: Any = time.monotonic,
         metric: MetricField | None = None,
         yaw_known: bool = False,
+        coord_mapper: CoordinateMapper | None = None,
     ) -> None:
         self.config = config if config is not None else PoseConfig()
         # 度规场是「物理等距空间 ↔ 图面像素」的唯一权威：标定得到的东西向速度是度规基准（sx≡1），南北向图面速度比落到 sy。
         self.field = metric if metric is not None else MetricField(1.0, float(self.config.y_speed_scale))
         self.odometry, self._clock = odometry, clock_fn
+        self._coord_mapper: CoordinateMapper | None = coord_mapper
         self.x, self.y, self.yaw_deg = float(x), float(y), _wrap_deg(yaw_deg)
+        self.z: float | None = None
+        self.z_source: str = "none"
+        self.world_xyz: tuple[float, float, float | None] | None = None
+        self.grid_cell: tuple[int, int] | None = None
+        self.world_grid_xy: tuple[int, int] | None = None
+        self.elevation_tier: int | None = None
+        self.calibration_mode: str = ""
         self.yaw_known = bool(yaw_known)
         self.sigma_xy = float(self.config.sigma_xy_init)
         self.sigma_yaw = float(self.config.sigma_yaw_init)
@@ -176,6 +219,26 @@ class PoseEstimator2D:
         self._last_reprobe_attempt_at: float | None = None
         self._reset_online_accumulators()
         self._reset_vo_window()
+        self._refresh_xyz()
+
+    def set_coordinate_mapper(self, coord_mapper: CoordinateMapper | None) -> None:
+        """注入或替换坐标映射器，并立即刷新当前位姿对应的 `(x, y, z)` 与格坐标。"""
+        self._coord_mapper = coord_mapper
+        self._refresh_xyz()
+
+    def _refresh_xyz(self) -> None:
+        if self._coord_mapper is None:
+            return
+        pos3d = self._coord_mapper.pano_to_position3d(
+            self.x, self.y, yaw_deg=self.yaw_deg, yaw_known=self.yaw_known,
+            calibration_mode=self.calibration_mode, source=self.source, confidence=self.confidence,
+        )
+        self.z = pos3d.z
+        self.z_source = pos3d.z_source
+        self.world_xyz = pos3d.xyz
+        self.grid_cell = pos3d.grid_cell
+        self.world_grid_xy = pos3d.world_grid_xy
+        self.elevation_tier = pos3d.elevation_tier
 
     @property
     def last_anchor_at(self) -> float | None:
@@ -205,7 +268,12 @@ class PoseEstimator2D:
         self.lock_camera(False)
 
     def snapshot(self) -> PoseEstimate:
-        return PoseEstimate(self.x, self.y, self.yaw_deg, self.sigma_xy, self.sigma_yaw, self.confidence, self.source, yaw_known=self.yaw_known)
+        return PoseEstimate(
+            self.x, self.y, self.yaw_deg, self.sigma_xy, self.sigma_yaw, self.confidence, self.source,
+            yaw_known=self.yaw_known, z=self.z, z_source=self.z_source, world_xyz=self.world_xyz,
+            grid_cell=self.grid_cell, world_grid_xy=self.world_grid_xy,
+            elevation_tier=self.elevation_tier, calibration_mode=self.calibration_mode,
+        )
 
     def calibration_dict(self) -> dict[str, Any]:
         c, f = self.config, self.field
@@ -284,6 +352,7 @@ class PoseEstimator2D:
         if abs(mdx) > 1e-6:
             self._net_mouse_dx += mdx
             self._abs_mouse_dx += abs(mdx)
+        self._refresh_xyz()
         return (dx, dy, dyaw)
 
     def observe_visual_frame(
@@ -374,6 +443,7 @@ class PoseEstimator2D:
             max(0.10, min(1.0, 1.0 / (1.0 + self.sigma_xy / max(4.0, self.config.tile_px * 2.0)))) if (w_vo <= 1e-6 and self.source == "kinematics")
             else max(0.15, min(0.98, 0.35 + 0.60 * vo_conf))
         )
+        self._refresh_xyz()
         return self.snapshot()
 
     def apply_tree_soft_anchor(self, anchor_xy: tuple[float, float], *, min_neighbor_dist: float, alpha: float = 0.6) -> bool:
@@ -391,6 +461,7 @@ class PoseEstimator2D:
         self.source = "tree_soft_anchor"
         # 软锚定已修正绝对位姿，清零未核销的 VO 预测窗口避免后续首拍倒扣拉偏坐标。
         self._reset_vo_window()
+        self._refresh_xyz()
         return True
 
     def reset_visual_tracking(self) -> None:
@@ -494,6 +565,7 @@ class PoseEstimator2D:
     def apply_map_anchor(
         self, x: float, y: float, yaw_deg: float, *, allow_online_cal: bool = True, now_sec: float | None = None,
         sigma_yaw_override: float | None = None, yaw_known: bool = True, preserve_camera_yaw: bool = False,
+        calibration_mode: str = "",
     ) -> PoseEstimate:
         """`M` 图硬锚定：解耦「角色身向(橙箭头)」与「相机航向」，原地转镜后绝不拿旧橙箭头覆盖镜头朝向。"""
         nx, ny, nyaw = float(x), float(y), _wrap_deg(yaw_deg)
@@ -563,10 +635,13 @@ class PoseEstimator2D:
         self.sigma_xy = float(self.config.sigma_xy_init)
         self.sigma_yaw = float(self.config.sigma_yaw_init if eff_sy is None else max(self.config.sigma_yaw_floor, eff_sy))
         self.confidence, self.source, self.trees_since_anchor = 1.0, "map_anchor", 0
+        if calibration_mode:
+            self.calibration_mode = str(calibration_mode)
         self._anchor_xy, self._anchor_yaw = (nx, ny), nyaw
         self._last_anchor_at = float(self._clock() if now_sec is None else now_sec)
         self._reset_online_accumulators()
         self.reset_visual_tracking()
+        self._refresh_xyz()
         return self.snapshot()
 
     def mark_tree_completed(self) -> int:
@@ -633,13 +708,62 @@ def reprobe_player_on_map(
     map_session: MapViewSession | None = None, min_conf: float = 0.38,
     zoom_mode: str = "max", h_swipe_px: int = 340, v_swipe_px: int = 160,
     fallback_yaw_deg: float = 0.0, max_arrow_swipes: int = 16,
+    calibration_mode: str | None = None,
+    coord_mapper: CoordinateMapper | None = None,
+    context: Any = None,
 ) -> PlayerMapAnchor | None:
     """安全开图闭环定位：「缩放到最大 → 中心帧 → 离屏小箭头顺向追 → 定向拖拽 → 螺旋兜底」。
 
     `zoom_mode` 默认 `max`：放大后每个屏幕像素对应的地面距离最稳定，球面拱曲的像素→米制
     畸变也最小，pano 匹配明显更准；代价是一屏覆盖窄，靠拖拽补搜索范围。
     `min` 退回旧的「缩到最小一次看全」，`keep` 不动缩放。
+    若全局设置或 `calibration_mode` 选用 `axis_intersection` 等非图像识别校准器，则优先派发该校准器，
+    失败时记录日志并自动回退图像识别链路。
     """
+    eff_mode = calibration_mode
+    eff_ctx = context if context is not None else (getattr(runtime, "context", None) or getattr(runtime, "_context", None))
+    if eff_mode is None and eff_ctx is not None:
+        from .positioning import resolve_position_calibration_mode
+        eff_mode = resolve_position_calibration_mode(eff_ctx)
+    if eff_mode and str(eff_mode).strip().lower() != "image_recognition":
+        from .positioning import get_position_calibrator
+        cal = get_position_calibrator(str(eff_mode).strip().lower())
+        if cal is not None:
+            try:
+                pos3d = cal.calibrate(
+                    runtime,
+                    coord_mapper=coord_mapper,
+                    target_name=self_name,
+                    predicted_pano_xy=predicted_xy,
+                    ensure_map_open=True,
+                    close_on_finish=True,
+                )
+            except Exception as exc:
+                pos3d = None
+                if callable(log_fn := getattr(runtime, "log", None)):
+                    log_fn(f"[reprobe] 校准器 {eff_mode} 执行失败，回退图像识别：{exc}", detail=True)
+            if pos3d is not None and pos3d.pano_xy is not None:
+                return PlayerMapAnchor(
+                    round(float(pos3d.pano_xy[0]), 2),
+                    round(float(pos3d.pano_xy[1]), 2),
+                    round(float(pos3d.yaw_deg if pos3d.yaw_deg is not None else fallback_yaw_deg), 2),
+                    round(float(pos3d.confidence), 3),
+                    swipes_used=int(pos3d.meta.get("swipes_used", 0) or 0),
+                    used_spiral=False,
+                    frame_xy=(640.0, 360.0),
+                    yaw_known=bool(pos3d.yaw_known),
+                    source=pos3d.source or str(eff_mode),
+                    z=pos3d.z,
+                    z_source=pos3d.z_source,
+                    world_xyz=pos3d.xyz,
+                    grid_cell=pos3d.grid_cell,
+                    world_grid_xy=pos3d.world_grid_xy,
+                    elevation_tier=pos3d.elevation_tier,
+                    calibration_mode=pos3d.calibration_mode or str(eff_mode),
+                )
+            if callable(log_fn := getattr(runtime, "log", None)):
+                log_fn(f"[reprobe] 校准器 {eff_mode} 未返回有效全景坐标，回退图像识别。", detail=True)
+
     session = map_session if map_session is not None else MapViewSession()
     ocr_fn = getattr(runtime, "ocr", None)
     swipes_used = 0
@@ -683,10 +807,25 @@ def reprobe_player_on_map(
                     pano_xy, frame_xy = det_clear.pano_xy, det_clear.frame_xy
                     det, frame = det_clear, refreshed
         _center_on(frame, frame_xy)
+        z_val: float | None = None
+        z_src = "none"
+        w_xyz: tuple[float, float, float | None] | None = None
+        g_cell: tuple[int, int] | None = None
+        wg_xy: tuple[int, int] | None = None
+        elev_tier: int | None = None
+        if coord_mapper is not None:
+            pos3d = coord_mapper.pano_to_position3d(
+                pano_xy[0], pano_xy[1], yaw_deg=det.yaw_deg, yaw_known=det.yaw_known,
+                calibration_mode="image_recognition", source=det.source, confidence=det.confidence,
+            )
+            z_val, z_src, w_xyz = pos3d.z, pos3d.z_source, pos3d.xyz
+            g_cell, wg_xy, elev_tier = pos3d.grid_cell, pos3d.world_grid_xy, pos3d.elevation_tier
         return PlayerMapAnchor(
             round(pano_xy[0], 2), round(pano_xy[1], 2), round(det.yaw_deg, 2), round(det.confidence, 3),
             swipes_used, used_spiral, frame_xy, yaw_known=det.yaw_known, source=det.source,
             discovered_name=det.discovered_name, ambiguous=det.ambiguous, candidates_pano=det.candidates_pano,
+            z=z_val, z_source=z_src, world_xyz=w_xyz, grid_cell=g_cell,
+            world_grid_xy=wg_xy, elevation_tier=elev_tier, calibration_mode="image_recognition",
         )
 
     def _inspect(

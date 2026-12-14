@@ -57,6 +57,20 @@ export interface MinimapPose {
   sigma_yaw: number;
   confidence: number;
   source: string;
+  /** 垂直高程（米，向上为正，对应 Unity Y）；未知时为 null/undefined。 */
+  z?: number | null;
+  /** 高程数据来源（"navmesh" | "inferred_tier" | "none"）。 */
+  z_source?: string;
+  /** 世界坐标 [东西 X, 南北 Y, 高程 Z]（米）；缺缓存或未映射时为 null/undefined。 */
+  world_xyz?: [number, number, number | null] | null;
+  /** 全景离散网格坐标 [col, row]。 */
+  grid_cell?: [number, number] | null;
+  /** 游戏世界网格坐标 [gx, gz]。 */
+  world_grid_xy?: [number, number] | null;
+  /** 离散地形层高（无 NavMesh 缓存时由地形分级推断）。 */
+  elevation_tier?: number | null;
+  /** 本次位姿所使用的实时位置校准方式（如 "image_recognition" / "axis_intersection"）。 */
+  calibration_mode?: string;
 }
 
 export interface MinimapWaypoint {

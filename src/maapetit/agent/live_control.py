@@ -923,35 +923,106 @@ class LiveGameAgentSession:
         zoom_max = bool(opts.get("zoom_max", True))
         close_after = bool(opts.get("close_after", False))
         max_steps = max(2, min(24, int(opts.get("max_steps", 16) or 16)))
+        explicit_mode = str(opts.get("mode") or "").strip() or None
+        edge_pair = str(opts.get("edge_pair") or "auto").strip() or "auto"
+        want_cid = str(opts.get("island_id") or "").strip()
 
         with self._lock:
             rt = self._connect()
             if not rt.ensure_foreground():
                 raise RuntimeError("无法将《星布谷地》切换至前台以在地图上定位角色。")
-            from maapetit.agent.action._island_flat import attach_terrain_from_meta
-            from maapetit.agent.action.minimap_goto import _build_in_memory_pano_cache
-            from maapetit.agent.navigation._pose_reprobe import locate_player_on_pano_detailed
-            from maapetit.agent.navigation.game_cache import WorldGrid
             from maapetit.agent.navigation.island_cache import IslandCacheStore, load_player_name
             from maapetit.agent.navigation.map_player_locator import (
                 angle_to_cardinal8,
                 locate_player_on_map_closed_loop,
                 to_normalized_1280x720,
             )
+            from maapetit.agent.navigation.positioning import (
+                PositionCalibrationMode,
+                query_player_position,
+                resolve_position_calibration_mode,
+            )
 
-            store = IslandCacheStore(self.root / "cache" / "islands")
+            cache_dir = self.root / "cache" / "islands"
+            store = IslandCacheStore(cache_dir)
             self_name = str(opts.get("player_name") or load_player_name(store.root) or "").strip() or None
+            resolved_mode = resolve_position_calibration_mode(root=self.root, explicit_mode=explicit_mode)
+            has_cache = bool([want_cid] if want_cid else store.list_island_ids())
+
+            if has_cache or resolved_mode != PositionCalibrationMode.IMAGE_RECOGNITION.value:
+                pos3d = query_player_position(
+                    rt,
+                    cache_root=cache_dir,
+                    island_id=want_cid,
+                    mode=resolved_mode,
+                    edge_pair=edge_pair,
+                    ensure_map_open=True,
+                    close_on_finish=close_after,
+                    target_name=self_name,
+                    max_steps=max_steps,
+                    zoom_max=zoom_max,
+                    root=self.root,
+                )
+                if pos3d is not None:
+                    img_diag = pos3d.meta.get("image_recognition") if isinstance(pos3d.meta, dict) else None
+                    img_info = img_diag if isinstance(img_diag, dict) else {}
+                    res: dict[str, Any] = {
+                        "succeeded": True,
+                        "final_state": str(img_info.get("final_state") or "in_view"),
+                        "pan_steps": int(img_info.get("pan_steps") or pos3d.meta.get("swipes_used", 0) or 0),
+                        "zoomed_to_max": bool(img_info.get("zoomed_to_max", True)),
+                        "reached_boundary": bool(img_info.get("reached_boundary", False)),
+                        "elapsed_seconds": float(img_info.get("elapsed_seconds") or pos3d.meta.get("elapsed_seconds", 0.0) or 0.0),
+                        "message": str(img_info.get("message") or f"Located via {pos3d.calibration_mode}"),
+                        "x": pos3d.x,
+                        "y": pos3d.y,
+                        "z": pos3d.z,
+                        "xyz": list(pos3d.xyz),
+                        "unity_xyz": list(pos3d.unity_xyz),
+                        "z_source": pos3d.z_source,
+                        "elevation_tier": pos3d.elevation_tier,
+                        "calibration_mode": pos3d.calibration_mode,
+                        "island_id": pos3d.island_id,
+                        "planet_name": pos3d.planet_name,
+                        "pano_xy": list(pos3d.pano_xy) if pos3d.pano_xy is not None else None,
+                        "cell_xy": list(pos3d.cell_xy) if pos3d.cell_xy is not None else None,
+                        "grid_cell": list(pos3d.grid_cell) if pos3d.grid_cell is not None else None,
+                        "world_grid_xy": list(pos3d.world_grid_xy) if pos3d.world_grid_xy is not None else None,
+                        "world_chunk": list(pos3d.world_grid_xy) if pos3d.world_grid_xy is not None else None,
+                        "map_open": not close_after,
+                        "position_3d": pos3d.to_dict(),
+                    }
+                    if img_info.get("screen_xy_720p") is not None:
+                        res["screen_xy_720p"] = img_info["screen_xy_720p"]
+                    if pos3d.yaw_deg is not None:
+                        res["heading_deg"] = round(float(pos3d.yaw_deg), 1)
+                        res["pano_yaw_deg"] = round(float(pos3d.yaw_deg), 1)
+                    if img_info.get("cardinal8") is not None:
+                        res["cardinal8"] = img_info["cardinal8"]
+                    if "pano_match_confidence" in pos3d.meta:
+                        res["pano_match_confidence"] = pos3d.meta["pano_match_confidence"]
+                    return res
+                if resolved_mode != PositionCalibrationMode.IMAGE_RECOGNITION.value:
+                    return {
+                        "succeeded": False,
+                        "final_state": "not_found",
+                        "calibration_mode": resolved_mode,
+                        "map_open": not close_after,
+                        "message": f"使用 {resolved_mode} 校准未获得有效角色位置。",
+                    }
+
+            # 无岛屿缓存或全景未命中时的屏幕级优雅降级。
             summary = locate_player_on_map_closed_loop(
                 rt,
                 target_name=self_name,
                 max_steps=max_steps,
                 ensure_map_open=True,
-                close_on_finish=False,
+                close_on_finish=close_after,
                 enable_ocr=bool(self_name),
                 settle_s=0.18,
                 zoom_max_after_found=zoom_max,
             )
-            res: dict[str, Any] = {
+            res = {
                 "succeeded": bool(summary.succeeded),
                 "final_state": summary.final_state.value,
                 "pan_steps": int(summary.pan_steps),
@@ -959,64 +1030,106 @@ class LiveGameAgentSession:
                 "reached_boundary": bool(summary.reached_boundary),
                 "elapsed_seconds": float(summary.elapsed_seconds),
                 "message": summary.message,
+                "calibration_mode": resolved_mode,
+                "map_open": not close_after,
             }
             frame = summary.frame
-            pred_fxy = None
             if summary.detection is not None and frame is not None:
                 fh, fw = frame.shape[:2]
-                pred_fxy = to_normalized_1280x720(summary.detection.player_pos, fw, fh)
+                pred_fxy = to_normalized_1280x720(summary.detection.effective_foot_pos, fw, fh)
                 res["screen_xy_720p"] = [pred_fxy[0], pred_fxy[1]]
                 if summary.detection.orange_arrow is not None:
                     res["heading_deg"] = round(float(summary.detection.orange_arrow.compass_heading_deg), 1)
                     res["cardinal8"] = angle_to_cardinal8(summary.detection.orange_arrow.facing_angle_deg)
-
-            # 若存在岛屿全景缓存，同步投影出全岛像素坐标与 0.6m 网格/区块坐标。
-            want_cid = str(opts.get("island_id") or "").strip()
-            cids = [want_cid] if want_cid else store.list_island_ids()
-            if frame is not None and cids:
-                for cid in reversed(cids):
-                    pano_bgr = store.load_pano(cid)
-                    meta = store.load_meta(cid)
-                    if pano_bgr is None or not meta:
-                        continue
-                    pc, h_rect = _build_in_memory_pano_cache(pano_bgr, meta, store.island_dir(cid))
-                    det_p = locate_player_on_pano_detailed(
-                        pc, frame, h_rect, ocr_fn=rt.ocr, self_name=self_name,
-                        planet_name=str(meta.get("planet_name") or ""),
-                        predicted_frame_xy=pred_fxy, min_conf=0.22,
-                    )
-                    if det_p is not None and det_p.pano_xy is not None:
-                        px, py = float(det_p.pano_xy[0]), float(det_p.pano_xy[1])
-                        res["island_id"] = cid
-                        res["planet_name"] = meta.get("planet_name") or cid
-                        res["pano_xy"] = [round(px, 1), round(py, 1)]
-                        res["pano_yaw_deg"] = round(float(det_p.yaw_deg), 1)
-                        res["pano_match_confidence"] = round(float(det_p.confidence), 3)
-                        grid = store.load_grid(cid)
-                        if grid is not None:
-                            attach_terrain_from_meta(rt, grid, meta)
-                            col, row = grid.world_to_cell(px, py)
-                            res["grid_cell"] = [int(col), int(row)]
-                            raw_wg = meta.get("world_grid")
-                            if isinstance(raw_wg, dict):
-                                try:
-                                    wg = WorldGrid.from_meta(raw_wg)
-                                    if wg is not None:
-                                        res["world_chunk"] = [
-                                            int(wg.gx_min + col),
-                                            int(wg.gz_min + wg.height - 1 - row),
-                                        ]
-                                except Exception:
-                                    pass
-                        break
-
-            if close_after:
-                from maapetit.agent.navigation.map_session import close_map_safe
-                close_map_safe(rt, prefer_vk_m=True)
-                res["map_open"] = False
-            else:
-                res["map_open"] = True
             return res
+
+    def get_player_position(self, args: dict[str, Any] | None = None) -> dict[str, Any]:
+        """打开实时 M 地图查看并按全局设置 `PlayerPositionCalibration` 算法实时计算 `(x, y, z)` 坐标。"""
+        opts = args or {}
+        explicit_mode = str(opts.get("mode") or "").strip() or None
+        edge_pair = str(opts.get("edge_pair") or "auto").strip() or "auto"
+        want_cid = str(opts.get("island_id") or "").strip()
+        close_after = bool(opts.get("close_after", True))
+        max_steps = max(2, min(24, int(opts.get("max_steps", 16) or 16)))
+
+        with self._lock:
+            rt = self._connect()
+            if not rt.ensure_foreground():
+                raise RuntimeError("无法将《星布谷地》切换至前台以打开实时 M 地图查询位置。")
+            from maapetit.agent.navigation.positioning import (
+                query_player_position,
+                resolve_position_calibration_mode,
+            )
+
+            resolved_mode = resolve_position_calibration_mode(root=self.root, explicit_mode=explicit_mode)
+            pos3d = query_player_position(
+                rt,
+                cache_root=self.root / "cache" / "islands",
+                island_id=want_cid,
+                mode=resolved_mode,
+                edge_pair=edge_pair,
+                ensure_map_open=True,
+                close_on_finish=close_after,
+                target_name=str(opts.get("player_name") or "").strip() or None,
+                max_steps=max_steps,
+                root=self.root,
+            )
+            if pos3d is None:
+                return {
+                    "succeeded": False,
+                    "calibration_mode": resolved_mode,
+                    "map_open": not close_after,
+                    "message": f"实时打开 M 地图查询失败（mode={resolved_mode}），请确认已在游戏岛屿内或已完成岛屿建图。",
+                }
+            payload = pos3d.to_dict()
+            payload["succeeded"] = True
+            payload["map_open"] = not close_after
+            payload["position_3d"] = pos3d.to_dict()
+            return payload
+
+    def convert_map_coordinates(self, args: dict[str, Any] | None = None) -> dict[str, Any]:
+        """在全景像素、连续单格、WorldGrid 整数格与世界三维 `(x, y, z)` 坐标间互转并采样高程。"""
+        opts = args or {}
+        from maapetit.agent.navigation.coordinates import IslandCoordinateMapper
+        from maapetit.agent.navigation.island_cache import IslandCacheStore
+
+        store = IslandCacheStore(self.root / "cache" / "islands")
+        cid = str(opts.get("island_id") or "").strip()
+        if not cid:
+            ids = store.list_island_ids()
+            if len(ids) == 1:
+                cid = ids[0]
+            elif ids:
+                cid = ids[-1]
+        mapper = (
+            IslandCoordinateMapper.from_island_cache(store, cid)
+            if cid
+            else IslandCoordinateMapper()
+        )
+
+        if opts.get("pano_x") is not None and opts.get("pano_y") is not None:
+            pos3d = mapper.pano_to_position3d(float(opts["pano_x"]), float(opts["pano_y"]), source="convert_pano")
+        elif opts.get("cell_x") is not None and opts.get("cell_y") is not None:
+            pos3d = mapper.cell_to_position3d(float(opts["cell_x"]), float(opts["cell_y"]), source="convert_cell")
+        elif opts.get("cell_col") is not None and opts.get("cell_row") is not None:
+            pos3d = mapper.cell_to_position3d(
+                float(opts["cell_col"]) + 0.5, float(opts["cell_row"]) + 0.5, source="convert_grid_cell",
+            )
+        elif opts.get("world_gx") is not None and opts.get("world_gz") is not None:
+            wg = mapper.world_grid
+            col = float(opts["world_gx"]) - float(wg.gx_min)
+            row = float(wg.gz_min + wg.height - 1) - float(opts["world_gz"])
+            pos3d = mapper.cell_to_position3d(col + 0.5, row + 0.5, source="convert_world_grid")
+        elif opts.get("world_x") is not None and opts.get("world_y") is not None:
+            pos3d = mapper.world_to_position3d(float(opts["world_x"]), float(opts["world_y"]), source="convert_world")
+        elif opts.get("x") is not None and opts.get("y") is not None:
+            pos3d = mapper.world_to_position3d(float(opts["x"]), float(opts["y"]), source="convert_world")
+        else:
+            raise ValueError(
+                "convert_map_coordinates 需提供以下任一组坐标："
+                "(world_x, world_y) / (x, y) / (pano_x, pano_y) / (cell_x, cell_y) / (cell_col, cell_row) / (world_gx, world_gz)。"
+            )
+        return pos3d.to_dict()
 
     def navigate_to_map_point(self, args: dict[str, Any]) -> dict[str, Any]:
         from maapetit.agent.action.minimap_goto import run_minimap_goto

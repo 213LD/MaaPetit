@@ -5,7 +5,8 @@
     "GameDisplayProfile",
     "MouseMotionSpeed",
     "DirectMLAcceleration",
-    "NetworkReconnect"
+    "NetworkReconnect",
+    "PlayerPositionCalibration"
   ],
   "setting": [
     {
@@ -17,7 +18,8 @@
         "GameDisplayProfile",
         "MouseMotionSpeed",
         "DirectMLAcceleration",
-        "NetworkReconnect"
+        "NetworkReconnect",
+        "PlayerPositionCalibration"
       ],
       "default_expand": true
     }
@@ -257,6 +259,36 @@
           }
         }
       }
+    },
+    "PlayerPositionCalibration": {
+      "type": "select",
+      "label": "$option.PlayerPositionCalibration.label",
+      "description": "$option.PlayerPositionCalibration.description",
+      "default_case": "ImageRecognition",
+      "cases": [
+        {
+          "name": "ImageRecognition",
+          "label": "$option.PlayerPositionCalibration.case.ImageRecognition",
+          "pipeline_override": {
+            "MaaPetit_PlayerPositionCalibration": {
+              "custom_action_param": {
+                "mode": "image_recognition"
+              }
+            }
+          }
+        },
+        {
+          "name": "AxisIntersection",
+          "label": "$option.PlayerPositionCalibration.case.AxisIntersection",
+          "pipeline_override": {
+            "MaaPetit_PlayerPositionCalibration": {
+              "custom_action_param": {
+                "mode": "axis_intersection"
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

@@ -814,6 +814,14 @@ def locate_player_on_map(args):
     return _live_call("locate_player_on_map", args)
 
 
+def get_player_position(args):
+    return _live_call("get_player_position", args)
+
+
+def convert_map_coordinates(args):
+    return _live_call("convert_map_coordinates", args)
+
+
 def navigate_to_map_point(args):
     return _live_call("navigate_to_map_point", args)
 
@@ -948,13 +956,48 @@ CONTROL_TOOLS: dict[str, ToolEntry] = {
     ),
     "locate_player_on_map": (
         locate_player_on_map,
-        "在 M 大地图上顺着离屏箭头闭环搜寻并居中玩家，默认放大到最大倍率消除曲面畸变，并解算全岛像素坐标、0.6m 网格与朝向角。",
+        "实时打开 M 大地图并按全局设置（图像识别 / 两线相交校准）定位居中玩家，解算世界三维坐标 (x, y, z)、全岛像素、0.6m 网格与朝向角。",
         {
             "zoom_max": {"type": "boolean", "description": "找到玩家后是否放大到最大倍率微调居中，默认 true"},
             "close_after": {"type": "boolean", "description": "定位完成后是否自动关闭地图，默认 false"},
             "max_steps": {"type": "integer", "description": "最大闭环平移步数，默认 16"},
-            "island_id": {"type": "string", "description": "可选指定岛屿缓存 ID 以投影全岛坐标"},
+            "island_id": {"type": "string", "description": "可选指定岛屿缓存 ID 以投影全岛坐标与高程"},
             "player_name": {"type": "string", "description": "可选玩家昵称覆盖"},
+            "mode": {"type": "string", "description": "可选覆盖校准模式：image_recognition / axis_intersection，默认遵循全局设置 PlayerPositionCalibration"},
+            "edge_pair": {"type": "string", "description": "两线相交校准选边策略：auto（默认）/ top_left / bottom_right"},
+        },
+        [],
+    ),
+    "get_player_position": (
+        get_player_position,
+        "打开实时 M 地图查看并按全局设置 PlayerPositionCalibration 选定的算法（图像识别 / 两线相交校准）实时计算角色世界三维坐标 (x, y, z)、网格与高程来源。",
+        {
+            "mode": {"type": "string", "description": "可选覆盖校准模式：image_recognition / axis_intersection，留空按全局设置自动选择"},
+            "edge_pair": {"type": "string", "description": "两线相交校准边界对：auto（默认）/ top_left / bottom_right"},
+            "island_id": {"type": "string", "description": "可选指定岛屿缓存 ID"},
+            "player_name": {"type": "string", "description": "可选玩家昵称覆盖"},
+            "close_after": {"type": "boolean", "description": "查询完成后是否自动关闭 M 地图，默认 true"},
+            "max_steps": {"type": "integer", "description": "最大搜寻步数，默认 16"},
+        },
+        [],
+    ),
+    "convert_map_coordinates": (
+        convert_map_coordinates,
+        "离线/只读坐标互转与高程查询：在世界三维坐标 (x, y, z)、全景像素 (pano_x, pano_y)、连续格 (cell_x, cell_y)、离散格 (cell_col, cell_row) 与 WorldGrid 整数格 (world_gx, world_gz) 间无损换算。",
+        {
+            "island_id": {"type": "string", "description": "可选岛屿缓存 ID，默认取唯一/最新缓存岛屿"},
+            "world_x": {"type": "number", "description": "世界米制东向坐标 x (Unity X)"},
+            "world_y": {"type": "number", "description": "世界米制北向坐标 y (Unity Z)"},
+            "x": {"type": "number", "description": "同 world_x（简写）"},
+            "y": {"type": "number", "description": "同 world_y（简写）"},
+            "pano_x": {"type": "number", "description": "全岛全景像素 X"},
+            "pano_y": {"type": "number", "description": "全岛全景像素 Y"},
+            "cell_x": {"type": "number", "description": "连续 0.6m 格列坐标"},
+            "cell_y": {"type": "number", "description": "连续 0.6m 格行坐标"},
+            "cell_col": {"type": "integer", "description": "离散 0.6m 格列号"},
+            "cell_row": {"type": "integer", "description": "离散 0.6m 格行号"},
+            "world_gx": {"type": "integer", "description": "WorldGrid 整数区块格 Gx"},
+            "world_gz": {"type": "integer", "description": "WorldGrid 整数区块格 Gz"},
         },
         [],
     ),
