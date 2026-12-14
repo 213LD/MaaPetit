@@ -6,7 +6,7 @@ import { FlowerBreedBoard } from './FlowerBreedBoard';
 import { FlowerBreedingChart } from './FlowerBreedingChart';
 import { ColorChip } from './FlowerColorChip';
 import { HandbookBack, HandbookCard, HandbookChoice, HandbookLayoutToggle, HandbookMark, HandbookProgressPill, HandbookSearch, HandbookSection,
-  handbookSelected, type HandbookLayout, type ProgressFilter } from './handbook/HandbookUI';
+  WorkbenchNavigationBack, handbookSelected, type HandbookLayout, type ProgressFilter } from './handbook/HandbookUI';
 import { HandbookItemIcon } from './handbook/HandbookItemIcon';
 import { flowerPinyin, getFlowerDetails } from '@/utils/handbookFlowers';
 import {
@@ -34,7 +34,7 @@ import {
   type FlowerPlan,
 } from '@/utils/flowerPlan';
 import { matchesHandbookQuery, matchesProgress } from '@/utils/handbook';
-import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useSaveWorkbenchProgress } from '@/hooks/useSaveWorkbenchProgress';
@@ -117,6 +117,7 @@ type WorkbenchTab = 'recipes' | 'simulator' | 'board' | 'collection';
 interface FlowerWorkbenchModalProps {
   open: boolean;
   onClose: () => void;
+  navigationBack?: () => void;
   variant?: 'modal' | 'page';
   backBanner?: ReactNode;
   initialTarget?: { family: FlowerFamilyId; color: FlowerColorId; openDetail?: boolean } | null;
@@ -306,6 +307,7 @@ function BreedingTreeView({
 export function FlowerWorkbenchModal({
   open,
   onClose,
+  navigationBack,
   variant = 'modal',
   backBanner,
   initialTarget = null,
@@ -335,12 +337,16 @@ export function FlowerWorkbenchModal({
   const [layout, setLayout] = useState<HandbookLayout>('grid');
 
   const lastAppliedJumpSeqRef = useRef<number>(0);
+  const initializedModalRef = useRef(false);
 
   useEffect(() => {
     if (!open) return;
     if (isPage && jumpSeq !== undefined) {
       if (jumpSeq === 0 || jumpSeq === lastAppliedJumpSeqRef.current) return;
       lastAppliedJumpSeqRef.current = jumpSeq;
+    } else if (!isPage) {
+      if (initializedModalRef.current) return;
+      initializedModalRef.current = true;
     }
     if (initialTarget && KNOWN_FLOWER_KEYS.has(flowerKey(initialTarget.family, initialTarget.color))) {
       setCategory('all');
@@ -353,7 +359,11 @@ export function FlowerWorkbenchModal({
     }
   }, [open, isPage, jumpSeq, initialTarget]);
 
-  useModalFocusTrap({ active: open && !isPage, containerRef: dialog, onEscape: detailColor ? () => setDetailColor(null) : onClose });
+  useModalFocusTrap({
+    active: open && !isPage,
+    containerRef: dialog,
+    onEscape: detailColor ? () => setDetailColor(null) : navigationBack ?? onClose,
+  });
 
   // 收集进度（本地持久化）
   const [owned, setOwned] = useState<Set<string>>(() => loadOwnedSet());
@@ -370,15 +380,28 @@ export function FlowerWorkbenchModal({
   const reSolve = (changes: Partial<FlowerPlan> = {}) => updatePlan({ ...changes, manualCells: null });
   const [maxFlowerCount, setMaxFlowerCount] = useState(initial.maxFlowerCount);
   const [maxCountDraft, setMaxCountDraft] = useState<string>(() => String(maxFlowerCount));
+  const applyStoredMaxFlowerCount = useCallback((value: number) => {
+    setMaxFlowerCount(value);
+    setMaxCountDraft(String(value));
+  }, []);
   const [isPainting, setIsPainting] = useState(false);
 
-  const saveFailed = useSaveWorkbenchProgress(OWNED_STORAGE_KEY, owned, open);
-  const inventorySaveFailed = useSaveWorkbenchProgress(FLOWER_INVENTORY_KEY, inventory, open);
+  const saveFailed = useSaveWorkbenchProgress(OWNED_STORAGE_KEY, owned, open, undefined, {
+    load: loadOwnedSet,
+    apply: setOwned,
+  });
+  const inventorySaveFailed = useSaveWorkbenchProgress(FLOWER_INVENTORY_KEY, inventory, open, undefined, {
+    load: readInventory,
+    apply: setInventory,
+  });
   // 只在选中目标、优先级或地形等设置发生变化时写盘，跳过临时试算。
   const settings = JSON.stringify({ plan: flowerPlanSettings(plan), showSimulator: tab === 'simulator' });
   const planSaveFailed = useSaveWorkbenchProgress(FLOWER_PLAN_KEY, settings, open, String);
 
-  const maxCountSaveFailed = useSaveWorkbenchProgress(MAX_COUNT_STORAGE_KEY, maxFlowerCount, open, String);
+  const maxCountSaveFailed = useSaveWorkbenchProgress(MAX_COUNT_STORAGE_KEY, maxFlowerCount, open, String, {
+    load: loadMaxFlowerCount,
+    apply: applyStoredMaxFlowerCount,
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -789,6 +812,7 @@ export function FlowerWorkbenchModal({
       ) : (
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border bg-bg-secondary px-6 py-4">
           <div className="flex items-center gap-3.5 min-w-0">
+            {navigationBack && <WorkbenchNavigationBack onBack={navigationBack} />}
             <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent/15 text-accent shrink-0 border border-accent/25">
               <Flower2 className="h-6 w-6" />
             </div>

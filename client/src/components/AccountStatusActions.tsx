@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 import {
@@ -28,6 +28,7 @@ import {
 } from '@/services/explorationService';
 import { explorationFeatures } from '@/types/exploration';
 import { isTauri } from '@/utils/paths';
+import { workbenchDialogStackReducer } from '@/utils/workbenchDialogStack';
 import type { FlowerColorId, FlowerFamilyId } from '@/utils/flowerHybrid';
 import type { CropWorkbenchTab } from './CropWorkbenchModal';
 import { ASSIST_ITEMS, ResidentAssistModal } from './ResidentAssistModal';
@@ -74,19 +75,27 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
   const { enabled: assistEnabled, status: assistStatus, error: assistError } = useExplorationStore();
   const [now, setNow] = useState(() => Date.now());
   const [assistModalOpen, setAssistModalOpen] = useState(false);
-  const [workbench, setWorkbench] = useState<Workbench | null>(null);
-  const [opened, setOpened] = useState<Set<Workbench['type']>>(() => new Set());
+  const [workbenchStack, dispatchWorkbenchStack] = useReducer(
+    workbenchDialogStackReducer<{ key: number; workbench: Workbench }>,
+    [],
+  );
+  const nextWorkbenchKey = useRef(0);
   const origin = useRef<HTMLElement | null>(null);
   const closeWorkbench = useCallback(() => {
-    setWorkbench(null);
+    dispatchWorkbenchStack({ type: 'close' });
     requestAnimationFrame(() => origin.current?.focus());
   }, []);
 
   const openWorkbench = (next: Workbench) => {
-    if (!workbench && document.activeElement instanceof HTMLElement) origin.current = document.activeElement;
-    setOpened((previous) => previous.has(next.type) ? previous : new Set([...previous, next.type]));
-    setWorkbench(next);
+    if (workbenchStack.length === 0 && document.activeElement instanceof HTMLElement) {
+      origin.current = document.activeElement;
+    }
+    dispatchWorkbenchStack({
+      type: 'push',
+      entry: { key: ++nextWorkbenchKey.current, workbench: next },
+    });
   };
+  const backWorkbench = useCallback(() => dispatchWorkbenchStack({ type: 'back' }), []);
   const openTile = (type: Workbench['type']) => openWorkbench(type === 'crop' ? { type, tab: 'radiant' } : { type });
   const jumpToFlower = (family: FlowerFamilyId, color: FlowerColorId) =>
     openWorkbench({ type: 'flower', target: { family, color, openDetail: true } });
@@ -128,30 +137,40 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
     setExplorationEnabled(true);
   };
 
-  const loading = workbench && <div role="status" className="fixed inset-0 z-[130] grid place-items-center bg-black/60 text-white">{t('handbook.loading')}</div>;
+  const activeWorkbench = workbenchStack[workbenchStack.length - 1]?.workbench;
+  const loading = activeWorkbench && <div role="status" className="fixed inset-0 z-[130] grid place-items-center bg-black/60 text-white">{t('handbook.loading')}</div>;
   const dialogs = (
     <>
-      <Suspense fallback={workbench?.type === 'flower' ? loading : null}>
-        {opened.has('flower') && <FlowerWorkbenchModal open={workbench?.type === 'flower'} onClose={closeWorkbench}
-          initialTarget={workbench?.type === 'flower' ? workbench.target : null} onJumpToNeighbor={jumpToNeighbor} onJumpToStarsea={jumpToStarsea} />}
-      </Suspense>
-      <Suspense fallback={workbench?.type === 'crop' ? loading : null}>
-        {opened.has('crop') && <CropWorkbenchModal open={workbench?.type === 'crop'} onClose={closeWorkbench}
-          initialTab={workbench?.type === 'crop' ? workbench.tab : 'radiant'} onJumpToFlower={jumpToFlower} onJumpToRecipe={jumpToRecipe} />}
-      </Suspense>
-      <Suspense fallback={workbench?.type === 'cooking' ? loading : null}>
-        {opened.has('cooking') && <CookingWorkbenchModal open={workbench?.type === 'cooking'} onClose={closeWorkbench}
-          initialRecipeId={workbench?.type === 'cooking' ? workbench.id : null} onJumpToNeighbor={jumpToNeighbor} />}
-      </Suspense>
-      <Suspense fallback={loading}>
-        {workbench?.type === 'neighbor' && <NeighborWorkbenchModal open onClose={closeWorkbench}
-          initialNeighborId={workbench.id} onJumpToRecipe={jumpToRecipe} onJumpToStarsea={jumpToStarsea} />}
-        {workbench?.type === 'creature' && <CreatureWorkbenchModal open onClose={closeWorkbench}
-          initialCreatureId={workbench.id} onJumpToStarsea={jumpToStarsea} />}
-        {workbench?.type === 'starsea' && <StarseaWorkbenchModal open onClose={closeWorkbench}
-          initialIsletId={workbench.id} initialHighlightCreatureId={workbench.highlight} onJumpToCreature={jumpToCreature}
-          onJumpToFlower={jumpToFlower} onJumpToNeighbor={jumpToNeighbor} />}
-      </Suspense>
+      {workbenchStack.map((entry, index) => {
+        const isActive = index === workbenchStack.length - 1;
+        const navigationBack = isActive && index > 0 ? backWorkbench : undefined;
+        const target = entry.workbench;
+        return (
+          <Fragment key={entry.key}>
+            <Suspense fallback={isActive ? loading : null}>
+              {target.type === 'flower' && <FlowerWorkbenchModal open={isActive} onClose={closeWorkbench}
+                navigationBack={navigationBack} initialTarget={target.target ?? null}
+                onJumpToNeighbor={jumpToNeighbor} onJumpToStarsea={jumpToStarsea} />}
+              {target.type === 'crop' && <CropWorkbenchModal open={isActive} onClose={closeWorkbench}
+                navigationBack={navigationBack} initialTab={target.tab}
+                onJumpToFlower={jumpToFlower} onJumpToRecipe={jumpToRecipe} />}
+              {target.type === 'cooking' && <CookingWorkbenchModal open={isActive} onClose={closeWorkbench}
+                navigationBack={navigationBack} initialRecipeId={target.id ?? null}
+                onJumpToNeighbor={jumpToNeighbor} />}
+              {target.type === 'neighbor' && <NeighborWorkbenchModal open={isActive} onClose={closeWorkbench}
+                navigationBack={navigationBack} initialNeighborId={target.id ?? null}
+                onJumpToRecipe={jumpToRecipe} onJumpToStarsea={jumpToStarsea} />}
+              {target.type === 'creature' && <CreatureWorkbenchModal open={isActive} onClose={closeWorkbench}
+                navigationBack={navigationBack} initialCreatureId={target.id ?? null}
+                onJumpToStarsea={jumpToStarsea} />}
+              {target.type === 'starsea' && <StarseaWorkbenchModal open={isActive} onClose={closeWorkbench}
+                navigationBack={navigationBack} initialIsletId={target.id ?? null}
+                initialHighlightCreatureId={target.highlight} onJumpToCreature={jumpToCreature}
+                onJumpToFlower={jumpToFlower} onJumpToNeighbor={jumpToNeighbor} />}
+            </Suspense>
+          </Fragment>
+        );
+      })}
     </>
   );
 

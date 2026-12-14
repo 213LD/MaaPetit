@@ -89,6 +89,7 @@ export default {
     "loading": "Loading handbook…",
     "close": "Close",
     "back": "Back to list",
+    "backToPreviousWorkbench": "Back to previous workbench",
     "search": "Search",
     "layout": "View",
     "map": "Star map",

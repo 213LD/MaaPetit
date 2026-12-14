@@ -89,6 +89,7 @@ export default {
     "loading": "正在載入手冊…",
     "close": "關閉",
     "back": "返回列表",
+    "backToPreviousWorkbench": "返回上一個工作台",
     "search": "搜尋名稱或拼音首字母",
     "layout": "檢視",
     "map": "星圖",

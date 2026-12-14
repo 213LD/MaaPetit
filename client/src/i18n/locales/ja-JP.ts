@@ -89,6 +89,7 @@ export default {
     "loading": "手帳を読み込み中…",
     "close": "閉じる",
     "back": "一覧に戻る",
+    "backToPreviousWorkbench": "前のワークベンチに戻る",
     "search": "検索",
     "layout": "表示",
     "map": "星図",

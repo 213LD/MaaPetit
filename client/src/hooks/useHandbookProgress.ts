@@ -1,10 +1,14 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { readKnownProgress } from '@/utils/handbook';
 import { useSaveWorkbenchProgress } from './useSaveWorkbenchProgress';
 
 export function useHandbookProgress(key: string, ids: ReadonlySet<string>, open: boolean) {
   const [owned, setOwned] = useState(() => readKnownProgress(key, ids));
-  const saveFailed = useSaveWorkbenchProgress(key, owned, open);
+  const loadOwned = useCallback(() => readKnownProgress(key, ids), [key, ids]);
+  const saveFailed = useSaveWorkbenchProgress(key, owned, open, undefined, {
+    load: loadOwned,
+    apply: setOwned,
+  });
 
   function toggle(id: string) {
     setOwned((previous) => {

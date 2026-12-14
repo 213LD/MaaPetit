@@ -71,6 +71,7 @@ type WorkbenchMode = 'browse' | 'planner';
 interface Props {
   open: boolean;
   onClose: () => void;
+  navigationBack?: () => void;
   variant?: 'modal' | 'page';
   backBanner?: ReactNode;
   initialCreatureId?: string | null;
@@ -81,6 +82,7 @@ interface Props {
 export function CreatureWorkbenchModal({
   open,
   onClose,
+  navigationBack,
   variant = 'modal',
   backBanner,
   initialCreatureId,
@@ -137,6 +139,7 @@ export function CreatureWorkbenchModal({
   });
 
   const lastAppliedJumpSeqRef = useRef<number>(0);
+  const initializedModalRef = useRef(false);
 
   // Sync deep-link target when reopening or jumping across modules
   useEffect(() => {
@@ -144,6 +147,9 @@ export function CreatureWorkbenchModal({
     if (isPage && jumpSeq !== undefined) {
       if (jumpSeq === 0 || jumpSeq === lastAppliedJumpSeqRef.current) return;
       lastAppliedJumpSeqRef.current = jumpSeq;
+    } else if (!isPage) {
+      if (initializedModalRef.current) return;
+      initializedModalRef.current = true;
     }
     if (initialCreatureId === undefined) return;
     setId(initialCreatureId);
@@ -453,6 +459,7 @@ export function CreatureWorkbenchModal({
       onClose={onClose}
       variant={variant}
       backBanner={backBanner}
+      navigationBack={navigationBack}
       onBack={!isPage && creature ? () => setId(null) : undefined}
       title={t('handbook.creatures')}
       saveFailed={saveFailed}

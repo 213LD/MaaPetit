@@ -46,6 +46,7 @@ type StarView = 'map' | 'grid' | 'list';
 interface Props {
   open: boolean;
   onClose: () => void;
+  navigationBack?: () => void;
   variant?: 'modal' | 'page';
   backBanner?: ReactNode;
   initialIsletId?: string | null;
@@ -554,6 +555,7 @@ function IsletDetails({
 export function StarseaWorkbenchModal({
   open,
   onClose,
+  navigationBack,
   variant = 'modal',
   backBanner,
   initialIsletId,
@@ -583,6 +585,7 @@ export function StarseaWorkbenchModal({
   const { owned, saveFailed, toggle } = useHandbookProgress('maapetit-starsea-visited-v1', IDS, open);
 
   const lastAppliedJumpSeqRef = useRef<number>(0);
+  const initializedModalRef = useRef(false);
 
   // Sync second/subsequent deep-link targets when Starsea workbench is already mounted
   useEffect(() => {
@@ -590,6 +593,9 @@ export function StarseaWorkbenchModal({
     if (isPage && jumpSeq !== undefined) {
       if (jumpSeq === 0 || jumpSeq === lastAppliedJumpSeqRef.current) return;
       lastAppliedJumpSeqRef.current = jumpSeq;
+    } else if (!isPage) {
+      if (initializedModalRef.current) return;
+      initializedModalRef.current = true;
     }
     if (initialIsletId) {
       const target = isletById.get(initialIsletId);
@@ -1022,6 +1028,7 @@ export function StarseaWorkbenchModal({
     <HandbookModal
       open={open}
       onClose={onClose}
+      navigationBack={navigationBack}
       onBack={selected ? () => setSelected(null) : undefined}
       title={t('handbook.starsea')}
       saveFailed={saveFailed}

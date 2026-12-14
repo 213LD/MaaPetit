@@ -4,7 +4,7 @@ import { DialogFrame } from './ui/DialogFrame';
 import { MobileNavTrigger } from './shell/MobileNavTrigger';
 import { ConfirmDialog } from './ConfirmDialog';
 import { CookingHandbookDetail } from './handbook/CookingHandbookDetail';
-import { HandbookBack, HandbookLayoutToggle, HandbookMark, HandbookProgressPill, handbookGrid, handbookSelected, type HandbookLayout } from './handbook/HandbookUI';
+import { HandbookBack, HandbookLayoutToggle, HandbookMark, HandbookProgressPill, WorkbenchNavigationBack, handbookGrid, handbookSelected, type HandbookLayout } from './handbook/HandbookUI';
 import { HandbookItemIcon } from './handbook/HandbookItemIcon';
 import { cookingItems, cuisineById, recipeUsesItem } from '@/utils/handbookCooking';
 import { createPortal } from 'react-dom';
@@ -334,6 +334,7 @@ function RecipeCard({
 interface CookingWorkbenchModalProps {
   open: boolean;
   onClose: () => void;
+  navigationBack?: () => void;
   variant?: 'modal' | 'page';
   backBanner?: ReactNode;
   initialRecipeId?: string | null;
@@ -344,6 +345,7 @@ interface CookingWorkbenchModalProps {
 export function CookingWorkbenchModal({
   open,
   onClose,
+  navigationBack,
   variant = 'modal',
   backBanner,
   initialRecipeId,
@@ -395,22 +397,33 @@ export function CookingWorkbenchModal({
     void useCuisineCustomStore.getState().initialize();
   }, []);
 
-  const saveFailed = useSaveWorkbenchProgress(OWNED_STORAGE_KEY, owned, open);
+  const saveFailed = useSaveWorkbenchProgress(OWNED_STORAGE_KEY, owned, open, undefined, {
+    load: loadOwnedRecipes,
+    apply: setOwned,
+  });
 
   const [showResetAllConfirm, setShowResetAllConfirm] = useState(false);
   const lastAppliedJumpSeqRef = useRef<number>(0);
+  const initializedModalRef = useRef(false);
 
   useEffect(() => {
     if (!open) return;
     if (isPage && jumpSeq !== undefined) {
       if (jumpSeq === 0 || jumpSeq === lastAppliedJumpSeqRef.current) return;
       lastAppliedJumpSeqRef.current = jumpSeq;
+    } else if (!isPage) {
+      if (initializedModalRef.current) return;
+      initializedModalRef.current = true;
     }
     setDetailId(initialRecipeId ?? null);
     if (initialRecipeId) setTab('catalog');
   }, [open, isPage, jumpSeq, initialRecipeId]);
 
-  useModalFocusTrap({ active: open && !isPage, containerRef: dialog, onEscape: detailRecipe ? () => setDetailId(null) : onClose });
+  useModalFocusTrap({
+    active: open && !isPage,
+    containerRef: dialog,
+    onEscape: detailRecipe ? () => setDetailId(null) : navigationBack ?? onClose,
+  });
 
   const customDishIds = useMemo(
     () =>
@@ -701,6 +714,7 @@ export function CookingWorkbenchModal({
       ) : (
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border bg-bg-secondary px-6 py-4">
           <div className="flex items-center gap-3.5 min-w-0">
+            {navigationBack && <WorkbenchNavigationBack onBack={navigationBack} />}
             <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent/15 text-accent shrink-0 border border-accent/25">
               <ChefHat className="h-6 w-6" />
             </div>

@@ -89,6 +89,7 @@ export default {
     "loading": "도감을 불러오는 중…",
     "close": "닫기",
     "back": "목록으로 돌아가기",
+    "backToPreviousWorkbench": "이전 작업대로 돌아가기",
     "search": "검색",
     "layout": "보기",
     "map": "별지도",

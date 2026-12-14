@@ -30,6 +30,23 @@ export function WorkbenchBackPill({
   );
 }
 
+export function WorkbenchNavigationBack({ onBack }: { onBack: () => void }) {
+  const { t } = useTranslation();
+  const label = t('handbook.backToPreviousWorkbench');
+  return (
+    <button
+      type="button"
+      onClick={onBack}
+      className={clsx(handbookControl, 'inline-flex shrink-0 items-center gap-1.5 px-2')}
+      aria-label={label}
+      title={label}
+    >
+      <ArrowLeft className="h-4 w-4" />
+      <span className="hidden sm:inline">{label}</span>
+    </button>
+  );
+}
+
 export function HandbookProgressPill({
   label,
   current,
@@ -62,6 +79,7 @@ export function HandbookModal({
   open,
   onClose,
   onBack,
+  navigationBack,
   title,
   children,
   saveFailed,
@@ -74,6 +92,7 @@ export function HandbookModal({
   open: boolean;
   onClose: () => void;
   onBack?: () => void;
+  navigationBack?: () => void;
   title: string;
   children: ReactNode;
   saveFailed?: boolean;
@@ -88,7 +107,11 @@ export function HandbookModal({
   const dialog = useRef<HTMLDivElement>(null);
   const isPage = variant === 'page';
 
-  useModalFocusTrap({ active: open && !isPage, containerRef: dialog, onEscape: onBack ?? onClose });
+  useModalFocusTrap({
+    active: open && !isPage,
+    containerRef: dialog,
+    onEscape: onBack ?? navigationBack ?? onClose,
+  });
   if (!open) return null;
 
   if (isPage) {
@@ -150,9 +173,12 @@ export function HandbookModal({
           className="flex max-h-[92vh] w-full max-w-6xl min-w-0 flex-col overflow-hidden rounded-2xl border border-border bg-bg-secondary text-text-primary shadow-2xl"
         >
           <header className="flex items-center justify-between gap-3 border-b border-border p-4 sm:px-6">
-            <h2 id={titleId} className="text-lg font-bold">
-              {title}
-            </h2>
+            <div className="flex min-w-0 items-center gap-3">
+              {navigationBack && <WorkbenchNavigationBack onBack={navigationBack} />}
+              <h2 id={titleId} className="min-w-0 text-lg font-bold">
+                {title}
+              </h2>
+            </div>
             <button
               type="button"
               onClick={onClose}
