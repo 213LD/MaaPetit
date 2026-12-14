@@ -621,6 +621,51 @@ class TestCookingVision(unittest.TestCase):
         self.assertEqual(rt.keys, [27])
         self.assertGreaterEqual(res.esc_presses, 1)
 
+    def test_auto_cook_recovers_only_after_two_clear_frames(self) -> None:
+        normal = tuple(int(c) for c in SLOT_SWATCH_NORMAL_BGR)
+        ok = self._make_main_screen([normal, normal])
+        unclear = self._make_main_screen([normal, (80, 180, 80)])
+        plus = ok.copy()
+        _draw_quantity_bar(plus, plus_enabled=True)
+        for checks, plus_clicks in (([unclear], 0), ([ok, unclear], 0), ([plus, unclear], 1)):
+            with self.subTest(plus_clicks=plus_clicks, frames=len(checks)):
+                rt = _FakeAutoCookRuntime([ok, *checks, ok, ok, self._make_skip_screen(), self._make_reward_screen(), ok])
+                rt.diagnostic = Mock()
+                result = run_auto_cook_loop(rt, self.vision, max_quality="white", max_rounds=1, double_check_sec=0)
+                self.assertEqual(result.rounds, 1)
+                self.assertEqual(result.quantity_clicks, plus_clicks)
+                rt.diagnostic.assert_not_called()
+
+    def test_auto_cook_unknown_resets_confirmation_and_rechecks_guards(self) -> None:
+        normal = tuple(int(c) for c in SLOT_SWATCH_NORMAL_BGR)
+        ok = self._make_main_screen([normal, normal])
+        unclear = self._make_main_screen([normal, (80, 180, 80)])
+        rare = self._make_main_screen([normal, tuple(int(c) for c in SLOT_SWATCH_PURPLE_BGR)])
+        modal = np.zeros_like(ok)
+        _draw_hq_modal(modal, self.hq_title_bgr, self.hq_cancel_bgr)
+        disabled = self._make_main_screen([], enabled=False, button_variant="insufficient")
+        for last, reason in ((rare, "purple_slot"), (modal, "hq_warning_modal"), (disabled, "ingredients_exhausted")):
+            with self.subTest(reason=reason):
+                rt = _FakeAutoCookRuntime([ok, ok, unclear, ok, last, ok])
+                result = run_auto_cook_loop(rt, self.vision, double_check_sec=0)
+                self.assertEqual(result.stop_reason, reason)
+                self.assertEqual(len(rt.clicks), int(reason == "hq_warning_modal"))
+                self.assertEqual(result.hq_cancels, len(rt.clicks))
+
+    def test_auto_cook_never_bypasses_unreadable_or_disappearing_slot(self) -> None:
+        normal = tuple(int(c) for c in SLOT_SWATCH_NORMAL_BGR)
+        ok = self._make_main_screen([normal, normal])
+        unclear = self._make_main_screen([normal, (80, 180, 80)])
+        for last in (unclear, self._make_main_screen([normal])):
+            rt = _FakeAutoCookRuntime([ok, unclear, last])
+            rt.diagnostic = Mock()
+            result = run_auto_cook_loop(rt, self.vision, max_quality="gold", double_check_sec=0)
+            self.assertEqual(result.stop_reason, "unknown_slot")
+            self.assertEqual(rt.clicks, [])
+            self.assertEqual(rt._idx, 4)  # preflight + initial check + two retries
+            rt.diagnostic.assert_called_once()
+            self.assertIs(rt.diagnostic.call_args.kwargs["image"], last)
+
     def test_auto_cook_loop_cancels_hq_warning_modal_and_stops(self) -> None:
         normal_bgr = tuple(int(c) for c in SLOT_SWATCH_NORMAL_BGR)
         f_normal = self._make_main_screen([normal_bgr, normal_bgr])

@@ -51,6 +51,8 @@ VK_ESCAPE = 27
 
 POST_RETURN_SETTLE_SEC = 0.35
 DOUBLE_CHECK_INTERVAL_SEC = 0.14
+SLOT_MAX_RETRIES = 2
+SLOT_ROW_TOLERANCE = 12  # 720p coordinates; adjacent ingredient rows are ~93 px apart.
 POST_CLICK_POLL_INTERVAL_SEC = 0.10
 STAGE2_POLL_INTERVAL_SEC = 0.05
 POST_CLICK_MODAL_WAIT_SEC = 4.5
@@ -366,88 +368,88 @@ def run_auto_cook_loop(
             runtime.log(f"「开始烹饪」按钮当前不可用（材料已耗尽或未满足配方，共完成 {rounds} 轮），自动做菜安全停止。")
             break
 
-        report1 = vision.inspect_slots(frame1, max_quality=tier)
-        if not report1.allowed:
-            if report1.blocked_reason == "no_slots":
-                # Allow one brief settle retry in case slots were still fading in.
-                runtime.sleep(double_check_sec)
-                if runtime.stopped:
+        # A redraw can leave the rim visible before the ingredient background settles.
+        # Count consecutive clear frames only after the last quantity change. Remember
+        # observed rows so a disappearing unknown slot cannot turn a retry into a pass.
+        expected_rows: list[int] = []
+        retries = 0
+        clear_frames = 0
+        adjust_batch = auto_max_batch
+        phase = "初检"
+        while not runtime.stopped:
+            report = vision.inspect_slots(frame1, max_quality=tier)
+            rows = [slot.center[1] for slot in report.slots]
+            for y in rows:
+                if not any(abs(y - prev) <= SLOT_ROW_TOLERANCE for prev in expected_rows):
+                    expected_rows.append(y)
+            reason = report.blocked_reason
+            if report.allowed and len(rows) != len(expected_rows):
+                reason = "unknown_slot"
+            if reason:
+                if reason not in ("unknown_slot", "no_slots") or retries >= SLOT_MAX_RETRIES:
+                    stop_reason = reason
+                    if reason in ("unknown_slot", "no_slots"):
+                        runtime.diagnostic("cooking_slots", reason, image=frame1, details={
+                            "phase": phase, "rounds": rounds, "max_quality": tier,
+                            "retries": retries, "expected_rows": expected_rows,
+                            "slots": [(slot.center, slot.rarity) for slot in report.slots],
+                        })
+                    runtime.log(f"{_slot_block_message(reason, tier)}（已完成 {rounds} 轮）")
                     break
-                frame1 = runtime.capture()
-                report1 = vision.inspect_slots(frame1, max_quality=tier)
-            if not report1.allowed:
-                stop_reason = report1.blocked_reason
-                runtime.log(f"{_slot_block_message(report1.blocked_reason, tier)}（已完成 {rounds} 轮）")
-                break
+                clear_frames = 0
+                retries += 1
+                runtime.log(f"食材槽位{phase}未确认（{reason}），复核 {retries}/{SLOT_MAX_RETRIES}。", detail=True)
+            else:
+                if adjust_batch:
+                    adjust_batch = False
+                    frame1, btn1, clicks, hq_qty = _maximize_batch_quantity(
+                        runtime, vision, frame1, btn1, click_delay_sec=quantity_click_delay_sec,
+                    )
+                    quantity_clicks += clicks
+                    if runtime.stopped:
+                        break
+                    if hq_qty is not None:
+                        hq_cancels += 1
+                        runtime.log("调整数量时检测到高品质食材确认弹窗，正在点击「取消」并安全停机。")
+                        _dismiss_hq_warning(runtime, vision, hq_qty.cancel_point)
+                        stop_reason = "hq_warning_modal"
+                        break
+                    if btn1 is None or not btn1.enabled:
+                        stop_reason = "ingredients_exhausted" if btn1 is not None else "cooking_ui_closed"
+                        runtime.log(f"调整数量后烹饪按钮不可用或界面关闭（已完成 {rounds} 轮），自动做菜安全停止。")
+                        break
+                    if clicks:
+                        runtime.log(f"本轮已自动点击「+」{clicks} 次将烹饪数量调至最大。", detail=True)
+                        phase = "调量后"
+                        continue
+                clear_frames += 1
+                if clear_frames == 2:
+                    break
+                phase = "开火前确认"
 
-        if auto_max_batch:
-            frame1, btn1, round_qty_clicks, hq_qty = _maximize_batch_quantity(
-                runtime,
-                vision,
-                frame1,
-                btn1,
-                click_delay_sec=quantity_click_delay_sec,
-            )
-            quantity_clicks += round_qty_clicks
+            if double_check_sec > 0:
+                runtime.sleep(double_check_sec)
             if runtime.stopped:
                 break
-            if hq_qty is not None:
+            frame1 = runtime.capture()
+            warning = vision.detect_high_quality_warning(frame1, allow_structural_fallback=False)
+            if warning is not None:
                 hq_cancels += 1
-                runtime.log("调整数量时检测到高品质食材确认弹窗，正在点击「取消」并安全停机。")
-                _dismiss_hq_warning(runtime, vision, hq_qty.cancel_point)
+                runtime.log("检测到高品质食材确认弹窗，正在点击「取消」并安全停机。")
+                _dismiss_hq_warning(runtime, vision, warning.cancel_point)
                 stop_reason = "hq_warning_modal"
                 break
-            if btn1 is None:
-                stop_reason = "cooking_ui_closed"
-                runtime.log(f"烹饪界面已关闭或离开（已完成 {rounds} 轮），自动做菜安全停止。")
+            btn1 = vision.detect_cook_button(frame1)
+            if btn1 is None or not btn1.enabled:
+                stop_reason = "ingredients_exhausted" if btn1 is not None else "cooking_ui_closed"
+                runtime.log(f"确认帧检测到烹饪按钮不可用或界面关闭（已完成 {rounds} 轮），自动做菜安全停止。")
                 break
-            if not btn1.enabled:
-                stop_reason = "ingredients_exhausted"
-                runtime.log(f"「开始烹饪」按钮当前不可用（材料已耗尽或未满足配方，共完成 {rounds} 轮），自动做菜安全停止。")
-                break
-            if round_qty_clicks > 0:
-                runtime.log(f"本轮已自动点击「+」{round_qty_clicks} 次将烹饪数量调至最大。", detail=True)
-                report1 = vision.inspect_slots(frame1, max_quality=tier)
-                if not report1.allowed and report1.blocked_reason == "no_slots":
-                    if double_check_sec > 0:
-                        runtime.sleep(double_check_sec)
-                        if runtime.stopped:
-                            break
-                    frame1 = runtime.capture()
-                    report1 = vision.inspect_slots(frame1, max_quality=tier)
-                if not report1.allowed:
-                    stop_reason = report1.blocked_reason
-                    runtime.log(f"{_slot_block_message(report1.blocked_reason, tier)}（已完成 {rounds} 轮）")
-                    break
 
-        # Confirm with a second settled frame so we never click during a post-deduction slot swap.
-        if double_check_sec > 0:
-            runtime.sleep(double_check_sec)
-            if runtime.stopped:
-                break
-        frame2 = runtime.capture()
-        hq2 = vision.detect_high_quality_warning(frame2, allow_structural_fallback=False)
-        if hq2 is not None:
-            hq_cancels += 1
-            runtime.log("检测到高品质食材确认弹窗，正在点击「取消」并安全停机。")
-            _dismiss_hq_warning(runtime, vision, hq2.cancel_point)
-            stop_reason = "hq_warning_modal"
-            break
-
-        btn2 = vision.detect_cook_button(frame2)
-        if btn2 is None or not btn2.enabled:
-            stop_reason = "ingredients_exhausted" if btn2 is not None else "cooking_ui_closed"
-            runtime.log(f"确认帧检测到烹饪按钮不可用或界面关闭（已完成 {rounds} 轮），自动做菜安全停止。")
-            break
-
-        report2 = vision.inspect_slots(frame2, max_quality=tier)
-        if not report2.allowed:
-            stop_reason = report2.blocked_reason
-            runtime.log(f"{_slot_block_message(report2.blocked_reason, tier)}（已完成 {rounds} 轮）")
+        if clear_frames != 2 or runtime.stopped or btn1 is None:
             break
 
         # ---- Click `开始烹饪` ----
-        click_pt = btn2.click_point
+        click_pt = btn1.click_point
         runtime.click(click_pt[0], click_pt[1], post_delay=0.18)
 
         # ---- Layer 2: Post-click HQ warning modal handling & round progression ----
