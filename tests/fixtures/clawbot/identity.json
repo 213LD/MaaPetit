@@ -1,0 +1,100 @@
+[
+  {
+    "id": "unbound",
+    "message": {
+      "from_user_id": "$OTHER",
+      "to_user_id": "$BOT",
+      "message_type": 1,
+      "context_token": "$CTX"
+    },
+    "expected": "not_attempted"
+  },
+  {
+    "id": "group",
+    "message": {
+      "from_user_id": "$OWNER",
+      "to_user_id": "$BOT",
+      "message_type": 1,
+      "context_token": "$CTX",
+      "group_id": "$GROUP"
+    },
+    "expected": "not_attempted"
+  },
+  {
+    "id": "empty_group",
+    "message": {
+      "from_user_id": "$OWNER",
+      "to_user_id": "$BOT",
+      "message_type": 1,
+      "context_token": "$CTX",
+      "group_id": ""
+    },
+    "expected": "not_attempted"
+  },
+  {
+    "id": "wrong_bot",
+    "message": {
+      "from_user_id": "$OWNER",
+      "to_user_id": "$OTHER",
+      "message_type": 1,
+      "context_token": "$CTX"
+    },
+    "expected": "not_attempted"
+  },
+  {
+    "id": "bot_echo",
+    "message": {
+      "from_user_id": "$OWNER",
+      "to_user_id": "$BOT",
+      "message_type": 2,
+      "context_token": "$CTX"
+    },
+    "expected": "not_attempted"
+  },
+  {
+    "id": "no_private_proof",
+    "message": {
+      "from_user_id": "$OWNER",
+      "to_user_id": "$BOT",
+      "message_type": 1,
+      "context_token": "$CTX"
+    },
+    "expected": "not_attempted"
+  },
+  {
+    "id": "missing_from_user_id",
+    "message": {
+      "to_user_id": "$BOT",
+      "message_type": 1,
+      "context_token": "$CTX"
+    },
+    "expected": "not_attempted"
+  },
+  {
+    "id": "missing_to_user_id",
+    "message": {
+      "from_user_id": "$OWNER",
+      "message_type": 1,
+      "context_token": "$CTX"
+    },
+    "expected": "not_attempted"
+  },
+  {
+    "id": "missing_message_type",
+    "message": {
+      "from_user_id": "$OWNER",
+      "to_user_id": "$BOT",
+      "context_token": "$CTX"
+    },
+    "expected": "not_attempted"
+  },
+  {
+    "id": "missing_context_token",
+    "message": {
+      "from_user_id": "$OWNER",
+      "to_user_id": "$BOT",
+      "message_type": 1
+    },
+    "expected": "not_attempted"
+  }
+]

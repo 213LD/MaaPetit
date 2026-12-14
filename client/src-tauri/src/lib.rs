@@ -537,6 +537,13 @@ pub fn run() {
             commands::core_bridge::send_external_notifications_v2,
             commands::core_bridge::test_external_notification,
             commands::core_bridge::test_external_notification_v2,
+            commands::core_bridge::wx_start,
+            commands::core_bridge::wx_poll,
+            commands::core_bridge::wx_confirm,
+            commands::core_bridge::wx_clear,
+            commands::core_bridge::wx_restore,
+            commands::core_bridge::wx_set_automatic,
+            commands::core_bridge::wx_unlink,
             commands::core_bridge::qq_bind_start,
             commands::core_bridge::qq_bind_poll,
             // 系统相关命令

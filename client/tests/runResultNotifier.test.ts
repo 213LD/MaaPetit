@@ -652,6 +652,57 @@ describe('自定义通知', () => {
     expect(h.dispatch.mock.calls[0][4]).toMatchObject({ report: { status: 'stopped' } });
   });
 
+  it('结算期间替换所有普通渠道时仍向原微信投递', async () => {
+    const { setWeixinSession } = await import('@/utils/weixinSession');
+    try {
+      setNotification();
+      setWeixinSession('original', true);
+      startNotifier();
+      startInstances();
+      mapTasks({ 101: FIRST_TASK_SELECTED_ID });
+      fire(SUCCEEDED, 101);
+      let finish!: () => void;
+      const reading = new Promise<void>((started) => {
+        h.fishingSummary.mockImplementationOnce(() => new Promise((resolve) => {
+          finish = () => resolve(null);
+          started();
+        }));
+      });
+      stopInstances();
+      await reading;
+      useAppStore.getState().removeExternalNotificationConfig('config-1');
+      useAppStore.getState().addExternalNotificationConfig({
+        id: 'replacement', type: 'customWebhook', url: 'https://example.org', headers: '', body: '{}',
+      });
+      finish();
+      await flush();
+      expect(h.dispatch).toHaveBeenCalledTimes(1);
+      expect(h.dispatch.mock.calls[0][0]).toEqual([]);
+      expect(h.dispatch.mock.calls[0][4]).toMatchObject({ weixinId: 'original' });
+    } finally {
+      setWeixinSession('');
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('停止后才启用微信时不向新会话补发旧报告', async () => {
+    const { setWeixinSession } = await import('@/utils/weixinSession');
+    try {
+      setNotification();
+      startNotifier();
+      startInstances();
+      mapTasks({ 101: FIRST_TASK_SELECTED_ID });
+      fire(SUCCEEDED, 101);
+      stopInstances();
+      setWeixinSession('late', true);
+      await flush();
+      expect(h.dispatch).toHaveBeenCalledTimes(1);
+      expect(h.dispatch.mock.calls[0][4].weixinId).toBeUndefined();
+    } finally {
+      setWeixinSession('');
+    }
+  });
+
   it.each(['替换渠道', '开启总开关', '开启完成通知', '新增渠道'])('等待停止标记时%s，旧报告仅发给停止时已启用且未变的渠道', async (change) => {
     setNotification({ enable: change !== '开启总开关', sendWhenComplete: change !== '开启完成通知' });
     startNotifier();
@@ -762,6 +813,52 @@ describe('自定义通知', () => {
   function status(value: 'running' | 'pending' | 'succeeded' | 'failed') {
     useAppStore.setState({ instanceTaskRunStatus: { [INSTANCE_ID]: { [FIRST_TASK_SELECTED_ID]: value } } });
   }
+
+  it('微信作为唯一渠道时，开启和关闭开关即时同步巡逻计时器', async () => {
+    const { setWeixinSession } = await import('@/utils/weixinSession');
+    vi.useFakeTimers();
+    try {
+      startFishing('1');
+      const { externalNotification } = useAppStore.getState();
+      useAppStore.setState({ externalNotification: { ...externalNotification, configs: [] } });
+      status('running');
+      setWeixinSession('fixture', true);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(h.dispatch.mock.calls[0][4]).toMatchObject({ weixinId: 'fixture' });
+      setWeixinSession('fixture', false);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(h.fishingSummary).toHaveBeenCalledTimes(1);
+      expect(h.dispatch).toHaveBeenCalledTimes(1);
+      setWeixinSession('fixture', true);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(h.dispatch).toHaveBeenCalledTimes(2);
+    } finally {
+      setWeixinSession('');
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('渔获查询未结束时换绑不会把已有报告改投新微信', async () => {
+    const { setWeixinSession } = await import('@/utils/weixinSession');
+    vi.useFakeTimers();
+    try {
+      setWeixinSession('original', true);
+      startFishing('1');
+      let finish!: () => void;
+      h.fishingSummary.mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve(null);
+      }));
+      status('running');
+      await vi.advanceTimersByTimeAsync(60_000);
+      setWeixinSession('replacement', true);
+      finish();
+      await flushFake();
+      expect(h.dispatch.mock.calls[0][4]).toMatchObject({ weixinId: 'original' });
+    } finally {
+      setWeixinSession('');
+      vi.unstubAllEnvs();
+    }
+  });
 
   const intervalTasks = fishing.task.flatMap(({ name, option }) =>
     (option ?? []).filter((key) => key.endsWith('_IntervalNotify')).map((toggle) => ({ name, toggle })),

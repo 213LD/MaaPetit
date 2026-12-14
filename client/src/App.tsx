@@ -63,6 +63,7 @@ import { useMaaCallbackLogger, useMaaAgentLogger } from '@/utils/useMaaCallbackL
 import { subscribeBackendEvent } from '@/utils/backendEvent';
 import i18n, { getInterfaceLangKey } from '@/i18n';
 import { applyTheme, resolveThemeMode, registerCustomAccent, clearCustomAccents } from '@/themes';
+import { isWeixinLab, restoreWeixinSession } from '@/utils/weixinSession';
 import { Toaster, toast } from 'sonner';
 import { loadWebUIAppearance, loadWebUILayout } from '@/services/appearanceStorage';
 import {
@@ -808,6 +809,9 @@ function App() {
         }
       }
 
+      if (isTauri() && !isWeixinLab() && !await restoreWeixinSession()) {
+        toast.error('微信绑定恢复失败，请在通知设置中重试。');
+      }
       log.info('加载完成, 项目:', result.interface.name);
       setLoadingState('success');
       // 完成配置加载后，允许后续状态变更自动保存

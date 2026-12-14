@@ -2242,7 +2242,7 @@ export default {
     stoppedTitle: 'Run stopped manually',
     sendWhenComplete: 'Send when a run ends with no recorded failures',
     sendWhenError: 'Send when any task fails',
-    channelAutomatic: 'Automatic delivery',
+    channelAutomatic: 'Enabled',
     channelCustomWebhook: 'Custom Webhook',
     channelQqBot: 'QQ Bot',
     qqBindButton: 'Bind by QR code',

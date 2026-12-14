@@ -1,3 +1,4 @@
+import { automaticWeixin, subscribeWeixin } from '@/utils/weixinSession';
 import { useEffect } from 'react';
 
 import { maaService, type MaaCallbackDetails } from '@/services/maaService';
@@ -32,8 +33,15 @@ const log = loggers.task;
 // The entry name is used only for allowlisted failure guidance.
 type TaskEvidence = TaskReportEvidence;
 
+function deliverySnapshot() {
+  return {
+    settings: useAppStore.getState().externalNotification,
+    weixinId: automaticWeixin()?.id,
+  };
+}
+
 function canAutoSend({ delivery, configs }: ExternalNotificationSettings): boolean {
-  return delivery.enable && configs.some((config) => config.enabled !== false);
+  return delivery.enable && (configs.some((config) => config.enabled !== false) || !!automaticWeixin());
 }
 
 interface RunResult {
@@ -107,7 +115,7 @@ export function createRunResultNotifier(): () => void {
   // task_id → 尚未能归属到实例的终态事件，等待 maaTaskIdMapping 同步后整组回放。
   const pendingCallbacks = new Map<number, TaskCallbackEvent[]>();
   // 已停止但回调还没到齐的实例：暂不结算，等回放或超时兜底。
-  type Settlement = { endedAt: number; settings: ExternalNotificationSettings };
+  type Settlement = { endedAt: number } & ReturnType<typeof deliverySnapshot>;
   const stoppedAwaitingSettle = new Map<string, Settlement>();
   // 已结算过的实例：迟到回调据此丢弃，避免"已停止就丢"误伤尚未结算的轮次。
   const finishedSettlements = new Set<string>();
@@ -307,7 +315,7 @@ export function createRunResultNotifier(): () => void {
       startedAt,
       evidence,
       settlement.endedAt,
-      settlement.settings,
+      settlement,
       stopped ? 'stopped' : undefined,
       scheduleMark,
     );
@@ -318,7 +326,7 @@ export function createRunResultNotifier(): () => void {
     startedAt: number | undefined,
     evidence: TaskEvidence[],
     endedAt: number,
-    settings: ExternalNotificationSettings,
+    { settings, weixinId }: ReturnType<typeof deliverySnapshot>,
     status?: 'progress' | 'stopped',
     scheduleMark?: ReturnType<typeof consumeScheduleTrigger>,
     progress?: Patrol,
@@ -327,12 +335,14 @@ export function createRunResultNotifier(): () => void {
     const { configs, delivery: initial } = settings;
     const event = status === 'progress' ? null : status === 'stopped' ? 'sendWhenStopped'
       : evidence.some((task) => task.seenFailed) ? 'sendWhenError' : 'sendWhenComplete';
-    if (!canAutoSend(settings) || (event && !initial[event])) return;
+    if (!initial.enable || (event && !initial[event])) return;
     // 渠道编辑会替换配置对象。只有事件发生时启用且至今未变的渠道可以接收报告。
-    const eligibleRecipients = ({ delivery, configs: current }: ExternalNotificationSettings) =>
-      !delivery.enable || (event && !delivery[event]) ? [] :
-        configs.filter((config) => config.enabled !== false && current.includes(config));
-    if (!eligibleRecipients(latest.externalNotification).length) return;
+    const eligibleRecipients = ({ delivery, configs: current }: ExternalNotificationSettings) => {
+      if (!delivery.enable || (event && !delivery[event])) return null;
+      const recipients = configs.filter((config) => config.enabled !== false && current.includes(config));
+      return recipients.length || (weixinId && weixinId === automaticWeixin()?.id) ? recipients : null;
+    };
+    if (!eligibleRecipients(latest.externalNotification)) return;
     const instance = latest.instances.find((item) => item.id === instanceId);
     const generation = runGeneration.get(instanceId);
     let fishing = null;
@@ -355,7 +365,7 @@ export function createRunResultNotifier(): () => void {
     if (progress && patrols.get(instanceId) !== progress) return;
     const { delivery } = current.externalNotification;
     const recipients = eligibleRecipients(current.externalNotification);
-    if (!recipients.length) return;
+    if (!recipients) return;
     const report = buildNotificationReport({
       status,
       progressMode: progress?.spec.mode,
@@ -372,7 +382,7 @@ export function createRunResultNotifier(): () => void {
       fishing: delivery.includeFishingStats === false ? undefined : fishing ?? undefined,
     }, notificationSecrets(configs));
     const { title, content } = renderPlain(report, delivery);
-    await dispatchExternalNotification(recipients, title, content, 'run', { report, delivery });
+    await dispatchExternalNotification(recipients, title, content, 'run', { report, delivery, weixinId });
   }
 
   // The queue can contain several tasks. Start the interval only when the
@@ -446,7 +456,7 @@ export function createRunResultNotifier(): () => void {
         if (sending || patrols.get(id) !== patrol) return;
         sending = true;
         try {
-          await sendReport(id, patrol.startedAt, [], Date.now(), useAppStore.getState().externalNotification, 'progress', undefined, patrol);
+          await sendReport(id, patrol.startedAt, [], Date.now(), deliverySnapshot(), 'progress', undefined, patrol);
         } catch {
           log.warn(spec.warnMessage);
         } finally {
@@ -458,6 +468,7 @@ export function createRunResultNotifier(): () => void {
       if (!active.has(id)) stopProgress(id);
     }
   };
+  const unsubscribeWeixin = subscribeWeixin(syncProgress);
   const unsubscribeProgress = useAppStore.subscribe((state, previous) => {
     if (state.instances !== previous.instances ||
         state.instanceTaskRunStatus !== previous.instanceTaskRunStatus ||
@@ -569,7 +580,7 @@ export function createRunResultNotifier(): () => void {
         if (instances.find((item) => item.id === instance.id)?.isRunning) continue;
         const instanceId = instance.id;
         // 记录停止时刻，避免等待回调或读取渔获时跨过午夜。
-        const settlement = { endedAt: Date.now(), settings: useAppStore.getState().externalNotification };
+        const settlement = { endedAt: Date.now(), ...deliverySnapshot() };
         // 结算必须等同一任务内的同步更新全部落地后再读状态：停止链路
         // （taskStopService.cleanupTaskState、Toolbar 启动失败分支）会先置
         // isRunning=false、再置 instanceTaskStatus，两次 set 同步连续发生。
@@ -588,6 +599,7 @@ export function createRunResultNotifier(): () => void {
   return () => {
     cancelled = true;
     unsubscribeProgress();
+    unsubscribeWeixin();
     for (const id of patrols.keys()) stopProgress(id);
     unlisten?.();
     unsubscribeMapping();

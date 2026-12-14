@@ -1,0 +1,114 @@
+[
+  {
+    "id": "before_dispatch",
+    "http": null,
+    "rawBody": null,
+    "candidate": false,
+    "expected": "not_attempted",
+    "retry": false
+  },
+  {
+    "id": "lost_after_dispatch",
+    "http": null,
+    "rawBody": null,
+    "candidate": false,
+    "expected": "unknown",
+    "retry": false
+  },
+  {
+    "id": "zero",
+    "http": 200,
+    "rawBody": "{\"ret\":0}",
+    "candidate": true,
+    "expected": "unknown",
+    "retry": false
+  },
+  {
+    "id": "empty",
+    "http": 204,
+    "rawBody": "",
+    "candidate": false,
+    "expected": "unknown",
+    "retry": false
+  },
+  {
+    "id": "not_json",
+    "http": 200,
+    "rawBody": "oops",
+    "candidate": false,
+    "expected": "unknown",
+    "retry": false
+  },
+  {
+    "id": "missing",
+    "http": 200,
+    "rawBody": "{}",
+    "candidate": false,
+    "expected": "unknown",
+    "retry": false
+  },
+  {
+    "id": "string",
+    "http": 200,
+    "rawBody": "{\"ret\":\"0\"}",
+    "candidate": false,
+    "expected": "unknown",
+    "retry": false
+  },
+  {
+    "id": "boolean",
+    "http": 200,
+    "rawBody": "{\"ret\":false}",
+    "candidate": false,
+    "expected": "unknown",
+    "retry": false
+  },
+  {
+    "id": "conflict",
+    "http": 200,
+    "rawBody": "{\"ret\":0,\"errcode\":1}",
+    "candidate": false,
+    "expected": "unknown",
+    "retry": false
+  },
+  {
+    "id": "business",
+    "http": 200,
+    "rawBody": "{\"ret\":1}",
+    "candidate": false,
+    "expected": "unknown",
+    "retry": false
+  },
+  {
+    "id": "redirect",
+    "http": 302,
+    "rawBody": "",
+    "candidate": false,
+    "expected": "unknown",
+    "retry": false
+  },
+  {
+    "id": "auth",
+    "http": 401,
+    "rawBody": "",
+    "candidate": false,
+    "expected": "unknown",
+    "retry": false
+  },
+  {
+    "id": "rate",
+    "http": 429,
+    "rawBody": "",
+    "candidate": false,
+    "expected": "unknown",
+    "retry": false
+  },
+  {
+    "id": "server",
+    "http": 503,
+    "rawBody": "{\"ret\":0}",
+    "candidate": false,
+    "expected": "unknown",
+    "retry": false
+  }
+]

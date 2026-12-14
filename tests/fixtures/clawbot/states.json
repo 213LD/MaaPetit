@@ -1,0 +1,185 @@
+[
+  {
+    "operation": "get_bot_qrcode",
+    "response": {
+      "qrcode": "$QR"
+    },
+    "expected": "stop"
+  },
+  {
+    "operation": "get_qrcode_status",
+    "response": {
+      "status": "wait"
+    },
+    "expected": "wait"
+  },
+  {
+    "operation": "get_qrcode_status",
+    "response": {
+      "status": "scaned"
+    },
+    "expected": "wait"
+  },
+  {
+    "operation": "get_qrcode_status",
+    "response": {
+      "status": "need_verifycode"
+    },
+    "expected": "prompt_once"
+  },
+  {
+    "operation": "get_qrcode_status",
+    "response": {
+      "status": "confirmed_but_need_verifycode"
+    },
+    "expected": "prompt_once"
+  },
+  {
+    "operation": "get_qrcode_status",
+    "response": {
+      "status": "verify_code_blocked"
+    },
+    "expected": "stop"
+  },
+  {
+    "operation": "get_qrcode_status",
+    "response": {
+      "status": "expired"
+    },
+    "expected": "restart_manually"
+  },
+  {
+    "operation": "get_qrcode_status",
+    "response": {
+      "status": "binded_redirect"
+    },
+    "expected": "stop"
+  },
+  {
+    "operation": "get_qrcode_status",
+    "response": {
+      "status": "unexpected"
+    },
+    "expected": "stop"
+  },
+  {
+    "operation": "get_qrcode_status",
+    "response": {
+      "status": "scaned_but_redirect"
+    },
+    "expected": "stop"
+  },
+  {
+    "operation": "get_qrcode_status",
+    "response": {
+      "status": "scaned_but_redirect",
+      "redirect_host": "other.invalid"
+    },
+    "expected": "stop"
+  },
+  {
+    "operation": "get_qrcode_status",
+    "response": {
+      "status": "scaned_but_redirect",
+      "redirect_host": "ilinkai.weixin.qq.com.invalid"
+    },
+    "expected": "stop"
+  },
+  {
+    "operation": "get_qrcode_status",
+    "response": {
+      "status": "scaned_but_redirect",
+      "redirect_host": "api.invalid:8443"
+    },
+    "expected": "stop"
+  },
+  {
+    "operation": "get_qrcode_status",
+    "response": {
+      "status": "scaned_but_redirect",
+      "redirect_host": "user@api.invalid"
+    },
+    "expected": "stop"
+  },
+  {
+    "operation": "get_qrcode_status",
+    "response": {
+      "status": "confirmed",
+      "ilink_bot_id": "$BOT",
+      "ilink_user_id": "$OWNER",
+      "baseurl": "https://api.invalid"
+    },
+    "expected": "stop"
+  },
+  {
+    "operation": "get_qrcode_status",
+    "response": {
+      "status": "confirmed",
+      "bot_token": "$TOKEN",
+      "ilink_bot_id": "$BOT",
+      "ilink_user_id": "$OWNER"
+    },
+    "expected": "stop"
+  },
+  {
+    "operation": "get_qrcode_status",
+    "response": {
+      "status": "confirmed",
+      "bot_token": "$TOKEN",
+      "ilink_user_id": "$OWNER",
+      "baseurl": "https://api.invalid"
+    },
+    "expected": "stop"
+  },
+  {
+    "operation": "get_qrcode_status",
+    "response": {
+      "status": "confirmed",
+      "bot_token": "$TOKEN",
+      "ilink_bot_id": "$BOT",
+      "baseurl": "https://api.invalid"
+    },
+    "expected": "stop"
+  },
+  {
+    "operation": "get_qrcode_status",
+    "response": {
+      "status": "confirmed",
+      "bot_token": "$TOKEN",
+      "ilink_bot_id": "$BOT",
+      "ilink_user_id": "$OWNER",
+      "baseurl": "https://api.invalid"
+    },
+    "expected": "stop"
+  },
+  {
+    "operation": "getupdates",
+    "response": {
+      "ret": -14
+    },
+    "expected": "pause"
+  },
+  {
+    "operation": "getupdates",
+    "response": {
+      "ret": 0,
+      "errcode": -14
+    },
+    "expected": "pause"
+  },
+  {
+    "operation": "getupdates",
+    "response": {
+      "ret": 0,
+      "msgs": []
+    },
+    "expected": "reject_batch"
+  },
+  {
+    "operation": "getupdates",
+    "response": {
+      "ret": 42
+    },
+    "expected": "reject_batch"
+  }
+]

@@ -2179,7 +2179,7 @@ export default {
     stoppedTitle: '任務已手動停止',
     sendWhenComplete: '執行結束且未記錄失敗時發送',
     sendWhenError: '有任務失敗時發送',
-    channelAutomatic: '自動傳送',
+    channelAutomatic: '是否啟用',
     channelCustomWebhook: 'Custom Webhook',
     channelQqBot: 'QQ 機器人',
     qqBindButton: '掃碼綁定',

@@ -10,6 +10,8 @@ import { useShallow } from 'zustand/react/shallow';
 import { generateId } from '@/stores/helpers';
 import type { ExternalNotificationConfig, QqBotNotificationConfig } from '@/types/config';
 import { isTauri } from '@/utils/paths';
+import { ChannelAutomatic } from './notification/ChannelAutomatic';
+import { useWeixinPanel } from './notification/weixin/useWeixinPanel';
 import { SwitchButton } from '@/components/FormControls';
 import { HelpTip } from '@/components/ui/HelpTip';
 import { buildNotificationPreview } from '@/utils/notificationReport';
@@ -295,6 +297,7 @@ export function NotificationSection() {
     () => renderPlain(sample, delivery),
     [delivery, sample],
   );
+  const weixin = useWeixinPanel(preview);
   const markdownPreview = useMemo(
     () => renderQqMarkdown(sample, delivery),
     [delivery, sample],
@@ -371,9 +374,10 @@ export function NotificationSection() {
       {/* 渠道列表头（方案 B） */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="text-sm font-bold text-text-primary">
-          推送渠道（{configs.length}）
+          推送渠道（{configs.length + Number(weixin.bound)}）
         </h3>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {weixin.trigger}
           <button type="button" onClick={handleAdd} className="mp-btn mp-btn-sm">
             <Plus className="w-3.5 h-3.5" />
             <span>添加{t('notification.channelCustomWebhook')}</span>
@@ -384,6 +388,8 @@ export function NotificationSection() {
           </button>
         </div>
       </div>
+
+      {weixin.panel}
 
       {/* 渠道卡片（方案 B：已配默认折叠摘要，未配/新建/扫码中自动展开） */}
       {configs.map((config, index) => {
@@ -452,14 +458,11 @@ export function NotificationSection() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs text-text-secondary">{t('notification.channelAutomatic')}</span>
-                  <SwitchButton
-                    ariaLabel={`${label} · ${t('notification.channelAutomatic')}`}
-                    value={config.enabled !== false}
-                    onChange={(enabled) => updateExternalNotificationConfig(config.id, { ...config, enabled })}
-                  />
-                </div>
+                <ChannelAutomatic
+                  channel={label}
+                  value={config.enabled !== false}
+                  onChange={(enabled) => updateExternalNotificationConfig(config.id, { ...config, enabled })}
+                />
                 {configured && (
                   <button
                     type="button"
@@ -787,7 +790,7 @@ export function NotificationSection() {
         </div>
       </div>
 
-      <div className="mp-card p-4 space-y-3">
+      <div id="notification-report-preview" className="mp-card p-4 space-y-3">
         <h3 className="text-sm font-medium text-text-primary">{t('notificationReport.previewTitle')}</h3>
         <p className="text-xs text-text-muted">{t('notificationReport.previewHint')}</p>
         <div className="rounded-lg border border-border bg-bg-primary p-3 text-sm text-text-primary">

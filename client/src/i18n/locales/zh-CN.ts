@@ -2187,7 +2187,7 @@ export default {
     stoppedTitle: '任务已手动停止',
     sendWhenComplete: '运行结束且未记录失败时发送',
     sendWhenError: '有任务失败时发送',
-    channelAutomatic: '自动发送',
+    channelAutomatic: '是否启用',
     channelCustomWebhook: 'Custom Webhook',
     channelQqBot: 'QQ 机器人',
     qqBindButton: '扫码绑定',

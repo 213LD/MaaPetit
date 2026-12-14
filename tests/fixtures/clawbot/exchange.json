@@ -1,0 +1,81 @@
+{
+  "get_bot_qrcode": {
+    "method": "POST",
+    "path": "/ilink/bot/get_bot_qrcode?bot_type=3",
+    "body": {
+      "local_token_list": []
+    },
+    "response": {
+      "qrcode": "$QR",
+      "qrcode_img_content": "$IMAGE"
+    }
+  },
+  "get_qrcode_status": {
+    "method": "GET",
+    "path": "/ilink/bot/get_qrcode_status?qrcode=$QR",
+    "pinQuery": {
+      "verify_code": "$PIN"
+    },
+    "response": {
+      "status": "confirmed",
+      "bot_token": "$TOKEN",
+      "ilink_bot_id": "$BOT",
+      "ilink_user_id": "$OWNER",
+      "baseurl": "https://api.invalid"
+    }
+  },
+  "getupdates": {
+    "method": "POST",
+    "path": "/ilink/bot/getupdates",
+    "body": {
+      "get_updates_buf": "",
+      "base_info": {
+        "channel_version": "$VERSION",
+        "bot_agent": "$AGENT"
+      }
+    },
+    "response": {
+      "ret": 0,
+      "msgs": [
+        {
+          "from_user_id": "$OWNER",
+          "to_user_id": "$BOT",
+          "message_type": 1,
+          "context_token": "$CTX"
+        }
+      ],
+      "get_updates_buf": "$NEXT",
+      "longpolling_timeout_ms": 35000
+    }
+  },
+  "sendmessage": {
+    "method": "POST",
+    "path": "/ilink/bot/sendmessage",
+    "body": {
+      "base_info": {
+        "channel_version": "$VERSION",
+        "bot_agent": "$AGENT"
+      },
+      "msg": {
+        "from_user_id": "",
+        "to_user_id": "$OWNER",
+        "client_id": "$CLIENT",
+        "message_type": 2,
+        "message_state": 2,
+        "context_token": "$CTX",
+        "item_list": [
+          {
+            "type": 1,
+            "text_item": {
+              "text": "$TEXT"
+            }
+          }
+        ]
+      }
+    },
+    "response": {
+      "ret": 0,
+      "errmsg": ""
+    }
+  }
+}

@@ -2221,7 +2221,7 @@ export default {
     stoppedTitle: 'タスクを手動で停止しました',
     sendWhenComplete: '失敗が記録されずに実行が終了したときに送信',
     sendWhenError: 'タスク失敗時に送信',
-    channelAutomatic: '自動送信',
+    channelAutomatic: '有効',
     channelCustomWebhook: 'Custom Webhook',
     channelQqBot: 'QQ ボット',
     qqBindButton: 'QR コードで連携',
