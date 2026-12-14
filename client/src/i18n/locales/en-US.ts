@@ -437,6 +437,7 @@ export default {
         "unavailable": "Cannot connect to the site. Check your network or try again later."
     },
     "like": "Like",
+    "unlike": "Unlike",
     "closePost": "Close post",
     "soldOut": "Mark sold out",
     "hide": "Hide on this device",

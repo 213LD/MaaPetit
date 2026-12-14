@@ -437,6 +437,7 @@ export default {
         "unavailable": "사이트에 연결할 수 없습니다. 네트워크를 확인하거나 나중에 다시 시도하세요."
     },
     "like": "좋아요",
+    "unlike": "좋아요 취소",
     "closePost": "게시 종료",
     "soldOut": "품절 표시",
     "hide": "이 기기에서 숨기기",

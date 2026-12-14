@@ -17,6 +17,7 @@ import { useAggregatorFeed, responseBelongsToWindow } from './aggregator/useAggr
 import { resolveAggregatorItemIcons } from './aggregator/aggregatorIcons';
 import { AggregatorItemVisual } from './aggregator/AggregatorItemVisual';
 import { isAggregatorFavorite, loadAggregatorFavorites, MAX_FAVORITES, toggleAggregatorFavorite } from './aggregator/aggregatorFavorites';
+import { aggregatorLikeKey, loadAggregatorLikes, optimisticAggregatorLikeCount, rollbackAggregatorLikeCount, saveAggregatorLikes, setAggregatorLikeState } from './aggregator/aggregatorLikes';
 import { AggregatorItemSubscriptionsPanel } from './aggregator/AggregatorItemSubscriptionsPanel';
 import {
   AGGREGATOR_ITEM_SUBSCRIPTIONS_UPDATED,
@@ -47,7 +48,12 @@ export default function AggregatorPage() {
   useEffect(() => { if (!isMobile && mobileMoreOpen) setMobileMoreOpen(false); }, [isMobile, mobileMoreOpen]);
   const [overlay, setOverlay] = useState<Overlay>(null), [busyKeys, setBusyKeys] = useState<string[]>([]);
   const [localOrder, setLocalOrder] = useState<LocalItemOrder>('recent');
-  const pending = useRef(new Set<string>()), liked = useRef(new Set<string>());
+  const pending = useRef(new Set<string>());
+  const [clientToken] = useState(getAggregatorClientToken);
+  const [initialLikes] = useState(() => loadAggregatorLikes(clientToken));
+  const likedItems = useRef(initialLikes);
+  const confirmedLikes = useRef(new Set(initialLikes));
+  const [liked, setLiked] = useState(() => new Set(initialLikes));
   useEffect(() => { const timer = window.setTimeout(() => { setDebounced(search.trim()); setPage(1); }, 350); return () => window.clearTimeout(timer); }, [search]);
   const query = useMemo<AggregatorFetchRequest>(() => ({ endpoint: CHANNEL_ENDPOINT_MAP[channel], page, limit, ...(['shop', 'consignment', 'wanted'].includes(channel) ? { search: debounced } : {}), ...(channel === 'shop' ? { habitat } : {}), ...(channel === 'vegetable_price' ? { crop, sort: 'price' as const, order } : {}), ...(channel === 'featured_flower' ? { flower } : {}) }), [channel, page, limit, debounced, habitat, crop, order, flower]);
   const feed = useAggregatorFeed(query);
@@ -123,10 +129,22 @@ export default function AggregatorPage() {
   }, [feed.load, t]);
   const like = async (item: AggregatorItem) => {
     const id = String(item.id), key = `like:${channel}:${id}`;
-    if (liked.current.has(key) || pending.current.has(key)) return;
-    liked.current.add(key); feed.updateItem(id, old => ({ ...old, likes: getItemLikes(old) + 1 }));
-    const ok = await run(key, { action: 'like_item', id, data: { targetType: channel === 'vegetable_price' ? 'vegetable_price' : channel, likerToken: getAggregatorClientToken() } }, false);
-    if (!ok) { liked.current.delete(key); feed.updateItem(id, old => ({ ...old, likes: Math.max(0, getItemLikes(old) - 1) })); }
+    if (pending.current.has(key)) return;
+    const itemLikeKey = aggregatorLikeKey(channel, id);
+    const wasLiked = likedItems.current.has(itemLikeKey), nextLiked = setAggregatorLikeState(likedItems.current, itemLikeKey, !wasLiked);
+    likedItems.current = nextLiked; setLiked(nextLiked);
+    const countChange = optimisticAggregatorLikeCount(getItemLikes(item), wasLiked);
+    feed.updateItem(id, old => ({ ...old, likes: countChange.next }));
+    const ok = await run(key, { action: 'like_item', id, data: { targetType: channel === 'vegetable_price' ? 'vegetable_price' : channel, likerToken: clientToken } }, false);
+    if (ok) {
+      confirmedLikes.current = setAggregatorLikeState(confirmedLikes.current, itemLikeKey, !wasLiked);
+      saveAggregatorLikes(clientToken, confirmedLikes.current);
+      return;
+    }
+    const rolledBack = setAggregatorLikeState(likedItems.current, itemLikeKey, wasLiked);
+    likedItems.current = rolledBack; setLiked(rolledBack);
+    saveAggregatorLikes(clientToken, confirmedLikes.current);
+    feed.updateItem(id, old => ({ ...old, likes: rollbackAggregatorLikeCount(getItemLikes(old), countChange.appliedDelta) }));
   };
   const exportPrices = async () => {
     const key = 'export'; if (pending.current.has(key)) return;
@@ -145,8 +163,9 @@ export default function AggregatorPage() {
     return <div className="flex flex-wrap items-center gap-1.5">
       {channel === 'featured_flower' && activeStatus(item) && <span className="text-xs text-text-muted">{t('aggregator.flowerCopyHint')}</span>}
       {channel !== 'featured_flower' && (() => {
-        const isLiked = liked.current.has(`like:${channel}:${id}`);
-        return <button type="button" className={`${buttonClass} mp-heart-btn ${isLiked ? 'is-liked' : ''} !px-2.5 !py-1 !min-h-8 text-xs font-semibold tabular-nums`} disabled={isBusy || isLiked} onClick={() => void like(item)} aria-label={`${t('aggregator.like')} ${String(item.item_name ?? item.title ?? '')}`}><Heart className={`w-3.5 h-3.5 ${isLiked ? 'fill-rose-500 text-rose-500' : ''}`} />{getItemLikes(item)}</button>;
+        const isLiked = liked.has(aggregatorLikeKey(channel, id));
+        const itemLabel = String(item.item_name ?? item.title ?? '');
+        return <button type="button" className={`${buttonClass} mp-heart-btn ${isLiked ? 'is-liked' : ''} !px-2.5 !py-1 !min-h-8 text-xs font-semibold tabular-nums`} disabled={isBusy} onClick={() => void like(item)} aria-label={`${t(isLiked ? 'aggregator.unlike' : 'aggregator.like')} ${itemLabel}`} aria-pressed={isLiked} title={t(isLiked ? 'aggregator.unlike' : 'aggregator.like')}><Heart className={`w-3.5 h-3.5 ${isLiked ? 'fill-rose-500 text-rose-500' : ''}`} />{getItemLikes(item)}</button>;
       })()}
       {channel === 'shop' && (() => {
         const name = String(item.item_name ?? '').trim(), isFavorite = isAggregatorFavorite(favorites, name);

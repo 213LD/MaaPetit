@@ -437,6 +437,7 @@ export default {
         "unavailable": "暫時無法連線至聚合站，請檢查網路或稍後重試。"
     },
     "like": "按讚",
+    "unlike": "取消按讚",
     "closePost": "關閉發佈",
     "soldOut": "標記售完",
     "hide": "在本機隱藏",

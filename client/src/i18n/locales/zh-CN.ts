@@ -437,6 +437,7 @@ export default {
         "unavailable": "暂时无法连接聚合站，请检查网络或稍后重试。"
     },
     "like": "点赞",
+    "unlike": "取消点赞",
     "closePost": "关闭发布",
     "soldOut": "标记卖完",
     "hide": "在本机隐藏",
