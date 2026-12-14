@@ -116,4 +116,27 @@ describe('global hotkeys', () => {
     native.register.mock.calls[0][1]({ state: 'Pressed' });
     expect(trigger).toHaveBeenCalledWith('start');
   });
+
+  it('registers the independent minimap edit shortcut without enabling task hotkeys', async () => {
+    const trigger = vi.fn();
+    const report = vi.fn();
+    dispose = bindGlobalHotkeys({ minimapEdit: 'Alt+Shift+M' }, trigger, report);
+    await vi.waitFor(() => expect(report).toHaveBeenCalledWith(null));
+    expect(native.register).toHaveBeenCalledOnce();
+    const [combo, handler] = native.register.mock.calls[0];
+    expect(combo).toBe('Alt+Shift+M');
+    handler({ state: 'Pressed' });
+    handler({ state: 'Released' });
+    expect(trigger.mock.calls).toEqual([['minimapEdit']]);
+  });
+
+  it('keeps a conflicting task shortcut ahead of the minimap binding', async () => {
+    const trigger = vi.fn();
+    const report = vi.fn();
+    dispose = bindGlobalHotkeys({ ...defaults, minimapEdit: 'f11' }, trigger, report);
+    await vi.waitFor(() => expect(report).toHaveBeenCalledWith(null));
+    expect(native.register.mock.calls.map(([combo]) => combo)).toEqual(['F10', 'F11', 'F9']);
+    native.register.mock.calls[1][1]({ state: 'Pressed' });
+    expect(trigger).toHaveBeenCalledWith('stop');
+  });
 });

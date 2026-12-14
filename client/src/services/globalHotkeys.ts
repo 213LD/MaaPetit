@@ -2,7 +2,8 @@ import { invoke } from '@tauri-apps/api/core';
 import type { GlobalHotkeyError } from '@/stores/types';
 import { loggers } from '@/utils/logger';
 
-type Action = 'start' | 'stop' | 'toggleDialogue';
+const actions = ['start', 'stop', 'toggleDialogue', 'minimapEdit'] as const;
+type Action = (typeof actions)[number];
 const mouseKeys = new Map([
   ['MouseMiddle', 0x04],
   ['MouseX1', 0x05],
@@ -18,7 +19,7 @@ export function isGlobalHotkeyActive(combo: string) {
 }
 
 export function bindGlobalHotkeys(
-  keys: Record<Action, string>,
+  keys: Partial<Record<Action, string>>,
   trigger: (action: Action) => void,
   setError: (error: GlobalHotkeyError | null) => void,
 ) {
@@ -36,11 +37,15 @@ export function bindGlobalHotkeys(
 
     const seen = new Set<string>();
     const mouseBindings: { action: Action; vk: number }[] = [];
-    for (const action of ['start', 'stop', 'toggleDialogue'] as const) {
+    for (const action of actions) {
       if (disposed) return;
       const combo = keys[action];
-      if (seen.has(combo)) continue;
-      seen.add(combo);
+      if (!combo) continue;
+      // 任务快捷键优先于小地图编辑热键，避免同键冲突时覆盖高优先级动作。
+      const shortcut = combo.replace(/^Ctrl\+/i, 'CommandOrControl+');
+      const normalized = shortcut.toLowerCase();
+      if (seen.has(normalized)) continue;
+      seen.add(normalized);
       const vk = mouseKeys.get(combo);
       if (vk) {
         mouseBindings.push({ action, vk });
@@ -49,7 +54,6 @@ export function bindGlobalHotkeys(
 
       // 单个键被占用时，继续注册其余按键，尤其是停止任务。
       try {
-        const shortcut = combo.replace(/^Ctrl\+/i, 'CommandOrControl+');
         const plugin = await import('@tauri-apps/plugin-global-shortcut');
         if (disposed) return;
         await plugin.register(shortcut, ({ state }) => {
@@ -70,7 +74,7 @@ export function bindGlobalHotkeys(
         });
         if (!disposed) await invoke('set_mouse_hotkeys', { bindings: mouseBindings });
       } catch (err) {
-        report(keys[mouseBindings[0].action], err);
+        report(keys[mouseBindings[0].action]!, err);
       }
     }
     if (!disposed) {

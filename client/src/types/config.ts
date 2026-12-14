@@ -422,6 +422,7 @@ export interface AppSettings {
   preflightAcks?: string[]; // 运行前检查中选择不再提示的项目
   externalNotification?: ExternalNotificationSettings; // 外部通知设置（多渠道 + 投递条件）
   hotkeys?: HotkeySettings; // 快捷键设置
+  minimap?: import('../windows/minimapTypes').MinimapSettings;
   tcpCompatMode?: boolean; // 通信兼容模式，强制使用 TCP 而非 IPC
   webServerEnabled?: boolean; // Web 服务器是否启用（默认 false，重启生效）
   allowLanAccess?: boolean; // Web UI 允许局域网访问（绑定 0.0.0.0，重启生效）

@@ -620,6 +620,22 @@ export const useAppStore = create<AppState>()(
     },
     setHotkeys: (hotkeys) => set({ hotkeys }),
 
+    // 独立透明悬浮小地图配置
+    minimapSettings: {
+      enabled: false,
+      autoShow: true,
+      width: 300,
+      height: 300,
+      opacity: 0.88,
+      viewMode: 'follow',
+      zoom: 1.5,
+      editHotkey: 'Alt+Shift+M',
+      windowMode: 'overlay',
+      allowCapture: false,
+    },
+    updateMinimapSettings: (patch) =>
+      set((state) => ({ minimapSettings: { ...state.minimapSettings, ...patch } })),
+
     // 全局快捷键注册失败信息（不落盘，仅本次运行）
     globalHotkeyError: null,
     setGlobalHotkeyError: (err) => set({ globalHotkeyError: err }),
@@ -1704,6 +1720,19 @@ export const useAppStore = create<AppState>()(
         autoRunOnLaunch: config.settings.autoRunOnLaunch ?? false,
         autoStartRemovedInstanceName: config.settings.autoStartRemovedInstanceName,
         minimizeToTray: config.settings.minimizeToTray ?? false,
+        minimapSettings: {
+          enabled: false,
+          autoShow: true,
+          width: 300,
+          height: 300,
+          opacity: 0.88,
+          viewMode: 'follow',
+          zoom: 1.5,
+          editHotkey: 'Alt+Shift+M',
+          windowMode: 'overlay',
+          allowCapture: false,
+          ...(config.settings.minimap ?? {}),
+        },
         releaseWindowWhenIdle: config.settings.releaseWindowWhenIdle ?? true,
         hdrCaptureMode: normalizeHdrCaptureMode(config.settings.hdrCaptureMode),
         hdrBrightness: clampHdrBrightness(config.settings.hdrBrightness),
@@ -2915,6 +2944,7 @@ function generateConfig(): MxuConfig {
             : serializeExternalNotificationSettings(state.externalNotification),
           preActionConnectDelaySec: state.preActionConnectDelaySec,
           hotkeys: state.hotkeys,
+          minimap: state.minimapSettings,
         },
         customAccents: ba?.customAccents ?? state.customAccents,
       };
@@ -3096,6 +3126,7 @@ useAppStore.subscribe(
       preflightAcks: state.preflightAcks,
       externalNotification: state.externalNotification,
       hotkeys: state.hotkeys,
+      minimapSettings: state.minimapSettings,
       recentlyClosed: state.recentlyClosed,
       newTaskNames: state.newTaskNames,
       presetInitialized: state.presetInitialized,

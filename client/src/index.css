@@ -857,6 +857,13 @@ body {
   background-color: var(--mxu-bg-elevated) !important;
 }
 
+html.minimap-transparent,
+html.minimap-transparent body,
+html.minimap-transparent #root {
+  background: transparent !important;
+  overflow: hidden;
+}
+
 /* 独立调试信息悬浮窗透明背景 */
 html.debug-overlay-page,
 html.debug-overlay-page body,

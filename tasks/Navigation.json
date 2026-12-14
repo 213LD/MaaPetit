@@ -1,0 +1,108 @@
+{
+  "option": {
+    "MapLocate_TargetName": {
+      "type": "input",
+      "label": "$option.MapLocate_TargetName.label",
+      "description": "$option.MapLocate_TargetName.description",
+      "inputs": [
+        {
+          "name": "target_name",
+          "label": "$option.MapLocate_TargetName.input.target_name.label",
+          "description": "$option.MapLocate_TargetName.input.target_name.description",
+          "default": "",
+          "pipeline_type": "string"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_MapPlayerLocate": {
+          "custom_action_param": {
+            "target_name": "{target_name}"
+          }
+        }
+      }
+    },
+    "MapLocate_CloseOnFinish": {
+      "type": "switch",
+      "label": "$option.MapLocate_CloseOnFinish.label",
+      "description": "$option.MapLocate_CloseOnFinish.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_MapPlayerLocate": {
+              "custom_action_param": {
+                "close_on_finish": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_MapPlayerLocate": {
+              "custom_action_param": {
+                "close_on_finish": false
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "task": [
+    {
+      "name": "map_player_locate",
+      "label": "$task.map_player_locate.label",
+      "description": "$task.map_player_locate.description",
+      "group": [
+        "developer"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_MapPlayerLocate",
+      "controller": [
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal"
+      ],
+      "option": [
+        "MapLocate_TargetName",
+        "MapLocate_CloseOnFinish"
+      ]
+    },
+    {
+      "name": "minimap_goto",
+      "label": "$task.minimap_goto.label",
+      "description": "$task.minimap_goto.description",
+      "group": [
+        "developer"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_MinimapGoto",
+      "controller": [
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal"
+      ],
+      "option": []
+    },
+    {
+      "name": "coastal_route_test",
+      "label": "$task.coastal_route_test.label",
+      "description": "$task.coastal_route_test.description",
+      "group": [
+        "developer"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_CoastalRouteTest",
+      "controller": [
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal"
+      ],
+      "option": []
+    }
+  ]
+}

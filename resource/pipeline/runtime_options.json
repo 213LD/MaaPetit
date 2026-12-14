@@ -40,5 +40,13 @@
       "max_retries": 3,
       "max_wait_seconds": 90
     }
+  },
+  "MaaPetit_PlayerPositionCalibration": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.feature_settings",
+    "custom_action_param": {
+      "mode": "image_recognition"
+    }
   }
 }

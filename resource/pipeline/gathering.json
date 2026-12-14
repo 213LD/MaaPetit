@@ -1,0 +1,85 @@
+{
+  "MaaPetit_IslandMapInit": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.island_map_init",
+    "custom_action_param": {
+      "grid_rows": 4,
+      "grid_cols": 4,
+      "run_calibration": false,
+      "preserve_overrides": true,
+      "export_diagnostic": true
+    },
+    "timeout": 240000
+  },
+  "MaaPetit_IslandMapUpdate": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.island_map_update",
+    "custom_action_param": {
+      "grid_rows": 4,
+      "grid_cols": 4,
+      "export_diagnostic": true
+    },
+    "timeout": 240000
+  },
+  "MaaPetit_CalibrateMotion": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.calibrate_motion",
+    "custom_action_param": {
+      "allow_relocate": true,
+      "walk_sec": 1.4,
+      "sprint_sec": 1.2,
+      "slow_sec": 1.2,
+      "turn_mouse_dx": 0,
+      "turn_walk_sec": 1.2
+    },
+    "timeout": 180000
+  },
+  "MaaPetit_Key_Forward": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PressConfiguredKeyAction",
+    "custom_action_param": {
+      "action": "forward",
+      "key": "w"
+    }
+  },
+  "MaaPetit_Key_Backward": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PressConfiguredKeyAction",
+    "custom_action_param": {
+      "action": "backward",
+      "key": "s"
+    }
+  },
+  "MaaPetit_Key_Left": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PressConfiguredKeyAction",
+    "custom_action_param": {
+      "action": "left",
+      "key": "a"
+    }
+  },
+  "MaaPetit_Key_Right": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PressConfiguredKeyAction",
+    "custom_action_param": {
+      "action": "right",
+      "key": "d"
+    }
+  },
+  "MaaPetit_Key_Sprint": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PressConfiguredKeyAction",
+    "custom_action_param": {
+      "action": "sprint",
+      "key": "MouseRight"
+    }
+  }
+}

@@ -1519,14 +1519,17 @@ function App() {
 
   // 全局快捷键（窗口失焦时也生效；支持键盘及鼠标中键/侧键）
   const hotkeys = useAppStore((state) => state.hotkeys);
+  const minimapEditHotkey = useAppStore((state) => state.minimapSettings.editHotkey);
   useEffect(() => {
     const { setGlobalHotkeyError } = useAppStore.getState();
     setGlobalHotkeyError(null);
-    if (!hotkeys?.globalEnabled || !isTauri()) return;
+    if (!isTauri()) return;
+    const minimapKey = minimapEditHotkey?.trim();
+    if (!hotkeys?.globalEnabled && !minimapKey) return;
 
-    const startKey = hotkeys.startTasks || 'F10';
-    const stopKey = hotkeys.stopTasks || 'F11';
-    const toggleDialogueKey = hotkeys.toggleDialogue || 'F9';
+    const startKey = hotkeys?.startTasks || 'F10';
+    const stopKey = hotkeys?.stopTasks || 'F11';
+    const toggleDialogueKey = hotkeys?.toggleDialogue || 'F9';
 
     const formatHotkeyLabel = (k: string) =>
       k === 'MouseX1'
@@ -1542,11 +1545,15 @@ function App() {
     let lastStartTime = 0;
     let lastDialogueToggleTime = 0;
 
-    const triggerAction = (action: 'start' | 'stop' | 'toggleDialogue') => {
+    const triggerAction = (action: 'start' | 'stop' | 'toggleDialogue' | 'minimapEdit') => {
       const capture = document.documentElement.dataset.maapetitKeyCapture;
       if (capture === 'active' || Number(capture) > Date.now()) return;
       const now = Date.now();
-      if (action === 'start') {
+      if (action === 'minimapEdit') {
+        void invoke<boolean>('get_minimap_edit_mode')
+          .then((cur) => invoke('set_minimap_edit_mode', { editing: !cur }))
+          .catch((err) => log.warn('切换小地图编辑态失败:', err));
+      } else if (action === 'start') {
         if (now - lastStartTime < GLOBAL_HOTKEY_THROTTLE_MS) return;
         lastStartTime = now;
         document.dispatchEvent(
@@ -1590,12 +1597,95 @@ function App() {
       }
     };
 
+    const taskKeys = hotkeys?.globalEnabled
+      ? { start: startKey, stop: stopKey, toggleDialogue: toggleDialogueKey }
+      : {};
     return bindGlobalHotkeys(
-      { start: startKey, stop: stopKey, toggleDialogue: toggleDialogueKey },
+      { ...taskKeys, minimapEdit: minimapKey },
       triggerAction,
       setGlobalHotkeyError,
     );
-  }, [hotkeys?.globalEnabled, hotkeys?.startTasks, hotkeys?.stopTasks, hotkeys?.toggleDialogue]);
+  }, [hotkeys?.globalEnabled, hotkeys?.startTasks, hotkeys?.stopTasks, hotkeys?.toggleDialogue, minimapEditHotkey]);
+
+  // 同步悬浮小地图几何/外观/autoShow/语言到 Rust 权威态（解决独立 WebView2 存储隔离与重启几何丢失）
+  const minimapSettings = useAppStore((state) => state.minimapSettings);
+  const resolvedMinimapLang = i18n.resolvedLanguage || i18n.language || language;
+  const minimapLangSyncedRef = useRef<string | undefined>(undefined);
+  const minimapFromChildRef = useRef(false);
+  useEffect(() => {
+    if (!isTauri()) return;
+    const langChanged = minimapLangSyncedRef.current !== resolvedMinimapLang;
+    minimapLangSyncedRef.current = resolvedMinimapLang;
+    const broadcast = !minimapFromChildRef.current || langChanged;
+    minimapFromChildRef.current = false;
+    void invoke('sync_minimap_settings', {
+      settings: {
+        autoShow: Boolean(minimapSettings.autoShow),
+        x: minimapSettings.x ?? null,
+        y: minimapSettings.y ?? null,
+        width: minimapSettings.width,
+        height: minimapSettings.height,
+        opacity: minimapSettings.opacity,
+        viewMode: minimapSettings.viewMode,
+        zoom: minimapSettings.zoom,
+        language: resolvedMinimapLang,
+        windowMode: minimapSettings.windowMode ?? 'overlay',
+        allowCapture: minimapSettings.allowCapture ?? false,
+      },
+      broadcast,
+    }).catch(() => {});
+  }, [
+    minimapSettings.autoShow,
+    minimapSettings.x,
+    minimapSettings.y,
+    minimapSettings.width,
+    minimapSettings.height,
+    minimapSettings.opacity,
+    minimapSettings.viewMode,
+    minimapSettings.zoom,
+    minimapSettings.windowMode,
+    minimapSettings.allowCapture,
+    resolvedMinimapLang,
+  ]);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let alive = true;
+    let unlistenPrefs: (() => void) | null = null;
+    let unlistenNav: (() => void) | null = null;
+    void import('@tauri-apps/api/event').then(async ({ listen }) => {
+      const fn = await listen<Record<string, unknown>>('minimap:prefs-changed', (event) => {
+        if (!alive || !event.payload || typeof event.payload !== 'object') return;
+        const cur = useAppStore.getState().minimapSettings;
+        const diff: Record<string, unknown> = {};
+        for (const key of ['x', 'y', 'width', 'height', 'opacity', 'viewMode', 'zoom', 'windowMode', 'allowCapture'] as const) {
+          const val = event.payload[key];
+          if (val === undefined) continue;
+          if (cur[key] !== val) diff[key] = val;
+        }
+        if (Object.keys(diff).length > 0) {
+          minimapFromChildRef.current = true;
+          useAppStore.getState().updateMinimapSettings(diff);
+        }
+      });
+      if (alive) unlistenPrefs = fn;
+      else fn();
+
+      const fnNav = await listen<Record<string, unknown>>('minimap:navigate-requested', () => {
+        if (!alive) return;
+        void import('@/services/minimapNavService').then(({ startMinimapNavigation }) => {
+          void startMinimapNavigation();
+        });
+      });
+      if (alive) unlistenNav = fnNav;
+      else fnNav();
+    });
+    return () => {
+      alive = false;
+      if (unlistenPrefs) unlistenPrefs();
+      if (unlistenNav) unlistenNav();
+    };
+  }, []);
 
   // 监听托盘菜单事件（开始/停止任务）
   useEffect(() => {

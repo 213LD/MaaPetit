@@ -479,6 +479,10 @@ export interface AppState {
   hotkeys: HotkeySettings;
   setHotkeys: (hotkeys: HotkeySettings) => void;
 
+  // 独立透明悬浮小地图配置
+  minimapSettings: import('../windows/minimapTypes').MinimapSettings;
+  updateMinimapSettings: (patch: Partial<import('../windows/minimapTypes').MinimapSettings>) => void;
+
   // 全局快捷键注册失败信息（不落盘，仅本次运行）
   globalHotkeyError: GlobalHotkeyError | null;
   setGlobalHotkeyError: (err: GlobalHotkeyError | null) => void;

@@ -147,6 +147,7 @@
   "import": [
     "options/GameKeys.json",
     "options/Runtime.json",
+    "options/Gathering.json",
     "tasks/StartGame.json",
     "tasks/Routine.json",
     "tasks/Fishing.json",
@@ -155,6 +156,8 @@
     "tasks/CloseGame.json",
     "tasks/Daily.json",
     "tasks/Exploration.json",
+    "tasks/Gathering.json",
+    "tasks/Navigation.json",
     "tasks/Presets.json",
     "tasks/AutoRecovery.json"
   ],

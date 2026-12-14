@@ -1,0 +1,40 @@
+{
+  "task": [
+    {
+      "name": "island_map_init",
+      "label": "$task.island_map_init.label",
+      "description": "$task.island_map_init.description",
+      "group": [
+        "periodic"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_IslandMapInit",
+      "controller": [
+        "petit_windows"
+      ],
+      "option": [
+        "MapSource",
+        "FlatMapDir",
+        "GameCacheRoot",
+        "IslandMap_PreserveOverrides",
+        "IslandMap_ExportDiagnostic"
+      ]
+    },
+    {
+      "name": "island_map_update",
+      "label": "$task.island_map_update.label",
+      "description": "$task.island_map_update.description",
+      "group": [
+        "periodic"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_IslandMapUpdate",
+      "controller": [
+        "petit_windows"
+      ],
+      "option": [
+        "IslandMap_ExportDiagnostic"
+      ]
+    }
+  ]
+}

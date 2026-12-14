@@ -365,5 +365,35 @@
       "tag": "screen"
     },
     "timeout": 30000
+  },
+  "MaaPetit_MapPlayerLocate": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.map_player_locate",
+    "custom_action_param": {
+      "target_name": "",
+      "max_steps": 28,
+      "close_on_finish": false
+    },
+    "timeout": 120000
+  },
+  "MaaPetit_MinimapGoto": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.minimap_goto",
+    "custom_action_param": {
+      "standby_sec": 25.0
+    },
+    "timeout": 900000
+  },
+  "MaaPetit_CoastalRouteTest": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.coastal_route_test",
+    "custom_action_param": {
+      "clockwise": true,
+      "laps": 1
+    },
+    "timeout": 1200000
   }
 }

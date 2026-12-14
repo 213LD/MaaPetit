@@ -6,6 +6,8 @@
 pub mod core_bridge;
 pub mod debug_overlay;
 pub mod fishing_overlay;
+pub mod minimap;
+pub mod minimap_logic;
 pub mod overlay_common;
 pub mod system;
 pub mod tray;

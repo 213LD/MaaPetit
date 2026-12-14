@@ -1,0 +1,166 @@
+{
+  "option": {
+    "MapSource": {
+      "type": "select",
+      "label": "$option.MapSource.label",
+      "description": "$option.MapSource.description",
+      "default_case": "pano",
+      "cases": [
+        {
+          "name": "pano",
+          "label": "$option.MapSource.case.pano",
+          "pipeline_override": {
+            "MaaPetit_IslandMapInit": {
+              "custom_action_param": {
+                "map_source": "pano"
+              }
+            }
+          }
+        },
+        {
+          "name": "flat",
+          "label": "$option.MapSource.case.flat",
+          "pipeline_override": {
+            "MaaPetit_IslandMapInit": {
+              "custom_action_param": {
+                "map_source": "flat"
+              }
+            }
+          }
+        },
+        {
+          "name": "game_cache",
+          "label": "$option.MapSource.case.game_cache",
+          "pipeline_override": {
+            "MaaPetit_IslandMapInit": {
+              "custom_action_param": {
+                "map_source": "game_cache"
+              }
+            }
+          }
+        },
+        {
+          "name": "flat_cache",
+          "label": "$option.MapSource.case.flat_cache",
+          "pipeline_override": {
+            "MaaPetit_IslandMapInit": {
+              "custom_action_param": {
+                "map_source": "flat_cache"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "FlatMapDir": {
+      "type": "input",
+      "label": "$option.FlatMapDir.label",
+      "description": "$option.FlatMapDir.description",
+      "inputs": [
+        {
+          "name": "path",
+          "label": "$option.FlatMapDir.input.path.label",
+          "default": "",
+          "input_type": "folder"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_IslandMapInit": {
+          "custom_action_param": {
+            "flat_map_dir": "{path}"
+          }
+        }
+      }
+    },
+    "GameCacheRoot": {
+      "type": "input",
+      "label": "$option.GameCacheRoot.label",
+      "description": "$option.GameCacheRoot.description",
+      "inputs": [
+        {
+          "name": "path",
+          "label": "$option.GameCacheRoot.input.path.label",
+          "default": "",
+          "input_type": "folder"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_IslandMapInit": {
+          "custom_action_param": {
+            "game_cache_root": "{path}"
+          }
+        }
+      }
+    },
+    "IslandMap_PreserveOverrides": {
+      "type": "switch",
+      "label": "$option.IslandMap_PreserveOverrides.label",
+      "description": "$option.IslandMap_PreserveOverrides.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.IslandMap_PreserveOverrides.case.Yes",
+          "pipeline_override": {
+            "MaaPetit_IslandMapInit": {
+              "custom_action_param": {
+                "preserve_overrides": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.IslandMap_PreserveOverrides.case.No",
+          "pipeline_override": {
+            "MaaPetit_IslandMapInit": {
+              "custom_action_param": {
+                "preserve_overrides": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "IslandMap_ExportDiagnostic": {
+      "type": "switch",
+      "label": "$option.IslandMap_ExportDiagnostic.label",
+      "description": "$option.IslandMap_ExportDiagnostic.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.IslandMap_ExportDiagnostic.case.Yes",
+          "pipeline_override": {
+            "MaaPetit_IslandMapInit": {
+              "custom_action_param": {
+                "export_diagnostic": true
+              }
+            },
+            "MaaPetit_IslandMapUpdate": {
+              "custom_action_param": {
+                "export_diagnostic": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.IslandMap_ExportDiagnostic.case.No",
+          "pipeline_override": {
+            "MaaPetit_IslandMapInit": {
+              "custom_action_param": {
+                "export_diagnostic": false
+              }
+            },
+            "MaaPetit_IslandMapUpdate": {
+              "custom_action_param": {
+                "export_diagnostic": false
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
