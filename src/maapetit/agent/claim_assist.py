@@ -7,17 +7,27 @@ without re-running `@agent_action`.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from functools import lru_cache
 import math
 from pathlib import Path
+import re
 import time as wall_time
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import cv2
 import numpy as np
 
+from maapetit.agent.account_state import account_state_lock, load_account_state, save_account_state
+from maapetit.agent.daily.clock import (
+    DAILY_RESET_HOUR,
+    MAX_RETAINED_DAYS,
+    server_day_key,
+    server_day_start,
+    server_now,
+)
 from maapetit.agent.daily.runtime import RESOURCE
 from maapetit.agent.game_view import (
     REFERENCE_VIEWPORT,
@@ -2062,18 +2072,281 @@ def claim_encyclopedia_main_page(
     return _claim_encyclopedia_main_page(driver, badge_tpl, resident_mode=resident_mode)
 
 
+FOOTPRINTS_CLAIM_MODE_REALTIME: Literal["realtime"] = "realtime"
+FOOTPRINTS_CLAIM_MODE_SCHEDULED: Literal["scheduled"] = "scheduled"
+FootprintsClaimMode = Literal["realtime", "scheduled"]
+DEFAULT_FOOTPRINTS_CLAIM_TIME = "05:50"
+DEFAULT_FOOTPRINTS_SCHEDULED_MAX_RETRIES = 3
+DEFAULT_FOOTPRINTS_SCHEDULED_RETRY_COOLDOWN_S = 60.0
+FOOTPRINTS_SCHEDULED_STATE_KEY = "fishing_footprints_scheduled_claim"
+_FOOTPRINTS_TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
+
+
+def normalize_footprints_claim_mode(raw: object) -> FootprintsClaimMode:
+    """Normalize fishing footprints claim mode to `'realtime'` (default) or `'scheduled'`."""
+    if isinstance(raw, str) and raw.strip().lower() == FOOTPRINTS_CLAIM_MODE_SCHEDULED:
+        return FOOTPRINTS_CLAIM_MODE_SCHEDULED
+    return FOOTPRINTS_CLAIM_MODE_REALTIME
+
+
+def parse_footprints_claim_time(raw: object) -> tuple[int, int, bool]:
+    """Parse an `HH:MM` scheduled claim time; returns `(hour, minute, is_valid)`.
+
+    Missing/empty input falls back to `DEFAULT_FOOTPRINTS_CLAIM_TIME` with `is_valid=True`
+    so legacy configs do not emit spurious warnings. Invalid values fall back to `05:50`
+    with `is_valid=False`.
+    """
+    if raw is None:
+        return (5, 50, True)
+    if not isinstance(raw, str):
+        return (5, 50, False)
+    cleaned = raw.strip().replace("：", ":")
+    if not cleaned:
+        return (5, 50, True)
+    match = _FOOTPRINTS_TIME_RE.match(cleaned)
+    if match is None:
+        return (5, 50, False)
+    hour = int(match.group(1))
+    minute = int(match.group(2))
+    if not (0 <= hour < 24 and 0 <= minute < 60):
+        return (5, 50, False)
+    return (hour, minute, True)
+
+
+def format_footprints_claim_time(hour: int, minute: int) -> str:
+    return f"{int(hour):02d}:{int(minute):02d}"
+
+
+def scheduled_claim_trigger_at(hour: int, minute: int, now: datetime | None = None) -> datetime:
+    """Map `(hour, minute)` onto the active `[06:00, next 06:00)` UTC+8 game day."""
+    day_start = server_day_start(now)
+    target_day = day_start + timedelta(days=1) if hour < DAILY_RESET_HOUR else day_start
+    return target_day.replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+
+def normalize_footprints_account_key(account_key: str | None) -> str:
+    """Normalize an account key (`CN:<digits>`, arbitrary non-empty UID, or `'default'`)."""
+    raw = str(account_key or "").strip()
+    if not raw or raw == "default":
+        return "default"
+    if raw.startswith("CN:"):
+        digits = raw[3:].strip()
+        if digits and len(digits) <= 32 and digits.isascii() and digits.isdigit():
+            return f"CN:{digits}"
+        return "default"
+    if 6 <= len(raw) <= 32 and raw.isascii() and raw.isdigit():
+        return f"CN:{raw}"
+    return raw
+
+
+def _resolve_footprints_account_key(state: Mapping[str, object], account_key: str | None) -> str:
+    if account_key is not None:
+        return normalize_footprints_account_key(account_key)
+    raw_current: object = state.get("current_uid")
+    if isinstance(raw_current, str) and raw_current.strip():
+        return normalize_footprints_account_key(raw_current)
+    return "default"
+
+
+def _extract_scheduled_claim_done(bucket: object, day_key: str) -> bool:
+    if not isinstance(bucket, dict):
+        return False
+    records: object = bucket.get(FOOTPRINTS_SCHEDULED_STATE_KEY)
+    if not isinstance(records, dict):
+        return False
+    entry: object = records.get(day_key)
+    if isinstance(entry, dict):
+        return str(entry.get("status", "done")) == "done"
+    return bool(entry)
+
+
+def _check_persisted_scheduled_claim(
+    *,
+    day_key: str,
+    account_key: str | None = None,
+    root: Path | None = None,
+) -> tuple[bool, str]:
+    acct_state = load_account_state(root)
+    target_account = _resolve_footprints_account_key(acct_state, account_key)
+    raw_accounts: object = acct_state.get("accounts")
+    if not isinstance(raw_accounts, dict):
+        return (False, target_account)
+    if _extract_scheduled_claim_done(raw_accounts.get(target_account), day_key):
+        return (True, target_account)
+    if target_account.startswith("CN:") and _extract_scheduled_claim_done(
+        raw_accounts.get(target_account[3:]), day_key
+    ):
+        return (True, target_account)
+    return (False, target_account)
+
+
+def is_scheduled_footprints_claimed_today(
+    *,
+    day_key: str | None = None,
+    account_key: str | None = None,
+    root: Path | None = None,
+    server_now_fn: Callable[[], datetime] = server_now,
+) -> bool:
+    """Return True if the account has already completed today's scheduled Footprints claim."""
+    target_day = day_key or server_day_key(server_now_fn())
+    done, _ = _check_persisted_scheduled_claim(
+        day_key=target_day,
+        account_key=account_key,
+        root=root,
+    )
+    return done
+
+
+def record_scheduled_footprints_claimed(
+    *,
+    day_key: str | None = None,
+    account_key: str | None = None,
+    scheduled_time: str = DEFAULT_FOOTPRINTS_CLAIM_TIME,
+    claimed_perm: int = 0,
+    claimed_daily: int = 0,
+    root: Path | None = None,
+    server_now_fn: Callable[[], datetime] = server_now,
+) -> str:
+    """Atomically persist today's scheduled Footprints claim completion under the account bucket."""
+    cur_dt = server_now(server_now_fn())
+    target_day = day_key or server_day_key(cur_dt)
+    with account_state_lock(root):
+        acct_state = load_account_state(root)
+        target_account = _resolve_footprints_account_key(acct_state, account_key)
+        raw_accounts: object = acct_state.get("accounts")
+        accounts: dict[str, object] = (
+            {str(k): v for k, v in raw_accounts.items()} if isinstance(raw_accounts, dict) else {}
+        )
+        acct_state["accounts"] = accounts
+        raw_bucket: object = accounts.get(target_account)
+        bucket: dict[str, object] = (
+            {str(k): v for k, v in raw_bucket.items()} if isinstance(raw_bucket, dict) else {}
+        )
+        accounts[target_account] = bucket
+        raw_records: object = bucket.get(FOOTPRINTS_SCHEDULED_STATE_KEY)
+        records: dict[str, object] = (
+            {str(k): v for k, v in raw_records.items()} if isinstance(raw_records, dict) else {}
+        )
+        bucket[FOOTPRINTS_SCHEDULED_STATE_KEY] = records
+        records[target_day] = {
+            "status": "done",
+            "scheduled_time": scheduled_time,
+            "claimed_perm": int(claimed_perm),
+            "claimed_daily": int(claimed_daily),
+            "claimed_at": cur_dt.isoformat(timespec="seconds"),
+        }
+        day_keys = sorted(records.keys())
+        for stale in day_keys[:-MAX_RETAINED_DAYS]:
+            records.pop(stale, None)
+        save_account_state(acct_state, root)
+    return target_account
+
+
 @dataclass
 class HudFootprintsClaimState:
-    """Mutable per-session state & anti-loop cooldown for HUD-triggered Footprints auto-claim."""
+    """Mutable per-session state, scheduling config & anti-loop cooldown for HUD Footprints auto-claim."""
 
     cooldown_until: float = 0.0
     attempts: int = 0
     total_claimed_perm: int = 0
     total_claimed_daily: int = 0
+    mode: FootprintsClaimMode = FOOTPRINTS_CLAIM_MODE_REALTIME
+    scheduled_time: str = DEFAULT_FOOTPRINTS_CLAIM_TIME
+    scheduled_max_retries: int = DEFAULT_FOOTPRINTS_SCHEDULED_MAX_RETRIES
+    scheduled_retry_cooldown_s: float = DEFAULT_FOOTPRINTS_SCHEDULED_RETRY_COOLDOWN_S
+    scheduled_day_key: str | None = None
+    scheduled_failure_count: int = 0
+    scheduled_retry_until: float = 0.0
+    scheduled_done_key: tuple[str, str] | None = None
+    scheduled_invalid_time_warned: bool = False
+
+    @classmethod
+    def from_params(cls, params: Mapping[str, object]) -> HudFootprintsClaimState:
+        mode = normalize_footprints_claim_mode(params.get("auto_claim_footprints_mode"))
+        raw_time: object = params.get("auto_claim_footprints_time")
+        if raw_time is None:
+            scheduled_time = DEFAULT_FOOTPRINTS_CLAIM_TIME
+        elif isinstance(raw_time, str):
+            scheduled_time = raw_time.strip() or DEFAULT_FOOTPRINTS_CLAIM_TIME
+        else:
+            scheduled_time = str(raw_time)
+        return cls(mode=mode, scheduled_time=scheduled_time)
+
+    @property
+    def is_scheduled_mode(self) -> bool:
+        return self.mode == FOOTPRINTS_CLAIM_MODE_SCHEDULED
+
+    @property
+    def normalized_scheduled_time(self) -> str:
+        hour, minute, _ = parse_footprints_claim_time(self.scheduled_time)
+        return format_footprints_claim_time(hour, minute)
 
     @property
     def total_claimed(self) -> int:
         return self.total_claimed_perm + self.total_claimed_daily
+
+
+def _sync_scheduled_day_state(state: HudFootprintsClaimState, day_key: str) -> None:
+    if state.scheduled_day_key != day_key:
+        state.scheduled_day_key = day_key
+        state.scheduled_failure_count = 0
+        state.scheduled_retry_until = 0.0
+        state.scheduled_done_key = None
+
+
+class _LogRuntime(Protocol):
+    def log(self, text: str, /, *, detail: bool = ...) -> object: ...
+
+
+def warn_if_invalid_scheduled_footprints_time(
+    runtime: _LogRuntime,
+    state: HudFootprintsClaimState,
+) -> tuple[int, int]:
+    """Parse `state.scheduled_time` and log a one-time fallback warning if invalid."""
+    hour, minute, valid = parse_footprints_claim_time(state.scheduled_time)
+    if state.is_scheduled_mode and not valid and not state.scheduled_invalid_time_warned:
+        state.scheduled_invalid_time_warned = True
+        runtime.log(
+            f"定时领取络米足迹时间配置无效（{state.scheduled_time!r}），"
+            f"已回退使用默认时间 {DEFAULT_FOOTPRINTS_CLAIM_TIME}。"
+        )
+    return (hour, minute)
+
+
+def is_scheduled_footprints_claim_due(
+    state: HudFootprintsClaimState,
+    *,
+    now_fn: Callable[[], float] = wall_time.monotonic,
+    server_now_fn: Callable[[], datetime] = server_now,
+    account_key: str | None = None,
+    state_root: Path | None = None,
+) -> bool:
+    """Fast patrol-loop check: return True only when a scheduled Footprints claim should execute now."""
+    if not state.is_scheduled_mode:
+        return False
+    cur_dt = server_now(server_now_fn())
+    day_key = server_day_key(cur_dt)
+    _sync_scheduled_day_state(state, day_key)
+    hour, minute, _ = parse_footprints_claim_time(state.scheduled_time)
+    if cur_dt < scheduled_claim_trigger_at(hour, minute, cur_dt):
+        return False
+    max_retries = max(1, int(state.scheduled_max_retries))
+    if state.scheduled_failure_count >= max_retries:
+        return False
+    if float(now_fn()) < state.scheduled_retry_until:
+        return False
+    if state.scheduled_done_key is not None and state.scheduled_done_key[1] == day_key:
+        if account_key is None or normalize_footprints_account_key(account_key) == state.scheduled_done_key[0]:
+            return False
+    already_done, resolved_acct = _check_persisted_scheduled_claim(
+        day_key=day_key,
+        account_key=account_key,
+        root=state_root,
+    )
+    if already_done:
+        state.scheduled_done_key = (resolved_acct, day_key)
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -2089,6 +2362,28 @@ class HudFootprintsClaimResult:
     @property
     def total_claimed(self) -> int:
         return self.claimed_perm + self.claimed_daily
+
+
+def _find_hud_footprints_entry(
+    runtime: ClaimOCRRuntime,
+    frame: Frame | None,
+) -> tuple[int, int] | None:
+    """Locate the top-right 「络米足迹」 HUD entry via OCR even when no orange badge is shown."""
+    if frame is None or frame.ndim != 3:
+        return None
+    fh, fw = frame.shape[:2]
+    if fh < 90 or fw < 420:
+        return None
+    hud_roi = _anchor_roi(FOOTPRINTS_HUD_ENTRY_ROI, _hud_horizontal_scale(runtime))
+    hit = runtime.find_text(FOOTPRINTS_HUD_ENTRY_KEYWORDS, roi=hud_roi, frame=frame)
+    if hit is None:
+        return None
+    if any(bad in hit.text for bad in FOOTPRINTS_HUD_FORBID_KEYWORDS):
+        return None
+    bx, by, bw, bh = hit.box
+    cx = max(20, min(fw - 20, int(bx) + int(bw) // 2))
+    cy = max(20, min(fh - 20, int(by) + int(bh) // 2))
+    return (cx, cy)
 
 
 
@@ -2193,20 +2488,197 @@ def maybe_claim_hud_footprints(
     *,
     adapter: _ReleaseAdapter | None = None,
     now_fn: Callable[[], float] = wall_time.monotonic,
+    server_now_fn: Callable[[], datetime] = server_now,
+    account_key: str | None = None,
+    state_root: Path | None = None,
     after_claim_cooldown_s: float = 25.0,
     zero_claim_cooldown_s: float = 300.0,
     open_fail_cooldown_s: float = 180.0,
 ) -> HudFootprintsClaimResult:
-    """Check the top-right HUD for a claimable 「络米足迹」 badge and claim rewards at a safe idle boundary.
+    """Check and claim 「络米足迹」 rewards at a safe idle boundary.
 
-    Designed for auto-fishing idle checkpoints (after finishing a catch and dismissing popups):
-    - Zero OCR cost when no gift badge is present in the top-right HUD.
-    - Respects anti-loop cooldowns after claiming, 0-claim checks, or failed opens.
-    - Reuses `claim_footprints_current_page` (permanent milestones + daily orbit rewards) and
-      closes cleanly back to the main HUD before returning.
+    Supports two strategies via `state.mode`:
+    - `'realtime'` (default): Zero-OCR pre-screen on the top-right HUD gift badge; opens and
+      claims whenever a badge appears, with anti-loop cooldowns.
+    - `'scheduled'`: Batch-claims once per 06:00-reset UTC+8 game day after `state.scheduled_time`
+      (default `05:50`), persisted per account in `account_state.json`. Opens Footprints directly
+      when due even if the orange badge was transiently missed, and distinguishes clean completion
+      (including confirmed 0 claimable rewards) from open/close failures with bounded retries.
     """
     if runtime.stopped or vision is None or not vision.ready or frame is None:
         return HudFootprintsClaimResult(triggered=False, reason="not_ready")
+
+    if state.is_scheduled_mode:
+        hour, minute = warn_if_invalid_scheduled_footprints_time(runtime, state)
+        time_label = format_footprints_claim_time(hour, minute)
+        cur_dt = server_now(server_now_fn())
+        day_key = server_day_key(cur_dt)
+        _sync_scheduled_day_state(state, day_key)
+
+        trigger_at = scheduled_claim_trigger_at(hour, minute, cur_dt)
+        if cur_dt < trigger_at:
+            return HudFootprintsClaimResult(triggered=False, reason="not_due")
+
+        if account_key is not None:
+            norm_acct = normalize_footprints_account_key(account_key)
+            if state.scheduled_done_key == (norm_acct, day_key):
+                return HudFootprintsClaimResult(triggered=False, reason="already_claimed_today")
+
+        already_done, resolved_acct = _check_persisted_scheduled_claim(
+            day_key=day_key,
+            account_key=account_key,
+            root=state_root,
+        )
+        if already_done:
+            state.scheduled_done_key = (resolved_acct, day_key)
+            return HudFootprintsClaimResult(triggered=False, reason="already_claimed_today")
+
+        max_retries = max(1, int(state.scheduled_max_retries))
+        if state.scheduled_failure_count >= max_retries:
+            return HudFootprintsClaimResult(triggered=False, reason="retry_exhausted")
+
+        now = float(now_fn())
+        if now < state.scheduled_retry_until:
+            return HudFootprintsClaimResult(triggered=False, reason="retry_cooldown")
+
+        entry_pt = find_hud_footprints_badge(runtime, frame, vision.badge_template)
+        if adapter is not None:
+            try:
+                adapter.release()
+            except Exception:
+                pass
+
+        state.attempts += 1
+        opened = False
+        use_bg = bool(runtime._use_background_input())
+        if not use_bg:
+            runtime.press_key(ord("L"), post_delay=0.9)
+            opened = (
+                runtime.wait_for_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, timeout=2.0)
+                is not None
+            )
+        if not opened and not runtime.stopped:
+            click_pt = entry_pt if entry_pt is not None else _find_hud_footprints_entry(runtime, frame)
+            if click_pt is not None:
+                runtime.click(click_pt[0], click_pt[1], post_delay=1.0)
+                opened = (
+                    runtime.wait_for_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, timeout=2.5)
+                    is not None
+                )
+
+        if not opened:
+            returned = _close_footprints_to_main_hud(runtime) if not runtime.stopped else False
+            if runtime.stopped:
+                return HudFootprintsClaimResult(triggered=True, returned_to_hud=False, reason="stopped")
+            state.scheduled_failure_count += 1
+            state.scheduled_retry_until = float(now_fn()) + float(state.scheduled_retry_cooldown_s)
+            if state.scheduled_failure_count >= max_retries:
+                runtime.log(
+                    f"已到达每日定时领取时间（{time_label}），但连续 {state.scheduled_failure_count} 次未能打开「络米足迹」，"
+                    "本日暂不再重试，将在次日 06:00 刷新后恢复。"
+                )
+            else:
+                runtime.log(
+                    f"已到达每日定时领取时间（{time_label}）但未能打开「络米足迹」"
+                    f"（第 {state.scheduled_failure_count}/{max_retries} 次），将在冷却后重试。",
+                    detail=True,
+                )
+            return HudFootprintsClaimResult(
+                triggered=True,
+                returned_to_hud=returned,
+                reason="open_failed",
+            )
+
+        claimed_perm, claimed_daily = claim_footprints_current_page(
+            runtime,
+            vision.badge_template,
+            resident_mode=False,
+        )
+        total = claimed_perm + claimed_daily
+        state.total_claimed_perm += claimed_perm
+        state.total_claimed_daily += claimed_daily
+        if runtime.stopped:
+            return HudFootprintsClaimResult(
+                triggered=True,
+                claimed_perm=claimed_perm,
+                claimed_daily=claimed_daily,
+                returned_to_hud=False,
+                reason="stopped",
+            )
+
+        returned = _close_footprints_to_main_hud(runtime)
+        if runtime.stopped:
+            return HudFootprintsClaimResult(
+                triggered=True,
+                claimed_perm=claimed_perm,
+                claimed_daily=claimed_daily,
+                returned_to_hud=False,
+                reason="stopped",
+            )
+
+        if not returned:
+            state.scheduled_failure_count += 1
+            state.scheduled_retry_until = float(now_fn()) + float(state.scheduled_retry_cooldown_s)
+            if state.scheduled_failure_count >= max_retries:
+                runtime.log(
+                    f"每日定时领取「络米足迹」（{time_label}）后未能确认返回主界面（已重试 {state.scheduled_failure_count} 次），"
+                    "未标记本日完成，暂不再重试。"
+                )
+            else:
+                runtime.log(
+                    f"每日定时领取「络米足迹」（{time_label}）后未能确认返回主界面"
+                    f"（第 {state.scheduled_failure_count}/{max_retries} 次），暂不标记本日完成，将在冷却后重试。",
+                    detail=True,
+                )
+            return HudFootprintsClaimResult(
+                triggered=True,
+                claimed_perm=claimed_perm,
+                claimed_daily=claimed_daily,
+                returned_to_hud=False,
+                reason="close_failed",
+            )
+
+        persisted_acct = record_scheduled_footprints_claimed(
+            day_key=day_key,
+            account_key=account_key,
+            scheduled_time=time_label,
+            claimed_perm=claimed_perm,
+            claimed_daily=claimed_daily,
+            root=state_root,
+            server_now_fn=server_now_fn,
+        )
+        state.scheduled_done_key = (persisted_acct, day_key)
+        state.scheduled_failure_count = 0
+        state.scheduled_retry_until = 0.0
+
+        if total > 0:
+            if claimed_daily > 0:
+                runtime.log(
+                    f"已到达每日定时领取时间（{time_label}），集中领取「络米足迹」{total} 项奖励"
+                    f"（常驻 {claimed_perm}，每日 {claimed_daily}），本日已完成，继续钓鱼。"
+                )
+            else:
+                runtime.log(
+                    f"已到达每日定时领取时间（{time_label}），集中领取「络米足迹」{total} 项奖励，本日已完成，继续钓鱼。"
+                )
+            return HudFootprintsClaimResult(
+                triggered=True,
+                claimed_perm=claimed_perm,
+                claimed_daily=claimed_daily,
+                returned_to_hud=True,
+                reason="claimed",
+            )
+
+        runtime.log(
+            f"已到达每日定时领取时间（{time_label}），检查「络米足迹」后当前无可领奖励，本日不再重复打开，继续钓鱼。"
+        )
+        return HudFootprintsClaimResult(
+            triggered=True,
+            claimed_perm=0,
+            claimed_daily=0,
+            returned_to_hud=True,
+            reason="nothing_claimed",
+        )
 
     now = float(now_fn())
     if now < state.cooldown_until:

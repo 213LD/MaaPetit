@@ -2909,5 +2909,654 @@ class TestHudFootprintsAutoClaim(unittest.TestCase):
         self.assertIn("CoastalFishing_AutoClaimFootprints", tasks["fishing_coastal"]["option"])
 
 
+class TestHudFootprintsScheduledClaim(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.vision = CollectionAssistVision()
+
+    def _frame_with_hud_badge(self, bx: int, by: int, *, width: int = 1280) -> np.ndarray:
+        frame = np.full((720, width, 3), (95, 75, 45), dtype=np.uint8)
+        tpl = self.vision.badge_template
+        assert tpl is not None
+        th, tw = tpl.shape[:2]
+        x0 = bx - tw // 2
+        y0 = by - th // 2
+        frame[y0 : y0 + th, x0 : x0 + tw] = tpl
+        return frame
+
+    def _make_stub_runtime(
+        self,
+        *,
+        hud_clean: np.ndarray,
+        fp_screen: np.ndarray,
+        use_bg: bool = False,
+        can_open: bool = True,
+        can_close: bool = True,
+    ):
+        class _StubRuntime:
+            def __init__(self) -> None:
+                self.stopped = False
+                self.in_fp = False
+                self.keys: list[int] = []
+                self.clicks: list[tuple[int, int]] = []
+                self.logs: list[str] = []
+
+            def _use_background_input(self) -> bool:
+                return use_bg
+
+            def capture(self):
+                return fp_screen if self.in_fp else hud_clean
+
+            def sleep(self, seconds):
+                pass
+
+            def press_key(self, vk, post_delay=0.0):
+                self.keys.append(vk)
+                if vk == ord("L") and can_open:
+                    self.in_fp = True
+                elif vk == 27 and can_close:
+                    self.in_fp = False
+                return True
+
+            def click(self, x, y, post_delay=0.0):
+                self.clicks.append((x, y))
+                if not self.in_fp and can_open and x >= 880 and y <= 100:
+                    self.in_fp = True
+                elif self.in_fp and can_close and x >= 1150 and y <= 100:
+                    self.in_fp = False
+                return True
+
+            def find_text(self, keywords, roi=None, frame=None, exact=False):
+                kws = (keywords,) if isinstance(keywords, str) else tuple(keywords)
+                if frame is fp_screen:
+                    if any("足迹手册" in k for k in kws):
+                        return SimpleNamespace(text="足迹手册", box=(40, 25, 120, 35))
+                    return None
+                if any("络米足迹" in k or "足迹" in k for k in kws) and roi and roi[0] >= 880:
+                    return SimpleNamespace(text="络米足迹", box=(1060, 46, 68, 22))
+                return None
+
+            def wait_for_text(self, keywords, roi=None, timeout=2.0):
+                return self.find_text(keywords, roi=roi, frame=self.capture())
+
+            def log(self, msg: str, detail: bool = False):
+                self.logs.append(msg)
+
+        return _StubRuntime()
+
+    def test_parse_mode_and_time_with_invalid_fallback(self) -> None:
+        from maapetit.agent.claim_assist import (
+            DEFAULT_FOOTPRINTS_CLAIM_TIME,
+            FOOTPRINTS_CLAIM_MODE_REALTIME,
+            FOOTPRINTS_CLAIM_MODE_SCHEDULED,
+            HudFootprintsClaimState,
+            normalize_footprints_claim_mode,
+            parse_footprints_claim_time,
+            warn_if_invalid_scheduled_footprints_time,
+        )
+
+        self.assertEqual(normalize_footprints_claim_mode(None), FOOTPRINTS_CLAIM_MODE_REALTIME)
+        self.assertEqual(normalize_footprints_claim_mode(""), FOOTPRINTS_CLAIM_MODE_REALTIME)
+        self.assertEqual(normalize_footprints_claim_mode("unknown"), FOOTPRINTS_CLAIM_MODE_REALTIME)
+        self.assertEqual(normalize_footprints_claim_mode("scheduled"), FOOTPRINTS_CLAIM_MODE_SCHEDULED)
+        self.assertEqual(normalize_footprints_claim_mode(" SCHEDULED "), FOOTPRINTS_CLAIM_MODE_SCHEDULED)
+
+        for raw, expected in (
+            (None, (5, 50, True)),
+            ("", (5, 50, True)),
+            ("   ", (5, 50, True)),
+            ("05:50", (5, 50, True)),
+            ("5:50", (5, 50, True)),
+            (" 23:45 ", (23, 45, True)),
+            ("00:00", (0, 0, True)),
+            ("06:00", (6, 0, True)),
+            ("05：50", (5, 50, True)),
+            ("24:00", (5, 50, False)),
+            ("05:60", (5, 50, False)),
+            ("5:5", (5, 50, False)),
+            ("abc", (5, 50, False)),
+            (123, (5, 50, False)),
+            (True, (5, 50, False)),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(parse_footprints_claim_time(raw), expected)
+
+        legacy_state = HudFootprintsClaimState.from_params({"auto_claim_footprints": True})
+        self.assertEqual(legacy_state.mode, FOOTPRINTS_CLAIM_MODE_REALTIME)
+        self.assertEqual(legacy_state.scheduled_time, DEFAULT_FOOTPRINTS_CLAIM_TIME)
+        self.assertFalse(legacy_state.is_scheduled_mode)
+
+        bad_state = HudFootprintsClaimState.from_params(
+            {"auto_claim_footprints_mode": "scheduled", "auto_claim_footprints_time": "25:99"}
+        )
+        self.assertTrue(bad_state.is_scheduled_mode)
+        self.assertEqual(bad_state.normalized_scheduled_time, DEFAULT_FOOTPRINTS_CLAIM_TIME)
+        logs: list[str] = []
+        rt = SimpleNamespace(log=lambda msg, detail=False: logs.append(msg))
+        self.assertEqual(warn_if_invalid_scheduled_footprints_time(rt, bad_state), (5, 50))
+        self.assertEqual(warn_if_invalid_scheduled_footprints_time(rt, bad_state), (5, 50))
+        self.assertEqual(len(logs), 1)
+        self.assertIn("25:99", logs[0])
+        self.assertIn(DEFAULT_FOOTPRINTS_CLAIM_TIME, logs[0])
+
+    def test_scheduled_trigger_mapping_across_midnight_and_daily_reset(self) -> None:
+        from datetime import datetime, timezone
+        from maapetit.agent.claim_assist import scheduled_claim_trigger_at
+        from maapetit.agent.daily.clock import SERVER_TIMEZONE, server_day_key
+
+        # Default 05:50 on game day 2026-04-10 (2026-04-10 06:00 .. 2026-04-11 05:59:59).
+        t_evening = datetime(2026, 4, 10, 22, 0, 0, tzinfo=SERVER_TIMEZONE)
+        t_before = datetime(2026, 4, 11, 5, 49, 59, tzinfo=SERVER_TIMEZONE)
+        t_exact = datetime(2026, 4, 11, 5, 50, 0, tzinfo=SERVER_TIMEZONE)
+        t_late = datetime(2026, 4, 11, 5, 55, 0, tzinfo=SERVER_TIMEZONE)
+        t_reset = datetime(2026, 4, 11, 6, 0, 0, tzinfo=SERVER_TIMEZONE)
+
+        expected_apr10_trigger = datetime(2026, 4, 11, 5, 50, 0, tzinfo=SERVER_TIMEZONE)
+        self.assertEqual(scheduled_claim_trigger_at(5, 50, t_evening), expected_apr10_trigger)
+        self.assertLess(t_evening, expected_apr10_trigger)
+        self.assertEqual(scheduled_claim_trigger_at(5, 50, t_before), expected_apr10_trigger)
+        self.assertLess(t_before, expected_apr10_trigger)
+        self.assertEqual(scheduled_claim_trigger_at(5, 50, t_exact), expected_apr10_trigger)
+        self.assertGreaterEqual(t_exact, expected_apr10_trigger)
+        self.assertEqual(scheduled_claim_trigger_at(5, 50, t_late), expected_apr10_trigger)
+        self.assertGreaterEqual(t_late, expected_apr10_trigger)
+
+        # At 06:00 the game day advances to 2026-04-11, pushing trigger to 2026-04-12 05:50.
+        self.assertEqual(server_day_key(t_reset), "2026-04-11")
+        self.assertEqual(
+            scheduled_claim_trigger_at(5, 50, t_reset),
+            datetime(2026, 4, 12, 5, 50, 0, tzinfo=SERVER_TIMEZONE),
+        )
+
+        # Evening target 23:50 belongs to the calendar day of server_day_start; 01:00 next morning is catch-up eligible.
+        t_2350 = datetime(2026, 4, 10, 23, 50, 0, tzinfo=SERVER_TIMEZONE)
+        t_0100 = datetime(2026, 4, 11, 1, 0, 0, tzinfo=SERVER_TIMEZONE)
+        self.assertEqual(scheduled_claim_trigger_at(23, 50, t_evening), t_2350)
+        self.assertEqual(scheduled_claim_trigger_at(23, 50, t_0100), t_2350)
+        self.assertGreaterEqual(t_0100, t_2350)
+
+        # UTC input converts cleanly to UTC+8 (21:50Z == next day 05:50+08:00).
+        t_utc = datetime(2026, 4, 10, 21, 50, 0, tzinfo=timezone.utc)
+        self.assertEqual(scheduled_claim_trigger_at(5, 50, t_utc), expected_apr10_trigger)
+
+    def test_scheduled_claim_waits_claims_once_persists_per_account_and_resets_at_0600(self) -> None:
+        from datetime import datetime
+        import tempfile
+        from maapetit.agent.account_state import load_account_state
+        from maapetit.agent.claim_assist import (
+            FOOTPRINTS_CLAIM_MODE_SCHEDULED,
+            FOOTPRINTS_SCHEDULED_STATE_KEY,
+            HudFootprintsClaimState,
+            is_scheduled_footprints_claim_due,
+            maybe_claim_hud_footprints,
+        )
+        from maapetit.agent.daily.clock import SERVER_TIMEZONE
+
+        if not self.vision.ready:
+            self.skipTest("gift_badge.png template missing")
+
+        hud_badged = self._frame_with_hud_badge(1108, 17)
+        hud_clean = np.full((720, 1280, 3), (95, 75, 45), dtype=np.uint8)
+        fp_screen = np.full((720, 1280, 3), (230, 235, 240), dtype=np.uint8)
+        rt = self._make_stub_runtime(hud_clean=hud_clean, fp_screen=fp_screen)
+        cur_dt = [datetime(2026, 4, 10, 22, 0, 0, tzinfo=SERVER_TIMEZONE)]
+        mono = [100.0]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = HudFootprintsClaimState(mode=FOOTPRINTS_CLAIM_MODE_SCHEDULED, scheduled_time="05:50")
+
+            # 1. Before 05:50 (even with bright badge): skipped without opening UI.
+            self.assertFalse(
+                is_scheduled_footprints_claim_due(
+                    state,
+                    now_fn=lambda: mono[0],
+                    server_now_fn=lambda: cur_dt[0],
+                    account_key="CN:1001",
+                    state_root=root,
+                )
+            )
+            res_early = maybe_claim_hud_footprints(
+                rt,
+                hud_badged,
+                self.vision,
+                state,
+                now_fn=lambda: mono[0],
+                server_now_fn=lambda: cur_dt[0],
+                account_key="CN:1001",
+                state_root=root,
+            )
+            self.assertFalse(res_early.triggered)
+            self.assertEqual(res_early.reason, "not_due")
+            self.assertEqual(rt.keys, [])
+
+            # 2. At 05:50 (even without badge): opens Footprints, claims, closes, persists for CN:1001.
+            cur_dt[0] = datetime(2026, 4, 11, 5, 50, 0, tzinfo=SERVER_TIMEZONE)
+            self.assertTrue(
+                is_scheduled_footprints_claim_due(
+                    state,
+                    now_fn=lambda: mono[0],
+                    server_now_fn=lambda: cur_dt[0],
+                    account_key="CN:1001",
+                    state_root=root,
+                )
+            )
+            with patch("maapetit.agent.claim_assist.claim_footprints_current_page", return_value=(2, 1)):
+                res_due = maybe_claim_hud_footprints(
+                    rt,
+                    hud_clean,
+                    self.vision,
+                    state,
+                    now_fn=lambda: mono[0],
+                    server_now_fn=lambda: cur_dt[0],
+                    account_key="CN:1001",
+                    state_root=root,
+                )
+            self.assertTrue(res_due.triggered)
+            self.assertEqual(res_due.reason, "claimed")
+            self.assertEqual(res_due.total_claimed, 3)
+            self.assertTrue(res_due.returned_to_hud)
+            self.assertEqual(rt.keys, [ord("L"), 27])
+
+            persisted = load_account_state(root)
+            self.assertNotIn("tasks", persisted)
+            self.assertIn("2026-04-10", persisted["accounts"]["CN:1001"][FOOTPRINTS_SCHEDULED_STATE_KEY])
+
+            # 3. Task restart / mode switch on same game day & same account -> skipped via persisted state.
+            cur_dt[0] = datetime(2026, 4, 11, 5, 55, 0, tzinfo=SERVER_TIMEZONE)
+            restarted_state = HudFootprintsClaimState(mode=FOOTPRINTS_CLAIM_MODE_SCHEDULED, scheduled_time="05:50")
+            self.assertFalse(
+                is_scheduled_footprints_claim_due(
+                    restarted_state,
+                    now_fn=lambda: mono[0],
+                    server_now_fn=lambda: cur_dt[0],
+                    account_key="CN:1001",
+                    state_root=root,
+                )
+            )
+            res_dup = maybe_claim_hud_footprints(
+                rt,
+                hud_badged,
+                self.vision,
+                restarted_state,
+                now_fn=lambda: mono[0],
+                server_now_fn=lambda: cur_dt[0],
+                account_key="CN:1001",
+                state_root=root,
+            )
+            self.assertFalse(res_dup.triggered)
+            self.assertEqual(res_dup.reason, "already_claimed_today")
+            self.assertEqual(len(rt.keys), 2)
+
+            # 4. Different account (CN:2002) on same game day -> isolated and still claims once.
+            acct_b_state = HudFootprintsClaimState(mode=FOOTPRINTS_CLAIM_MODE_SCHEDULED, scheduled_time="05:50")
+            with patch("maapetit.agent.claim_assist.claim_footprints_current_page", return_value=(1, 0)):
+                res_b = maybe_claim_hud_footprints(
+                    rt,
+                    hud_clean,
+                    self.vision,
+                    acct_b_state,
+                    now_fn=lambda: mono[0],
+                    server_now_fn=lambda: cur_dt[0],
+                    account_key="CN:2002",
+                    state_root=root,
+                )
+            self.assertTrue(res_b.triggered)
+            self.assertEqual(res_b.reason, "claimed")
+
+            # 5. Daily reset at 06:00 -> not due yet; next day late start 05:52 catch-up claims cleanly.
+            cur_dt[0] = datetime(2026, 4, 11, 6, 0, 0, tzinfo=SERVER_TIMEZONE)
+            self.assertFalse(
+                is_scheduled_footprints_claim_due(
+                    state,
+                    now_fn=lambda: mono[0],
+                    server_now_fn=lambda: cur_dt[0],
+                    account_key="CN:1001",
+                    state_root=root,
+                )
+            )
+            cur_dt[0] = datetime(2026, 4, 12, 5, 52, 0, tzinfo=SERVER_TIMEZONE)
+            with patch("maapetit.agent.claim_assist.claim_footprints_current_page", return_value=(0, 2)):
+                res_next = maybe_claim_hud_footprints(
+                    rt,
+                    hud_clean,
+                    self.vision,
+                    state,
+                    now_fn=lambda: mono[0],
+                    server_now_fn=lambda: cur_dt[0],
+                    account_key="CN:1001",
+                    state_root=root,
+                )
+            self.assertTrue(res_next.triggered)
+            self.assertEqual(res_next.reason, "claimed")
+            self.assertEqual(res_next.claimed_daily, 2)
+
+    def test_scheduled_claim_zero_rewards_marks_done_and_prunes_stale_days(self) -> None:
+        from datetime import datetime
+        import tempfile
+        from maapetit.agent.account_state import load_account_state, save_account_state
+        from maapetit.agent.claim_assist import (
+            FOOTPRINTS_CLAIM_MODE_SCHEDULED,
+            FOOTPRINTS_SCHEDULED_STATE_KEY,
+            HudFootprintsClaimState,
+            maybe_claim_hud_footprints,
+        )
+        from maapetit.agent.daily.clock import MAX_RETAINED_DAYS, SERVER_TIMEZONE
+
+        if not self.vision.ready:
+            self.skipTest("gift_badge.png template missing")
+
+        hud_clean = np.full((720, 1280, 3), (95, 75, 45), dtype=np.uint8)
+        fp_screen = np.full((720, 1280, 3), (230, 235, 240), dtype=np.uint8)
+        rt = self._make_stub_runtime(hud_clean=hud_clean, fp_screen=fp_screen)
+        cur_dt = datetime(2026, 4, 11, 5, 51, 0, tzinfo=SERVER_TIMEZONE)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stale_days = {f"2026-03-{d:02d}": {"status": "done"} for d in range(1, 17)}
+            save_account_state(
+                {
+                    "current_uid": "CN:999999",
+                    "accounts": {
+                        "CN:999999": {
+                            "redeemed_codes": ["TESTCODE"],
+                            FOOTPRINTS_SCHEDULED_STATE_KEY: stale_days,
+                        }
+                    },
+                },
+                root,
+            )
+
+            state = HudFootprintsClaimState(mode=FOOTPRINTS_CLAIM_MODE_SCHEDULED, scheduled_time="05:50")
+            with patch("maapetit.agent.claim_assist.claim_footprints_current_page", return_value=(0, 0)):
+                res = maybe_claim_hud_footprints(
+                    rt,
+                    hud_clean,
+                    self.vision,
+                    state,
+                    now_fn=lambda: 100.0,
+                    server_now_fn=lambda: cur_dt,
+                    state_root=root,
+                )
+            self.assertTrue(res.triggered)
+            self.assertEqual(res.reason, "nothing_claimed")
+            self.assertTrue(res.returned_to_hud)
+
+            # Confirmed 0-claim marks today done and won't re-open on same game day.
+            res2 = maybe_claim_hud_footprints(
+                rt,
+                hud_clean,
+                self.vision,
+                state,
+                now_fn=lambda: 500.0,
+                server_now_fn=lambda: cur_dt,
+                state_root=root,
+            )
+            self.assertFalse(res2.triggered)
+            self.assertEqual(res2.reason, "already_claimed_today")
+
+            saved = load_account_state(root)
+            bucket = saved["accounts"]["CN:999999"]
+            self.assertEqual(bucket["redeemed_codes"], ["TESTCODE"])
+            records = bucket[FOOTPRINTS_SCHEDULED_STATE_KEY]
+            self.assertEqual(len(records), MAX_RETAINED_DAYS)
+            self.assertIn("2026-04-10", records)
+            self.assertNotIn("2026-03-01", records)
+
+    def test_scheduled_claim_open_and_close_failures_retry_with_cooldown_and_cap(self) -> None:
+        from datetime import datetime
+        import tempfile
+        from maapetit.agent.claim_assist import (
+            FOOTPRINTS_CLAIM_MODE_SCHEDULED,
+            HudFootprintsClaimState,
+            is_scheduled_footprints_claimed_today,
+            maybe_claim_hud_footprints,
+        )
+        from maapetit.agent.daily.clock import SERVER_TIMEZONE
+
+        if not self.vision.ready:
+            self.skipTest("gift_badge.png template missing")
+
+        hud_clean = np.full((720, 1280, 3), (95, 75, 45), dtype=np.uint8)
+        fp_screen = np.full((720, 1280, 3), (230, 235, 240), dtype=np.uint8)
+        cur_dt = [datetime(2026, 4, 11, 5, 50, 0, tzinfo=SERVER_TIMEZONE)]
+        mono = [100.0]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # 1. Open failure: does not mark done, enforces cooldown, caps at scheduled_max_retries=2.
+            rt_fail_open = self._make_stub_runtime(hud_clean=hud_clean, fp_screen=fp_screen, can_open=False)
+            state_open = HudFootprintsClaimState(
+                mode=FOOTPRINTS_CLAIM_MODE_SCHEDULED,
+                scheduled_time="05:50",
+                scheduled_max_retries=2,
+                scheduled_retry_cooldown_s=60.0,
+            )
+            r1 = maybe_claim_hud_footprints(
+                rt_fail_open,
+                hud_clean,
+                self.vision,
+                state_open,
+                now_fn=lambda: mono[0],
+                server_now_fn=lambda: cur_dt[0],
+                account_key="CN:1001",
+                state_root=root,
+            )
+            self.assertTrue(r1.triggered)
+            self.assertEqual(r1.reason, "open_failed")
+            self.assertFalse(
+                is_scheduled_footprints_claimed_today(
+                    day_key="2026-04-10", account_key="CN:1001", root=root
+                )
+            )
+
+            mono[0] = 120.0
+            r_cd = maybe_claim_hud_footprints(
+                rt_fail_open,
+                hud_clean,
+                self.vision,
+                state_open,
+                now_fn=lambda: mono[0],
+                server_now_fn=lambda: cur_dt[0],
+                account_key="CN:1001",
+                state_root=root,
+            )
+            self.assertFalse(r_cd.triggered)
+            self.assertEqual(r_cd.reason, "retry_cooldown")
+
+            mono[0] = 170.0
+            r2 = maybe_claim_hud_footprints(
+                rt_fail_open,
+                hud_clean,
+                self.vision,
+                state_open,
+                now_fn=lambda: mono[0],
+                server_now_fn=lambda: cur_dt[0],
+                account_key="CN:1001",
+                state_root=root,
+            )
+            self.assertTrue(r2.triggered)
+            self.assertEqual(r2.reason, "open_failed")
+
+            mono[0] = 300.0
+            r3 = maybe_claim_hud_footprints(
+                rt_fail_open,
+                hud_clean,
+                self.vision,
+                state_open,
+                now_fn=lambda: mono[0],
+                server_now_fn=lambda: cur_dt[0],
+                account_key="CN:1001",
+                state_root=root,
+            )
+            self.assertFalse(r3.triggered)
+            self.assertEqual(r3.reason, "retry_exhausted")
+
+            # 2. Close failure: does not mark done, retries after cooldown and completes once close succeeds.
+            rt_fail_close = self._make_stub_runtime(
+                hud_clean=hud_clean, fp_screen=fp_screen, can_open=True, can_close=False
+            )
+            state_close = HudFootprintsClaimState(
+                mode=FOOTPRINTS_CLAIM_MODE_SCHEDULED,
+                scheduled_time="05:50",
+                scheduled_max_retries=2,
+                scheduled_retry_cooldown_s=60.0,
+            )
+            with patch("maapetit.agent.claim_assist.claim_footprints_current_page", return_value=(1, 0)):
+                rc1 = maybe_claim_hud_footprints(
+                    rt_fail_close,
+                    hud_clean,
+                    self.vision,
+                    state_close,
+                    now_fn=lambda: mono[0],
+                    server_now_fn=lambda: cur_dt[0],
+                    account_key="CN:2002",
+                    state_root=root,
+                )
+            self.assertTrue(rc1.triggered)
+            self.assertFalse(rc1.returned_to_hud)
+            self.assertEqual(rc1.reason, "close_failed")
+            self.assertFalse(
+                is_scheduled_footprints_claimed_today(
+                    day_key="2026-04-10", account_key="CN:2002", root=root
+                )
+            )
+
+            mono[0] = 400.0
+            rt_ok = self._make_stub_runtime(hud_clean=hud_clean, fp_screen=fp_screen)
+            with patch("maapetit.agent.claim_assist.claim_footprints_current_page", return_value=(0, 1)):
+                rc2 = maybe_claim_hud_footprints(
+                    rt_ok,
+                    hud_clean,
+                    self.vision,
+                    state_close,
+                    now_fn=lambda: mono[0],
+                    server_now_fn=lambda: cur_dt[0],
+                    account_key="CN:2002",
+                    state_root=root,
+                )
+            self.assertTrue(rc2.triggered)
+            self.assertTrue(rc2.returned_to_hud)
+            self.assertEqual(rc2.reason, "claimed")
+            self.assertTrue(
+                is_scheduled_footprints_claimed_today(
+                    day_key="2026-04-10", account_key="CN:2002", root=root
+                )
+            )
+
+    def test_scheduled_claim_background_input_uses_hud_ocr_entry_without_badge(self) -> None:
+        from datetime import datetime
+        import tempfile
+        from maapetit.agent.claim_assist import (
+            FOOTPRINTS_CLAIM_MODE_SCHEDULED,
+            HudFootprintsClaimState,
+            maybe_claim_hud_footprints,
+        )
+        from maapetit.agent.daily.clock import SERVER_TIMEZONE
+
+        if not self.vision.ready:
+            self.skipTest("gift_badge.png template missing")
+
+        hud_clean = np.full((720, 1280, 3), (95, 75, 45), dtype=np.uint8)
+        fp_screen = np.full((720, 1280, 3), (230, 235, 240), dtype=np.uint8)
+        rt_bg = self._make_stub_runtime(hud_clean=hud_clean, fp_screen=fp_screen, use_bg=True)
+        cur_dt = datetime(2026, 4, 11, 5, 50, 0, tzinfo=SERVER_TIMEZONE)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = HudFootprintsClaimState(mode=FOOTPRINTS_CLAIM_MODE_SCHEDULED, scheduled_time="05:50")
+            with patch("maapetit.agent.claim_assist.claim_footprints_current_page", return_value=(1, 1)):
+                res = maybe_claim_hud_footprints(
+                    rt_bg,
+                    hud_clean,
+                    self.vision,
+                    state,
+                    now_fn=lambda: 100.0,
+                    server_now_fn=lambda: cur_dt,
+                    account_key="CN:3003",
+                    state_root=Path(tmp),
+                )
+            self.assertTrue(res.triggered)
+            self.assertEqual(res.reason, "claimed")
+            self.assertEqual(res.total_claimed, 2)
+            # In background input mode, hotkey L is skipped and OCR entry click is used instead.
+            self.assertNotIn(ord("L"), rt_bg.keys)
+            self.assertTrue(rt_bg.clicks)
+
+    def test_scheduled_claim_options_schema_mcp_and_i18n_parity(self) -> None:
+        from maapetit import mcp as mcp_server
+
+        cfg = json.loads((ROOT / "tasks" / "Fishing.json").read_text(encoding="utf-8"))
+        zh = json.loads((ROOT / "resource" / "i18n" / "zh_cn.json").read_text(encoding="utf-8"))
+        en = json.loads((ROOT / "resource" / "i18n" / "en_us.json").read_text(encoding="utf-8"))
+        opts = cfg["option"]
+
+        for prefix, entry in (
+            ("CoastalFishing", "MaaPetit_CoastalFishing"),
+            ("InlandLakeFishing", "MaaPetit_InlandLakeFishing"),
+        ):
+            sw = opts[f"{prefix}_AutoClaimFootprints"]
+            self.assertEqual(sw["type"], "switch")
+            self.assertEqual(sw["default_case"], "No")
+            yes_case = next(c for c in sw["cases"] if c["name"] == "Yes")
+            self.assertEqual(yes_case["option"], [f"{prefix}_AutoClaimFootprintsMode"])
+
+            mode_opt = opts[f"{prefix}_AutoClaimFootprintsMode"]
+            self.assertEqual(mode_opt["type"], "select")
+            self.assertEqual(mode_opt["default_case"], "realtime")
+            sched_case = next(c for c in mode_opt["cases"] if c["name"] == "scheduled")
+            self.assertEqual(sched_case["option"], [f"{prefix}_AutoClaimFootprintsTime"])
+            self.assertEqual(
+                sched_case["pipeline_override"][entry]["custom_action_param"],
+                {"auto_claim_footprints_mode": "scheduled"},
+            )
+
+            time_opt = opts[f"{prefix}_AutoClaimFootprintsTime"]
+            self.assertEqual(time_opt["type"], "input")
+            inp = time_opt["inputs"][0]
+            self.assertEqual(inp["name"], "time")
+            self.assertEqual(inp["default"], "05:50")
+            self.assertEqual(inp["input_type"], "time")
+            self.assertEqual(
+                time_opt["pipeline_override"][entry]["custom_action_param"],
+                {"auto_claim_footprints_time": "{time}"},
+            )
+
+            for raw_key in (
+                mode_opt["label"],
+                mode_opt["description"],
+                *(c["label"] for c in mode_opt["cases"]),
+                time_opt["label"],
+                time_opt["description"],
+                inp["label"],
+                inp["pattern_msg"],
+            ):
+                self.assertTrue(raw_key.startswith("$"))
+                i18n_key = raw_key[1:]
+                self.assertTrue(zh.get(i18n_key), f"Missing zh_cn i18n key: {i18n_key}")
+                self.assertTrue(en.get(i18n_key), f"Missing en_us i18n key: {i18n_key}")
+
+        interface = mcp_server.load_interface()
+        mode_def = interface["options"]["CoastalFishing_AutoClaimFootprintsMode"]
+        time_def = interface["options"]["CoastalFishing_AutoClaimFootprintsTime"]
+        self.assertEqual(
+            mcp_server.checked_value("CoastalFishing_AutoClaimFootprintsMode", mode_def, "scheduled"),
+            {"type": "select", "caseName": "scheduled"},
+        )
+        self.assertEqual(
+            mcp_server.checked_value("CoastalFishing_AutoClaimFootprintsTime", time_def, {"time": "05:50"}),
+            {"type": "input", "values": {"time": "05:50"}},
+        )
+        self.assertEqual(
+            mcp_server.checked_value("CoastalFishing_AutoClaimFootprintsTime", time_def, {"time": "23:50"}),
+            {"type": "input", "values": {"time": "23:50"}},
+        )
+        for bad_time in ("", "24:00", "05:60", "5:5", "abc"):
+            with self.assertRaises(mcp_server.ToolError):
+                mcp_server.checked_value(
+                    "CoastalFishing_AutoClaimFootprintsTime", time_def, {"time": bad_time}
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

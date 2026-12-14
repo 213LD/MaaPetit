@@ -32,7 +32,9 @@ from maapetit.agent import debug_hud
 from maapetit.agent.claim_assist import (
     CollectionAssistVision,
     HudFootprintsClaimState,
+    is_scheduled_footprints_claim_due,
     maybe_claim_hud_footprints,
+    warn_if_invalid_scheduled_footprints_time,
 )
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.coastal_ai import get_fish_detector
@@ -1198,6 +1200,8 @@ def _fish_confirmed_target(
             if footprints_vision is not None and not runtime.stopped:
                 cap = runtime.capture()
                 if cap is not None:
+                    acct: object = getattr(stats_tracker, "account_key", None)
+                    fp_account = acct if (isinstance(acct, str) and acct and acct != "default") else None
                     maybe_claim_hud_footprints(
                         runtime,
                         cap,
@@ -1205,6 +1209,7 @@ def _fish_confirmed_target(
                         footprints_state,
                         adapter=adapter,
                         now_fn=task_time.monotonic,
+                        account_key=fp_account,
                     )
             return _FishAttemptOutcome("caught")
 
@@ -1614,7 +1619,9 @@ def run_inland_lake_fishing(
     route_end_mode = _normalize_route_end_mode(params.get("route_end_mode", "turnaround"))
     max_grid_steps = max(0, int(params.get("max_grid_steps", 0)))
     footprints_vision = CollectionAssistVision() if bool(params.get("auto_claim_footprints", False)) else None
-    footprints_state = HudFootprintsClaimState()
+    footprints_state = HudFootprintsClaimState.from_params(params)
+    if footprints_vision is not None:
+        warn_if_invalid_scheduled_footprints_time(runtime, footprints_state)
     sunrise_h, sunset_h, sun_ok = parse_sun_hours(params.get("sunrise"), params.get("sunset"))
     if not sun_ok:
         runtime.log(
@@ -1665,6 +1672,12 @@ def run_inland_lake_fishing(
             f"共抛竿 {counters.casts} 次，完成收竿 {counters.catches} 条{eat_note}{fp_note}{harvest_note}。"
         )
 
+    def _footprints_account_key() -> str | None:
+        acct: object = getattr(tracker, "account_key", None)
+        if isinstance(acct, str) and acct and acct != "default":
+            return acct
+        return None
+
     try:
         if not ensure_fishing_rod_equipped(runtime, adapter, f_vision):
             counters.telemetry_stop_reason = "rod_equip_failed"
@@ -1673,6 +1686,7 @@ def run_inland_lake_fishing(
         if footprints_vision is not None and not runtime.stopped:
             init_cap = runtime.capture()
             if init_cap is not None:
+                tracker.try_detect_account(runtime, frame=init_cap)
                 maybe_claim_hud_footprints(
                     runtime,
                     init_cap,
@@ -1680,6 +1694,7 @@ def run_inland_lake_fishing(
                     footprints_state,
                     adapter=adapter,
                     now_fn=task_time.monotonic,
+                    account_key=_footprints_account_key(),
                 )
 
         ok, start_reason, start_frame, light = patrol.startup(
@@ -1707,9 +1722,17 @@ def run_inland_lake_fishing(
         }.get(target_quality, target_quality)
         sprint_zh = "直道自动奔跑" if enable_sprint else "全程步行"
         seg_zh = f"AI 语义分割({inland_seg.backend})" if inland_seg is not None else "纯白线视觉"
+        if footprints_vision is not None and footprints_vision.ready:
+            fp_zh = (
+                f"，每日 {footprints_state.normalized_scheduled_time} 定时领足迹"
+                if footprints_state.is_scheduled_mode
+                else "，自动领足迹"
+            )
+        else:
+            fp_zh = ""
         runtime.log(
             f"鱼塘自动钓鱼已启动（{stop_policy.startup_target_note()}，抛竿策略：{cast_strategy.label_zh}，"
-            f"{quality_zh}，{end_mode_zh}，{sprint_zh}；"
+            f"{quality_zh}，{end_mode_zh}，{sprint_zh}{fp_zh}；"
             f"2D 连续沿线追踪 + {seg_zh}，{light_zh(light, sunrise_h, sunset_h)}）。"
         )
 
@@ -1759,6 +1782,35 @@ def run_inland_lake_fishing(
                 )
 
             now_t = task_time.monotonic()
+            if (
+                footprints_vision is not None
+                and footprints_vision.ready
+                and is_scheduled_footprints_claim_due(
+                    footprints_state,
+                    now_fn=lambda: now_t,
+                    account_key=_footprints_account_key(),
+                )
+            ):
+                patrol.stop_walk(adapter)
+                patrol.sync_sprint(runtime, adapter, frame, now_t, want=False)
+                fp_res = maybe_claim_hud_footprints(
+                    runtime,
+                    frame,
+                    footprints_vision,
+                    footprints_state,
+                    adapter=adapter,
+                    now_fn=task_time.monotonic,
+                    account_key=_footprints_account_key(),
+                )
+                if runtime.stopped:
+                    counters.stop_reason = "手动停止"
+                    return InlandLakeFishingResult(
+                        False, counters.catches, counters.casts, counters.eats, patrol.grid_steps, "stopped"
+                    )
+                if fp_res.triggered:
+                    patrol.restore_pitch_quick(runtime, adapter)
+                    continue
+
             seg_res = _segment_frame(frame)
             water_mask = seg_res.water_mask if (seg_res is not None and seg_res.water_px >= 2000) else None
             can_scan_fish = now_t >= skip_fish_until
