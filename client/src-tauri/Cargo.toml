@@ -3,7 +3,7 @@ members = [".", "crates/maapetit-core", "crates/maapetit-daemon"]
 resolver = "2"
 
 [workspace.package]
-version = "2.7.1-maapetit.27"
+version = "2.7.1-maapetit.28"
 
 [package]
 name = "mxu"
