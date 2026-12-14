@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
-import { Settings, X } from 'lucide-react';
+import { Images, Settings, X, type LucideIcon } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { GAME_ICONS } from '@/assets/gameIcons';
 import { useAppStore } from '@/stores/appStore';
@@ -17,7 +17,8 @@ interface SidebarNavItem {
   page: PageView;
   labelKey: string;
   fallback: string;
-  iconSrc: string;
+  iconSrc?: string;
+  icon?: LucideIcon;
   desktopOnly?: boolean;
 }
 
@@ -40,6 +41,13 @@ const COMMUNITY_TOOL_ITEMS: SidebarNavItem[] = [
     labelKey: 'residentAssist.title',
     fallback: '常驻辅助',
     iconSrc: GAME_ICONS.plan,
+    desktopOnly: true,
+  },
+  {
+    page: 'album',
+    labelKey: 'photoAlbum.navTitle',
+    fallback: '本地相册',
+    icon: Images,
     desktopOnly: true,
   },
   { page: 'statistics', labelKey: 'redesign.nav.statistics', fallback: '统计', iconSrc: GAME_ICONS.cards },
@@ -110,12 +118,23 @@ export function DesktopSidebar() {
             : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary font-medium',
         )}
       >
-        <img
-          src={item.iconSrc}
-          alt=""
-          aria-hidden="true"
-          className="w-[18px] h-[18px] shrink-0 object-contain select-none"
-        />
+        {item.iconSrc ? (
+          <img
+            src={item.iconSrc}
+            alt=""
+            aria-hidden="true"
+            className="w-[18px] h-[18px] shrink-0 object-contain select-none"
+          />
+        ) : item.icon ? (
+          <item.icon
+            className={clsx(
+              'w-[17px] h-[17px] shrink-0',
+              active ? 'text-accent' : 'text-text-muted',
+            )}
+            strokeWidth={1.8}
+            aria-hidden="true"
+          />
+        ) : null}
         <span className="flex-1 min-w-0 truncate">{t(item.labelKey, item.fallback)}</span>
       </button>
     );

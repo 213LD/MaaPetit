@@ -65,7 +65,8 @@ export type PageView =
   | 'neighbor'
   | 'creature'
   | 'starsea'
-  | 'assist';
+  | 'assist'
+  | 'album';
 
 // 定时执行状态信息
 export interface ScheduleExecutionInfo {
