@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
-import { Search, RefreshCw, Plus, ExternalLink, LayoutGrid, List, UserRound, Heart, Star, Copy, ChevronLeft, ChevronRight, Download, X, HandHeart, EyeOff, Check, MoreHorizontal, ShieldAlert, Flag } from 'lucide-react';
+import { useAppStore } from '@/stores/appStore';
+import { getConfiguredExternalNotificationConfigs } from '@/utils/notificationConfig';
+import { isTauri } from '@/utils/paths';
+import { Search, RefreshCw, Plus, ExternalLink, LayoutGrid, List, UserRound, Heart, Star, Copy, ChevronLeft, ChevronRight, Download, X, HandHeart, EyeOff, Check, MoreHorizontal, ShieldAlert, Flag, Bell } from 'lucide-react';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { MobileNavTrigger } from './shell/MobileNavTrigger';
 import { MobileSheet } from './shell/MobileSheet';
@@ -14,20 +17,33 @@ import { useAggregatorFeed, responseBelongsToWindow } from './aggregator/useAggr
 import { resolveAggregatorItemIcons } from './aggregator/aggregatorIcons';
 import { AggregatorItemVisual } from './aggregator/AggregatorItemVisual';
 import { isAggregatorFavorite, loadAggregatorFavorites, MAX_FAVORITES, toggleAggregatorFavorite } from './aggregator/aggregatorFavorites';
+import { AggregatorItemSubscriptionsPanel } from './aggregator/AggregatorItemSubscriptionsPanel';
+import {
+  AGGREGATOR_ITEM_SUBSCRIPTIONS_UPDATED,
+  loadAggregatorItemSubscriptions,
+  saveAggregatorItemSubscriptions,
+} from './aggregator/aggregatorItemSubscriptions';
+import type { AggregatorItemSubscription } from './aggregator/aggregatorItemSubscriptions';
 import { SelectDropdown } from './ui/SelectDropdown';
 import { getAggregatorErrorKey, getVegetableReportTarget } from './aggregator/aggregatorUtils';
 
 type Overlay = { type: 'identity' } | { type: 'publish' } | { type: 'confirm'; item: AggregatorItem; action: AggregatorMutateRequest } | { type: 'help'; item: AggregatorItem } | { type: 'offers'; item: AggregatorItem } | { type: 'matches'; items: AggregatorItem[] } | { type: 'report_risk'; item: AggregatorItem } | null;
+type AggregatorPanel = 'channel' | 'favorites' | 'subscriptions';
 const activeStatus = (item: AggregatorItem) => !['closed', 'fulfilled', 'sold_out', 'sold', 'completed'].includes(String(item.status ?? 'active'));
 
 export default function AggregatorPage() {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
+  const isDesktopRuntime = isTauri();
+  const externalNotification = useAppStore((state) => state.externalNotification);
+  const notificationConfigured = getConfiguredExternalNotificationConfigs(externalNotification).length > 0;
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [channel, setChannel] = useState<AggregatorChannel>('shop'), [search, setSearch] = useState(''), [debounced, setDebounced] = useState('');
   const [page, setPage] = useState(1), [limit, setLimit] = useState(24), [crop, setCrop] = useState(''), [flower, setFlower] = useState(''), [habitat, setHabitat] = useState(false), [order, setOrder] = useState<'asc' | 'desc'>('desc');
   const [view, setView] = useState<AggregatorViewMode>(loadSavedViewMode), [hiddenIds, setHiddenIds] = useState(getHiddenConsignmentIds), [offerIds, setOfferIds] = useState(getMyWantedOfferIds);
-  const [favorites, setFavorites] = useState(loadAggregatorFavorites), [showFavorites, setShowFavorites] = useState(false);
+  const [favorites, setFavorites] = useState(loadAggregatorFavorites), [activePanel, setActivePanel] = useState<AggregatorPanel>('channel');
+  const [subscriptionInitialItemName, setSubscriptionInitialItemName] = useState('');
+  const [subscriptions, setSubscriptions] = useState(loadAggregatorItemSubscriptions);
   useEffect(() => { if (!isMobile && mobileMoreOpen) setMobileMoreOpen(false); }, [isMobile, mobileMoreOpen]);
   const [overlay, setOverlay] = useState<Overlay>(null), [busyKeys, setBusyKeys] = useState<string[]>([]);
   const [localOrder, setLocalOrder] = useState<LocalItemOrder>('recent');
@@ -46,8 +62,22 @@ export default function AggregatorPage() {
   const cooldown = Math.max(0, Math.ceil(((response?.cooldownUntil ?? 0) - feed.now) / 1000));
   const nextReset = nextChannelResetMs(channel, feed.now);
   const switchChannel = (next: AggregatorChannel) => {
-    if (next === channel) { setShowFavorites(false); return; }
-    setChannel(next); setShowFavorites(false); setPage(1); setSearch(''); setDebounced(''); setCrop(''); setFlower(''); setLocalOrder('recent'); setOverlay(null);
+    if (next === channel) { setActivePanel('channel'); return; }
+    setChannel(next); setActivePanel('channel'); setPage(1); setSearch(''); setDebounced(''); setCrop(''); setFlower(''); setLocalOrder('recent'); setOverlay(null);
+  };
+  useEffect(() => {
+    const refreshSubscriptions = () => setSubscriptions(loadAggregatorItemSubscriptions());
+    window.addEventListener(AGGREGATOR_ITEM_SUBSCRIPTIONS_UPDATED, refreshSubscriptions);
+    return () => window.removeEventListener(AGGREGATOR_ITEM_SUBSCRIPTIONS_UPDATED, refreshSubscriptions);
+  }, []);
+  const saveSubscriptions = (next: AggregatorItemSubscription[]) => {
+    if (!saveAggregatorItemSubscriptions(next)) return false;
+    setSubscriptions(next);
+    return true;
+  };
+  const openSubscriptions = (itemName = '') => {
+    setActivePanel('subscriptions');
+    setSubscriptionInitialItemName(itemName);
   };
   const copy = async (value: string) => { if (await copyTextToClipboard(value)) toast.success(t('aggregator.copied')); else toast.error(t('aggregator.copyFailed')); };
   const toggleFavorite = (item: AggregatorItem) => {
@@ -64,17 +94,23 @@ export default function AggregatorPage() {
     }));
   };
   const searchFavoriteInShop = (itemName: string) => {
-    setChannel('shop'); setShowFavorites(false); setPage(1); setSearch(itemName); setDebounced(itemName); setCrop(''); setFlower(''); setHabitat(false); setLocalOrder('recent');
+    setChannel('shop'); setActivePanel('channel'); setPage(1); setSearch(itemName); setDebounced(itemName); setCrop(''); setFlower(''); setHabitat(false); setLocalOrder('recent');
   };
   const activateTabAt = (index: number) => {
-    if (index === AGGREGATOR_CHANNELS.length) setShowFavorites(true);
+    if (index === AGGREGATOR_CHANNELS.length) setActivePanel('favorites');
+    else if (index === AGGREGATOR_CHANNELS.length + 1) setActivePanel('subscriptions');
     else switchChannel(AGGREGATOR_CHANNELS[index]);
-    document.getElementById(index === AGGREGATOR_CHANNELS.length ? 'aggregator-tab-favorites' : `aggregator-tab-${AGGREGATOR_CHANNELS[index]}`)?.focus();
+    const targetId = index === AGGREGATOR_CHANNELS.length
+      ? 'aggregator-tab-favorites'
+      : index === AGGREGATOR_CHANNELS.length + 1
+        ? 'aggregator-tab-subscriptions'
+        : `aggregator-tab-${AGGREGATOR_CHANNELS[index]}`;
+    document.getElementById(targetId)?.focus();
   };
   const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
-    const count = AGGREGATOR_CHANNELS.length + 1;
+    const count = AGGREGATOR_CHANNELS.length + (isDesktopRuntime ? 2 : 1);
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? count - 1 : (index + (event.key === 'ArrowRight' ? 1 : count - 1)) % count;
     activateTabAt(next);
   };
@@ -117,6 +153,7 @@ export default function AggregatorPage() {
         const name = String(item.item_name ?? '').trim(), isFavorite = isAggregatorFavorite(favorites, name);
         return name ? <button type="button" className={`${buttonClass} !px-2.5 !py-1 !min-h-8 text-xs font-semibold ${isFavorite ? 'border-amber-400/50 bg-amber-400/10 text-amber-500' : ''}`} aria-label={t(isFavorite ? 'aggregator.removeFavorite' : 'aggregator.addFavorite')} aria-pressed={isFavorite} onClick={() => toggleFavorite(item)}><Star className={`w-3.5 h-3.5 ${isFavorite ? 'fill-amber-400 text-amber-400' : ''}`} /><span>{t(isFavorite ? 'aggregator.favorited' : 'aggregator.addFavorite')}</span></button> : null;
       })()}
+      {isDesktopRuntime && channel === 'shop' && String(item.item_name ?? '').trim() && <button type="button" className={`${buttonClass} !px-2.5 !py-1 !min-h-8 text-xs`} onClick={() => openSubscriptions(String(item.item_name ?? '').trim())} aria-label={t('aggregator.subscriptions.add')} title={t('aggregator.subscriptions.add')}><Bell className="w-3.5 h-3.5" /><span>{t('aggregator.subscriptions.add')}</span></button>}
       {channel === 'vegetable_price' && !ownerToken && activeStatus(item) && <button type="button" className={`${buttonClass} !px-2 !py-1 !min-h-8 text-xs text-text-muted hover:text-warning hover:border-warning/50`} onClick={() => setOverlay({ type: 'report_risk', item })} title={t('aggregator.reportRiskAction')}><Flag className="w-3 h-3" /><span>{t('aggregator.reportRiskAction')}</span></button>}
       {ownerToken && channel !== 'featured_flower' && activeStatus(item) && <button className={`${buttonClass} !px-2 !py-1 !min-h-8 text-xs`} onClick={() => setOverlay({ type: 'confirm', item, action: { action: closeAction, id, data: { ownerToken } } })}>{channel === 'vegetable_price' || channel === 'consignment' ? t('common.delete') : t('aggregator.closePost')}</button>}
       {channel === 'consignment' && <>
@@ -164,21 +201,22 @@ export default function AggregatorPage() {
         <MobileNavTrigger />
         <div role="tablist" aria-label={t('aggregator.channelsLabel')} className="mp-rail min-w-0">
           <div className="mp-rail-scroll">
-            {AGGREGATOR_CHANNELS.map((name, i) => <button key={name} id={`aggregator-tab-${name}`} role="tab" aria-selected={!showFavorites && channel === name} aria-controls="aggregator-panel" tabIndex={!showFavorites && channel === name ? 0 : -1} className={`mp-rail-tab ${!showFavorites && channel === name ? 'is-active' : ''}`} onClick={() => switchChannel(name)} onKeyDown={event => handleTabKeyDown(event, i)}>{t(`aggregator.channels.${name}`)}</button>)}
-            <button type="button" id="aggregator-tab-favorites" role="tab" aria-selected={showFavorites} aria-controls="aggregator-panel" tabIndex={showFavorites ? 0 : -1} className={`mp-rail-tab inline-flex items-center gap-1.5 ${showFavorites ? 'is-active' : ''}`} onClick={() => setShowFavorites(true)} onKeyDown={event => handleTabKeyDown(event, AGGREGATOR_CHANNELS.length)}><Star className={`w-3.5 h-3.5 ${showFavorites ? 'fill-amber-400 text-amber-400' : ''}`} /><span>{t('aggregator.favorites')}</span><span className="tabular-nums">{favorites.length}</span></button>
+            {AGGREGATOR_CHANNELS.map((name, i) => <button key={name} id={`aggregator-tab-${name}`} role="tab" aria-selected={activePanel === 'channel' && channel === name} aria-controls="aggregator-panel" tabIndex={activePanel === 'channel' && channel === name ? 0 : -1} className={`mp-rail-tab ${activePanel === 'channel' && channel === name ? 'is-active' : ''}`} onClick={() => switchChannel(name)} onKeyDown={event => handleTabKeyDown(event, i)}>{t(`aggregator.channels.${name}`)}</button>)}
+            <button type="button" id="aggregator-tab-favorites" role="tab" aria-selected={activePanel === 'favorites'} aria-controls="aggregator-panel" tabIndex={activePanel === 'favorites' ? 0 : -1} className={`mp-rail-tab inline-flex items-center gap-1.5 ${activePanel === 'favorites' ? 'is-active' : ''}`} onClick={() => setActivePanel('favorites')} onKeyDown={event => handleTabKeyDown(event, AGGREGATOR_CHANNELS.length)}><Star className={`w-3.5 h-3.5 ${activePanel === 'favorites' ? 'fill-amber-400 text-amber-400' : ''}`} /><span>{t('aggregator.favorites')}</span><span className="tabular-nums">{favorites.length}</span></button>
+            {isDesktopRuntime && <button type="button" id="aggregator-tab-subscriptions" role="tab" aria-selected={activePanel === 'subscriptions'} aria-controls="aggregator-panel" tabIndex={activePanel === 'subscriptions' ? 0 : -1} className={`mp-rail-tab inline-flex items-center gap-1.5 ${activePanel === 'subscriptions' ? 'is-active' : ''}`} onClick={() => { setSubscriptionInitialItemName(''); setActivePanel('subscriptions'); }} onKeyDown={event => handleTabKeyDown(event, AGGREGATOR_CHANNELS.length + 1)}><Bell className="w-3.5 h-3.5" /><span>{t('aggregator.subscriptions.title')}</span><span className="tabular-nums">{subscriptions.filter(item => !item.sentAt).length}</span></button>}
           </div>
         </div>
       </div>
       <div className="mp-page-header-right">
         {isMobile ? (
           <>
-            <button className="mp-icon-btn" disabled={showFavorites || feed.loading || cooldown > 0 || feed.resetPending} onClick={() => void feed.load(true)} title={cooldown ? `${cooldown}s` : t('aggregator.refresh')} aria-label={t('aggregator.refresh')}><RefreshCw className={`w-3.5 h-3.5 ${feed.loading ? 'animate-spin' : ''}`} /></button>
+            <button className="mp-icon-btn" disabled={activePanel !== 'channel' || feed.loading || cooldown > 0 || feed.resetPending} onClick={() => void feed.load(true)} title={cooldown ? `${cooldown}s` : t('aggregator.refresh')} aria-label={t('aggregator.refresh')}><RefreshCw className={`w-3.5 h-3.5 ${feed.loading ? 'animate-spin' : ''}`} /></button>
             <button className="mp-icon-btn" onClick={() => setMobileMoreOpen(true)} title={t('common.more', '更多')} aria-label={t('common.more', '更多')}><MoreHorizontal className="w-4 h-4" /></button>
             <button className="mp-btn mp-btn-sm mp-btn-primary aggregator-primary !px-2.5" onClick={() => setOverlay({ type: 'publish' })}><Plus className="w-3.5 h-3.5" /><span>{t('aggregator.publish')}</span></button>
           </>
         ) : (
           <>
-            <button className="mp-btn mp-btn-sm" disabled={showFavorites || feed.loading || cooldown > 0 || feed.resetPending} onClick={() => void feed.load(true)} title={cooldown ? `${cooldown}s` : t('aggregator.refresh')}><RefreshCw className={`w-3.5 h-3.5 ${feed.loading ? 'animate-spin' : ''}`} /><span>{cooldown ? `${cooldown}s` : t('aggregator.refresh')}</span></button>
+            <button className="mp-btn mp-btn-sm" disabled={activePanel !== 'channel' || feed.loading || cooldown > 0 || feed.resetPending} onClick={() => void feed.load(true)} title={cooldown ? `${cooldown}s` : t('aggregator.refresh')}><RefreshCw className={`w-3.5 h-3.5 ${feed.loading ? 'animate-spin' : ''}`} /><span>{cooldown ? `${cooldown}s` : t('aggregator.refresh')}</span></button>
             <button className="mp-btn mp-btn-sm" onClick={() => setOverlay({ type: 'identity' })}><UserRound className="w-3.5 h-3.5" /><span>{t('aggregator.identityTitle')}</span></button>
             <button className="mp-icon-btn" title={t('aggregator.openSite')} aria-label={t('aggregator.openSite')} onClick={() => void openExternalUrl(CHANNEL_SITE_URLS[channel]).catch(() => toast.error(t('aggregator.operationFailed')))}><ExternalLink className="w-3.5 h-3.5" /></button>
             <button className="mp-btn mp-btn-sm mp-btn-primary aggregator-primary" onClick={() => setOverlay({ type: 'publish' })}><Plus className="w-3.5 h-3.5" /><span>{t('aggregator.publish')}</span></button>
@@ -186,8 +224,8 @@ export default function AggregatorPage() {
         )}
       </div>
     </header>
-    <div id="aggregator-panel" role="tabpanel" aria-labelledby={showFavorites ? 'aggregator-tab-favorites' : `aggregator-tab-${channel}`} aria-busy={!showFavorites && feed.loading} className="flex-1 min-h-0 overflow-y-auto px-3 py-3 md:px-6 md:py-4 flex flex-col gap-3">
-      {showFavorites ? (
+    <div id="aggregator-panel" role="tabpanel" aria-labelledby={activePanel === 'subscriptions' ? 'aggregator-tab-subscriptions' : activePanel === 'favorites' ? 'aggregator-tab-favorites' : `aggregator-tab-${channel}`} aria-busy={activePanel === 'channel' && feed.loading} className="flex-1 min-h-0 overflow-y-auto px-3 py-3 md:px-6 md:py-4 flex flex-col gap-3">
+      {activePanel === 'subscriptions' ? <AggregatorItemSubscriptionsPanel subscriptions={subscriptions} initialItemName={subscriptionInitialItemName} onChange={saveSubscriptions} notificationConfigured={notificationConfigured} onOpenNotificationSettings={() => { const store = useAppStore.getState(); store.setSettingsTargetSection('notification'); store.setCurrentPage('settings'); }} /> : activePanel === 'favorites' ? (
         <section aria-labelledby="aggregator-favorites-heading" className="flex-1 flex flex-col gap-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2"><Star className="w-4 h-4 fill-amber-400 text-amber-400" /><h2 id="aggregator-favorites-heading" className="text-base font-semibold">{t('aggregator.favoritesTitle')}</h2></div>
@@ -321,7 +359,7 @@ export default function AggregatorPage() {
     </div>
     <footer className="h-12 shrink-0 border-t border-border bg-bg-canvas px-3 md:px-6 flex items-center justify-between gap-2 md:gap-3 text-xs text-text-muted">
       <div className="flex items-center gap-2 min-w-0 truncate">
-        {showFavorites ? <><span className="mp-pill mp-pill-accent">{t('aggregator.favorites')}</span><span className="tabular-nums font-medium text-text-secondary shrink-0">{t('aggregator.favoriteCount', { count: favorites.length })}</span></> : <>
+        {activePanel === 'subscriptions' ? <><span className="mp-pill mp-pill-accent">{t('aggregator.subscriptions.title')}</span><span className="tabular-nums font-medium text-text-secondary shrink-0">{t('aggregator.subscriptions.count', { count: subscriptions.length })}</span></> : activePanel === 'favorites' ? <><span className="mp-pill mp-pill-accent">{t('aggregator.favorites')}</span><span className="tabular-nums font-medium text-text-secondary shrink-0">{t('aggregator.favoriteCount', { count: favorites.length })}</span></> : <>
         <span className={`mp-pill shrink-0 ${response?.stale ? 'mp-pill-warn' : 'mp-pill-accent'}`} title={response?.degradedReason ?? undefined}>{t(`aggregator.sync.${response?.source ?? 'loading'}`)}</span>
         <span className="tabular-nums font-medium text-text-secondary shrink-0">{t('aggregator.total', { count: total })}</span>
         <span aria-hidden="true" className="hidden sm:inline">·</span>
@@ -329,7 +367,7 @@ export default function AggregatorPage() {
         {feed.status && <><span aria-hidden="true" className="hidden md:inline">·</span><span className="hidden md:inline tabular-nums">{t('aggregator.cacheStats', { hits: feed.status.totalCacheHits, requests: feed.status.totalUpstreamRequests })}</span></>}
         </>}
       </div>
-      {!showFavorites && <div className="flex items-center gap-1.5 md:gap-2 shrink-0"><SelectDropdown ariaLabel={t('aggregator.pageSize')} value={String(limit)} onChange={val => { setLimit(Number(val)); setPage(1); }} className="hidden sm:block w-[96px]" triggerClassName="!h-7 text-xs" minMenuWidth={108} options={PAGE_SIZE_OPTIONS.map(n => ({ value: String(n), label: t('aggregator.perPage', { count: n }) }))} /><button className="mp-icon-btn !w-7 !h-7" aria-label={t('aggregator.previousPage')} disabled={page <= 1 || feed.loading} onClick={() => setPage(p => p - 1)}><ChevronLeft className="w-3.5 h-3.5" /></button><span className="tabular-nums text-text-primary font-medium">{page} / {totalPages}</span><button className="mp-icon-btn !w-7 !h-7" aria-label={t('aggregator.nextPage')} disabled={page >= totalPages || feed.loading} onClick={() => setPage(p => p + 1)}><ChevronRight className="w-3.5 h-3.5" /></button></div>}
+      {activePanel === 'channel' && <div className="flex items-center gap-1.5 md:gap-2 shrink-0"><SelectDropdown ariaLabel={t('aggregator.pageSize')} value={String(limit)} onChange={val => { setLimit(Number(val)); setPage(1); }} className="hidden sm:block w-[96px]" triggerClassName="!h-7 text-xs" minMenuWidth={108} options={PAGE_SIZE_OPTIONS.map(n => ({ value: String(n), label: t('aggregator.perPage', { count: n }) }))} /><button className="mp-icon-btn !w-7 !h-7" aria-label={t('aggregator.previousPage')} disabled={page <= 1 || feed.loading} onClick={() => setPage(p => p - 1)}><ChevronLeft className="w-3.5 h-3.5" /></button><span className="tabular-nums text-text-primary font-medium">{page} / {totalPages}</span><button className="mp-icon-btn !w-7 !h-7" aria-label={t('aggregator.nextPage')} disabled={page >= totalPages || feed.loading} onClick={() => setPage(p => p + 1)}><ChevronRight className="w-3.5 h-3.5" /></button></div>}
     </footer>
     {isMobile && mobileMoreOpen && (
       <MobileSheet open onClose={() => setMobileMoreOpen(false)} title={t('aggregator.tabTitle', '聚合站')}>

@@ -14,8 +14,8 @@ async function deliver(
   configs: ExternalNotificationConfig[],
   source: DeliverySource,
   send: () => Promise<(ChannelDeliveryResult | LegacyChannelResult)[]>,
-): Promise<void> {
-  if (!configs.length) return;
+): Promise<boolean> {
+  if (!configs.length) return false;
   const generation = useAppStore.getState().beginNotificationDispatch(configs.map(({ id }) => id), source);
   let results: ChannelDeliveryResult[];
   try {
@@ -28,6 +28,7 @@ async function deliver(
     loggers.app.warn(i18n.t('notificationReport.reportDispatchError'));
   }
   useAppStore.getState().finishNotificationDispatch(generation, results, source);
+  return results.some(({ success }) => success);
 }
 
 export function dispatchExternalNotification(
@@ -35,18 +36,28 @@ export function dispatchExternalNotification(
   title: string,
   content: string,
   source: DeliverySource = 'run',
-  context?: { report: NotificationReport; delivery: ExternalNotificationDeliverySettings },
-): Promise<void> {
+  context?:
+    | { report: NotificationReport; delivery: ExternalNotificationDeliverySettings }
+    | { multilineContent: true },
+): Promise<boolean> {
   const enabledConfigs = configs.filter((config) => config.enabled !== false);
   return deliver(enabledConfigs, source, () => {
     let markdown: string | undefined;
     const channels = enabledConfigs.map((raw) => {
       const config = withFieldDefaults(raw);
       if (config.type !== 'qqBot' || config.format !== 'markdown') return config;
-      markdown ??= context
-        ? renderQqMarkdown(context.report, context.delivery)
-        : [title, content].map((line) =>
-            escapeQqLine(sanitizeNotificationText(line, 256, notificationSecrets(configs)))).join('\n');
+      const secrets = notificationSecrets(configs);
+      if (context && 'report' in context) {
+        markdown ??= renderQqMarkdown(context.report, context.delivery);
+      } else if (context?.multilineContent) {
+        markdown ??= [title, ...content.split(/\r?\n/)]
+          .map((line) => escapeQqLine(sanitizeNotificationText(line, 256, secrets)))
+          .join('\n');
+      } else {
+        markdown ??= [title, content]
+          .map((line) => escapeQqLine(sanitizeNotificationText(line, 256, secrets)))
+          .join('\n');
+      }
       return { ...config, qqMarkdown: markdown };
     });
     return invoke<ChannelDeliveryResult[]>('send_external_notifications_v2', { configs: channels, title, content });
@@ -55,7 +66,7 @@ export function dispatchExternalNotification(
 
 export async function testExternalNotification(config: ExternalNotificationConfig, locale?: string): Promise<void> {
   if (useAppStore.getState().notificationDeliveryHistory.pendingTests.has(config.id)) return;
-  return deliver([config], 'test', async () => [
+  await deliver([config], 'test', async () => [
     await invoke<ChannelDeliveryResult>('test_external_notification_v2', { config: withFieldDefaults(config), locale }),
   ]);
 }

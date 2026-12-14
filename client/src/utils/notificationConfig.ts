@@ -76,6 +76,20 @@ export function withFieldDefaults(config: ExternalNotificationConfig): ExternalN
   }
 }
 
+/** Channels eligible for user initiated reminders and other direct notifications. */
+export function getConfiguredExternalNotificationConfigs(
+  settings: ExternalNotificationSettings,
+): ExternalNotificationConfig[] {
+  if (!settings.delivery.enable) return [];
+  return settings.configs.filter((config) => {
+    if (config.enabled === false) return false;
+    if (config.type === 'qqBot') {
+      return Boolean(config.appId.trim() && config.appSecret.trim() && config.userOpenid.trim());
+    }
+    return Boolean(config.url.trim());
+  });
+}
+
 function normalizeSettings(
   raw: ExternalNotificationSettings | undefined,
   map: (value: string) => string,

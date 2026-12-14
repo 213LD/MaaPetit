@@ -38,6 +38,19 @@ it('keeps plain and webhook channels unchanged in a single batch', async () => {
   });
 });
 
+it('preserves multiline reminder lines without truncating the complete QQ Markdown message', async () => {
+  invoke.mockClear().mockResolvedValueOnce([]);
+  const content = Array.from({ length: 10 }, (_, index) => `物品${index + 1}\n星空码：CODE${index + 1}`).join('\n\n');
+  await dispatchExternalNotification([qq], '购物提醒', content, 'run', { multilineContent: true });
+
+  const args = invoke.mock.calls[0][1] as { configs: Array<{ qqMarkdown?: string }> };
+  const markdown = args.configs[0].qqMarkdown ?? '';
+  expect(markdown.split('\n')).toHaveLength(30);
+  expect(markdown).toContain('CODE10');
+  expect(markdown).toContain('物品1');
+  expect(markdown).not.toContain('……');
+});
+
 it('isolates invalid fields from neighboring channels and test sends', async () => {
   const plain = { ...qq, format: 'plain' } as const;
   const hook = { id: 'hook', type: 'customWebhook', url: 'https://example.org', headers: '', body: '' } as const;
