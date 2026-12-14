@@ -11,6 +11,7 @@ import {
   Bug,
   Info,
   BookOpen,
+  ScrollText,
 } from 'lucide-react';
 import clsx from 'clsx';
 
@@ -38,6 +39,7 @@ import {
 } from '@/services/silentUpdater';
 import { SwitchButton } from '@/components/FormControls';
 import { HelpTip } from '@/components/ui/HelpTip';
+import { ChangelogModal } from '../ChangelogModal';
 import { GithubTokenGuideDialog } from './GithubTokenGuideDialog';
 
 export function UpdateSection() {
@@ -115,6 +117,8 @@ export function UpdateSection() {
   );
   const [mirrorsError, setMirrorsError] = useState<string | null>(null);
   const [checkFailed, setCheckFailed] = useState(false);
+  const [showChangelogModal, setShowChangelogModal] = useState(false);
+  const closeChangelogModal = useCallback(() => setShowChangelogModal(false), []);
   const [showGithubGuide, setShowGithubGuide] = useState(false);
   const [, setDebugLog] = useState<string[]>([]);
 
@@ -529,7 +533,18 @@ export function UpdateSection() {
 
   return (
     <section id="section-update" className="space-y-4">
-      <h2 className="text-base font-bold text-text-primary">{t('mirrorChyan.title')}</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-base font-bold text-text-primary">{t('mirrorChyan.title')}</h2>
+        <button
+          type="button"
+          data-testid="open-changelog-from-update"
+          onClick={() => setShowChangelogModal(true)}
+          className="mp-btn mp-btn-sm"
+        >
+          <ScrollText className="w-3.5 h-3.5" aria-hidden="true" />
+          {t('changelog.viewButton')}
+        </button>
+      </div>
 
       {/* Linux 目前不发布可安装的更新包：把「检查更新」的语义说清楚，别让它看起来像能一键升级 */}
       {!platformCanInstall && (
@@ -1096,6 +1111,7 @@ export function UpdateSection() {
       )}
 
       <GithubTokenGuideDialog open={showGithubGuide} onClose={() => setShowGithubGuide(false)} />
+      {showChangelogModal && <ChangelogModal onClose={closeChangelogModal} />}
     </section>
   );
 }

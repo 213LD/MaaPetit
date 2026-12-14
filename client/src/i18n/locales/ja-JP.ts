@@ -284,6 +284,18 @@ export default {
       "updated": "{{version}} に更新しました",
       "gotIt": "確認しました"
   },
+  changelog: {
+      "viewButton": "更新履歴を見る",
+      "title": "更新履歴",
+      "currentTab": "現在のバージョン",
+      "historyTab": "過去のバージョン ({{count}})",
+      "currentBadge": "現在",
+      "versionCount": "全 {{count}} バージョン",
+      "unmatchedVersionHint": "現在のバージョン {{version}} の個別エントリが見つからないため、最新バージョンを表示しています。",
+      "loadFailed": "ローカルの更新履歴ファイル（CHANGELOG.md）を読み込めませんでした。",
+      "empty": "表示できる更新履歴がありません。",
+      "retry": "再読み込み"
+  },
   aggregator: {
     reportRiskAction: "通報時の注意",
     reportRiskBannerTitle: "価格投稿・通報の注意",

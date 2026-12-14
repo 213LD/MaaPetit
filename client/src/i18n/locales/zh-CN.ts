@@ -284,6 +284,18 @@ export default {
       "updated": "已更新至 {{version}}",
       "gotIt": "知道了"
   },
+  changelog: {
+      "viewButton": "查看更新日志",
+      "title": "更新日志",
+      "currentTab": "当前版本",
+      "historyTab": "历史版本 ({{count}})",
+      "currentBadge": "当前",
+      "versionCount": "共 {{count}} 个版本记录",
+      "unmatchedVersionHint": "当前版本 {{version}} 暂无独立日志条目，以下展示最新记录。",
+      "loadFailed": "无法读取本地更新日志文件（CHANGELOG.md）。",
+      "empty": "暂无可显示的更新日志内容。",
+      "retry": "重新加载"
+  },
   aggregator: {
     reportRiskAction: "虚假举报须知",
     reportRiskBannerTitle: "菜价上报与举报提示",

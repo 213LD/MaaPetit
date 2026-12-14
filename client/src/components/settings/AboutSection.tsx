@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Loader2, ExternalLink } from 'lucide-react';
+import { Loader2, ExternalLink, ScrollText } from 'lucide-react';
 import clsx from 'clsx';
 import { openUrl } from '@tauri-apps/plugin-opener';
 
 import { useAppStore } from '@/stores/appStore';
 import { useShallow } from 'zustand/react/shallow';
+import { ChangelogModal } from '../ChangelogModal';
 import { ManualWelcomeDialog } from '@/components/WelcomeDialog';
 import { getInterfaceLangKey } from '@/i18n';
 import { isTauri, loggers } from '@/utils';
@@ -41,6 +42,8 @@ export function AboutSection() {
     iconPath: undefined,
   });
   const [isLoading, setIsLoading] = useState(true);
+  const [showChangelogModal, setShowChangelogModal] = useState(false);
+  const closeChangelogModal = useCallback(() => setShowChangelogModal(false), []);
   const [showWelcomeDialog, setShowWelcomeDialog] = useState(false);
   const closeWelcomeDialog = useCallback(() => setShowWelcomeDialog(false), []);
 
@@ -154,7 +157,16 @@ export function AboutSection() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="open-changelog-from-about"
+              onClick={() => setShowChangelogModal(true)}
+              className="mp-btn mp-btn-sm"
+            >
+              <ScrollText className="w-3.5 h-3.5" aria-hidden="true" />
+              {t('changelog.viewButton')}
+            </button>
             {projectInterface?.welcome && (
               <button
                 type="button"
@@ -268,6 +280,7 @@ export function AboutSection() {
       {showWelcomeDialog && projectInterface?.welcome && (
         <ManualWelcomeDialog onClose={closeWelcomeDialog} />
       )}
+      {showChangelogModal && <ChangelogModal onClose={closeChangelogModal} />}
     </section>
   );
 }

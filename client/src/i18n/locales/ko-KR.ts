@@ -284,6 +284,18 @@ export default {
       "updated": "{{version}} 업데이트 완료",
       "gotIt": "확인"
   },
+  changelog: {
+      "viewButton": "변경 기록 보기",
+      "title": "변경 기록",
+      "currentTab": "현재 버전",
+      "historyTab": "이전 버전 ({{count}})",
+      "currentBadge": "현재",
+      "versionCount": "총 {{count}}개 버전 기록",
+      "unmatchedVersionHint": "현재 버전 {{version}}의 개별 기록이 없어 최신 버전을 표시합니다.",
+      "loadFailed": "로컬 변경 기록 파일(CHANGELOG.md)을 읽을 수 없습니다.",
+      "empty": "표시할 변경 기록이 없습니다.",
+      "retry": "다시 불러오기"
+  },
   aggregator: {
     reportRiskAction: "신고 유의사항",
     reportRiskBannerTitle: "시세 등록 및 신고 안내",
