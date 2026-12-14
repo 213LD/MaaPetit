@@ -928,7 +928,9 @@ pub fn on_task_start(instance_id: &str, maa_task_id: i64) {
             .fetch_add(1, Ordering::SeqCst)
             .wrapping_add(1);
         if let Some(run) = runs.get_mut(instance_id) {
-            let meta = run.metas.get(&maa_task_id).cloned().unwrap_or_default();
+            let Some(meta) = run.metas.get(&maa_task_id).cloned() else {
+                return; // 旧队列的延迟回调不能登记到新事务中。
+            };
             let span: sentry::TransactionOrSpan =
                 run.transaction.start_child("mxu.task", &meta.name).into();
             span.set_data("run_id", run.run_id.clone().into());
@@ -1202,10 +1204,12 @@ pub fn on_task_finished(instance_id: &str, maa_task_id: i64, success: bool) {
 
     let (report, route_telemetry_ctx) = if let Ok(mut runs) = RUNS.lock() {
         if let Some(run) = runs.get_mut(instance_id) {
+            let Some(task) = run.metas.remove(&maa_task_id) else {
+                return; // 该任务已结束，或实例已由新一轮接管。
+            };
             if !success {
                 run.has_failed = true;
             }
-            let task = run.metas.remove(&maa_task_id).unwrap_or_default();
             let runtime = run.task_runtime.remove(&maa_task_id);
             run.last_steps.remove(&maa_task_id);
             let failed_node_count = run.failed_nodes.remove(&maa_task_id).unwrap_or(0);
@@ -2376,6 +2380,11 @@ pub fn on_run_finished(instance_id: &str) {
     finish_run(instance_id, None);
 }
 
+/// 首批任务均未成功入队，不会有任务回调负责结束本轮事务。
+pub(super) fn on_run_start_failed(instance_id: &str) {
+    finish_run(instance_id, Some(SpanStatus::InternalError));
+}
+
 /// 用户取消 / 停止：以 cancelled 结束 Transaction。
 pub fn on_run_cancelled(instance_id: &str) {
     finish_run(instance_id, Some(SpanStatus::Cancelled));
@@ -2395,6 +2404,11 @@ fn finish_run(instance_id: &str, forced_status: Option<SpanStatus>) {
     let Ok(mut runs) = RUNS.lock() else {
         return;
     };
+    // 自然完成事件可能晚于新一轮投递。投递时持有 RUNS 锁，新登记的任务
+    // 尚未结算时不能按实例 ID 移除事务；显式取消和启动失败仍强制收尾。
+    if forced_status.is_none() && runs.get(instance_id).is_some_and(|run| !run.metas.is_empty()) {
+        return;
+    }
     let Some(mut run) = runs.remove(instance_id) else {
         return;
     };

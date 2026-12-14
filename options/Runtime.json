@@ -1,6 +1,7 @@
 {
   "global_option": [
     "FocusLostBehavior",
+    "TaskKeepAwake",
     "GameDisplayProfile",
     "MouseMotionSpeed",
     "DirectMLAcceleration",
@@ -12,6 +13,7 @@
       "label": "$setting.runtime_behavior.label",
       "option": [
         "FocusLostBehavior",
+        "TaskKeepAwake",
         "GameDisplayProfile",
         "MouseMotionSpeed",
         "DirectMLAcceleration",
@@ -60,6 +62,17 @@
             }
           }
         }
+      ]
+    },
+    "TaskKeepAwake": {
+      "type": "select",
+      "label": "$option.TaskKeepAwake.label",
+      "description": "$option.TaskKeepAwake.description",
+      "default_case": "System",
+      "cases": [
+        { "name": "Off", "label": "$option.TaskKeepAwake.case.Off" },
+        { "name": "System", "label": "$option.TaskKeepAwake.case.System" },
+        { "name": "Display", "label": "$option.TaskKeepAwake.case.Display" }
       ]
     },
     "GameDisplayProfile": {

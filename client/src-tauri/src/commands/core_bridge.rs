@@ -423,9 +423,10 @@ pub fn maa_stop_task(
     events: State<'_, Arc<EventBus>>,
     state: State<'_, Arc<MaaState>>,
     instance_id: String,
-) -> Result<(), String> {
-    let result = maa_core::stop_task_impl(&state, &instance_id);
-    if result.is_ok() {
+    stop_token: Option<String>,
+) -> Result<Option<String>, String> {
+    let result = maa_core::stop_task_impl(&state, &instance_id, stop_token.as_deref());
+    if matches!(&result, Ok(Some(_))) {
         emit_state_changed(&events, &instance_id, "task-stopped");
     }
     result
@@ -527,6 +528,7 @@ pub async fn maa_start_tasks(
     tcp_compat_mode: bool,
     pi_envs: Option<HashMap<String, String>>,
     reset_state: Option<bool>,
+    keep_awake: Option<String>,
     controller_info: Option<ControllerInfo>,
 ) -> Result<Vec<i64>, String> {
     maa_agent::start_tasks_impl(
@@ -540,6 +542,7 @@ pub async fn maa_start_tasks(
             tcp_compat_mode,
             pi_envs,
             reset_state: reset_state.unwrap_or(true),
+            keep_awake,
             controller_info,
         },
     )
@@ -550,8 +553,9 @@ pub async fn maa_start_tasks(
 pub fn maa_stop_agent(
     state: State<'_, Arc<MaaState>>,
     instance_id: String,
-) -> Result<(), String> {
-    maa_agent::stop_agent_impl(&state, &instance_id)
+    stop_token: Option<String>,
+) -> Result<bool, String> {
+    maa_agent::stop_agent_if_current(&state, &instance_id, stop_token.as_deref())
 }
 
 // ============================================================================

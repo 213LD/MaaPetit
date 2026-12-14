@@ -4,7 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // 这里把窗口/后端相关依赖整体挡掉，只保留状态迁移本身可观察。
 const mocks = vi.hoisted(() => ({
   setExplorationEnabledPreference: vi.fn(),
-  getAllStates: vi.fn(async () => null),
+  getAllStates: vi.fn<() => Promise<{ instances: Record<string, { isRunning: boolean }> } | null>>(async () => null),
+  globalOptionValues: {} as Record<string, { type: 'select'; caseName: string }>,
+  startTasks: vi.fn(async () => [42]),
   stopInstanceTasks: vi.fn(async () => true),
 }));
 
@@ -14,7 +16,12 @@ vi.mock('@/stores/appStore', () => ({
       instances: [],
       explorationSettings: { autoDaily: true },
       maaInitialized: true,
-      projectInterface: null,
+      projectInterface: { controller: [], resource: [{ name: 'default' }], task: [] },
+      globalOptionValues: mocks.globalOptionValues,
+      interfaceTranslations: {},
+      registerCtrlIdName: vi.fn(),
+      registerEntryTaskName: vi.fn(),
+      registerTaskIdName: vi.fn(),
       activeInstanceId: '',
       selectedController: {},
       hdrCaptureMode: 'off',
@@ -28,24 +35,28 @@ vi.mock('@/stores/appStore', () => ({
 vi.mock('../src/services/maaService', () => ({
   maaService: {
     getAllStates: mocks.getAllStates,
+    connectController: vi.fn(async () => 1),
+    loadResource: vi.fn(async () => [2]),
+    startTasks: mocks.startTasks,
     init: vi.fn(async () => undefined),
     destroyInstance: vi.fn(async () => undefined),
     createInstance: vi.fn(async () => undefined),
   },
 }));
 
+vi.mock('../src/services/displayProfileService', () => ({ syncDisplayProfile: vi.fn() }));
 vi.mock('../src/services/taskStopService', () => ({ stopInstanceTasks: mocks.stopInstanceTasks }));
 vi.mock('../src/services/taskService', () => ({ taskService: {} }));
 vi.mock('@/components/connection/callbackCache', () => ({
   startGlobalCallbackListener: vi.fn(),
-  waitForCtrlResult: vi.fn(async () => null),
-  waitForResResult: vi.fn(async () => null),
+  waitForCtrlResult: vi.fn(async () => 'succeeded'),
+  waitForResResult: vi.fn(async () => 'succeeded'),
 }));
 vi.mock('@/utils/controller', () => ({
-  connectPreferredController: vi.fn(async () => null),
+  connectPreferredController: vi.fn(async () => ({ config: {} })),
   getLinuxDiscoveryNeeds: () => null,
   requiresUnlockedWorkstation: () => false,
-  resolvePreferredController: () => null,
+  resolvePreferredController: () => ({ type: 'Win32', name: 'test' }),
 }));
 vi.mock('@/utils/resourcePath', () => ({ computeResourcePaths: () => [] }));
 vi.mock('@/utils/pipelineOverride', () => ({ generateTaskPipelineOverride: () => undefined }));
@@ -74,13 +85,44 @@ import {
   explorationEnabled,
   explorationOwnsWindow,
   initializeExploration,
+  queueWindowWork,
   resumeExplorationAfterUpdate,
   setExplorationEnabled,
   suspendExplorationForUpdate,
   useExplorationStore,
 } from '@/services/explorationService';
 
+import { EXPLORATION_INSTANCE_ID } from '@/types/exploration';
+
 const status = () => useExplorationStore.getState().status;
+
+it('does not restart a running assist for queue power changes, but still applies game settings', async () => {
+  mocks.getAllStates.mockResolvedValue({ instances: { [EXPLORATION_INSTANCE_ID]: { isRunning: true } } });
+  const reconcile = async () => {
+    initializeExploration(true);
+    await queueWindowWork(async () => {});
+    expect(status()).toBe('running');
+  };
+  try {
+    await reconcile();
+    for (const caseName of ['Off', 'Display', 'System']) {
+      mocks.globalOptionValues.TaskKeepAwake = { type: 'select', caseName };
+      await reconcile();
+    }
+    expect(mocks.stopInstanceTasks).not.toHaveBeenCalled();
+    expect(mocks.startTasks).toHaveBeenCalledTimes(1);
+
+    mocks.globalOptionValues.FocusLostBehavior = { type: 'select', caseName: 'Return' };
+    await reconcile();
+    expect(mocks.stopInstanceTasks).toHaveBeenCalledTimes(1);
+    expect(mocks.startTasks).toHaveBeenCalledTimes(2);
+  } finally {
+    setExplorationEnabled(false);
+    await queueWindowWork(async () => {});
+    mocks.getAllStates.mockResolvedValue(null);
+    mocks.globalOptionValues = {};
+  }
+});
 
 describe('resident assist suspension around update install', () => {
   beforeEach(async () => {

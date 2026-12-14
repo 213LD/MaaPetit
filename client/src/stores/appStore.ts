@@ -2024,7 +2024,7 @@ export const useAppStore = create<AppState>()(
     // 返回 false）。任务相关事件和初始化恢复时不传此选项，以后端为准。
     restoreBackendStates: (states, options) =>
       set((currentState) => {
-        const skipRunning = options?.skipRunningState ?? false;
+        const skipRunning = (id: string) => options?.skipRunningState || options?.skipRunningFor?.has(id);
         const connectionStatus: Record<string, ConnectionStatus> = {};
         const resourceLoaded: Record<string, boolean> = {};
         const taskStatus: Record<string, TaskStatus | null> = {};
@@ -2038,7 +2038,7 @@ export const useAppStore = create<AppState>()(
         const mappedInstances = currentState.instances.map((instance) => {
           const backendState = states.instances[instance.id];
           if (backendState) {
-            const isRunning = skipRunning ? instance.isRunning : backendState.isRunning;
+            const isRunning = skipRunning(instance.id) ? instance.isRunning : backendState.isRunning;
             if (isRunning !== instance.isRunning) {
               instancesChanged = true;
               return { ...instance, isRunning };
@@ -2073,7 +2073,7 @@ export const useAppStore = create<AppState>()(
             instanceCurrentTaskIndex[instanceId] = trs.currentTaskIndex ?? 0;
 
             // 映射 overall_status → instanceTaskStatus
-            if (skipRunning) {
+            if (skipRunning(instanceId)) {
               const existing = currentState.instanceTaskStatus[instanceId];
               if (existing) {
                 taskStatus[instanceId] = existing;

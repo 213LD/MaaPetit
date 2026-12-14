@@ -177,6 +177,22 @@ describe('idle release keeps the run results', () => {
     ]);
   });
 
+  it('applies a completion without resetting a concurrently starting instance', () => {
+    const current = { ...useAppStore.getState().instances[0], isRunning: true };
+    useAppStore.setState({
+      instances: [current, { ...current, id: 'other' }],
+      instanceTaskStatus: { [ID]: 'Running', other: 'Running' },
+    });
+    const snapshot = backendStates(true);
+    useAppStore.getState().restoreBackendStates(
+      { ...snapshot, instances: { ...snapshot.instances, other: snapshot.instances[ID] } },
+      { skipRunningFor: new Set(['other']) },
+    );
+    const state = useAppStore.getState();
+    expect(state.instances.map((i) => i.isRunning)).toEqual([false, true]);
+    expect(state.instanceTaskStatus).toEqual({ [ID]: 'Succeeded', other: 'Running' });
+  });
+
   it('still clears the run results on a full disconnect', () => {
     useAppStore.getState().setInstanceConnectionStatus(ID, 'Disconnected');
 

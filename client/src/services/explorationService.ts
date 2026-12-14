@@ -111,9 +111,11 @@ async function reconcile() {
     ? state.selectedController[state.activeInstanceId]
     : undefined;
   // 切换控制器/GameScope 实例/Portal 时必须重连，不能只比较辅助开关。
+  // 防睡眠只作用于任务队列，不能因切换该选项重启常驻辅助。
+  const { TaskKeepAwake: _keepAwake, ...assistOptions } = state.globalOptionValues;
   const signature = JSON.stringify([
     state.explorationSettings,
-    state.globalOptionValues,
+    assistOptions,
     preferredName || activeInstance?.controllerName || '',
     activeInstance?.savedDevice ?? null,
   ]);
@@ -211,7 +213,7 @@ async function reconcile() {
   needsStop = true;
   const ids = await maaService.startTasks(instanceId, [{
     entry: 'MaaPetit_Exploration', task_name: 'exploration', selected_task_id: instanceId,
-    pipeline_override: generateTaskPipelineOverride(task, runtimeInterface, controller.name, resource.name, state.globalOptionValues),
+    pipeline_override: generateTaskPipelineOverride(task, runtimeInterface, controller.name, resource.name, assistOptions),
   }], normalizeAgentConfigs(pi.agent), state.basePath, state.tcpCompatMode, envs, { name: controller.name, type: controller.type });
   ids.forEach((id) => state.registerTaskIdName(id, assistTaskLabel));
   active = true;

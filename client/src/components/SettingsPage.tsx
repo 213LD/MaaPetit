@@ -14,7 +14,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { getInterfaceLangKey } from '@/i18n';
 import type { CustomAccent } from '@/themes';
 import type { InterfaceSettingSection, ProjectInterface } from '@/types/interface';
-import { isTauri } from '@/utils/paths';
+import { isTauri, isWindowsOS } from '@/utils/paths';
 import { HelpTip } from '@/components/ui/HelpTip';
 import { ConfirmDialog } from './ConfirmDialog';
 import { OptionEditor } from './OptionEditor';
@@ -69,7 +69,10 @@ function TaskSettingsSection({
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(section.default_expand ?? true);
   const optionKeys = section.option || [];
-  const availableOptionKeys = optionKeys.filter((key) => !!projectInterface?.option?.[key]);
+  const backendOS = useAppStore((state) => state.backendOS);
+  const availableOptionKeys = optionKeys.filter(
+    (key) => !!projectInterface?.option?.[key] && (key !== 'TaskKeepAwake' || isWindowsOS(backendOS)),
+  );
 
   return (
     <details

@@ -71,6 +71,16 @@ Control what happens when you click into another window while tasks are running 
 > [!WARNING]
 > Tasks that require continuous foreground camera movement or character steering (3D Auto-Navigation, Galactic Bazaar Daily Social when departing from your home planet, and all Auto-Fishing modes) are marked **Foreground only** and skipped automatically while `Background Mode` is selected. Switch back to `Auto-Pause` or `Refocus Game` before running them.
 
+## Prevent sleep while tasks run (Windows)
+
+Choose **Settings → Task Settings → Runtime Behavior → Prevent sleep while tasks run**. Changes apply to the next queue. For WebUI, the setting applies to the computer running the tasks.
+
+- **Off**: Follow the Windows power plan.
+- **Keep the system awake (default)**: Prevent idle sleep while allowing the display to turn off.
+- **Keep the system and display awake**: Use this if capture fails when the display turns off.
+
+The request ends when the queue finishes or stops. It does not change your power plan, keep the system awake for resident assists or pending schedules, or wake a sleeping PC. Manual sleep, lid actions, low battery protection, and screen locking remain under system control.
+
 ## Mouse/Camera Motion Style
 
 Every simulated camera turn and mouse correction (coastline steering, 180-degree turnarounds, reticle aiming, beacon tracking) is paced by **Settings -> Task Settings -> Runtime Behavior -> Mouse/Camera Motion Style**:

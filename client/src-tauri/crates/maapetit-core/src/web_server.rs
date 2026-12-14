@@ -26,7 +26,7 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use crate::commands::{
     aggregator::{AggregatorError, AggregatorFetchRequest, AggregatorMutateRequest, AggregatorState},
     app_config::AppConfigState,
-    maa_agent::{start_tasks_impl, stop_agent_impl, TaskStart},
+    maa_agent::{start_tasks_impl, stop_agent_if_current, TaskStart},
     maa_core::{
         connect_controller_impl, destroy_instance_impl, diagnose_win32_windows_impl,
         find_adb_devices_impl, find_gamescope_instances_impl, find_win32_windows_impl,
@@ -1653,6 +1653,8 @@ struct StartTasksRequest {
     pi_envs: Option<std::collections::HashMap<String, String>>,
     #[serde(default)]
     reset_state: Option<bool>,
+    #[serde(default)]
+    keep_awake: Option<String>,
     /// 当前 controller 描述，仅用于遥测埋点
     #[serde(default)]
     controller_info: Option<ControllerInfo>,
@@ -1750,6 +1752,7 @@ async fn handle_start_tasks(
             tcp_compat_mode: body.tcp_compat_mode.unwrap_or(false),
             pi_envs: body.pi_envs,
             reset_state: body.reset_state.unwrap_or(true),
+            keep_awake: body.keep_awake,
             controller_info: body.controller_info,
         },
     )
@@ -1764,17 +1767,24 @@ async fn handle_start_tasks(
     }
 }
 
+#[derive(serde::Deserialize)]
+struct StopQuery {
+    stop_token: Option<String>,
+}
+
 /// POST /api/maa/instances/:id/tasks/stop
 /// 停止当前实例的任务
 async fn handle_stop_task(
     State(state): State<WebState>,
     axum::extract::Path(instance_id): axum::extract::Path<String>,
+    Query(query): Query<StopQuery>,
 ) -> impl IntoResponse {
-    match stop_task_impl(&state.maa_state, &instance_id) {
-        Ok(()) => {
+    match stop_task_impl(&state.maa_state, &instance_id, query.stop_token.as_deref()) {
+        Ok(Some(token)) => {
             emit_state_changed(&state.events, &instance_id, "task-stopped");
-            Json(serde_json::json!({ "ok": true })).into_response()
+            Json(serde_json::json!({ "ok": true, "stopToken": token })).into_response()
         }
+        Ok(None) => Json(serde_json::json!({ "ok": false })).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e })),
@@ -1817,9 +1827,10 @@ async fn handle_override_pipeline(
 async fn handle_stop_agent(
     State(state): State<WebState>,
     axum::extract::Path(instance_id): axum::extract::Path<String>,
+    Query(query): Query<StopQuery>,
 ) -> impl IntoResponse {
-    match stop_agent_impl(&state.maa_state, &instance_id) {
-        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+    match stop_agent_if_current(&state.maa_state, &instance_id, query.stop_token.as_deref()) {
+        Ok(ok) => Json(serde_json::json!({ "ok": ok })).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e })),
