@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import en from '@/i18n/locales/en-US';
 import ja from '@/i18n/locales/ja-JP';
 import ko from '@/i18n/locales/ko-KR';
@@ -13,6 +16,7 @@ import { creatures, creatureSets, filterCreatures, type CreatureFilters } from '
 import { cropDetails, recipesForCrop } from '@/utils/handbookCrops';
 import { flowerTargets } from '@/utils/handbookFlowers';
 import { resolveHandbookIcon } from '@/utils/handbookIcons';
+import { HandbookItemIcon } from '@/components/handbook/HandbookItemIcon';
 import { filterNeighbors, getCompanions, neighbors } from '@/utils/handbookNeighbors';
 import { filterIslets, galaxies, getIsletCreatureIds, getIsletTiers, getSimilarIslets, isletById, islets, isletsForCreature, regions, starItems, starMaps } from '@/utils/handbookStarsea';
 
@@ -44,6 +48,23 @@ describe('handbook catalog integration', () => {
       ...Object.values(starItems).map((item) => item['zh-CN']),
     ];
     expect(names.filter((name) => !resolveHandbookIcon(name))).toEqual([]);
+  });
+
+  it('uses the canonical Wiki file hash path for every creature portrait', async () => {
+    const { default: iconPaths } = await import('@/data/aggregatorWikiIcons.json');
+    for (const creature of creatures) {
+      const name = creature.names['zh-CN'];
+      const hash = createHash('md5').update(name + '.png').digest('hex');
+      expect(iconPaths[name], name).toMatch(new RegExp('^' + hash[0] + '/' + hash.slice(0, 2) + '/'));
+    }
+  });
+
+  it('renders a clear image placeholder for an unmapped handbook item', () => {
+    const markup = renderToStaticMarkup(
+      createElement(HandbookItemIcon, { name: '未收录的手册图片' }),
+    );
+    expect(markup).toContain('lucide-image-off');
+    expect(markup).not.toContain('<img');
   });
 
   it('keeps the 165 existing recipes, with 146 enriched recipes and price-sorted slots', () => {
