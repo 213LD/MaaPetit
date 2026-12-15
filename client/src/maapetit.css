@@ -1617,20 +1617,461 @@ html.dark .mp-heart-btn {
 
 /* Cooking Recipe Ingredient Rarity Chips */
 .mp-ing-chip-gold {
-  background: rgba(245, 177, 74, 0.14);
-  border: 1px solid rgba(245, 177, 74, 0.38);
+  background: #fff8e6;
+  border: 1px solid #f0cf82;
   color: #925c0b;
 }
 html.dark .mp-ing-chip-gold {
-  color: #f6c473;
+  background: rgba(245, 177, 74, 0.14);
+  border-color: rgba(245, 177, 74, 0.38);
+  color: #f7ca7c;
 }
 .mp-ing-chip-purple {
-  background: rgba(168, 122, 255, 0.14);
-  border: 1px solid rgba(168, 122, 255, 0.36);
+  background: #f5effe;
+  border: 1px solid #d8c2f8;
   color: #6d31c8;
 }
 html.dark .mp-ing-chip-purple {
-  color: #c9abff;
+  background: rgba(168, 122, 255, 0.15);
+  border-color: rgba(168, 122, 255, 0.38);
+  color: #d1b5ff;
+}
+
+/* Artideck Cooking Recipe Catalog (Grid + Container-Query L1/L2/Mobile List) */
+.mp-cook-thumb-normal {
+  background: #edf5ff;
+  border: 1px solid #c5ddfc;
+}
+html.dark .mp-cook-thumb-normal {
+  background: rgba(96, 165, 250, 0.16);
+  border-color: rgba(96, 165, 250, 0.36);
+}
+.mp-cook-thumb-purple {
+  background: #f5effe;
+  border: 1px solid #d8c2f8;
+}
+html.dark .mp-cook-thumb-purple {
+  background: rgba(168, 122, 255, 0.15);
+  border-color: rgba(168, 122, 255, 0.38);
+}
+.mp-cook-thumb-gold {
+  background: #fff8e6;
+  border: 1px solid #f0cf82;
+}
+html.dark .mp-cook-thumb-gold {
+  background: rgba(245, 177, 74, 0.14);
+  border-color: rgba(245, 177, 74, 0.38);
+}
+
+.mp-cook-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1.5px 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 15px;
+  font-weight: 500;
+  background: var(--color-bg-panel);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.mp-cook-tag.is-normal {
+  background: #edf5ff;
+  color: #2563eb;
+  font-weight: 600;
+}
+html.dark .mp-cook-tag.is-normal {
+  background: rgba(96, 165, 250, 0.16);
+  color: #93c5fd;
+}
+.mp-cook-tag.is-purple {
+  background: #f5effe;
+  color: #6d31c8;
+  font-weight: 600;
+}
+html.dark .mp-cook-tag.is-purple {
+  background: rgba(168, 122, 255, 0.15);
+  color: #d1b5ff;
+}
+.mp-cook-tag.is-gold {
+  background: #fff8e6;
+  color: #925c0b;
+  font-weight: 600;
+}
+html.dark .mp-cook-tag.is-gold {
+  background: rgba(245, 177, 74, 0.14);
+  color: #f7ca7c;
+}
+.mp-cook-tag.is-custom {
+  background: var(--mp-accent-soft);
+  color: var(--color-accent-hover);
+  font-weight: 600;
+}
+html.dark .mp-cook-tag.is-custom {
+  color: var(--color-accent);
+}
+
+.mp-cook-check {
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 140ms var(--mp-ease), border-color 140ms var(--mp-ease), color 140ms var(--mp-ease), box-shadow 140ms var(--mp-ease);
+}
+.mp-cook-check.on {
+  background: var(--color-accent);
+  color: var(--color-on-accent, #ffffff);
+  border: none;
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--color-accent) 30%, transparent);
+}
+html.dark .mp-cook-check.on {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+.mp-cook-check.off {
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+html.dark .mp-cook-check.off {
+  border-color: var(--color-border-strong);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+.mp-cook-check.off:hover {
+  border-color: var(--color-accent);
+  color: var(--color-text-primary);
+}
+
+.mp-cook-ing-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 7.5px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  line-height: 22px;
+  font-weight: 500;
+  white-space: nowrap;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-elevated);
+  color: var(--color-text-primary);
+}
+html.dark .mp-cook-ing-chip {
+  background: var(--color-bg-tertiary);
+}
+.mp-cook-ing-chip.is-purple {
+  background: #f5effe;
+  border-color: #d8c2f8;
+  color: #6d31c8;
+}
+html.dark .mp-cook-ing-chip.is-purple {
+  background: rgba(168, 122, 255, 0.15);
+  border-color: rgba(168, 122, 255, 0.38);
+  color: #d1b5ff;
+}
+.mp-cook-ing-chip.is-gold {
+  background: #fff8e6;
+  border-color: #f0cf82;
+  color: #925c0b;
+}
+html.dark .mp-cook-ing-chip.is-gold {
+  background: rgba(245, 177, 74, 0.14);
+  border-color: rgba(245, 177, 74, 0.38);
+  color: #f7ca7c;
+}
+
+.mp-cook-list-stage {
+  container-type: inline-size;
+  container-name: cooklist;
+  width: 100%;
+}
+.mp-cook-l1-head,
+.mp-cook-list-row {
+  display: grid;
+  grid-template-columns: 292px 84px minmax(0, 1fr) 114px 82px 128px 34px;
+  align-items: center;
+  gap: 14px;
+}
+.mp-cook-l1-head {
+  padding: 2px 16px 6px;
+}
+.mp-cook-list-row {
+  grid-template-areas: 'dish app ings buff stamina econ check';
+  padding: 10px 16px;
+}
+.mp-cook-list-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mp-cook-row-dish {
+  grid-area: dish;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+.mp-cook-row-thumb {
+  width: 54px;
+  height: 54px;
+  border-radius: 9px;
+  padding: 3px;
+}
+.mp-cook-row-info {
+  flex: 1;
+  min-width: 0;
+  padding-top: 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.mp-cook-row-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.mp-cook-row-name {
+  font-size: 15px;
+  line-height: 20px;
+}
+.mp-cook-row-app {
+  grid-area: app;
+  min-width: 0;
+}
+.mp-cook-row-ings {
+  grid-area: ings;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.mp-cook-row-bottom,
+.mp-cook-row-benefit {
+  display: contents;
+}
+.mp-cook-row-buff {
+  grid-area: buff;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.mp-cook-row-stamina {
+  grid-area: stamina;
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 4px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.mp-cook-row-econ {
+  grid-area: econ;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.mp-cook-row-sep {
+  display: none;
+}
+.mp-cook-row-check {
+  grid-area: check;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+@container cooklist (min-width: 1400px) {
+  .mp-cook-l1-head,
+  .mp-cook-list-row {
+    grid-template-columns: 332px 92px minmax(0, 1fr) 130px 96px 146px 40px;
+    gap: 20px;
+    padding-left: 20px;
+    padding-right: 20px;
+  }
+  .mp-cook-row-thumb {
+    width: 58px;
+    height: 58px;
+  }
+}
+@container cooklist (min-width: 940px) and (max-width: 1119px) {
+  .mp-cook-l1-head,
+  .mp-cook-list-row {
+    grid-template-columns: 262px 78px minmax(0, 1fr) 106px 78px 118px 30px;
+    gap: 12px;
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+  .mp-cook-row-thumb {
+    width: 50px;
+    height: 50px;
+  }
+}
+@container cooklist (min-width: 480px) and (max-width: 939px) {
+  .mp-cook-l1-head {
+    display: none;
+  }
+  .mp-cook-list-rows {
+    padding: 8px 8px 0 0;
+    gap: 14px;
+  }
+  .mp-cook-list-row {
+    grid-template-columns: 72px minmax(0, 1fr);
+    grid-template-areas:
+      'dish dish'
+      'app ings'
+      'bottom bottom';
+    align-items: start;
+    row-gap: 11px;
+    column-gap: 16px;
+    padding: 14px 18px 12px;
+  }
+  .mp-cook-row-dish {
+    gap: 16px;
+  }
+  .mp-cook-row-thumb {
+    width: 72px;
+    height: 72px;
+    border-radius: 10px;
+    padding: 4px;
+  }
+  .mp-cook-row-info {
+    padding-top: 1px;
+    gap: 6px;
+  }
+  .mp-cook-row-title-line {
+    gap: 8px;
+    padding-right: 16px;
+  }
+  .mp-cook-row-name {
+    font-size: 16px;
+    line-height: 22px;
+  }
+  .mp-cook-row-app {
+    width: 72px;
+  }
+  .mp-cook-row-bottom {
+    grid-area: bottom;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding-top: 9px;
+    border-top: 1px solid color-mix(in srgb, var(--color-border) 60%, transparent);
+  }
+  .mp-cook-row-benefit {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+  .mp-cook-row-stamina {
+    width: 72px;
+    justify-content: flex-start;
+    flex-shrink: 0;
+  }
+  .mp-cook-row-econ {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--color-text-muted);
+  }
+  .mp-cook-row-sep {
+    display: inline;
+  }
+  .mp-cook-row-check {
+    position: absolute;
+    top: -7px;
+    right: -7px;
+    z-index: 10;
+  }
+}
+@container cooklist (max-width: 479px) {
+  .mp-cook-l1-head {
+    display: none;
+  }
+  .mp-cook-list-rows {
+    padding: 8px 8px 0 0;
+    gap: 14px;
+  }
+  .mp-cook-list-row {
+    grid-template-columns: 72px minmax(0, 1fr);
+    grid-template-areas:
+      'dish dish'
+      'app ings'
+      'benefit benefit'
+      'econ econ';
+    align-items: start;
+    row-gap: 12px;
+    column-gap: 16px;
+    padding: 14px 18px;
+  }
+  .mp-cook-row-dish {
+    gap: 16px;
+  }
+  .mp-cook-row-thumb {
+    width: 72px;
+    height: 72px;
+    border-radius: 10px;
+    padding: 4px;
+  }
+  .mp-cook-row-info {
+    padding-top: 1px;
+    gap: 5px;
+  }
+  .mp-cook-row-title-line {
+    padding-right: 14px;
+  }
+  .mp-cook-row-name {
+    font-size: 16px;
+    line-height: 22px;
+  }
+  .mp-cook-row-app {
+    width: 72px;
+  }
+  .mp-cook-row-bottom {
+    display: contents;
+  }
+  .mp-cook-row-benefit {
+    grid-area: benefit;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+  .mp-cook-row-stamina {
+    width: 72px;
+    justify-content: flex-start;
+    flex-shrink: 0;
+  }
+  .mp-cook-row-econ {
+    grid-area: econ;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 9px;
+    border-top: 1px solid color-mix(in srgb, var(--color-border) 60%, transparent);
+    font-size: 11.5px;
+    color: var(--color-text-muted);
+  }
+  .mp-cook-row-sep {
+    display: none;
+  }
+  .mp-cook-row-check {
+    position: absolute;
+    top: -7px;
+    right: -7px;
+    z-index: 10;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

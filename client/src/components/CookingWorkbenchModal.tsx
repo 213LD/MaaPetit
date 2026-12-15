@@ -4,7 +4,8 @@ import { DialogFrame } from './ui/DialogFrame';
 import { MobileNavTrigger } from './shell/MobileNavTrigger';
 import { ConfirmDialog } from './ConfirmDialog';
 import { CookingHandbookDetail } from './handbook/CookingHandbookDetail';
-import { HandbookBack, HandbookLayoutToggle, HandbookMark, HandbookProgressPill, WorkbenchNavigationBack, handbookGrid, handbookSelected, type HandbookLayout } from './handbook/HandbookUI';
+import { HandbookBack, HandbookLayoutToggle, HandbookProgressPill, WorkbenchNavigationBack, handbookSelected, type HandbookLayout } from './handbook/HandbookUI';
+import { CookingCatalogGridCard, CookingCatalogList, buildRecipePriceTooltip } from './CookingCatalogCards';
 import { HandbookItemIcon } from './handbook/HandbookItemIcon';
 import { cookingItems, cuisineById, recipeUsesItem } from '@/utils/handbookCooking';
 import { createPortal } from 'react-dom';
@@ -50,7 +51,6 @@ import {
   getQualityLabel,
   getRecipeBuffLabel,
   getRecipeMaterialCost,
-  getRecipeMaterialCostBreakdown,
   getRecipeName,
   getRecipeNote,
   getRecipeTagLabel,
@@ -69,7 +69,6 @@ import {
 } from '@/utils/cuisineRecipes';
 import { useCuisineCustomStore } from '@/stores/cuisineCustomStore';
 import {
-  getMaterialCookingCost,
   getSlotCandidateMaterials,
   type MaterialPriceEntry,
   type SlotSelections,
@@ -178,10 +177,6 @@ function RecipeCard({
 }) {
   const { t } = useTranslation();
   const materialCost = getRecipeMaterialCost(recipe, slotSelections);
-  const costBreakdown = useMemo(
-    () => getRecipeMaterialCostBreakdown(recipe, slotSelections),
-    [recipe, slotSelections],
-  );
   const efficiency = getStaminaPerCoin(recipe, slotSelections);
   const slotCandidates = useMemo(
     () => recipe.ingredients.map((slot) => getSlotCandidateMaterials(slot) as readonly MaterialPriceEntry[]),
@@ -190,27 +185,10 @@ function RecipeCard({
   const missingSet = useMemo(() => new Set(missingSlots ?? []), [missingSlots]);
   const displayName = getRecipeName(recipe);
   const displayNote = getRecipeNote(recipe);
-  const priceTooltip = useMemo(() => {
-    if (materialCost === null || costBreakdown.length === 0) return undefined;
-    const detail = costBreakdown
-      .map((d) => {
-        const qSuffix =
-          d.slot.quality === 'purple'
-            ? `·${t('cookingWorkbench.purpleShort')}`
-            : d.slot.quality === 'gold'
-              ? `·${t('cookingWorkbench.goldShort')}`
-              : '';
-        if (d.price === null || d.minPrice === null) {
-          return `${getSlotLabel(d.slot)}${qSuffix}: ?`;
-        }
-        const cheapestNames = d.candidates
-          .filter((c) => getMaterialCookingCost(c) === d.minPrice)
-          .map((c) => c.name);
-        return `${getSlotLabel(d.slot)}${qSuffix}(${formatMaterialCost(d.price)})：${cheapestNames.join('、')}`;
-      })
-      .join('\n');
-    return t('cookingWorkbench.priceBreakdownTitle', { detail });
-  }, [costBreakdown, materialCost, t]);
+  const priceTooltip = useMemo(
+    () => buildRecipePriceTooltip(recipe, slotSelections, materialCost, t),
+    [recipe, slotSelections, materialCost, t],
+  );
 
   return (
     <div className="relative flex flex-col justify-between gap-3 rounded-[8px] border border-border bg-bg-elevated p-4 shadow-[var(--mp-card-shadow)] transition-colors hover:border-border-strong">
@@ -1039,121 +1017,35 @@ export function CookingWorkbenchModal({
               )}
 
               {filteredRecipes.length > 0 ? (
-                <div className={layout === 'grid' ? handbookGrid : 'grid grid-cols-1 gap-3 md:grid-cols-2'}>
-                  {filteredRecipes.map((recipe) => {
-                    const selections = cuisineCustom.dishes[recipe.id] ?? {};
-                    const cost = getRecipeMaterialCost(recipe, selections);
-                    const eff = getStaminaPerCoin(recipe, selections);
-                    const isCustom = Object.keys(selections).length > 0;
-                    const qualityTone =
-                      recipe.quality === 'gold'
-                        ? 'gold'
-                        : recipe.quality === 'purple'
-                          ? 'purple'
-                          : 'neutral';
-                    const hasBuff = recipe.buffFamily !== 'none';
-                    const buffText = hasBuff
-                      ? getRecipeBuffLabel(recipe)
-                      : t('cookingWorkbench.pureStamina');
-
-                    return layout === 'grid' ? (
-                      <article key={recipe.id} className="mp-dex-card text-text-primary">
-                        <div className="mp-dex-card-top">
-                          <div className="mp-dex-thumb">
-                            <HandbookItemIcon name={recipe.name} size={40} />
-                          </div>
-                          <div className="mp-dex-card-info">
-                            <button
-                              type="button"
-                              onClick={() => setDetailId(recipe.id)}
-                              className="mp-dex-card-title text-left after:absolute after:inset-0 after:rounded-[8px]"
-                            >
-                              {getRecipeName(recipe)}
-                            </button>
-                            <div className="mp-dex-card-meta">
-                              <span className="inline-flex items-center gap-1 rounded-md border border-border-strong bg-bg-secondary px-1.5 py-0.5 text-[11px] font-semibold text-text-primary">
-                                {getApplianceLabel(recipe.appliance)}
-                              </span>
-                              <span className={clsx('mp-pill', qualityTone)}>
-                                {getQualityLabel(recipe.quality)}
-                              </span>
-                              <span className="text-[11px] text-text-muted">{getCategoryLabel(recipe.category)}</span>
-                            </div>
-                          </div>
-                          <div className="relative z-10">
-                            <HandbookMark
-                              checked={owned.has(recipe.id)}
-                              label={t('cookingWorkbench.markOwnedAria', { name: getRecipeName(recipe) })}
-                              onToggle={() => toggleOwned(recipe.id)}
-                            />
-                          </div>
-                        </div>
-
-                        {/* 一级主信息：核心 Buff 高亮胶囊 + 体力/性价比 */}
-                        <div className="flex items-center justify-between gap-1.5 flex-wrap">
-                          <div className="flex items-center gap-1 min-w-0 flex-wrap">
-                            <span className={clsx('mp-pill font-semibold', hasBuff ? 'accent' : 'neutral text-text-secondary')}>
-                              {buffText}
-                            </span>
-                            {isCustom && <span className="mp-pill accent">{t('cookingWorkbench.customizedBadge')}</span>}
-                          </div>
-                          <span className="text-xs font-bold text-text-primary tabular-nums shrink-0">
-                            {recipe.stamina !== null
-                              ? t('cookingWorkbench.staminaTooltip', { stamina: recipe.stamina })
-                              : t('cookingWorkbench.staminaTbd')}
-                          </span>
-                        </div>
-
-                        {/* 二级核心信息：直接展示所需食材与品质底色，无需点进详情 */}
-                        {recipe.ingredients.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                            {recipe.ingredients.map((slot, idx) => (
-                              <span
-                                key={`${recipe.id}-gslot-${idx}`}
-                                className={clsx(
-                                  'inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-tight',
-                                  slot.quality === 'gold'
-                                    ? 'mp-ing-chip-gold'
-                                    : slot.quality === 'purple'
-                                      ? 'mp-ing-chip-purple'
-                                      : 'border border-border bg-bg-secondary text-text-secondary',
-                                )}
-                              >
-                                <span>{getSlotLabel(slot)}</span>
-                                {slot.quality === 'gold' && <span className="text-[10px] font-bold">{t('cookingWorkbench.goldShort')}</span>}
-                                {slot.quality === 'purple' && <span className="text-[10px] font-bold">{t('cookingWorkbench.purpleShort')}</span>}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-
-                        {/* 三级降噪辅助信息：性价比与材料价 */}
-                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/50 text-[11px] text-text-muted tabular-nums">
-                          <span>
-                            {cost !== null ? t('cookingWorkbench.ingredientCost', { price: formatMaterialCost(cost) }) : ''}
-                          </span>
-                          {eff !== null && (
-                            <strong className="font-semibold text-accent">
-                              {t('cookingWorkbench.staminaPerCoin', { ratio: formatStaminaPerCoin(eff) })}
-                            </strong>
-                          )}
-                        </div>
-                      </article>
-                    ) : (
-                      <RecipeCard
-                        key={recipe.id}
-                        recipe={recipe}
-                        isOwned={owned.has(recipe.id)}
-                        onToggleOwned={toggleOwned}
-                        onOpen={() => setDetailId(recipe.id)}
-                        slotSelections={selections}
-                        onSlotSelect={(slotIndex, materialId) =>
-                          selectCuisineMaterial(recipe.id, slotIndex, materialId)
-                        }
-                      />
-                    );
-                  })}
-                </div>
+                layout === 'grid' ? (
+                  <div
+                    data-cooking-grid="true"
+                    className="grid grid-cols-[repeat(auto-fill,minmax(285px,1fr))] gap-4 pt-2 pr-2 items-stretch"
+                  >
+                    {filteredRecipes.map((recipe) => {
+                      const selections = cuisineCustom.dishes[recipe.id] ?? {};
+                      return (
+                        <CookingCatalogGridCard
+                          key={recipe.id}
+                          recipe={recipe}
+                          isOwned={owned.has(recipe.id)}
+                          isCustom={Object.keys(selections).length > 0}
+                          slotSelections={selections}
+                          onOpen={() => setDetailId(recipe.id)}
+                          onToggleOwned={() => toggleOwned(recipe.id)}
+                        />
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <CookingCatalogList
+                    recipes={filteredRecipes}
+                    owned={owned}
+                    customDishes={cuisineCustom.dishes}
+                    onOpen={(recipeId) => setDetailId(recipeId)}
+                    onToggleOwned={toggleOwned}
+                  />
+                )
               ) : (
                 <div className="flex-1 min-h-[220px] flex flex-col items-center justify-center gap-3 rounded-[8px] border border-dashed border-border bg-bg-elevated p-8 text-center">
                   <p className="text-sm font-medium text-text-secondary">

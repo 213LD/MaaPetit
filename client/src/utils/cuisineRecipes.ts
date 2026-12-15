@@ -228,9 +228,9 @@ export const DISH_CATEGORIES: ReadonlyArray<{ id: DishCategoryId; label: string;
 ];
 
 export const DISH_QUALITIES: ReadonlyArray<{ id: DishQuality; label: string; short: string }> = [
-  { id: 'normal', label: '普通品质', short: '普通' },
-  { id: 'purple', label: '特优品质(紫)', short: '特优·紫' },
-  { id: 'gold', label: '顶级品质(金)', short: '顶级·金' },
+  { id: 'normal', label: '蓝色品质', short: '蓝色' },
+  { id: 'purple', label: '紫色品质', short: '紫色' },
+  { id: 'gold', label: '金色品质', short: '金色' },
 ];
 
 export const BUFF_FAMILIES: ReadonlyArray<{
@@ -245,7 +245,7 @@ export const BUFF_FAMILIES: ReadonlyArray<{
   { id: 'till', label: '快速翻土', summary: '加快开垦与翻土节奏，适合大片种田' },
   { id: 'happy', label: '快乐传递', summary: '赠送有趣的食物给他人可恢复体力并共享部分效果' },
   { id: 'mystery', label: '神秘的味道', summary: '神秘料理附带的趣味负面状态（持续 180 秒，上厕所可缓解）' },
-  { id: 'none', label: '纯回体无词条', summary: '专注回复力气，常用于日常挂机自动吃食物' },
+  { id: 'none', label: '纯回体', summary: '专注回复力气，常用于日常挂机自动吃食物' },
 ];
 
 export const PANTRY_GROUPS: ReadonlyArray<{ id: PantryGroupId; label: string }> = [

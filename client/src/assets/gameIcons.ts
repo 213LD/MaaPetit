@@ -12,6 +12,9 @@ import navShell from './icons/nav-shell.webp';
 import footprintIcon from './icons/footprint.png';
 import fishIcon from './icons/fish-2.webp';
 import homeWorld from './icons/home-world.webp';
+import appliancePot from './icons/appliance-pot.webp';
+import applianceOven from './icons/appliance-oven.webp';
+import applianceJuicer from './icons/appliance-juicer.webp';
 
 /** Bundled offline game sprites matching the Artideck Chapter 8 iconography. */
 export const GAME_ICONS = {
@@ -29,4 +32,7 @@ export const GAME_ICONS = {
   ticket: navTicket,
   fish: fishIcon,
   homeWorld,
+  appliancePot,
+  applianceOven,
+  applianceJuicer,
 } as const;
