@@ -10,7 +10,7 @@
   },
   "name": "MaaPetit",
   "label": "MaaPetit",
-  "version": "0.2.6-beta.6",
+  "version": "0.2.6-beta.7",
   "welcome": "$interface.welcome",
   "description": "$interface.description",
   "contact": "$interface.contact",
