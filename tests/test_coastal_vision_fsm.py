@@ -50,6 +50,20 @@ class CoastalAdaptiveTrackerEncapsulationTests(unittest.TestCase):
         self.assertEqual(tracker.verify_reject_streak, 0)
 
 
+class RouteRecastTests(unittest.TestCase):
+    def test_route_retry_uses_patrol_distance_and_tolerates_a_missed_frame(self) -> None:
+        start = cv_mod.FishShadow(870, 182, 500, 40, (850, 167, 40, 30), 330)
+        retry = cv_mod.RouteRecast(start, 10.0, 20.0)
+        closer = replace(start, cx=840, cy=240, dist_to_player=275)
+        self.assertIsNone(retry.observe([closer], 10.0))  # camera change before walking
+        self.assertIsNone(retry.observe([], 10.3))
+        self.assertIsNone(retry.observe([replace(start, dist_to_player=325)], 10.4))
+        self.assertEqual(retry.observe([closer], 10.5), closer)
+        self.assertFalse(retry.expired(10.5, 21.0))
+        self.assertTrue(retry.expired(11.7, 21.7))
+        self.assertTrue(retry.expired(10.0, 24.1))
+
+
 class ReticleServoAndAimFsmTests(unittest.TestCase):
     def test_direct_approach_scales_and_splits_without_losing_motion(self) -> None:
         tracker = cv_mod.CoastalAdaptiveTracker()

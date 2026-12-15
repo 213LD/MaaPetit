@@ -17,6 +17,7 @@ Patrols automatically along a white-line soil road around home ponds or inland l
 
 - In game, the **terrain (dug pond)** grid and the **road-paving** grid are offset by **0.5 tiles**, so there is no integer 0-, 1-, or 2-tile spacing—simply pave the white-line road right against the pond edge to leave the natural **0.5-tile** grass lip.
 - Whenever a fish shadow appears during patrol, the character automatically steps across that 0.5-tile grass strip up to the shoreline air-wall before casting, then returns to the line; ponds on the left, right, or both sides are all supported.
+- If the first aim is out of range, the character returns to the white line and continues along the route. It retries once after getting closer and confirming the fish, then skips it if still out of range.
 
 ## What You Need
 

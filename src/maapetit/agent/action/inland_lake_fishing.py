@@ -45,6 +45,7 @@ from maapetit.agent.coastal_vision import (
     CoastalAdaptiveTracker,
     CoastalVision,
     FishShadow,
+    RouteRecast,
     aim_and_cast_reticle,
     detect_runtime_reticle,
     match_fish_shadow,
@@ -250,6 +251,7 @@ class _SessionCounters:
     stop_reason: str = ""
     telemetry_stop_reason: str = ""
     post_eat_grace_until: float = 0.0
+    range_retry: RouteRecast | None = None
 
 
 @dataclass
@@ -269,7 +271,7 @@ class _PatrolPopupState:
 
 @dataclass(frozen=True)
 class _FishAttemptOutcome:
-    status: Literal["caught", "cancelled", "miss", "stop", "stopped", "network_recovered", "network_failed"]
+    status: Literal["caught", "cancelled", "retry_route", "miss", "stop", "stopped", "network_recovered", "network_failed"]
     cancel_reason: str | None = None
 
 
@@ -1045,10 +1047,10 @@ def _fish_confirmed_target(
     footprints_state: HudFootprintsClaimState,
     sampler: CoastalSampleCollector | None = None,
     cast_strategy_key: str = "",
+    recast_used: bool = False,
 ) -> _FishAttemptOutcome:
     """Run strict reticle aim -> cast -> bite wait -> reel -> settle for one confirmed inland fish."""
     exhausted_recoveries = 0
-    recast_used = False
     cur_target = target
     cur_frame = target_frame
 
@@ -1074,6 +1076,8 @@ def _fish_confirmed_target(
             counters.stop_reason = _timed_stop_label(stop_ctrl)
             return _FishAttemptOutcome("stop")
 
+        if direct_first_move:
+            adaptive_tracker.begin_flick(runtime, "pond")
         ocean_side, cancel_dir = infer_cancel_hint(cur_target)
         aim_res: AimResult = aim_and_cast_reticle(
             runtime,
@@ -1093,6 +1097,8 @@ def _fish_confirmed_target(
             direct_first_move=direct_first_move,
             unhide_upward_on_miss=True,
         )
+        if direct_first_move:
+            adaptive_tracker.finish_flick(runtime, aim_res)
         if aim_res.status == "stopped" or runtime.stopped:
             counters.stop_reason = "手动停止"
             return _FishAttemptOutcome("stopped")
@@ -1112,6 +1118,9 @@ def _fish_confirmed_target(
                     extra_meta={"cast_strategy": cast_strategy_key or None},
                     miss_event="inland_reticle_miss",
                 )
+            if reason == "out_of_range" and not recast_used:
+                # Defer the skip zone: the same fish must remain detectable on the route.
+                return _FishAttemptOutcome("retry_route", cancel_reason=reason)
             runtime.log(
                 f"鱼塘鱼影瞄准未锁定实线（{reason}），已跳过该位置并继续沿白线巡逻。",
                 detail=True,
@@ -1823,6 +1832,8 @@ def _run_confirmed_school_session(
     cast_strategy_key: str = "",
 ) -> tuple[Literal["continue", "stop", "stopped", "network_disconnected", "rod_equip_failed"], float]:
     """Approach shoreline air-wall, chain catches in the same pond, then step back onto the white line."""
+    retrying_range = counters.range_retry is not None
+    counters.range_retry = None
     cur_target, cur_frame = initial_target, initial_frame
     approach_res: _ShoreApproachResult | None = None
     next_skip_until = 0.0
@@ -1886,7 +1897,19 @@ def _run_confirmed_school_session(
             footprints_state=footprints_state,
             sampler=sampler,
             cast_strategy_key=cast_strategy_key,
+            recast_used=retrying_range,
         )
+        retrying_range = False
+        if outcome.status == "retry_route":
+            patrol.restore_pitch_quick(runtime, adapter)
+            # Use the fish's original route coordinates, not its position at the water's edge.
+            if approach_res is not None:
+                _return_to_white_line(runtime, adapter, approach_res, plan_line_fn=plan_frame, skip_zones=skip_zones)
+            if not runtime.stopped and stop_ctrl.timed_stop() is None:
+                origin = initial_target if not chained and not cancel_switches else cur_target
+                counters.range_retry = RouteRecast(origin, patrol.walk_seconds, task_time.monotonic())
+                runtime.log("鱼塘抛竿越界，继续沿白线巡逻，靠近原鱼影后再试。", detail=True)
+            return ("continue", next_skip_until)
         if outcome.status == "stopped":
             return ("stopped", next_skip_until)
         if outcome.status == "network_failed":
@@ -2330,7 +2353,17 @@ def run_inland_lake_fishing(
                 else []
             )
 
-            approaching_fish = False
+            retry = counters.range_retry
+            if retry is not None:
+                if retry.expired(patrol.walk_seconds, now_t):
+                    runtime.log("沿白线未能靠近原鱼影，结束本次越界追踪。", detail=True)
+                    skip_zones.append((retry.target.cx, retry.target.cy, now_t + SKIP_ZONE_OUT_OF_RANGE_TTL_S))
+                    counters.range_retry = None
+                    castable = []
+                else:
+                    closer = retry.observe(castable, patrol.walk_seconds)
+                    castable = [closer] if closer is not None else []
+            approaching_fish = counters.range_retry is not None
             if castable:
                 ready_fishes = [f for f in castable if is_ready_to_cast_inland(f, water_mask=water_mask)]
                 if ready_fishes:
@@ -2350,6 +2383,8 @@ def run_inland_lake_fishing(
                             False, counters.catches, counters.casts, counters.eats, patrol.grid_steps, "stopped"
                         )
                     if confirmed is not None:
+                        if counters.range_retry is not None:
+                            runtime.log("沿白线已靠近原鱼影，复核通过，补抛一次。", detail=True)
                         school_status, new_skip_until = _run_confirmed_school_session(
                             runtime,
                             adapter,
@@ -2431,7 +2466,7 @@ def run_inland_lake_fishing(
                 align_camera=align_camera,
                 loop_at_end=(route_end_mode == "turnaround"),
                 has_fish_candidate=approaching_fish or bool(castable),
-                enable_sprint=enable_sprint,
+                enable_sprint=enable_sprint and counters.range_retry is None,
             )
             if step_status == "moved":
                 skip_zones = shift_skip_zones(skip_zones, shift_dy=fwd_px, now=task_time.monotonic())

@@ -1304,6 +1304,65 @@ class TestManualStopSummary(unittest.TestCase):
             self.summaries, ["海岸巡逻自动钓鱼已停止：共抛竿 2 次，完成收竿 2 次；渔获统计：沙丁鱼 ×2。"]
         )
 
+    def test_coastal_range_retry_center_recheck(self) -> None:
+        self._check_coastal_range_retry("center_recheck")
+
+    def test_coastal_range_retry_flick_cast(self) -> None:
+        self._check_coastal_range_retry("flick_cast")
+
+    def _check_coastal_range_retry(self, strategy: str) -> None:
+        fish = FishShadow(410, 190, 500, 40, (390, 175, 40, 30), 325)
+        verified = FishShadow(460, 210, 500, 40, (440, 195, 40, 30), 277)
+        closer = FishShadow(410, 270, 500, 40, (390, 255, 40, 30), 275)
+        sea = np.zeros((720, 1280), dtype=np.uint8)
+        sea[:, :560] = 255
+        action = cf_mod.CoastalFishingAction()
+        action._finish_cast_and_reel = self._finish_cast
+        aimed = []
+        cooldowns = []
+        walked = []
+        adapter = self.runtime._foreground_input()
+        adapter._down = lambda binding: walked.append(binding)
+        clock = [0.0]
+
+        def now():
+            clock[0] += 0.03
+            return clock[0]
+
+        def detect(*_a, **_kw):
+            if len(aimed) == 1 and walked:
+                return [closer]
+            return [fish]
+
+        def verify(_rt, _ad, _side, target, **_kw):
+            return (closer if target == closer else verified, -65)
+
+        def aim(*_a, initial_target, **_kw):
+            self.assertEqual(_kw["direct_first_move"], strategy == "flick_cast")
+            aimed.append(initial_target)
+            if len(aimed) <= 2:
+                return cv_mod.AimResult("cancelled", self.frame, cancel_reason="out_of_range")
+            if len(aimed) == 3:
+                return cv_mod.AimResult("cancelled", self.frame, cancel_reason="timeout")
+            return cv_mod.AimResult("hit_cast", self.frame, (410, 190))
+
+        action._verify_fish_multi_angle = verify
+        with patch.object(cf_mod.task_time, "monotonic", side_effect=now):
+            self._run_until_stopped(
+                cf_mod, action, {"cast_strategy": strategy},
+                pitch_to_top_down=lambda *_a, **_kw: None,
+                segment_open_ocean=lambda *_a, **_kw: sea,
+                segment_coastal_scene=lambda *_a, **_kw: (sea, None),
+                detect_ocean_side=lambda *_a, **_kw: "left",
+                detect_fish_shadows=detect,
+                _cancel_fish_cooldown_s=lambda reason: cooldowns.append(reason) or 0.0,
+                aim_and_cast_reticle=aim,
+            )
+        self.assertTrue(walked)
+        self.assertEqual(aimed[:4], [verified, closer, verified, verified])
+        self.assertEqual(cooldowns, ["out_of_range", "timeout"])
+        self.assertIn("共抛竿 2 次", self.summaries[0])
+
     def test_coastal_patrol_verifies_lower_fish_before_aiming(self) -> None:
         lower_fish = FishShadow(194, 610, 1300, 92.0, (168, 590, 52, 40), 485, source="ai_fish")
         too_far = FishShadow(105, 612, 1500, 94.0, (79, 592, 52, 40), 568, source="ai_fish")

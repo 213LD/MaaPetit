@@ -19,6 +19,7 @@ Choose Coastal Patrol, [Pond Auto-Fishing](pond-fishing.md), or Bazaar Bridge fr
 
 Coastal Patrol is built for long AFK sessions across starter and expanded Level 2/3 home islands:
 
+- **Out-of-range retry**: After the first out-of-range aim, patrol continues along the coast and tracks the fish. If it gets closer and passes verification, the character retries once. Otherwise, patrol continues.
 - **Adaptive Patrol Sprint & Instant Braking**: Sprints automatically along open stretches of shoreline to cover empty water faster, then brakes immediately as soon as a fish shadow, wooden pier, sharp corner, or obstacle enters range.
 - **Pier Gliding & Layered Obstacle Bypass**: Follows the water line at a steady seaward viewing angle, skirts around coastal wooden piers, and steps inland around small rocks or deep shallow-water bays before slanting back to the coast.
 - **Smooth 180-Degree Turnaround**: Uses an S-curve camera-turn servo when reversing direction at dead-end reefs or island boundaries, adapting to full-island coastlines and bright nearshore surf bands. If terrain blocks movement repeatedly, it escalates to unstuck recovery and recenters the camera before retrying.
@@ -31,7 +32,7 @@ Coastal Patrol is built for long AFK sessions across starter and expanded Level 
 | Option | Applies To | Values (Default First) | Description |
 | --- | --- | --- | --- |
 | **Target Catch Count** | All 3 modes | `Unlimited` (default), `20 fish`, `50 fish`, `100 fish` | Continues until your backpack fills up, quick-slot food runs out, or the chosen catch count is reached |
-| **Cast Strategy** | Coastal Patrol, Pond Auto-Fishing | Center Recheck (default), Flick Cast | Center Recheck approaches in steady smaller steps and rechecks before release. Flick Cast rapidly approaches a confirmed distant fish, waits for the reticle to settle, then corrects and rechecks before release. |
+| **Cast Strategy** | Coastal Patrol, Pond Auto-Fishing | Center Recheck (default), Flick Cast | Center Recheck approaches in steady smaller steps and rechecks before release. Flick Cast rapidly approaches a confirmed distant fish, waits for the reticle to settle, then corrects and rechecks before release. Flick Cast saves stable gains separately for each mode and game resolution. Only reliable hits update them. Out-of-range attempts, timeouts and repeated corrections retain the previous values. Earlier test caches are ignored on upgrade. To reset, stop the task and delete the matching JSON file in `config/flick_calibration/`. |
 | **Fish Shadow Priority** | Coastal Patrol, Pond Auto-Fishing | `All fish shadows (Default)`, `Prioritize golden-rim fish shadows`, `Golden-rim fish shadows only` | Controls whether normal shadows are caught, deprioritized behind golden-rim shadows, or skipped entirely |
 | **Avoid Stealing Fish** | Bazaar Bridge | `Enabled (Recommended)` (default), `Disabled` | Cancels aiming and moves to the next bridge corner immediately if another player casts into the current spot |
 | **Auto-Eat Food at 0 Stamina** | All 3 modes | `Enabled` (default), `Disabled` | Eats quick-slot food (`Z`) at `0` stamina before casting; stops safely when no food remains |
