@@ -27,7 +27,7 @@ from maapetit.agent.coastal_vision import (
     select_fish_shadows,
 )
 from maapetit.agent.img_types import Frame
-from maapetit.agent.inland_ai import get_inland_segmenter
+from maapetit.agent.inland_ai import InlandSegmenterAI, get_inland_segmenter
 from maapetit.agent.tree_chopping_line import detect_route_line
 from maapetit.agent.tree_chopping_vision import PLAYER_TILE_CENTER_XY, build_player_sprite_mask
 
@@ -153,6 +153,7 @@ def detect_inland_fish_shadows(
     mask_route_line: bool = True,
     water_mask: Frame | None = None,
     use_inland_seg: bool = True,
+    inland_segmenter: InlandSegmenterAI | None = None,
 ) -> list[FishShadow]:
     """Detect fish shadows and gold-rimmed fish on an inland lake (using `inland_seg` water mask if present)."""
     fish_ai = get_fish_detector()
@@ -161,7 +162,7 @@ def detect_inland_fish_shadows(
 
     eff_water = water_mask
     if eff_water is None and use_inland_seg:
-        seg = get_inland_segmenter()
+        seg = inland_segmenter if inland_segmenter is not None else get_inland_segmenter()
         if seg is not None:
             seg_res = seg.segment(bgr)
             if seg_res is not None and seg_res.water_px >= 2500:

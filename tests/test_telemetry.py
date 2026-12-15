@@ -1183,6 +1183,7 @@ class TestStructuredTelemetry(unittest.TestCase):
         il_m = emit.call_args.args[1]["metrics"]
         self.assertEqual(il_m["mode"], "inland_lake")
         self.assertEqual(il_m["stop_reason"], "rod_equip_failed")
+        self.assertEqual(il_m["line_model"], "cv")
         self.assertEqual(il_m["seg_backend"], "cv")
 
 

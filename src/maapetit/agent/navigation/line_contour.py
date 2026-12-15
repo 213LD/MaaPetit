@@ -278,6 +278,7 @@ def plan_white_line_contour_2d(
     line_mask: Frame | None = None,
     seg_white_line_mask: Frame | None = None,
     preferred_side_sign: int = 0,
+    fuse_cv_white_line: bool = False,
 ) -> LineContour2DPlan:
     """Compute a 2D Pure Pursuit steering plan from the white-line ribbon in `frame`."""
     if frame.ndim < 2 or frame.size == 0:
@@ -292,7 +293,11 @@ def plan_white_line_contour_2d(
     if line_mask is not None:
         raw_mask = line_mask
     elif seg_white_line_mask is not None and seg_white_line_mask.shape[:2] == (h, w):
-        raw_mask = seg_white_line_mask
+        raw_mask = (
+            cv2.bitwise_or(detect_route_line(frame), seg_white_line_mask)
+            if fuse_cv_white_line
+            else seg_white_line_mask
+        )
     else:
         raw_mask = detect_route_line(frame)
     clean = _mask_hud_and_player(raw_mask)

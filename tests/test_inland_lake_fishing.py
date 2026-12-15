@@ -1471,11 +1471,30 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
             self.assertIn(key, zh_i18n)
             self.assertIn(key, en_i18n)
 
+        from maapetit.agent.inland_ai import DEFAULT_INLAND_LINE_MODEL, INLAND_LINE_MODEL_KEYS
+
+        line_model_opt = fishing_cfg["option"]["InlandLakeFishing_LineModel"]
+        self.assertEqual(line_model_opt["type"], "select")
+        self.assertEqual(line_model_opt["default_case"], DEFAULT_INLAND_LINE_MODEL)
+        lm_names = [c["name"] for c in line_model_opt["cases"]]
+        self.assertEqual(lm_names, list(INLAND_LINE_MODEL_KEYS))
+        lm_i18n_refs = [line_model_opt["label"], line_model_opt["description"]]
+        for case in line_model_opt["cases"]:
+            override = case["pipeline_override"]["MaaPetit_InlandLakeFishing"]["custom_action_param"]
+            self.assertEqual(override["line_model"], case["name"])
+            lm_i18n_refs.append(case["label"])
+        for ref in lm_i18n_refs:
+            self.assertTrue(ref.startswith("$"))
+            key = ref[1:]
+            self.assertIn(key, zh_i18n)
+            self.assertIn(key, en_i18n)
+
         common_pipe = json.loads((ROOT / "resource" / "pipeline" / "common.json").read_text(encoding="utf-8"))
         self.assertIn("MaaPetit_InlandLakeFishing", common_pipe)
         param = common_pipe["MaaPetit_InlandLakeFishing"]["custom_action_param"]
         self.assertEqual(common_pipe["MaaPetit_InlandLakeFishing"]["custom_action"], "maapetit.inland_lake_fishing")
         self.assertEqual(param["cast_strategy"], DEFAULT_COASTAL_CAST_STRATEGY)
+        self.assertEqual(param["line_model"], DEFAULT_INLAND_LINE_MODEL)
         self.assertIs(param["enable_sprint"], True)
         self.assertEqual((param["sunrise"], param["sunset"]), ("07:00", "16:00"))
 
@@ -2349,6 +2368,185 @@ class InlandLakeBlockingPopupTests(unittest.TestCase):
         self.assertEqual(counters.stop_reason, "页面被阻挡,无法继续运行")
         self.assertEqual(counters.telemetry_stop_reason, "overlay_blocked")
         self.assertEqual(rt.diagnostics, [("inland_hidden_hud_stuck", "主界面工具栏持续被未知界面遮挡")])
+
+
+class InlandLineModelSwitchTests(unittest.TestCase):
+    def test_normalize_inland_line_model(self) -> None:
+        from maapetit.agent.inland_ai import normalize_inland_line_model
+
+        self.assertEqual(normalize_inland_line_model(None), "v6")
+        self.assertEqual(normalize_inland_line_model(""), "v6")
+        self.assertEqual(normalize_inland_line_model("v6"), "v6")
+        self.assertEqual(normalize_inland_line_model("V4"), "v4")
+        self.assertEqual(normalize_inland_line_model("unknown"), "v6")
+
+    def test_plan_white_line_contour_fuse_cv_flag(self) -> None:
+        from maapetit.agent.navigation import line_contour as lc
+
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        empty_seg = np.zeros((720, 1280), dtype=np.uint8)
+        cv_line = np.zeros((720, 1280), dtype=np.uint8)
+        cv_line[120:410, 628:652] = 255
+
+        with patch.object(lc, "detect_route_line", return_value=cv_line) as mock_cv:
+            plan_ai_only = lc.plan_white_line_contour_2d(
+                frame,
+                seg_white_line_mask=empty_seg,
+                fuse_cv_white_line=False,
+            )
+            self.assertFalse(plan_ai_only.found)
+            mock_cv.assert_not_called()
+
+            plan_fused = lc.plan_white_line_contour_2d(
+                frame,
+                seg_white_line_mask=empty_seg,
+                fuse_cv_white_line=True,
+            )
+            self.assertTrue(plan_fused.found)
+            mock_cv.assert_called_once()
+
+    def test_v4_model_selection_fusion_and_fallback_telemetry(self) -> None:
+        from maapetit.agent.inland_ai import InlandSegResult
+
+        class _FakeSeg:
+            def __init__(self, backend: str = "onnxruntime") -> None:
+                self.backend = backend
+                self.calls = 0
+
+            def segment(self, bgr: np.ndarray, *, refine_white_line_cv: bool = True) -> InlandSegResult:
+                self.calls += 1
+                wl = np.zeros(bgr.shape[:2], dtype=np.uint8)
+                wl[100:520, 628:652] = 255
+                wa = np.zeros(bgr.shape[:2], dtype=np.uint8)
+                return InlandSegResult(
+                    white_line_mask=wl,
+                    water_mask=wa,
+                    white_line_px=int(np.count_nonzero(wl)),
+                    water_px=0,
+                )
+
+        fake_v4 = _FakeSeg("onnxruntime")
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+        class _MinimalRuntime:
+            display_profile = ilf.DisplayProfile.WINDOWED
+            capture_horizontal_scale = 1.0
+            capture_vertical_scale = 1.0
+            stopped = False
+            controller = object()
+
+            def __init__(self) -> None:
+                self.logs: list[str] = []
+
+            def capture(self) -> np.ndarray:
+                return frame
+
+            def sleep(self, _s: float) -> None:
+                return None
+
+            def log(self, msg: str, **_kw: object) -> None:
+                self.logs.append(msg)
+
+            def find_text(self, *_a: object, **_kw: object) -> None:
+                return None
+
+        class _MinimalAdapter:
+            bindings = SimpleNamespace(get=lambda _k: SimpleNamespace(kind="key", code=87))
+
+            def check(self) -> None:
+                return None
+
+            def foreground(self) -> bool:
+                return False
+
+            def _down(self, _b: object) -> None:
+                return None
+
+            def release_key(self, _code: int) -> None:
+                return None
+
+            def wait(self, _s: float, **_kw: object) -> None:
+                return None
+
+            def release(self) -> None:
+                return None
+
+        recorded_metrics: list[dict[str, object]] = []
+        fuse_flags: list[bool] = []
+        orig_plan = ilf.plan_white_line_contour_2d
+
+        def _spy_plan(*args: object, **kwargs: object):
+            fuse_flags.append(bool(kwargs.get("fuse_cv_white_line", False)))
+            return orig_plan(*args, **kwargs)  # type: ignore[arg-type]
+
+        rt = _MinimalRuntime()
+        fake_tracker = SimpleNamespace(
+            try_detect_account=lambda *_a, **_kw: None,
+            finish=lambda **_kw: True,
+            fish_rarity={},
+            account_key="default",
+        )
+        with (
+            patch.object(ilf, "get_inland_segmenter", side_effect=lambda model="v6": fake_v4 if model == "v4" else None) as mock_get_seg,
+            patch.object(ilf, "get_fish_detector", return_value=object()),
+            patch.object(ilf, "detect_inland_fish_shadows", return_value=[]) as mock_det,
+            patch.object(ilf, "ensure_fishing_rod_equipped", return_value=True),
+            patch.object(ilf, "_clear_startup_blocking_popup", return_value=False),
+            patch.object(ilf, "ensure_walk_mode", return_value=None),
+            patch.object(ilf, "pitch_to_top_down", return_value=None),
+            patch.object(ilf, "relative_camera", return_value=None),
+            patch.object(ilf, "plan_white_line_contour_2d", side_effect=_spy_plan),
+            patch.object(ilf, "FishingSessionTracker", return_value=fake_tracker),
+            patch.object(ilf, "CoastalSampleCollector", return_value=SimpleNamespace(submit=lambda *_a, **_kw: False)),
+            patch("maapetit.agent.telemetry.record_task_metrics", side_effect=lambda **kw: recorded_metrics.append(kw)),
+        ):
+            res = ilf.run_inland_lake_fishing(
+                rt,  # type: ignore[arg-type]
+                _MinimalAdapter(),  # type: ignore[arg-type]
+                {"line_model": "v4", "max_grid_steps": 1, "auto_eat": False},
+                plan_line_fn=ilf.plan_white_line_contour_2d,
+                fishing_vision=SimpleNamespace(
+                    bite_ready=True,
+                    tool_tab_ready=False,
+                    rod_action_ready=False,
+                ),  # type: ignore[arg-type]
+                coastal_vision=SimpleNamespace(reticle_ready=True),  # type: ignore[arg-type]
+                food_vision=SimpleNamespace(ready=False),  # type: ignore[arg-type]
+                dialogue_detector=SimpleNamespace(detect=lambda _f: None),  # type: ignore[arg-type]
+                network_guard=SimpleNamespace(check_and_recover=lambda _rt, f, **_kw: ilf.NetworkOk(frame=f)),  # type: ignore[arg-type]
+            )
+
+        self.assertTrue(res.succeeded)
+        self.assertEqual(res.stop_reason, "max_steps_reached")
+        mock_get_seg.assert_called_once_with("v4")
+        self.assertTrue(fuse_flags and all(fuse_flags))
+        self.assertGreaterEqual(fake_v4.calls, 1)
+        self.assertTrue(any(call.kwargs.get("inland_segmenter") is fake_v4 for call in mock_det.call_args_list))
+        self.assertEqual(len(recorded_metrics), 1)
+        m = recorded_metrics[0]
+        self.assertEqual(m["line_model"], "v4")
+        self.assertEqual(m["seg_backend"], "onnxruntime")
+        self.assertIn("seg_ms_p50", m)
+        self.assertIn("seg_ms_p95", m)
+
+        # Fallback to v6 when v4 is unavailable
+        fake_v6 = _FakeSeg("onnxruntime")
+        rt_fb = _MinimalRuntime()
+        with patch.object(
+            ilf,
+            "get_inland_segmenter",
+            side_effect=lambda model="v6": fake_v6 if model == "v6" else None,
+        ):
+            seg, active_model, backend = ilf._resolve_inland_segmenter(
+                "v4",
+                inland_segmenter=None,
+                fish_detector_fn=None,
+                runtime=rt_fb,  # type: ignore[arg-type]
+            )
+        self.assertIs(seg, fake_v6)
+        self.assertEqual(active_model, "v4_fallback_v6")
+        self.assertEqual(backend, "onnxruntime")
+        self.assertTrue(any("自动回退" in line for line in rt_fb.logs))
 
 
 if __name__ == "__main__":

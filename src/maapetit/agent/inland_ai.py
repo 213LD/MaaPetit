@@ -27,10 +27,25 @@ from maapetit.agent.ort_ctypes import OrtCtypesSession
 from maapetit.agent.tree_chopping_vision import build_player_sprite_mask
 
 INLAND_SEG_MODEL_PATH = RESOURCE / "model" / "inland" / "inland_seg.onnx"
+INLAND_SEG_V4_MODEL_PATH = RESOURCE / "model" / "inland" / "inland_seg_v4.onnx"
 _INLAND_SEG_INPUT_W = 480
 _INLAND_SEG_INPUT_H = 288
+_INLAND_SEG_V4_INPUT_W = 320
+_INLAND_SEG_V4_INPUT_H = 192
+DEFAULT_INLAND_LINE_MODEL = "v6"
+INLAND_LINE_MODEL_KEYS: tuple[str, ...] = ("v6", "v4")
+_INLAND_LINE_MODEL_SPECS: dict[str, tuple[Path, int, int]] = {
+    "v6": (INLAND_SEG_MODEL_PATH, _INLAND_SEG_INPUT_W, _INLAND_SEG_INPUT_H),
+    "v4": (INLAND_SEG_V4_MODEL_PATH, _INLAND_SEG_V4_INPUT_W, _INLAND_SEG_V4_INPUT_H),
+}
 _SOIL_CV_W = 480
 _SOIL_CV_H = 270
+
+
+def normalize_inland_line_model(raw: object) -> str:
+    """Normalize an inland white-line model selector (`'v6'` or `'v4'`)."""
+    val = str(raw or DEFAULT_INLAND_LINE_MODEL).strip().lower()
+    return val if val in _INLAND_LINE_MODEL_SPECS else DEFAULT_INLAND_LINE_MODEL
 
 
 def _shift_bool(mask: MaskBool, dx: int, dy: int) -> MaskBool:
@@ -431,18 +446,19 @@ class InlandSegmenterAI:
 
 
 _inland_seg_lock = threading.Lock()
-_inland_seg_singleton: InlandSegmenterAI | None = None
-_inland_seg_init_attempted: bool = False
+_inland_seg_singletons: dict[str, InlandSegmenterAI | None] = {}
+_inland_seg_init_attempted: set[str] = set()
 
 
-def get_inland_segmenter() -> InlandSegmenterAI | None:
-    """Return the shared `InlandSegmenterAI` singleton if `inland_seg.onnx` is present and valid."""
-    global _inland_seg_singleton, _inland_seg_init_attempted
-    if _inland_seg_init_attempted:
-        return _inland_seg_singleton
+def get_inland_segmenter(model: str = DEFAULT_INLAND_LINE_MODEL) -> InlandSegmenterAI | None:
+    """Return the shared `InlandSegmenterAI` singleton for `model` (`'v6'` 4-class 480x288 or `'v4'` 3-class 320x192)."""
+    key = normalize_inland_line_model(model)
+    if key in _inland_seg_init_attempted:
+        return _inland_seg_singletons.get(key)
     with _inland_seg_lock:
-        if not _inland_seg_init_attempted:
-            seg = InlandSegmenterAI()
-            _inland_seg_singleton = seg if seg.ready else None
-            _inland_seg_init_attempted = True
-    return _inland_seg_singleton
+        if key not in _inland_seg_init_attempted:
+            model_path, input_w, input_h = _INLAND_LINE_MODEL_SPECS[key]
+            seg = InlandSegmenterAI(model_path, input_w=input_w, input_h=input_h)
+            _inland_seg_singletons[key] = seg if seg.ready else None
+            _inland_seg_init_attempted.add(key)
+    return _inland_seg_singletons.get(key)
