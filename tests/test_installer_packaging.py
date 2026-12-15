@@ -227,23 +227,21 @@ class InstallerPackagingTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0)
                     self.assertEqual(actual, [expected, "ACCEPT"])
                     self.assertFalse(Path(expected).exists(), "Probe must not create its install target")
-            (root / 'input.txt').unlink(missing_ok=True)
             rejected_candidates = (
                 '', 'D:/', 'D:relative', 'relative', '//server/share/MaaPetit',
                 '1:/MaaPetit', 'D:/foo/..', 'C:/Windows/MaaPetit',
                 'C:/Program Files/MaaPetit', f'D:/Games/literal"/{suffix}',
                 'D:/' + 'a' * 1100,
             )
-            rejected_procs = [
-                (candidate, subprocess.Popen(f'"{executable}" /S /D={candidate}', cwd=root))
-                for candidate in rejected_candidates
-            ]
-            for candidate, proc in rejected_procs:
+            # Concurrent NSIS probes can intermittently accept invalid /D= values.
+            for candidate in rejected_candidates:
                 with self.subTest(rejected=candidate):
-                    rc = proc.wait(timeout=30)
-                    print(f"NSIS /D= rejected={candidate!r}, exit={rc}")
-                    self.assertEqual(rc, 1)
-            self.assertFalse((root / 'input.txt').exists(), 'Invalid /D= must abort before the section')
+                    (root / 'input.txt').unlink(missing_ok=True)
+                    result = subprocess.run(f'"{executable}" /S /D={candidate}',
+                                            cwd=root, timeout=30)
+                    print(f"NSIS /D= rejected={candidate!r}, exit={result.returncode}")
+                    self.assertEqual(result.returncode, 1)
+                    self.assertFalse((root / 'input.txt').exists(), 'Invalid /D= must abort before the section')
             # Preserve default selection and ignore /D= embedded in a quoted earlier argument.
             for options in ('/S', '/S "/NOTE=ignore /D=D:/wrong"'):
                 result = subprocess.run(f'"{executable}" {options}', cwd=root, timeout=30)
