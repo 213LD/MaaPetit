@@ -563,7 +563,9 @@ class FlowerPlacement:
         stock = self.read_inventory(frame)
         if not stock:
             raise PlacementError("没有识别到可靠的花卉数量，未更新看板。")
-        write_json(app_root() / "config" / "flower_scan.json", {"id": scan_id, "counts": stock})
+        from maapetit.agent.runtime_paths import data_directory
+
+        write_json(data_directory(app_root()) / "config" / "flower_scan.json", {"id": scan_id, "counts": stock})
         self.log(f"已识别 {len(stock)} 种花色，共 {sum(stock.values())} 株。")
 
     def find_stack(self, target, frame) -> Stack:

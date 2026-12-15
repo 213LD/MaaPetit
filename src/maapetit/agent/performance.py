@@ -1,6 +1,8 @@
 """Bounded operation timings, written once per custom action (no screenshots)."""
 from __future__ import annotations
 
+from maapetit.agent.runtime_paths import data_directory
+
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
@@ -95,7 +97,7 @@ def action_profile(action):
         return
     from maapetit.paths import app_root
 
-    profile = Performance(action, app_root() / "logs/performance")
+    profile = Performance(action, data_directory(app_root()) / "logs/performance")
     token = _ACTIVE.set(profile)
     try:
         yield profile

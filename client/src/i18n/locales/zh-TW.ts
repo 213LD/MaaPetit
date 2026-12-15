@@ -1169,8 +1169,12 @@ export default {
     uinputSizeRequired: 'UInput 需要填寫螢幕寬高（像素），例如 1920 × 1080。',
     playcover: 'PlayCover (macOS)',
     macos: 'macOS 視窗',
+    macosPermissionsHint: '點擊「授予權限」申請兩項權限；在系統設定中開啟 MaaPetit，必要時重新啟動應用。',
+    macosScreenCapture: '螢幕錄製',
+    macosAccessibility: '輔助使用',
+    macosGrantPermissions: '授予權限',
     macosPermissionsRequired:
-      '需要授予螢幕錄製和輔助使用權限。請在 macOS「系統設定」的「隱私權與安全性」中授權後重試。',
+      '螢幕錄製和輔助使用權限尚未齊全。點擊「授予權限」開啟對應設定，授權後重新啟動 MaaPetit。',
     macosUnsupportedPlatform: 'macOS 原生視窗控制器僅可在 macOS 上使用。',
     macosVersionRequired: 'macOS 原生視窗控制器需要 MaaFramework v5.10.0-beta.1 或更新版本。',
     macosSystemVersionRequired: 'macOS 原生視窗控制器需要 macOS 14.0 或更新版本。',
@@ -1678,6 +1682,7 @@ export default {
     viewDetails: '查看詳情',
     noDownloadUrl: '無可用下載連結，請填寫 CDK 或檢查網路環境',
     platformNoPackage: 'Linux 暫未發佈可安裝的更新包，這裡的「檢查更新」只比對上游版本號；需要升級請留意 GitHub Releases 的 Linux tar.gz 預編譯包。',
+    platformNoPackageMacOS: 'macOS 端的「檢查更新」僅用於比對並提示新版本；需要升級請前往 GitHub Releases 下載新版 macOS DMG，退出用戶端後整體替換 MaaPetit.app（使用者資料會保留）。',
     githubToken: 'GitHub Token（選填）',
     githubTokenPlaceholder: 'ghp_... 或 github_pat_...',
     githubTokenHint:

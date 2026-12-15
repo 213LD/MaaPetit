@@ -63,7 +63,7 @@ class _FakeController:
         self.calls.append(("click", x, y))
         return _Job(self.succeeded)
 
-    def post_swipe(self, x1, y1, x2, y2, duration):
+    def post_swipe(self, x1, y1, x2, y2, duration, contact=0):
         self.calls.append(("swipe", x1, y1, x2, y2, duration))
         return _Job(self.succeeded)
 
@@ -369,7 +369,9 @@ class WindowsOnlyFeatureDowngradeTests(unittest.TestCase):
             node_name="maapetit.close_game",
             task_detail=SimpleNamespace(task_id=1),
         )
-        with patch.object(close_game, "Runtime", FakeRuntime):
+        with patch.object(close_game, "Runtime", FakeRuntime), \
+             patch.object(close_game.sys, "platform", "linux"), \
+             patch.object(close_game.os, "name", "posix"):
             self.assertFalse(close_game.CloseGameAction().run(object(), argv))
         self.assertTrue(any("Windows" in message for message in messages))
 
@@ -384,8 +386,10 @@ class WindowsOnlyFeatureDowngradeTests(unittest.TestCase):
     def test_start_game_bootstrap_skips_win32_enumeration(self) -> None:
         from maapetit.agent import start_game
 
-        self.assertFalse(start_game.focus_window(1))
-        self.assertIsNone(start_game.game_window())
+        with patch.object(start_game.sys, "platform", "linux"), \
+             patch.object(start_game.os, "name", "posix"):
+            self.assertFalse(start_game.focus_window(1))
+            self.assertIsNone(start_game.game_window())
 
 
 class InterfaceLinuxBindingTests(unittest.TestCase):
@@ -410,11 +414,11 @@ class InterfaceLinuxBindingTests(unittest.TestCase):
 
         self.assertEqual(
             interface["resource"][0]["controller"],
-            ["petit_windows", "petit_linux_gamescope", "petit_linux_portal"],
+            ["petit_windows", "petit_linux_gamescope", "petit_linux_portal", "petit_macos"],
         )
 
     def test_task_bindings_keep_windows_only_tasks_hidden(self) -> None:
-        expected = ["petit_windows", "petit_linux_gamescope", "petit_linux_portal"]
+        expected = ["petit_windows", "petit_linux_gamescope", "petit_linux_portal", "petit_macos"]
         windows_only = {"recipe_explore", "star_visit"}
         for filename in ("Routine.json", "Fishing.json", "Cooking.json", "TreeChopping.json", "Daily.json"):
             data = json.loads((ROOT / "tasks" / filename).read_text(encoding="utf-8"))
@@ -427,7 +431,8 @@ class InterfaceLinuxBindingTests(unittest.TestCase):
             entries = data.get("task") or data.get("pretask") or []
             self.assertTrue(entries, filename)
             for task in entries:
-                self.assertEqual(task["controller"], ["petit_windows"], filename)
+                for linux_ctrl in ("petit_linux_gamescope", "petit_linux_portal"):
+                    self.assertNotIn(linux_ctrl, task["controller"], filename)
 
     def test_start_game_pretask_uses_the_packaged_module(self) -> None:
         from importlib.util import find_spec

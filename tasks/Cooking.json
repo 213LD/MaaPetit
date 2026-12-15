@@ -599,7 +599,8 @@
       "controller": [
         "petit_windows",
         "petit_linux_gamescope",
-        "petit_linux_portal"
+        "petit_linux_portal",
+        "petit_macos"
       ],
       "option": [
         "AutoCook_MaxQuality",
@@ -620,7 +621,8 @@
       "controller": [
         "petit_windows",
         "petit_linux_gamescope",
-        "petit_linux_portal"
+        "petit_linux_portal",
+        "petit_macos"
       ],
       "pipeline_override": {
         "MaaPetit_ShopBulkBuy": {

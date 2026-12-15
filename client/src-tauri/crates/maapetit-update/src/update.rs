@@ -215,6 +215,15 @@ fn remove_path(path: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
+pub(crate) fn ensure_mutable_installation(target: &std::path::Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    if target.ancestors().any(|path| path.extension().is_some_and(|ext| ext == "app")) {
+        return Err("macOS 应用包需要通过 DMG 整体替换，请下载 macOS 完整安装包。".to_string());
+    }
+    let _ = target;
+    Ok(())
+}
+
 /// 应用增量更新：将 deleted 中的文件移动到 old 文件夹，然后复制新文件
 /// 即使移动旧文件失败，也会继续复制新文件，确保程序可用
 pub fn apply_incremental_update(
@@ -228,6 +237,7 @@ pub fn apply_incremental_update(
     info!("deleted_files: {:?}", deleted_files);
 
     let target_path = std::path::Path::new(&target_dir);
+    ensure_mutable_installation(target_path)?;
     // Validate all declared paths before mutating the installation, including
     // directories supplied by MirrorChyan's incremental manifest.
     let changes = check_changes_json(extract_dir.clone())?
@@ -299,6 +309,7 @@ pub fn apply_full_update(extract_dir: String, target_dir: String) -> Result<(), 
 
     let extract_path = std::path::Path::new(&extract_dir);
     let target_path = std::path::Path::new(&target_dir);
+    ensure_mutable_installation(target_path)?;
     let mut move_errors: Vec<String> = Vec::new();
 
     // 1. 获取解压目录中的根级条目
@@ -508,6 +519,7 @@ pub fn fallback_update(
     );
 
     let target_path = std::path::Path::new(&target_dir);
+    ensure_mutable_installation(target_path)?;
 
     // 创建 v版本号 文件夹（如 v1.2.3）
     let version_folder_name = format!("v{}", new_version.trim_start_matches('v'));

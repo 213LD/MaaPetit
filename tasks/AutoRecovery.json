@@ -7,7 +7,7 @@
       "group": ["experimental"],
       "default_check": false,
       "entry": "MaaPetit_AutoRecovery",
-      "controller": ["petit_windows", "petit_linux_gamescope", "petit_linux_portal"],
+      "controller": ["petit_windows", "petit_linux_gamescope", "petit_linux_portal", "petit_macos"],
       "option": ["AutoRecovery_CustomMovement"]
     }
   ],

@@ -726,9 +726,11 @@ DEFAULT_RADIANT_SCREENSHOT_DIR = Path("config/fishing_screenshots")
 
 
 def radiant_screenshot_dir(value: object) -> Path:
+    from maapetit.agent.runtime_paths import data_directory
+
     configured = value.strip() if isinstance(value, str) else ""
     directory = Path(configured).expanduser() if configured else DEFAULT_RADIANT_SCREENSHOT_DIR
-    return directory if directory.is_absolute() else app_root() / directory
+    return directory if directory.is_absolute() else data_directory(app_root()) / directory
 
 
 def _save_radiant_screenshot(

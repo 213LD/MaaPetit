@@ -1,0 +1,141 @@
+name: Build macOS ARM64
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        required: false
+        type: string
+      release_tag:
+        required: false
+        type: string
+        default: ''
+      create_release:
+        required: false
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional GitHub Release tag (e.g. v0.2.6-beta.6) to attach macOS ARM64 packages. Leave blank for artifact only.'
+        required: false
+        default: ''
+      create_release:
+        description: 'If release_tag does not exist yet, create a GitHub prerelease for it.'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-macos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build macOS ARM64 App & DMG
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: client/package.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: client/pnpm-lock.yaml
+      - name: Install pinned build tools
+        run: |
+          test "$(uname -m)" = arm64
+          rustup show
+          pnpm --dir client install --frozen-lockfile
+      - uses: actions/cache@v5
+        with:
+          path: .build/downloads
+          key: runtime-downloads-macos-v1-${{ hashFiles('build/runtime.macos.lock.json') }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client/src-tauri
+          prefix-key: macos-arm64-v1
+          cache-on-failure: false
+      - name: Prepare native runtime
+        run: python scripts/release_macos.py prepare
+      - name: Verify platform adapters
+        env:
+          MAAFW_BINARY_PATH: ${{ github.workspace }}/.build/macos/runtime/maafw
+          PYTHONPATH: ${{ github.workspace }}/scripts:${{ github.workspace }}/src
+        run: |
+          .build/macos/runtime/python/bin/python3 -B -m unittest discover -s tests -p 'test_macos_input.py' -q
+          .build/macos/runtime/python/bin/python3 -B -m unittest discover -s tests -p 'test_macos_host.py' -q
+          .build/macos/runtime/python/bin/python3 -B -m unittest discover -s tests -p 'test_macos_packaging.py' -q
+          .build/macos/runtime/python/bin/python3 -B -m unittest tests.test_optimize_onnx_models.InlandSegmenterModelParityTest -q
+          MAAPETIT_ORT_DISABLE_COREML=1 .build/macos/runtime/python/bin/python3 -B -m unittest tests.test_optimize_onnx_models.InlandSegmenterModelParityTest -q
+      - name: Build desktop client
+        working-directory: client
+        env:
+          CARGO_INCREMENTAL: '0'
+        run: pnpm run build:app
+      - name: Package and verify macOS application
+        run: python scripts/release_macos.py package
+      - uses: actions/upload-artifact@v6
+        with:
+          name: MaaPetit-macOS-ARM64
+          path: |
+            artifacts/macos/*.dmg
+            artifacts/macos/*.zip
+            artifacts/macos/*-SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Attach macOS ARM64 packages to GitHub Release
+    needs: [build]
+    if: >-
+      inputs.release_tag != '' &&
+      (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: MaaPetit-macOS-ARM64
+          path: artifacts
+      - name: Upload macOS packages to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          CREATE_RELEASE: ${{ inputs.create_release }}
+        run: |
+          ls -lh artifacts/
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              artifacts/MaaPetit-*-macos-aarch64.dmg \
+              artifacts/MaaPetit-*-macos-aarch64.zip \
+              artifacts/MaaPetit-*-macos-aarch64-SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          elif [ "$CREATE_RELEASE" = "true" ]; then
+            gh release create "$RELEASE_TAG" \
+              artifacts/MaaPetit-*-macos-aarch64.dmg \
+              artifacts/MaaPetit-*-macos-aarch64.zip \
+              artifacts/MaaPetit-*-macos-aarch64-SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --prerelease \
+              --title "MaaPetit $RELEASE_TAG (macOS ARM64 Preview)" \
+              --notes "Apple Silicon macOS 原生运行包（DMG / ZIP）。"
+          else
+            echo "::error::Release $RELEASE_TAG does not exist yet. Wait for Build Windows x64 to publish it, or set create_release=true."
+            exit 1
+          fi

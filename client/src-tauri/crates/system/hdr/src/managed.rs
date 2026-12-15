@@ -8,7 +8,7 @@ use maa_framework::resource::Resource;
 use maa_framework::sys;
 use maa_framework::tasker::Tasker;
 use std::ops::{Deref, DerefMut};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use std::sync::Arc;
 
 /// 按字段声明顺序析构的 RAII 组合守卫：`handle` 声明在前、`_controller` 声明在后，
@@ -75,6 +75,8 @@ pub enum ManagedController {
     Native(Controller),
     #[cfg(windows)]
     HdrCustom(Arc<crate::HdrControllerHandle>),
+    #[cfg(target_os = "macos")]
+    MacOSCustom(Arc<crate::MacOSStreamControllerHandle>),
 }
 
 impl From<Controller> for ManagedController {
@@ -89,6 +91,8 @@ impl ManagedController {
             Self::Native(c) => c.connected(),
             #[cfg(windows)]
             Self::HdrCustom(h) => h.connected(),
+            #[cfg(target_os = "macos")]
+            Self::MacOSCustom(h) => h.connected(),
         }
     }
 
@@ -97,6 +101,8 @@ impl ManagedController {
             Self::Native(c) => c.post_connection().map_err(|e| e.to_string()),
             #[cfg(windows)]
             Self::HdrCustom(h) => h.post_connection(),
+            #[cfg(target_os = "macos")]
+            Self::MacOSCustom(h) => h.post_connection(),
         }
     }
 
@@ -105,6 +111,8 @@ impl ManagedController {
             Self::Native(c) => c.wait(id),
             #[cfg(windows)]
             Self::HdrCustom(h) => h.wait(id),
+            #[cfg(target_os = "macos")]
+            Self::MacOSCustom(h) => h.wait(id),
         }
     }
 
@@ -113,6 +121,8 @@ impl ManagedController {
             Self::Native(c) => c.post_click(x, y).map_err(|e| e.to_string()),
             #[cfg(windows)]
             Self::HdrCustom(h) => h.post_click(x, y),
+            #[cfg(target_os = "macos")]
+            Self::MacOSCustom(h) => h.post_click(x, y),
         }
     }
 
@@ -121,6 +131,8 @@ impl ManagedController {
             Self::Native(c) => c.post_screencap().map_err(|e| e.to_string()),
             #[cfg(windows)]
             Self::HdrCustom(h) => h.post_screencap(),
+            #[cfg(target_os = "macos")]
+            Self::MacOSCustom(h) => h.post_screencap(),
         }
     }
 
@@ -129,6 +141,8 @@ impl ManagedController {
             Self::Native(c) => c.cached_image().map_err(|e| e.to_string()),
             #[cfg(windows)]
             Self::HdrCustom(h) => h.cached_image(),
+            #[cfg(target_os = "macos")]
+            Self::MacOSCustom(h) => h.cached_image(),
         }
     }
 
@@ -139,6 +153,8 @@ impl ManagedController {
                 .map_err(|e| e.to_string()),
             #[cfg(windows)]
             Self::HdrCustom(h) => h.set_screenshot_target_short_side(short_side),
+            #[cfg(target_os = "macos")]
+            Self::MacOSCustom(h) => h.set_screenshot_target_short_side(short_side),
         }
     }
 
@@ -150,6 +166,8 @@ impl ManagedController {
             Self::Native(c) => c.add_sink(callback).map_err(|e| e.to_string()),
             #[cfg(windows)]
             Self::HdrCustom(h) => h.add_sink(callback),
+            #[cfg(target_os = "macos")]
+            Self::MacOSCustom(h) => h.add_sink(callback),
         }
     }
 
@@ -158,6 +176,8 @@ impl ManagedController {
             Self::Native(c) => tasker.bind(resource, c).map_err(|e| e.to_string()),
             #[cfg(windows)]
             Self::HdrCustom(h) => h.bind_tasker(tasker, resource),
+            #[cfg(target_os = "macos")]
+            Self::MacOSCustom(h) => h.bind_tasker(tasker, resource),
         }
     }
 
@@ -173,6 +193,8 @@ impl ManagedController {
                 .map_err(|e| e.to_string()),
             #[cfg(windows)]
             Self::HdrCustom(h) => h.register_agent_sinks(client, resource, tasker),
+            #[cfg(target_os = "macos")]
+            Self::MacOSCustom(h) => h.register_agent_sinks(client, resource, tasker),
         }
     }
 }

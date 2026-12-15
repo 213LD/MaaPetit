@@ -82,8 +82,9 @@ ISLAND_2D_CONFIG = PanoramaConfig(
 
 
 def default_pano_cache_dir() -> Path:
+    from maapetit.agent.runtime_paths import data_directory
     from maapetit.paths import app_root
-    return app_root() / "cache"
+    return data_directory(app_root()) / "cache"
 
 
 def estimate_bg_shift_robust(ref_img: Frame, curr_img: Frame) -> tuple[bool, float, float, float]:

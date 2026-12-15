@@ -48,6 +48,8 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         core_bridge::maa_set_resource_dir,
         core_bridge::maa_get_version,
         core_bridge::maa_check_version,
+        core_bridge::maa_get_macos_permissions,
+        core_bridge::maa_request_macos_permissions,
         core_bridge::maa_find_adb_devices,
         core_bridge::maa_find_win32_windows,
         core_bridge::maa_diagnose_win32_windows,

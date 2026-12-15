@@ -57,8 +57,10 @@ class MapPlayerLocateAction(CustomAction):
         edge_pair = str(params.get("edge_pair") or "auto").strip() or "auto"
         island_id = str(params.get("island_id") or "").strip()
 
+        from maapetit.agent.runtime_paths import data_directory
+
         resolved_mode = resolve_position_calibration_mode(context, explicit_mode=explicit_mode)
-        cache_dir = app_root() / "cache" / "islands"
+        cache_dir = data_directory(app_root()) / "cache" / "islands"
         has_island_cache = cache_dir.is_dir() and bool(IslandCacheStore(cache_dir).list_island_ids())
 
         runtime.log(

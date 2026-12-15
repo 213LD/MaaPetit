@@ -220,6 +220,39 @@ pub fn maa_check_version(state: State<'_, Arc<MaaState>>) -> Result<VersionCheck
 }
 
 #[tauri::command]
+pub fn maa_get_macos_permissions(
+    state: State<'_, Arc<MaaState>>,
+) -> Result<maapetit_maa::MacOSPermissions, String> {
+    maapetit_maa::get_macos_permissions(&state)
+}
+
+#[tauri::command]
+pub async fn maa_request_macos_permissions(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<MaaState>>,
+    settings: Option<maapetit_maa::MacOSPermissionSettings>,
+) -> Result<maapetit_maa::MacOSPermissions, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let state = state.inner().clone();
+        maapetit_maa::get_macos_permissions(&state)?;
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        app.run_on_main_thread(move || {
+            let _ = sender.send(maapetit_maa::request_macos_permissions_sync(&state, settings));
+        })
+        .map_err(|e| e.to_string())?;
+        tauri::async_runtime::spawn_blocking(move || receiver.recv().map_err(|e| e.to_string()))
+            .await
+            .map_err(|e| e.to_string())??
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, state, settings);
+        Err("MACOS_UNSUPPORTED_PLATFORM".to_string())
+    }
+}
+
+#[tauri::command]
 pub async fn maa_find_adb_devices(
     state: State<'_, Arc<MaaState>>,
 ) -> Result<Vec<AdbDevice>, String> {

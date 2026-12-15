@@ -13,6 +13,8 @@ mod controller_proxy;
 mod display;
 #[cfg(windows)]
 mod ffi;
+#[cfg(target_os = "macos")]
+pub mod macos_capture;
 mod managed;
 #[cfg(windows)]
 mod shader;
@@ -21,6 +23,8 @@ mod wgc_capture;
 
 #[cfg(windows)]
 pub use ffi::HdrControllerHandle;
+#[cfg(target_os = "macos")]
+pub use macos_capture::MacOSStreamControllerHandle;
 pub use managed::{BoundAgentClient, BoundTasker, ManagedController};
 
 /// `compute_client_crop_best` 允许的 DPI/DWM 坐标取整误差上限（像素）。

@@ -1138,8 +1138,12 @@ export default {
     uinputSizeRequired: 'UInput cần chiều rộng và chiều cao màn hình tính bằng pixel (ví dụ 1920 × 1080).',
     playcover: 'PlayCover (macOS)',
     macos: 'Cửa sổ macOS',
+    macosPermissionsHint: 'Nhấp Cấp quyền để yêu cầu cả hai quyền. Bật MaaPetit trong System Settings và khởi động lại ứng dụng nếu cần.',
+    macosScreenCapture: 'Ghi màn hình',
+    macosAccessibility: 'Trợ năng',
+    macosGrantPermissions: 'Cấp quyền',
     macosPermissionsRequired:
-      'Cần quyền Ghi màn hình (Screen Recording) và Trợ năng (Accessibility). Hãy cấp quyền trong System Settings của macOS tại mục Privacy & Security, rồi thử lại.',
+      'Cần quyền Ghi màn hình (Screen Recording) và Trợ năng (Accessibility). Nhấp Cấp quyền để mở cài đặt tương ứng, sau đó khởi động lại MaaPetit.',
     macosUnsupportedPlatform: 'Bộ điều khiển cửa sổ macOS gốc chỉ có trên macOS.',
     macosVersionRequired:
       'Bộ điều khiển cửa sổ macOS gốc yêu cầu MaaFramework v5.10.0-beta.1 trở lên.',
@@ -1643,6 +1647,7 @@ export default {
     viewDetails: 'Xem chi tiết',
     noDownloadUrl: 'Không có liên kết tải xuống. Hãy điền CDK hoặc kiểm tra môi trường mạng',
     platformNoPackage: 'Hiện chưa có gói cập nhật cài đặt được cho Linux; "Kiểm tra cập nhật" ở đây chỉ so sánh số phiên bản upstream. Để nâng cấp, hãy theo dõi các bản dựng Linux tar.gz trên GitHub Releases.',
+    platformNoPackageMacOS: '"Kiểm tra cập nhật" trên macOS chỉ so sánh và thông báo phiên bản upstream. Để nâng cấp, hãy tải tệp macOS DMG mới nhất từ GitHub Releases, thoát MaaPetit và thay thế MaaPetit.app (dữ liệu người dùng được giữ nguyên).',
     githubToken: 'GitHub Token (tùy chọn)',
     githubTokenPlaceholder: 'ghp_... hoặc github_pat_...',
     githubTokenHint:

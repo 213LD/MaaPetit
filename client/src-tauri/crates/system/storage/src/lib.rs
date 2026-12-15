@@ -140,7 +140,18 @@ fn default_exe_directory() -> Result<PathBuf, String> {
         let exe_path = std::env::current_exe().map_err(|e| format!("获取 exe 路径失败: {}", e))?;
         exe_path
             .parent()
-            .map(|p| p.to_path_buf())
+            .map(|p| {
+                #[cfg(target_os = "macos")]
+                if p.file_name().is_some_and(|name| name == "MacOS") {
+                    if let Some(contents) = p.parent() {
+                        let runtime = contents.join("Resources/runtime");
+                        if runtime.is_dir() {
+                            return runtime;
+                        }
+                    }
+                }
+                p.to_path_buf()
+            })
             .ok_or_else(|| "无法获取 exe 所在目录".to_string())
     }
 }

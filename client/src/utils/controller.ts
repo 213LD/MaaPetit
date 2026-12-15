@@ -28,6 +28,7 @@ export function resolvePreferredController(
   return (
     controllers.find((item) => item.name === preferredName) ??
     controllers.find((item) => item.type === 'Win32') ??
+    controllers.find((item) => item.type === 'MacOS') ??
     controllers.find((item) => item.type === 'Linux')
   );
 }
@@ -323,7 +324,7 @@ export async function connectPreferredController(
   hdrOptions?: { mode?: 'auto' | 'force' | 'off'; brightness?: number },
   options?: { quiet?: boolean },
 ): Promise<PreferredControllerConnection | null> {
-  if (controller.type === 'Win32') {
+  if (isDesktopWindowControllerType(controller.type)) {
     const { classRegex, titleRegex } = getDesktopWindowFilters(controller);
     const windows = await maaService.findWin32Windows(classRegex, titleRegex, options?.quiet);
     if (!windows[0]) return null;

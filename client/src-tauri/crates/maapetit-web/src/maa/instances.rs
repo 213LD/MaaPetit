@@ -57,6 +57,38 @@ pub(super) async fn get_adb_devices(State(state): State<WebState>) -> impl IntoR
     }
 }
 
+/// GET /api/maa/macos-permissions
+pub(super) async fn get_macos_permissions(State(state): State<WebState>) -> impl IntoResponse {
+    match maapetit_maa::get_macos_permissions(&state.maa_state) {
+        Ok(permissions) => Json(serde_json::json!(permissions)).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct MacOSPermissionRequest {
+    settings: Option<maapetit_maa::MacOSPermissionSettings>,
+}
+
+/// POST /api/maa/macos-permissions
+pub(super) async fn request_macos_permissions(
+    State(state): State<WebState>,
+    Json(request): Json<MacOSPermissionRequest>,
+) -> impl IntoResponse {
+    match maapetit_maa::request_macos_permissions(state.maa_state, request.settings).await {
+        Ok(permissions) => Json(serde_json::json!(permissions)).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
 /// GET /api/maa/windows
 /// 扫描并返回 Win32 窗口列表（可选 class_regex / window_regex 过滤参数）
 pub(super) async fn get_win32_windows(

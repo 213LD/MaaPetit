@@ -26,6 +26,7 @@ from threading import Lock
 import time
 from typing import Any
 
+from maapetit.agent.runtime_paths import data_directory
 from maapetit.paths import app_root
 
 SCHEMA_VERSION = 1
@@ -44,7 +45,7 @@ _SEQ = 0
 
 
 def endpoint_path(root: Path | None = None) -> Path:
-    base = Path(root) if root is not None else app_root()
+    base = Path(root) if root is not None else data_directory(app_root())
     return base / "debug" / ENDPOINT_FILENAME
 
 

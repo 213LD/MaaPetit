@@ -195,9 +195,9 @@ fn ensure_minimap_window(app: &AppHandle, state: &Arc<MinimapState>, geom: Optio
     }
 
     let is_windowed = window_mode == "windowed";
+    #[cfg_attr(target_os = "macos", allow(unused_mut))]
     let mut builder = WebviewWindowBuilder::new(app, MINIMAP_WINDOW_LABEL, WebviewUrl::App("index.html?window=minimap".into()))
         .title("MaaPetit Minimap")
-        .transparent(true)
         .decorations(is_windowed)
         .always_on_top(!is_windowed)
         .skip_taskbar(!is_windowed)
@@ -208,6 +208,11 @@ fn ensure_minimap_window(app: &AppHandle, state: &Arc<MinimapState>, geom: Optio
         .content_protected(!is_windowed && !allow_capture)
         .inner_size(clamped.width, clamped.height)
         .position(clamped.x, clamped.y);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.transparent(true);
+    }
 
     #[cfg(target_os = "windows")]
     {

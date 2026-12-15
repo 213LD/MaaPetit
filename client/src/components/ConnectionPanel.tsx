@@ -20,6 +20,7 @@ import {
   Unplug,
 } from 'lucide-react';
 import clsx from 'clsx';
+import { MacOSPermissionNotice } from './connection/MacOSPermissionNotice';
 import { maaService } from '@/services/maaService';
 import { queueWindowWork } from '@/services/explorationService';
 import { syncDisplayProfile } from '@/services/displayProfileService';
@@ -1831,6 +1832,10 @@ export function ConnectionPanel({
             />
           </div>
         </button>
+      )}
+
+      {controllerType === 'MacOS' && (
+        <MacOSPermissionNotice disabled={isRunning || isConnecting} onReady={handleSearch} />
       )}
 
       {/* 可折叠内容 - 使用 grid 动画实现平滑展开/折叠 */}

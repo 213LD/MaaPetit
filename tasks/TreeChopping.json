@@ -551,7 +551,8 @@
       "controller": [
         "petit_windows",
         "petit_linux_gamescope",
-        "petit_linux_portal"
+        "petit_linux_portal",
+        "petit_macos"
       ],
       "option": [
         "TreeChopping_Route"

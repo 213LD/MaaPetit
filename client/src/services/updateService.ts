@@ -30,18 +30,16 @@ let downloadGeneration = 0;
 let installPromise: Promise<boolean> | null = null;
 
 /**
- * 当前平台是否存在可安装的更新包。
+ * 当前平台是否存在可由应用内自动下载并安装的更新包。
  *
- * Linux 目前**没有发布任何可安装包**：
- * - GitHub Release 只有 `win-x86_64.zip` / `-setup.exe`（`build-linux.yml` 是手动触发，
- *   还没进过发版流程），按 `linux` + 架构匹配永远拿不到候选资产；
- * - Mirror酱对 `os=linux` 直接返回 `code: 8001 resource not found`。
+ * - Linux：目前没有应用内就地升级链，Mirror酱对 `os=linux` 返回 `code: 8001`；
+ * - macOS：已签名的 `.app` 需从 GitHub Releases 下载 DMG 整体替换，不走应用内静默覆盖/自动弹窗；
  *
- * 因此 Linux 上「检查更新」只是一个查询动作：不应该亮错误标、不应该出现「下载并安装」，
- * 那会让用户以为点了就能升级，实际什么也不会发生。发布 Linux 包之后把这里改回 true 即可。
+ * 因此在非 Windows 平台上「检查更新」仅用于比对并提示上游新版本，不亮 8001 错误标，也不自动触发后台下载安装。
  */
-export function platformHasInstallableUpdate(): boolean {
-  return detectPlatform() !== 'linux';
+export function platformHasInstallableUpdate(os?: string): boolean {
+  const effectiveOS = os ?? (useAppStore.getState().backendOS || undefined);
+  return detectPlatform(effectiveOS) === 'windows';
 }
 
 /**
@@ -498,7 +496,7 @@ async function getGitHubReleaseByVersion(
 
 /**
  * 获取直接下载链接的文件扩展名列表
- * Windows 只尝试 .zip，Linux/macOS 尝试多种格式
+ * macOS 优先通过 DMG 整体替换应用，其他平台沿用压缩包或安装器。
  */
 function getDownloadExtensions(): string[] {
   const os = getOS();
@@ -507,7 +505,7 @@ function getDownloadExtensions(): string[] {
   } else if (os === 'linux') {
     return ['.zip', '.tar.gz'];
   } else if (os === 'darwin') {
-    return ['.zip', '.tar.gz', '.dmg'];
+    return ['.dmg', '.zip'];
   } else {
     return ['.zip'];
   }
@@ -630,6 +628,11 @@ export async function matchGitHubAsset(assets: GitHubAsset[]): Promise<GitHubAss
 
   if (candidates.length === 0) {
     return null;
+  }
+
+  // Replace the signed macOS app as a unit through its DMG installer only (never fall back to ZIP).
+  if (getOS() === 'darwin') {
+    return candidates.find(asset => /\.dmg$/i.test(asset.name)) ?? null;
   }
 
   // Archives are the in-app updater input. Installers are only a last resort,
@@ -1148,8 +1151,10 @@ async function installUpdatePackage(options: InstallUpdateOptions): Promise<bool
     onProgress?.('opening', zipPath);
 
     try {
-      // 在 Unix 系统上设置执行权限（Windows 上此调用无操作）
-      await invoke('set_executable', { filePath: zipPath });
+      // 在 Unix 系统上为可执行安装包设置执行权限（.dmg 磁盘镜像无需 chmod +x，Windows 上无操作）
+      if (!zipPath.toLowerCase().endsWith('.dmg')) {
+        await invoke('set_executable', { filePath: zipPath });
+      }
 
       await openPath(zipPath);
       log.info('已打开安装程序');

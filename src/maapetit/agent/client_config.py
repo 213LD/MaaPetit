@@ -30,7 +30,9 @@ def node_action_params(context, name: str) -> dict[str, Any]:
 
 
 def mxu_config(root: Path) -> dict[str, Any] | None:
-    path = root / "config" / "mxu-MaaPetit.json"
+    from maapetit.agent.runtime_paths import data_directory
+
+    path = data_directory(root) / "config" / "mxu-MaaPetit.json"
     return read_json(path) if path.is_file() else None
 
 
@@ -40,6 +42,9 @@ def supports_foreground_inputs(controller):
     if controller.get("type") == "Linux":
         linux = controller.get("linux")
         return isinstance(linux, dict) and linux.get("input") in {"Libei", "UInput", "Wlr"}
+    if controller.get("type") == "MacOS":
+        macos = controller.get("macos")
+        return isinstance(macos, dict) and macos.get("input") == "GlobalEvent"
     if controller.get("type") != "Win32":
         return False
     win32 = controller.get("win32")

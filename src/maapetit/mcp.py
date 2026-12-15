@@ -18,11 +18,13 @@ import sys
 import tempfile
 from uuid import uuid4
 
+from maapetit.agent.runtime_paths import data_directory
 from maapetit.paths import app_root
 
 ROOT = app_root()
-CONFIG = ROOT / "config" / "mxu-MaaPetit.json"
-BACKUPS = ROOT / "config" / "ai-backups"
+DATA_DIR = data_directory(ROOT)
+CONFIG = DATA_DIR / "config" / "mxu-MaaPetit.json"
+BACKUPS = DATA_DIR / "config" / "ai-backups"
 MANUAL = ROOT / "docs" / "manual.md"
 _DEFAULT_MANUAL = MANUAL
 PROTOCOL_VERSION = "2025-06-18"
@@ -179,6 +181,24 @@ def _linux_running(proc_root=Path("/proc")):
     return False
 
 
+def _macos_running():
+    """Detect whether the MaaPetit desktop client is running on macOS."""
+    try:
+        res = subprocess.run(
+            ["/bin/ps", "-axo", "comm="],
+            capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return True
+    if res.returncode != 0:
+        return True
+    for line in res.stdout.splitlines():
+        name = Path(line.strip()).name.lower()
+        if name in LINUX_APP_NAMES:
+            return True
+    return False
+
+
 def running():
     """Whether the app holds the config. Unknown counts as running, so writes stay safe."""
     if os.name == "nt":
@@ -197,6 +217,8 @@ def running():
         return b"maapetit.exe" in res.stdout.lower()
     if sys.platform.startswith("linux"):
         return _linux_running()
+    if sys.platform == "darwin":
+        return _macos_running()
     return True
 
 

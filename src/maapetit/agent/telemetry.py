@@ -10,6 +10,8 @@ any network errors.
 """
 from __future__ import annotations
 
+from maapetit.agent.runtime_paths import data_directory
+
 from collections import deque
 from collections.abc import Mapping
 from contextlib import contextmanager
@@ -35,7 +37,7 @@ from maapetit.agent.daily_quota import DailyQuotaStore, current_app_version
 from maapetit.paths import app_root
 
 ROOT = app_root()
-_TELEMETRY_QUOTA_FILE = ROOT / "config" / "telemetry_quota.json"
+_TELEMETRY_QUOTA_FILE = data_directory(ROOT) / "config" / "telemetry_quota.json"
 _MAX_VERSION_LEN = 24
 _TELEMETRY_QUOTA = DailyQuotaStore(max_version_len=_MAX_VERSION_LEN, once_flag_key="env_sent")
 DAILY_EVENT_LIMIT = 40

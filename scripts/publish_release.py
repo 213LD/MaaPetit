@@ -206,6 +206,7 @@ def release_notes(version: str, tag: str, sha: str) -> str:
     download_notice = (
         "> [!IMPORTANT]\n"
         f"> **下载指引**：推荐传统安装包 **`MaaPetit-v{version}-win-x86_64-setup.exe`**（向导安装，默认支持后台静默下载更新）；也可下载绿色便携包 **`MaaPetit-v{version}-win-x86_64.zip`**，完整解压到独立文件夹运行。\n"
+        f"> Apple Silicon Mac 下载 **`MaaPetit-v{version}-macos-aarch64.dmg`**，拖入应用程序目录；配置参见 [macOS 指南]({base}docs/zh-cn/manual/macos.md)。\n"
         "> 带 `*.patch.zip`、`*-update.json` 后缀的文件仅供软件内自动更新使用，**请勿手动下载直接解压**。\n\n"
     )
     return download_notice + body

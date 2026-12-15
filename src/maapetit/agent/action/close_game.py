@@ -5,6 +5,7 @@ import ctypes
 from ctypes import wintypes
 import os
 import re
+import sys
 import time as wall_time
 
 from maa.custom_action import CustomAction
@@ -67,6 +68,28 @@ class CloseGameAction(CustomAction):
         params = parse_custom_param(argv.custom_action_param)
         force_kill = bool(params.get("force_kill", True))
         graceful_wait = max(1.0, min(20.0, float(params.get("graceful_wait", 6.0))))
+
+        if sys.platform == "darwin":
+            from maapetit.agent.client_config import node_action_params
+            from maapetit.agent.mac.controller import MacController
+            from maapetit.agent.mac.host import resolve_host
+            if not isinstance(runtime.controller, MacController):
+                runtime.log("未连接 macOS 游戏窗口，跳过关闭。")
+                return True
+            if not runtime.controller.window_alive():
+                runtime.log("《星布谷地》窗口已关闭。")
+                return True
+            try:
+                host = resolve_host(node_action_params(context, "MaaPetit_MacOSHost"))
+                runtime.controller.release_all()
+                runtime.log(f"正在关闭 {host.name} 中的《星布谷地》……")
+                result = host.close(runtime.controller.window_id, force=force_kill,
+                                    graceful_wait=graceful_wait, stopped=lambda: runtime.stopped)
+                runtime.log("已关闭《星布谷地》。")
+                return result
+            except (OSError, ValueError, RuntimeError, NotImplementedError) as error:
+                runtime.log(f"关闭 macOS 游戏失败：{error}")
+                return False
 
         if os.name != "nt":
             runtime.log("Linux 端无法枚举游戏进程，关闭游戏仅支持 Windows；请手动退出游戏。")

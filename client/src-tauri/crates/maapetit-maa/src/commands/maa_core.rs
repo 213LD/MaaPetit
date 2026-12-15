@@ -35,6 +35,8 @@ use maapetit_hdr::{
 };
 #[cfg(windows)]
 use maapetit_hdr::{HdrControllerHandle, ManagedController::HdrCustom};
+#[cfg(target_os = "macos")]
+use maapetit_hdr::{MacOSStreamControllerHandle, ManagedController::MacOSCustom};
 use maapetit_storage::{get_app_data_dir, normalize_path};
 use maapetit_telemetry::{begin_posting, on_run_cancelled, TaskMeta};
 use semver::Version;
@@ -42,6 +44,8 @@ use tokio::task::spawn_blocking;
 
 #[cfg(windows)]
 use super::toolkit::describe_target;
+#[cfg(target_os = "macos")]
+use super::toolkit::macos_window_id;
 use super::{
     library_path::get_maafw_dir,
     state::is_window_held,
@@ -676,8 +680,32 @@ pub async fn connect_controller(
                 handle,
                 screencap_method,
                 input_method,
-                ..
-            } => create_macos_controller(*handle, *screencap_method, *input_method)?.into(),
+                display_short_side,
+            } => {
+                let native = create_macos_controller(*handle, *screencap_method, *input_method)?;
+                #[cfg(target_os = "macos")]
+                {
+                    let window_id = macos_window_id(*handle)?;
+                    match MacOSStreamControllerHandle::wrap(
+                        native.clone(),
+                        window_id,
+                        *screencap_method,
+                        *input_method,
+                        display_short_side.unwrap_or(720),
+                    ) {
+                        Ok(h) => MacOSCustom(h),
+                        Err(err) => {
+                            warn!("macOS SCStream CustomController 包装失败，回退原生 MacOSController: {err}");
+                            native.into()
+                        }
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = display_short_side;
+                    native.into()
+                }
+            }
             WlRoots {
                 wlr_socket_path,
                 use_win32_vk_code,

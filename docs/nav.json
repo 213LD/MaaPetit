@@ -50,6 +50,15 @@
           }
         },
         {
+          "slug": "manual/macos",
+          "file": "manual/macos.md",
+          "title": { "zh-cn": "macOS 适配与配置", "en-us": "macOS Setup & Build" },
+          "description": {
+            "zh-cn": "Apple Silicon macOS 原生客户端安装、权限授权、MacGacha 托管配置与构建说明。",
+            "en-us": "Apple Silicon macOS native client installation, permissions, MacGacha host setup, and packaging."
+          }
+        },
+        {
           "slug": "manual/features",
           "file": "manual/features/README.md",
           "title": { "zh-cn": "功能与任务队列", "en-us": "Features & Task Queue" },

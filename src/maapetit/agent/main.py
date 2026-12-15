@@ -8,9 +8,11 @@ if isinstance(sys.stdout, io.TextIOWrapper):
 if isinstance(sys.stderr, io.TextIOWrapper):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
+from maapetit.agent.runtime_paths import data_directory
 from maapetit.paths import app_root
 
 project_dir = app_root()
+data_dir = data_directory(project_dir)
 
 if not os.environ.get("MAAFW_BINARY_PATH"):
     for maafw_dir in (project_dir / "maafw", Path.cwd() / "maafw"):
@@ -51,7 +53,7 @@ import maapetit.agent.recognition.ui_template
 
 
 def main():
-    agent_log_dir = project_dir / "debug" / "agent"
+    agent_log_dir = data_dir / "debug" / "agent"
     agent_log_dir.mkdir(parents=True, exist_ok=True)
     Tasker.set_log_dir(str(agent_log_dir))
     configure_agent_log_rotation(agent_log_dir, Tasker.set_log_dir)

@@ -789,7 +789,9 @@ class _ExploreSession:
         try:
             frame = self.rt.capture()
             if isinstance(frame, np.ndarray):
-                path = app_root() / "debug" / "recipe_explore" / (uuid4().hex + ".jpg")
+                from maapetit.agent.runtime_paths import data_directory
+
+                path = data_directory(app_root()) / "debug" / "recipe_explore" / (uuid4().hex + ".jpg")
                 diagnostics.save_image(path, frame, full_frame=True)
                 self.rt.log(f"已保存隐藏 UID 的诊断图：{path.name}")
         except (ValueError, OSError, RuntimeError, cv2.error) as error:

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from maapetit.agent.runtime_paths import data_directory
+
 from datetime import datetime
 import re
 from typing import Any
@@ -155,7 +157,7 @@ class InspectUIAction(CustomAction):
         saved_note = ""
         if save_snapshot:
             now = datetime.now().astimezone()
-            folder = ROOT / "debug" / "calibration"
+            folder = data_directory(ROOT) / "debug" / "calibration"
             stem = f"{now.strftime('%Y%m%d-%H%M%S')}-{tag}"
             img_path = save_image(folder / f"{stem}.png", frame, full_frame=True)
             json_path = folder / f"{stem}.json"

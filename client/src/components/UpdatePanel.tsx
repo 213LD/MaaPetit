@@ -30,6 +30,7 @@ export function UpdatePanel({
     installError,
     installFallbackDir,
     updateCheckLoading,
+    backendOS,
   } = useAppStore(
     useShallow((state) => ({
       updateInfo: state.updateInfo,
@@ -40,6 +41,7 @@ export function UpdatePanel({
       installError: state.installError,
       installFallbackDir: state.installFallbackDir,
       updateCheckLoading: state.updateCheckLoading,
+      backendOS: state.backendOS,
     })),
   );
   const openUpdateSettings = useOpenUpdateSettings();
@@ -83,7 +85,7 @@ export function UpdatePanel({
   const errorCode = updateInfo?.errorCode;
   const knownErrorCodes = [1001, 7001, 7002, 7003, 7004, 7005, 8001, 8002, 8003, 8004, 1];
   // Linux 无可用安装包时，8001-8004（当前系统/架构没有资源）是平台常态，不是待处理的错误。
-  const platformCanInstall = platformHasInstallableUpdate();
+  const platformCanInstall = platformHasInstallableUpdate(backendOS || undefined);
   const platformNoPackage = !platformCanInstall && Boolean(errorCode && errorCode >= 8001 && errorCode <= 8004);
   const attentionReason = platformNoPackage
     ? ''

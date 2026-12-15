@@ -114,7 +114,7 @@
   "option.common.on_recommended": "Bật (Khuyến nghị)",
   "option.common.off": "Tắt",
   "option.StartGameProgram.label": "Đường dẫn trình khởi chạy chính thức",
-  "option.StartGameProgram.description": "Để trống để tự động phát hiện trình khởi chạy, hoặc chọn launcher.exe trong thư mục cài đặt.",
+  "option.StartGameProgram.description": "Trên Windows, chọn hyp.exe / launcher.exe chính thức. Trên macOS (MacGacha), để trống để tự khởi chạy qua macgacha://play, hoặc cung cấp lối tắt .app / URL phát.",
   "option.StartGameProgram.input.path.label": "Trình khởi chạy chính thức",
   "option.StartGameTimeout.label": "Thời gian chờ khởi động (giây)",
   "option.StartGameTimeout.description": "Tổng thời gian chờ tối đa cho việc khởi động, cập nhật và vào game (mặc định 900 giây). Bộ đếm tạm dừng khi mất tiêu điểm.",
@@ -561,5 +561,15 @@
   "option.PlayerPositionCalibration.label": "Hiệu chuẩn vị trí trực tiếp",
   "option.PlayerPositionCalibration.description": "Chọn thuật toán dùng khi mở bản đồ M trực tiếp để tính vị trí (x, y, z) của người chơi. Nhận dạng hình ảnh (mặc định khuyến nghị) so khớp khung nhìn bản đồ với ảnh toàn cảnh đảo đã lưu để cho kết quả nhanh hơn; Giao điểm hai đường (Thử nghiệm) đưa người chơi vào giữa ở mức phóng to tối đa và trượt tới hai cạnh bản đồ kề nhau dựa trên chu kỳ lưới khối màu xanh lá — vẫn đang chờ kiểm chứng thực tế trên nhiều tỉ lệ khung hình và tự động quay về nhận dạng hình ảnh nếu không xác nhận được cả hai cạnh.",
   "option.PlayerPositionCalibration.case.ImageRecognition": "Nhận dạng hình ảnh",
-  "option.PlayerPositionCalibration.case.AxisIntersection": "Giao điểm hai đường (Thử nghiệm)"
+  "option.PlayerPositionCalibration.case.AxisIntersection": "Giao điểm hai đường (Thử nghiệm)",
+  "controller.petit_macos.label": "Cửa sổ gốc macOS",
+  "controller.petit_macos.description": "Kết nối với cửa sổ Petit Planet trên macOS (mặc định dùng MacGacha; cũng có thể kết nối thủ công với mọi cửa sổ tương thích). Cần quyền Ghi màn hình và Trợ năng; đầu vào tạm dừng khi mất tiêu điểm.",
+  "option.MacOSHost.label": "Trình quản lý game macOS",
+  "option.MacOSHost.description": "Chọn trình quản lý khởi chạy và đóng game trên macOS (mặc định MacGacha; có thể mở rộng cho các trình khác). Chế độ nền tạm dừng đầu vào trên macOS.",
+  "option.MacOSHost.case.macgacha": "MacGacha (Khuyến nghị)",
+  "option.MacGacha.label": "Cài đặt MacGacha",
+  "option.MacGacha.description": "Đặt đường dẫn ứng dụng MacGacha. Để trống Game ID (ví dụ petit-planet-cn) và Thư mục dữ liệu để tự động nhận diện bản Petit Planet duy nhất đã cài.",
+  "option.MacGacha.input.app.label": "Đường dẫn ứng dụng MacGacha",
+  "option.MacGacha.input.game_id.label": "Game ID (Tự nhận diện nếu để trống)",
+  "option.MacGacha.input.data_dir.label": "Thư mục dữ liệu MacGacha (Tùy chọn)"
 }

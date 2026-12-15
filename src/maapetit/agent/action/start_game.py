@@ -77,6 +77,9 @@ def _is_in_game_ready(runtime: Runtime, frame: Frame) -> bool:
 
 
 def _is_hwnd_alive(runtime: Runtime) -> bool:
+    from maapetit.agent.mac.controller import MacController
+    if isinstance(runtime.controller, MacController):
+        return runtime.controller.window_alive()
     if os.name != "nt":
         return bool(runtime.controller.connected)
     try:

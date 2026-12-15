@@ -7,10 +7,11 @@ from pathlib import Path
 from typing import Any
 
 from maapetit.agent.file_io import read_json, write_json
+from maapetit.agent.runtime_paths import data_directory
 from maapetit.paths import app_root
 
 ROOT = app_root()
-STATE_PATH = ROOT / "config" / "account_state.json"
+STATE_PATH = data_directory(ROOT) / "config" / "account_state.json"
 
 
 def account_state_path(root: Path | None = None) -> Path:

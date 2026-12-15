@@ -25,6 +25,11 @@ import { useAppStore } from '@/stores/appStore';
 
 const log = loggers.maa;
 
+export interface MacOSPermissions {
+  screen_capture: boolean;
+  accessibility: boolean;
+}
+
 function localizeControllerError(error: unknown): unknown {
   const message = error instanceof Error ? error.message : String(error);
   if (message.includes('MACOS_PERMISSIONS_REQUIRED')) {
@@ -117,6 +122,17 @@ export type ActiveRun = {
 };
 
 export const maaService = {
+  async getMacOSPermissions(): Promise<MacOSPermissions> {
+    return isTauri()
+      ? invoke<MacOSPermissions>('maa_get_macos_permissions')
+      : apiGet<MacOSPermissions>('/maa/macos-permissions');
+  },
+
+  async requestMacOSPermissions(settings?: 'ScreenCapture' | 'Accessibility'): Promise<MacOSPermissions> {
+    return isTauri()
+      ? invoke<MacOSPermissions>('maa_request_macos_permissions', { settings: settings ?? null })
+      : apiPost<MacOSPermissions>('/maa/macos-permissions', { settings: settings ?? null });
+  },
   /**
    * 初始化 MaaFramework
    * @param libDir MaaFramework 库目录（可选，默认从 exe 目录/maafw 加载）

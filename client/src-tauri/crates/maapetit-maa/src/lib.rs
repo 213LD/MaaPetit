@@ -34,6 +34,10 @@ pub use commands::state::{
     diagnose_win32_windows, find_adb_devices, find_gamescope_instances, find_win32_windows,
     find_wlroots_sockets,
 };
+pub use commands::toolkit::{
+    get_macos_permissions, request_macos_permissions, request_macos_permissions_sync,
+    MacOSPermissionSettings, MacOSPermissions,
+};
 pub use commands::types::{
     ActiveRun, AgentConfig, AllInstanceStates, ConnectionStatus, ControllerConfig, InstanceState,
     LogEntryDto, MaaState, Prepared, RunPhase, RunTrigger, TaskConfig, TaskStart, TaskStatus,

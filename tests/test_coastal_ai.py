@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import threading
 from types import SimpleNamespace
 import unittest
@@ -220,7 +221,8 @@ class TestCoastalAIHelpers(unittest.TestCase):
                 out_ort = ai_mod._infer_net(seg_ort._net, blob)
                 out_cv = ai_mod._infer_net(seg_cv._net, blob)
                 self.assertEqual(out_ort.shape, out_cv.shape)
-                self.assertLess(float(np.max(np.abs(out_ort - out_cv))), 5e-4)
+                seg_tol = 5e-4 if getattr(seg_ort._net, "backend_device", "cpu") == "cpu" else 0.05
+                self.assertLess(float(np.max(np.abs(out_ort - out_cv))), seg_tol)
             finally:
                 seg_ort.close()
                 seg_cv.close()
@@ -238,9 +240,10 @@ class TestCoastalAIHelpers(unittest.TestCase):
                 out_ort = ai_mod._infer_net(det_ort._net, blob)
                 out_cv = ai_mod._infer_net(det_cv._net, blob)
                 self.assertEqual(out_ort.shape, out_cv.shape)
-                # Class probabilities (rows 4..5) match within 5e-4; pixel coords (0..640) within 1e-2 px.
-                self.assertLess(float(np.max(np.abs(out_ort[0, 4:, :] - out_cv[0, 4:, :]))), 5e-4)
-                self.assertLess(float(np.max(np.abs(out_ort[0, :4, :] - out_cv[0, :4, :]))), 1e-2)
+                # Class probabilities (rows 4..5) match within 5e-4 on CPU FP32; pixel coords (0..640) within 1e-2 px.
+                det_cpu = getattr(det_ort._net, "backend_device", "cpu") == "cpu"
+                self.assertLess(float(np.max(np.abs(out_ort[0, 4:, :] - out_cv[0, 4:, :]))), 5e-4 if det_cpu else 0.05)
+                self.assertLess(float(np.max(np.abs(out_ort[0, :4, :] - out_cv[0, :4, :]))), 1e-2 if det_cpu else 5.0)
                 # Closing twice must be idempotent and subsequent run() must fail cleanly.
                 raw_sess = det_ort._net
                 det_ort.close()
@@ -1902,7 +1905,7 @@ class TestCoastalAIHelpers(unittest.TestCase):
             with patch.dict(os.environ, {"MAAFW_BINARY_PATH": tmp}):
                 self.assertEqual(ort_mod.find_onnxruntime_dll(), dll)
 
-    @unittest.skipIf(os.name == "nt", "Linux shared-library names")
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux shared-library names")
     def test_find_onnxruntime_dll_uses_linux_sonames(self) -> None:
         import os
         import tempfile

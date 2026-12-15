@@ -1,0 +1,54 @@
+{
+  "global_option": ["MacOSHost"],
+  "setting": [
+    {
+      "name": "macos_host",
+      "label": "$option.MacOSHost.label",
+      "option": ["MacOSHost"],
+      "default_expand": false
+    }
+  ],
+  "option": {
+    "MacOSHost": {
+      "type": "select",
+      "controller": ["petit_macos"],
+      "label": "$option.MacOSHost.label",
+      "description": "$option.MacOSHost.description",
+      "default_case": "macgacha",
+      "cases": [
+        {
+          "name": "macgacha",
+          "label": "$option.MacOSHost.case.macgacha",
+          "option": ["MacGacha"],
+          "pipeline_override": {
+            "MaaPetit_MacOSHost": {
+              "custom_action_param": {
+                "provider": "macgacha"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "MacGacha": {
+      "type": "input",
+      "controller": ["petit_macos"],
+      "label": "$option.MacGacha.label",
+      "description": "$option.MacGacha.description",
+      "inputs": [
+        {"name": "app", "label": "$option.MacGacha.input.app.label", "default": "/Applications/MacGacha.app"},
+        {"name": "game_id", "label": "$option.MacGacha.input.game_id.label", "default": ""},
+        {"name": "data_dir", "label": "$option.MacGacha.input.data_dir.label", "default": ""}
+      ],
+      "pipeline_override": {
+        "MaaPetit_MacOSHost": {
+          "custom_action_param": {
+            "app": "{app}",
+            "game_id": "{game_id}",
+            "data_dir": "{data_dir}"
+          }
+        }
+      }
+    }
+  }
+}

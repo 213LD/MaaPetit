@@ -35,7 +35,8 @@
   "icon": "resource/icon.png",
   "agent_OS": [
     "win",
-    "linux"
+    "linux",
+    "mac"
   ],
   "controller": [
     {
@@ -83,6 +84,21 @@
         "input": "UInput",
         "use_win32_vk_code": true
       }
+    },
+    {
+      "name": "petit_macos",
+      "label": "$controller.petit_macos.label",
+      "description": "$controller.petit_macos.description",
+      "type": "MacOS",
+      "display_short_side": 720,
+      "attach_resource_path": [
+        "./resource/platforms/macos"
+      ],
+      "macos": {
+        "title_regex": "^\\s*(Petit\\s*Planet|星布谷地)\\s*$",
+        "screencap": "ScreenCaptureKit",
+        "input": "GlobalEvent"
+      }
     }
   ],
   "resource": [
@@ -96,7 +112,8 @@
       "controller": [
         "petit_windows",
         "petit_linux_gamescope",
-        "petit_linux_portal"
+        "petit_linux_portal",
+        "petit_macos"
       ]
     }
   ],
@@ -149,6 +166,7 @@
     "options/GameKeys.json",
     "options/Runtime.json",
     "options/Gathering.json",
+    "options/MacOSHost.json",
     "tasks/StartGame.json",
     "tasks/Routine.json",
     "tasks/Fishing.json",

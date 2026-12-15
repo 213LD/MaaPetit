@@ -114,7 +114,7 @@
   "option.common.on_recommended": "开启（推荐）",
   "option.common.off": "关闭",
   "option.StartGameProgram.label": "官方启动器路径",
-  "option.StartGameProgram.description": "留空时自动查找启动器，也可选择安装目录中的 launcher.exe。",
+  "option.StartGameProgram.description": "Windows 选择官方启动器 hyp.exe / launcher.exe；macOS（MacGacha）可留空自动通过 macgacha://play 启动，或填写游戏快捷方式 .app / 协议链接。",
   "option.StartGameProgram.input.path.label": "官方启动器",
   "option.StartGameTimeout.label": "启动等待上限（秒）",
   "option.StartGameTimeout.description": "设置启动、更新和进入游戏的总等待上限，默认 900 秒。暂停期间停止计时。",
@@ -561,5 +561,15 @@
   "option.PlayerPositionCalibration.label": "实时位置校准方式",
   "option.PlayerPositionCalibration.description": "选择实时打开 M 大地图计算角色 (x, y, z) 坐标的算法。默认推荐「图像识别」：将地图视野与全岛缓存匹配定位，速度更快；「两线相交校准 (实验功能)」：将角色拖至屏幕中心并放大至最大后，依次滑动至相邻地图边界按绿色区块网格周期测距求交，尚未完成全分辨率实机验收，未确认双轴触边时会自动回退到图像识别。",
   "option.PlayerPositionCalibration.case.ImageRecognition": "图像识别",
-  "option.PlayerPositionCalibration.case.AxisIntersection": "两线相交校准 (实验功能)"
+  "option.PlayerPositionCalibration.case.AxisIntersection": "两线相交校准 (实验功能)",
+  "controller.petit_macos.label": "macOS 原生窗口",
+  "controller.petit_macos.description": "连接 macOS 上的星布谷地窗口（默认配合 MacGacha 启停，也可手动连接其他兼容窗口）。需要屏幕录制和辅助功能权限；失焦时暂停输入。",
+  "option.MacOSHost.label": "macOS 游戏托管方案",
+  "option.MacOSHost.description": "选择 macOS 端的游戏启动与关闭托管方案（当前默认 MacGacha，架构已为其他兼容方案预留扩展位）。macOS 后台模式按暂停处理。",
+  "option.MacOSHost.case.macgacha": "MacGacha（推荐）",
+  "option.MacGacha.label": "MacGacha 设置",
+  "option.MacGacha.description": "填写 MacGacha 应用路径；游戏 ID（如 petit-planet-cn）和数据目录留空时自动识别唯一已安装的星布谷地记录。",
+  "option.MacGacha.input.app.label": "MacGacha 应用路径",
+  "option.MacGacha.input.game_id.label": "游戏 ID（留空自动识别）",
+  "option.MacGacha.input.data_dir.label": "MacGacha 数据目录（可选）"
 }

@@ -1178,7 +1178,11 @@ export default {
     playcover: 'PlayCover (macOS)',
     macos: 'macOS 창',
     macosPermissionsRequired:
-      '화면 기록 및 손쉬운 사용 권한이 필요합니다. macOS 시스템 설정의 개인정보 보호 및 보안에서 권한을 허용한 후 다시 시도하세요.',
+      '화면 기록 및 손쉬운 사용 권한이 필요합니다. 권한 요청을 눌러 설정을 열고 허용한 후 MaaPetit을 다시 시작하세요.',
+    macosPermissionsHint: '권한 요청을 눌러 두 권한을 요청하세요. 시스템 설정에서 MaaPetit을 허용하고 필요한 경우 앱을 다시 시작하세요.',
+    macosScreenCapture: '화면 기록',
+    macosAccessibility: '손쉬운 사용',
+    macosGrantPermissions: '권한 요청',
     macosUnsupportedPlatform: 'macOS 네이티브 창 컨트롤러는 macOS에서만 사용할 수 있습니다.',
     macosVersionRequired:
       'macOS 네이티브 창 컨트롤러에는 MaaFramework v5.10.0-beta.1 이상이 필요합니다.',
@@ -1701,6 +1705,7 @@ export default {
     viewDetails: '상세 보기',
     noDownloadUrl: '다운로드 URL이 없습니다. CDK를 입력하거나 네트워크 환경을 확인하세요',
     platformNoPackage: 'Linux용 설치 가능한 업데이트 패키지가 아직 배포되지 않았습니다. 여기의 "업데이트 확인"은 업스트림 버전 번호만 비교합니다. 업그레이드는 GitHub Releases의 Linux tar.gz 빌드를 확인하세요.',
+    platformNoPackageMacOS: 'macOS의 "업데이트 확인"은 업스트림 버전 비교 및 알림만 수행합니다. 업그레이드하려면 GitHub Releases에서 최신 macOS DMG를 다운로드하고 앱을 종료한 뒤 MaaPetit.app을 교체하세요(사용자 데이터는 유지됩니다).',
     githubToken: 'GitHub Token(선택)',
     githubTokenPlaceholder: 'ghp_... 또는 github_pat_...',
     githubTokenHint:

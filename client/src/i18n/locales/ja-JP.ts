@@ -1180,7 +1180,11 @@ export default {
     playcover: 'PlayCover (macOS)',
     macos: 'macOS ウィンドウ',
     macosPermissionsRequired:
-      '画面収録とアクセシビリティの権限が必要です。macOSの「システム設定」>「プライバシーとセキュリティ」で許可してから、もう一度お試しください。',
+      '画面収録とアクセシビリティの権限が必要です。「権限を申請」で設定を開き、許可後に MaaPetit を再起動してください。',
+    macosPermissionsHint: '「権限を申請」で両方の権限を申請します。システム設定で MaaPetit を許可し、必要に応じて再起動してください。',
+    macosScreenCapture: '画面収録',
+    macosAccessibility: 'アクセシビリティ',
+    macosGrantPermissions: '権限を申請',
     macosUnsupportedPlatform:
       'macOS ネイティブウィンドウコントローラーは macOS でのみ使用できます。',
     macosVersionRequired:
@@ -1710,6 +1714,7 @@ export default {
     noDownloadUrl:
       'ダウンロード URL がありません。CDK を入力するか、ネットワーク環境を確認してください',
     platformNoPackage: 'Linux 向けのインストール可能な更新パッケージはまだ公開されていません。ここでの「更新を確認」は上流のバージョン番号を比較するだけです。アップグレードは GitHub Releases の Linux tar.gz ビルドをご確認ください。',
+    platformNoPackageMacOS: 'macOS の「更新を確認」は上流バージョンの比較と通知のみを行います。アップグレードするには GitHub Releases から最新の macOS DMG をダウンロードし、アプリを終了してから MaaPetit.app を置き換えてください（ユーザーデータは保持されます）。',
     githubToken: 'GitHub Token（任意）',
     githubTokenPlaceholder: 'ghp_... または github_pat_...',
     githubTokenHint:

@@ -1,6 +1,8 @@
 """Prepare the official launcher and game before submitting the daily queue."""
 from __future__ import annotations
 
+from maapetit.agent.runtime_paths import data_directory
+
 import configparser
 from contextlib import contextmanager
 import ctypes
@@ -20,7 +22,7 @@ from maapetit.agent.file_io import write_json
 from maapetit.paths import app_root
 
 ROOT = app_root()
-REPORT = ROOT / "logs/startup" / (datetime.now().strftime("%Y%m%d-%H%M%S-%f")+"-launch.json")
+REPORT = data_directory(ROOT) / "logs/startup" / (datetime.now().strftime("%Y%m%d-%H%M%S-%f")+"-launch.json")
 
 PROGRAMS = ("PetitPlanet.exe",)
 GAME_CLASSES = ("UnityWndClass", "UnrealWindow")
@@ -61,6 +63,9 @@ def startup_step(record, stage):
 
 def focus_window(hwnd):
     """Activate once at startup, then verify without repeatedly stealing focus."""
+    if sys.platform == "darwin":
+        from maapetit.agent.mac.window import focus_window as mac_focus
+        return mac_focus(hwnd)
     if os.name != "nt":
         return False
     user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -121,6 +126,9 @@ def focus_window(hwnd):
 
 
 def game_window():
+    if sys.platform == "darwin":
+        from maapetit.agent.mac.host import active
+        return active().game_window()
     if os.name != "nt":
         return None
     user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -179,6 +187,9 @@ def game_window():
 
 def resolve_program(value):
     """Accept the official miHoYo Launcher (HoYoPlay), or locate it from PetitPlanet.exe."""
+    if sys.platform == "darwin":
+        from maapetit.agent.mac.host import active
+        return active().resolve_program(value)
     if value:
         path = Path(os.path.expandvars(value.strip().strip('"'))).expanduser()
         if path.is_file():
@@ -304,15 +315,21 @@ class LauncherRuntime:
         self.resource.use_cpu()
         if not self.resource.post_bundle(ROOT / "resource").wait().succeeded:
             raise RuntimeError("无法加载启动器识别所需的项目资源。")
-        self.controller = Win32Controller(
-            hwnd, MaaWin32ScreencapMethodEnum.PrintWindow,
-            MaaWin32InputMethodEnum.Seize, MaaWin32InputMethodEnum.Seize)
-        self.controller.set_screenshot_target_long_side(1280)
-        if not self.controller.post_connection().wait().succeeded:
+        if sys.platform == "darwin":
+            from maa.controller import MacOSController
+            controller = MacOSController(hwnd)
+        else:
+            controller = Win32Controller(
+                hwnd, MaaWin32ScreencapMethodEnum.PrintWindow,
+                MaaWin32InputMethodEnum.Seize, MaaWin32InputMethodEnum.Seize)
+        controller.set_screenshot_target_long_side(1280)
+        if not controller.post_connection().wait().succeeded:
             raise RuntimeError("无法连接官方启动器窗口。")
         self.tasker = Tasker()
-        if not self.tasker.bind(self.resource, self.controller):
+        if not self.tasker.bind(self.resource, controller):
             raise RuntimeError("无法建立官方启动器识别会话。")
+        from maapetit.agent.navigation.controller import adapt_controller
+        self.controller = adapt_controller(controller)
 
     def button(self):
         from maa.define import OCRResult
@@ -322,7 +339,7 @@ class LauncherRuntime:
         captured = self.controller.post_screencap().wait()
         if not captured.succeeded:
             return None
-        self.image = captured.get()
+        self.image = self.controller.cached_image
         if self.image is None or not self.windows.foreground(self.hwnd):
             return None
         height, width = self.image.shape[:2]
@@ -361,7 +378,27 @@ class LauncherRuntime:
         point = (box[0]+box[2]//2, box[1]+box[3]//2, 1, 1)
         if not self.windows.foreground(self.hwnd):
             return False
+        if sys.platform == "darwin":
+            return self.controller.post_click(point[0], point[1]).wait().succeeded
         return self.tasker.post_action(JActionType.Click, JClick(target=point)).wait().succeeded
+
+
+def _wait_direct_launch(host, program, timeout, record):
+    host.launch_game(program)
+    record["stage"] = "wait_game"
+    save_record(record)
+    deadline = time.monotonic() + float(timeout)
+    while time.monotonic() < deadline:
+        found_game = game_window()
+        if found_game:
+            game_hwnd, game_class = found_game
+            record.update(success=True, stage="game_window",
+                          game_hwnd=game_hwnd, game_class=game_class,
+                          remaining_seconds=max(0, deadline - time.monotonic()))
+            save_record(record)
+            return
+        time.sleep(.5)
+    raise RuntimeError(f"等待 {host.name} 启动游戏超时，请检查启动器状态；记录见 logs/startup。")
 
 
 def _configure_maafw_dir() -> Path | None:
@@ -381,17 +418,30 @@ def _configure_maafw_dir() -> Path | None:
 
 
 def launch_game(program, timeout, record):
+    if sys.platform == "darwin":
+        from maapetit.agent.mac.host import active
+        host = active()
+        if not host.supports_launcher_ui:
+            _wait_direct_launch(host, program, timeout, record)
+            return
     maafw_dir = _configure_maafw_dir()
     from maa.library import Library
     from maa.tasker import Tasker
     if maafw_dir is not None:
         Library.open(maafw_dir)
-    Tasker.set_log_dir(str(ROOT / "logs/startup/framework"))
+    Tasker.set_log_dir(str(data_directory(ROOT) / "logs/startup/framework"))
     Tasker.set_save_on_error(False)
-    windows = LauncherWindows(program.parent)
+    if sys.platform == "darwin":
+        from maapetit.agent.mac.host import active
+        windows = active().launcher_windows()
+    else:
+        windows = LauncherWindows(program.parent)
     hwnd = windows.find()
     if not hwnd:
-        subprocess.Popen([str(program), f"--game={HYP_GAME_BIZ}"], cwd=str(program.parent))
+        if sys.platform == "darwin":
+            active().launch_game(program)
+        else:
+            subprocess.Popen([str(program), f"--game={HYP_GAME_BIZ}"], cwd=str(program.parent))
     record["stage"] = "wait_launcher"
     save_record(record)
     runtime, remaining = None, float(timeout)
@@ -436,7 +486,7 @@ def launch_game(program, timeout, record):
     record["clicks"] = clicks
     if runtime and runtime.image is not None:
         from maapetit.agent.diagnostics import save_image
-        folder = ROOT / "logs/startup"
+        folder = data_directory(ROOT) / "logs/startup"
         folder.mkdir(parents=True, exist_ok=True)
         name = datetime.now().strftime("%Y%m%d-%H%M%S-%f")+"-launcher.png"
         save_image(folder / name, runtime.image, full_frame=False)
@@ -467,7 +517,7 @@ def prepare_game(timeout, record):
 
     if maafw_dir is not None:
         Library.open(maafw_dir)
-    Tasker.set_log_dir(str(ROOT / "logs/startup/framework"))
+    Tasker.set_log_dir(str(data_directory(ROOT) / "logs/startup/framework"))
     Tasker.set_save_on_error(False)
     remaining = float(record.get("remaining_seconds", timeout))
     restarts = 0
@@ -485,6 +535,8 @@ def prepare_game(timeout, record):
             resource.use_cpu()
             if not resource.post_bundle(ROOT / "resource").wait().succeeded:
                 raise RuntimeError("无法加载进入游戏所需的资源。")
+            if sys.platform == "darwin" and not resource.post_bundle(ROOT / "resource/platforms/macos").wait().succeeded:
+                raise RuntimeError("无法加载 macOS 输入资源。")
             with local_registration(resource) as handlers:
                 from maapetit.agent.action import daily_config as _daily_config
                 from maapetit.agent.action import start_game as _start_game
@@ -496,13 +548,18 @@ def prepare_game(timeout, record):
             # FramePool crash observed in the helper process), and fall back to
             # PrintWindow on dual-monitor / cross-GPU environments where ScreenDC fails.
             controller = None
-            for cap_name, cap_method in (
+            methods = (
                 ("ScreenDC", MaaWin32ScreencapMethodEnum.ScreenDC),
                 ("PrintWindow", MaaWin32ScreencapMethodEnum.PrintWindow),
-            ):
-                candidate = Win32Controller(
-                    hwnd, cap_method,
-                    MaaWin32InputMethodEnum.Seize, MaaWin32InputMethodEnum.Seize)
+            ) if sys.platform != "darwin" else (("ScreenCaptureKit", 1),)
+            for cap_name, cap_method in methods:
+                if sys.platform == "darwin":
+                    from maa.controller import MacOSController
+                    candidate = MacOSController(hwnd, cap_method, 1)
+                else:
+                    candidate = Win32Controller(
+                        hwnd, cap_method,
+                        MaaWin32InputMethodEnum.Seize, MaaWin32InputMethodEnum.Seize)
                 candidate.set_screenshot_target_short_side(720)
                 if candidate.post_connection().wait().succeeded:
                     controller = candidate
@@ -550,14 +607,19 @@ def prepare_game(timeout, record):
         # The old task has ended. Dispose its controller and rebuild the whole
         # local session on the new HWND; queued daily tasks do not exist yet.
         del result, tasker, controller, resource, handlers, action
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        user32.IsWindow.argtypes = [wintypes.HWND]
-        user32.IsWindow.restype = wintypes.BOOL
+        if sys.platform == "darwin":
+            from maapetit.agent.mac.window import window_info
+            window_alive = lambda wid: window_info(wid) is not None
+        else:
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.IsWindow.argtypes = [wintypes.HWND]
+            user32.IsWindow.restype = wintypes.BOOL
+            window_alive = user32.IsWindow
         previous_hwnd, disappeared = hwnd, False
         waiting_at = time.monotonic()
         deadline = waiting_at+remaining
         while time.monotonic() < deadline:
-            disappeared = disappeared or not user32.IsWindow(previous_hwnd)
+            disappeared = disappeared or not window_alive(previous_hwnd)
             candidate_found = game_window()
             if candidate_found and (candidate_found[0] != previous_hwnd or disappeared):
                 hwnd, game_class = candidate_found
@@ -577,13 +639,17 @@ def main():
     code = 1
     fault_log = None
     try:
-        if os.name != "nt":
+        if os.name != "nt" and sys.platform != "darwin":
             raise RuntimeError("启动游戏任务仅支持 Windows。")
         save_record(record)
         import faulthandler
         fault_log = REPORT.with_suffix(".fault.log").open("w", encoding="utf-8")
         faulthandler.enable(file=fault_log)
         options = json.loads(sys.argv[1]) if len(sys.argv) > 1 else {}
+        if sys.platform == "darwin":
+            from maapetit.agent.mac.host import configure
+            host = configure(options)
+            record.update(platform="macos", **host.metadata())
         timeout = int(options.get("StartGameTimeout", {}).get("seconds", 900))
         if not 30 <= timeout <= 900:
             raise ValueError("启动等待上限应在30至900秒之间。")

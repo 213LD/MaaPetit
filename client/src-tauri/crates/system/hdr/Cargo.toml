@@ -8,9 +8,9 @@ publish = false
 log.workspace = true
 maa-framework.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-serde_json.workspace = true
 libloading = "=0.8.9"
 windows = { workspace = true, features = [
     "Foundation",

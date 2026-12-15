@@ -56,9 +56,10 @@ DEFAULT_CALIBRATION: dict[str, Any] = {
 
 
 def default_islands_cache_root() -> Path:
-    """默认岛屿缓存根目录：`<repo>/cache/islands`。"""
+    """默认岛屿缓存根目录：`<data_dir>/cache/islands`。"""
+    from maapetit.agent.runtime_paths import data_directory
     from maapetit.paths import app_root
-    return app_root() / "cache" / "islands"
+    return data_directory(app_root()) / "cache" / "islands"
 
 
 def player_profile_path(cache_root: Path | str | None = None) -> Path:

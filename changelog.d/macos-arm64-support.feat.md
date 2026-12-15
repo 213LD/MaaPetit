@@ -1,0 +1,1 @@
+- (macOS) 新增 Apple Silicon 原生 macOS 适配，提供 ScreenCaptureKit 持久化截屏、CoreML 硬件推理、原生键鼠输入与权限引导，以及可插拔游戏托管接口（默认支持 MacGacha）和 ARM64 应用打包流水线。 @drnarika

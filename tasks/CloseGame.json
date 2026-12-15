@@ -44,7 +44,7 @@
       "default_check": false,
       "entry": "MaaPetit_CloseGame",
       "controller": [
-        "petit_windows"
+        "petit_windows", "petit_macos"
       ],
       "option": [
         "CloseGame_Mode"

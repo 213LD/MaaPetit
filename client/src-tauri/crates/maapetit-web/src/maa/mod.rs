@@ -12,6 +12,8 @@ protected_routes! {
     get "/maa/initialized" => instances::get_maa_initialized,
     get "/maa/devices" => instances::get_adb_devices,
     get "/maa/windows" => instances::get_win32_windows,
+    get "/maa/macos-permissions" => instances::get_macos_permissions,
+    post "/maa/macos-permissions" => instances::request_macos_permissions,
     get "/maa/wlroots-sockets" => instances::get_wlroots_sockets,
     get "/maa/gamescope-instances" => instances::get_gamescope_instances,
     put "/maa/instances/:id" => instances::create_instance,

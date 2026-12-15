@@ -9,6 +9,7 @@ always masked via `diagnostics.diagnostic_image(frame, full_frame=True)` before 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from maapetit.agent.runtime_paths import data_directory
 import ctypes
 import ctypes.wintypes
 from dataclasses import dataclass
@@ -62,7 +63,7 @@ _JPEG_META_PREFIX = b"MPGT1:"
 _MAX_META_BYTES = 2048
 _LOW_CONF_PRIORITY_MAX = 0.45
 
-_QUOTA_FILE = ROOT / "config" / "coastal_sample_quota.json"
+_QUOTA_FILE = data_directory(ROOT) / "config" / "coastal_sample_quota.json"
 _SAMPLE_QUOTA = DailyQuotaStore(max_version_len=32)
 
 _VALID_EVENTS = frozenset(

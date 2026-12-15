@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "platform": "macos-aarch64",
+  "python_version": "3.12.10",
+  "maafw_version": "5.14.2",
+  "python": {
+    "name": "cpython-3.12.10+20250409-aarch64-apple-darwin-install_only.tar.gz",
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20250409/cpython-3.12.10%2B20250409-aarch64-apple-darwin-install_only.tar.gz",
+    "sha256": "2d6477ecd10191675b7e7979e4b9e811fef36833ef3a7f3aa445eec305ce59a2"
+  },
+  "maafw": {
+    "name": "MAA-macos-aarch64-v5.14.2.zip",
+    "url": "https://github.com/MaaXYZ/MaaFramework/releases/download/v5.14.2/MAA-macos-aarch64-v5.14.2.zip",
+    "sha256": "6f0e452c68d9a47fde1d7db78005a41f3b84c53b6dd65ade6e005e8203a74083"
+  },
+  "wheels": [
+    {
+      "package": "maafw",
+      "version": "5.14.2",
+      "name": "maafw-5.14.2-py3-none-macosx_13_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/da/ca/0c0531703ddcdf9b9dab4f922dab11321676b154336891e55e8bc1659813/maafw-5.14.2-py3-none-macosx_13_0_arm64.whl",
+      "sha256": "ca3a25a579a792b8bfab54c08d748cdcaee378466ada8bc8929ae4c9c369722b"
+    },
+    {
+      "package": "MaaAgentBinary",
+      "version": "1.0.1",
+      "name": "MaaAgentBinary-1.0.1-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/b9/89/6b173d2e151517a8a24c3194bc8783643f49186547ae53c8b635be19d310/MaaAgentBinary-1.0.1-py3-none-any.whl",
+      "sha256": "d97bcc9f35b52add199b287932511ecfcddcb83930c6b532d1c7010b432ec8bf"
+    },
+    {
+      "package": "numpy",
+      "version": "1.26.4",
+      "name": "numpy-1.26.4-cp312-cp312-macosx_11_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/75/5b/ca6c8bd14007e5ca171c7c03102d17b4f4e0ceb53957e8c44343a9546dcc/numpy-1.26.4-cp312-cp312-macosx_11_0_arm64.whl",
+      "sha256": "03a8c78d01d9781b28a6989f6fa1bb2c4f2d51201cf99d3dd875df6fbd96b23b"
+    },
+    {
+      "package": "opencv-python-headless",
+      "version": "4.10.0.84",
+      "name": "opencv_python_headless-4.10.0.84-cp37-abi3-macosx_11_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/1c/9b/583c8d9259f6fc19413f83fd18dd8e6cbc8eefb0b4dc6da52dd151fe3272/opencv_python_headless-4.10.0.84-cp37-abi3-macosx_11_0_arm64.whl",
+      "sha256": "a4f4bcb07d8f8a7704d9c8564c224c8b064c63f430e95b61ac0bffaa374d330e"
+    },
+    {
+      "package": "scipy",
+      "version": "1.13.1",
+      "name": "scipy-1.13.1-cp312-cp312-macosx_12_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/dc/5a/2043a3bde1443d94014aaa41e0b50c39d046dda8360abd3b2a1d3f79907d/scipy-1.13.1-cp312-cp312-macosx_12_0_arm64.whl",
+      "sha256": "017367484ce5498445aade74b1d5ab377acdc65e27095155e448c88497755a5d"
+    },
+    {
+      "package": "StrEnum",
+      "version": "0.4.15",
+      "name": "StrEnum-0.4.15-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/81/69/297302c5f5f59c862faa31e6cb9a4cd74721cd1e052b38e464c5b402df8b/StrEnum-0.4.15-py3-none-any.whl",
+      "sha256": "a30cda4af7cc6b5bf52c8055bc4bf4b2b6b14a93b574626da33df53cf7740659"
+    },
+    {
+      "package": "pyobjc-core",
+      "version": "11.0",
+      "name": "pyobjc_core-11.0-cp312-cp312-macosx_10_13_universal2.whl",
+      "url": "https://files.pythonhosted.org/packages/56/ce/bf3ff9a9347721a398c3dfb83e29b43fb166b7ef590f3f7b7ddcd283df39/pyobjc_core-11.0-cp312-cp312-macosx_10_13_universal2.whl",
+      "sha256": "a03061d4955c62ddd7754224a80cdadfdf17b6b5f60df1d9169a3b1b02923f0b"
+    },
+    {
+      "package": "pyobjc-framework-Cocoa",
+      "version": "11.0",
+      "name": "pyobjc_framework_Cocoa-11.0-cp312-cp312-macosx_10_13_universal2.whl",
+      "url": "https://files.pythonhosted.org/packages/5b/8d/0e2558447c26b3ba64f7c9776a5a6c9d2ae8abf9d34308b174ae0934402e/pyobjc_framework_Cocoa-11.0-cp312-cp312-macosx_10_13_universal2.whl",
+      "sha256": "280a577b83c68175a28b2b7138d1d2d3111f2b2b66c30e86f81a19c2b02eae71"
+    },
+    {
+      "package": "pyobjc-framework-Quartz",
+      "version": "11.0",
+      "name": "pyobjc_framework_Quartz-11.0-cp312-cp312-macosx_10_13_universal2.whl",
+      "url": "https://files.pythonhosted.org/packages/60/5d/df827b78dcb5140652ad08af8038c9ddd7e01e6bdf84462bfee644e6e661/pyobjc_framework_Quartz-11.0-cp312-cp312-macosx_10_13_universal2.whl",
+      "sha256": "cb4a9f2d9d580ea15e25e6b270f47681afb5689cafc9e25712445ce715bcd18e"
+    },
+    {
+      "package": "pyobjc-framework-ApplicationServices",
+      "version": "11.0",
+      "name": "pyobjc_framework_ApplicationServices-11.0-cp312-cp312-macosx_10_13_universal2.whl",
+      "url": "https://files.pythonhosted.org/packages/74/a9/7a45a67e126d32c61ea22ffd80e87ff7e05b4acf32bede6cce071fbfffc8/pyobjc_framework_ApplicationServices-11.0-cp312-cp312-macosx_10_13_universal2.whl",
+      "sha256": "5fbeb425897d6129471d451ec61a29ddd5b1386eb26b1dd49cb313e34616ee21"
+    },
+    {
+      "package": "pyobjc-framework-CoreText",
+      "version": "11.0",
+      "name": "pyobjc_framework_CoreText-11.0-cp312-cp312-macosx_10_13_universal2.whl",
+      "url": "https://files.pythonhosted.org/packages/0d/14/d300b8bf18acd1d98d40820d2a9b5c5b6cf96325bdfc5020bc963218e001/pyobjc_framework_CoreText-11.0-cp312-cp312-macosx_10_13_universal2.whl",
+      "sha256": "fb90e7f370b3fd7cb2fb442e3dc63fedf0b4af6908db1c18df694d10dc94669d"
+    }
+  ]
+}

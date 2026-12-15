@@ -678,8 +678,10 @@ class AutoCookAction(CustomAction):
             raw = params.get("miracle_feast_screenshot_dir")
             configured = raw.strip() if isinstance(raw, str) else ""
             try:
+                from maapetit.agent.runtime_paths import data_directory
+
                 directory = Path(configured).expanduser() if configured else DEFAULT_MIRACLE_FEAST_SCREENSHOT_DIR
-                screenshot_dir = directory if directory.is_absolute() else app_root() / directory
+                screenshot_dir = directory if directory.is_absolute() else data_directory(app_root()) / directory
             except (ValueError, RuntimeError) as exc:
                 runtime.log(f"奇迹盛宴截图目录无效，继续烹饪（{type(exc).__name__}）。")
         vision = CookingVision(horizontal_scale_fn=lambda: runtime.capture_horizontal_scale)

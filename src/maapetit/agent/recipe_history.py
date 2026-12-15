@@ -7,8 +7,10 @@ from maapetit.paths import app_root
 def history_path(uid):
     if not uid.startswith("uid") or not uid[3:].isdecimal() or len(uid) < 9:
         return None
+    from maapetit.agent.runtime_paths import data_directory
+
     key = hashlib.sha256(uid.encode()).hexdigest()[:20]
-    return app_root() / "config" / "recipe_history" / (key + ".json")
+    return data_directory(app_root()) / "config" / "recipe_history" / (key + ".json")
 
 
 def load_names(path):

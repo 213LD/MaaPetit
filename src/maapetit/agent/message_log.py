@@ -6,14 +6,14 @@ import json
 import os
 from threading import Lock
 
-
 from maapetit.agent.debug_hud import MAX_LOG_MESSAGE_CHARS, emit_log as emit_debug_hud_log
+from maapetit.agent.runtime_paths import data_directory
 from maapetit.paths import app_root
 
 _ACTION = ContextVar("maapetit_message_action", default=None)
 _LOCK = Lock()
 # The client exports and clears .log files recursively under debug/.
-_DIRECTORY = app_root() / "debug/messages"
+_DIRECTORY = data_directory(app_root()) / "debug/messages"
 _HUD_MODEL_CHUNK_CHARS = max(200, MAX_LOG_MESSAGE_CHARS - 200)
 
 

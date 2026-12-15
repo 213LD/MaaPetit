@@ -198,3 +198,13 @@ jobs:
     with:
       ref: ${{ needs.prepare.outputs.sha }}
       release_tag: v${{ needs.prepare.outputs.version }}
+
+  macos:
+    needs: [prepare, publish]
+    if: needs.prepare.outputs.should_build == 'true' && needs.publish.outputs.published == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build-macos.yml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
+      release_tag: v${{ needs.prepare.outputs.version }}

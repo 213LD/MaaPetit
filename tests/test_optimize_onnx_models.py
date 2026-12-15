@@ -407,7 +407,17 @@ class InlandSegmenterModelParityTest(unittest.TestCase):
                 out_ort = coastal_ai_mod._infer_net(seg_ort._net, blob)
                 out_cv = coastal_ai_mod._infer_net(seg_cv._net, blob)
                 self.assertEqual(out_ort.shape, out_cv.shape)
-                self.assertLess(float(np.max(np.abs(out_ort - out_cv))), 5e-4)
+                is_cpu = getattr(seg_ort._net, "backend_device", "cpu") == "cpu"
+                if is_cpu:
+                    self.assertLess(float(np.max(np.abs(out_ort - out_cv))), 5e-4)
+                else:
+                    # Apple Silicon CoreML EP runs internal FP16 kernels; verify bounded logit drift
+                    # and exact argmax/mask parity against FP32 OpenCV DNN.
+                    self.assertLess(float(np.max(np.abs(out_ort - out_cv))), 0.1)
+                    self.assertLess(float(np.mean(np.abs(out_ort - out_cv))), 0.02)
+                    self.assertTrue(
+                        np.array_equal(np.argmax(out_ort[0], axis=0), np.argmax(out_cv[0], axis=0))
+                    )
             finally:
                 seg_ort.close()
         finally:

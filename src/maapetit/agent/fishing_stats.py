@@ -15,6 +15,8 @@ Design highlights (aligned with MaaNikki's adventure report architecture):
 """
 from __future__ import annotations
 
+from maapetit.agent.runtime_paths import data_directory
+
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import contextmanager
@@ -172,7 +174,7 @@ def detect_account_key(
 
 
 def stats_dir(root: Path | None = None) -> Path:
-    base = Path(root) if root is not None else ROOT
+    base = Path(root) if root is not None else data_directory(ROOT)
     return base / "config" / "fishing_stats"
 
 

@@ -114,7 +114,7 @@
   "option.common.on_recommended": "Enabled (Recommended)",
   "option.common.off": "Disabled",
   "option.StartGameProgram.label": "Official Launcher Path",
-  "option.StartGameProgram.description": "Leave blank to auto-detect the launcher, or pick launcher.exe from the install folder.",
+  "option.StartGameProgram.description": "On Windows, select the official hyp.exe / launcher.exe. On macOS (MacGacha), leave empty to launch via macgacha://play automatically, or provide a game shortcut .app / play URL.",
   "option.StartGameProgram.input.path.label": "Official Launcher",
   "option.StartGameTimeout.label": "Launch Timeout (seconds)",
   "option.StartGameTimeout.description": "Total wait limit for launching, updating, and entering the game (default 900s). Timer pauses when unfocused.",
@@ -561,5 +561,15 @@
   "option.PlayerPositionCalibration.label": "Live Position Calibration",
   "option.PlayerPositionCalibration.description": "Select the algorithm used when opening the live M-map to compute the player's (x, y, z) position. Image recognition (recommended default) matches the map viewport against the cached island panorama for faster results; Two-line intersection (Experimental) centers the player at maximum zoom and slides to two adjacent map edges using the green chunk grid period—still pending live multi-aspect verification and automatically falls back to image recognition if both edges are not confirmed.",
   "option.PlayerPositionCalibration.case.ImageRecognition": "Image recognition",
-  "option.PlayerPositionCalibration.case.AxisIntersection": "Two-line intersection (Experimental)"
+  "option.PlayerPositionCalibration.case.AxisIntersection": "Two-line intersection (Experimental)",
+  "controller.petit_macos.label": "macOS Native Window",
+  "controller.petit_macos.description": "Connect to the Petit Planet window on macOS (MacGacha host by default; manual attachment works with any compatible window). Screen Recording and Accessibility permissions are required; input pauses on focus loss.",
+  "option.MacOSHost.label": "macOS Game Host",
+  "option.MacOSHost.description": "Choose the macOS game launch and close host provider (MacGacha by default; extensible for other compatible providers). Background mode pauses input on macOS.",
+  "option.MacOSHost.case.macgacha": "MacGacha (Recommended)",
+  "option.MacGacha.label": "MacGacha Settings",
+  "option.MacGacha.description": "Set the MacGacha application path. Leave Game ID (e.g. petit-planet-cn) and Data Directory empty to auto-detect a single installed Petit Planet record.",
+  "option.MacGacha.input.app.label": "MacGacha Application Path",
+  "option.MacGacha.input.game_id.label": "Game ID (Auto-detect if empty)",
+  "option.MacGacha.input.data_dir.label": "MacGacha Data Directory (Optional)"
 }

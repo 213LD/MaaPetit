@@ -60,9 +60,11 @@ class GainHistory:
 
 class FlickCalibration:
     def __init__(self, key: tuple[Literal["coastal", "pond"], int, int]):
+        from maapetit.agent.runtime_paths import data_directory
+
         self.key = key
         mode, width, height = key
-        self.path = app_root() / "config" / "flick_calibration" / f"{mode}-{width}x{height}.json"
+        self.path = data_directory(app_root()) / "config" / "flick_calibration" / f"{mode}-{width}x{height}.json"
         self._saved: GainPair = (None, None)
 
     def load(self) -> GainPair | None:

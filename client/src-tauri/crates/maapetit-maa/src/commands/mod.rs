@@ -11,7 +11,7 @@ pub(crate) mod maa_core;
 pub(crate) mod maa_library;
 pub(crate) mod run;
 pub(crate) mod state;
-mod toolkit;
+pub(crate) mod toolkit;
 pub(crate) mod window_hold;
 
 #[cfg(windows)]

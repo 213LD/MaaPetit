@@ -13,6 +13,30 @@
       "required": true,
       "default_check": true,
       "cancel_on_stop": true
+    },
+    {
+      "name": "start_game_macos",
+      "label": "$pretask.start_game.label",
+      "description": "$pretask.start_game.description",
+      "group": [
+        "game_control"
+      ],
+      "controller": [
+        "petit_macos"
+      ],
+      "exec": "./python/bin/python3",
+      "args": [
+        "-m",
+        "maapetit.agent.start_game"
+      ],
+      "option": [
+        "StartGameProgram",
+        "StartGameTimeout"
+      ],
+      "entry": "MaaPetit_StartGame",
+      "required": true,
+      "default_check": true,
+      "cancel_on_stop": true
     }
   ],
   "option": {

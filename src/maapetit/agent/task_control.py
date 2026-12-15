@@ -75,6 +75,13 @@ class _WindowAdapter(Protocol):
     def foreground(self) -> bool: ...
 
 
+def _activate_adapter(active: _WindowAdapter) -> bool:
+    activate = getattr(active, "activate", None)
+    if callable(activate):
+        return bool(activate())
+    return bool(active.controller.post_key_up(18).wait().succeeded)
+
+
 def _format_hwnd(value: object) -> str:
     if type(value) is int and value > 0:
         return f"0x{value:X}"
@@ -236,7 +243,8 @@ class ForegroundSession:
         # invalidating controllers already held by Runtime/input adapters.
         # All nested callbacks must use one proxy for the active root scope.
         if self._controller is None:
-            self._controller = self._require_context().tasker.controller
+            from maapetit.agent.navigation.controller import adapt_controller
+            self._controller = adapt_controller(self._require_context().tasker.controller)
         return self._controller
 
     def notify(self, message: str) -> None:
@@ -498,8 +506,8 @@ class ForegroundSession:
         active: _WindowAdapter | ForegroundInput
         if adapter is None:
             if self._adapter is None:
-                from maapetit.agent.navigation.controller import ForegroundInput
-                self._adapter = ForegroundInput(self.controller, self.stopped)
+                from maapetit.agent.navigation.controller import create_foreground_input
+                self._adapter = create_foreground_input(self.controller, self.stopped)
             active = self._adapter
         else:
             active = adapter
@@ -516,7 +524,7 @@ class ForegroundSession:
             self.mark_started()
             # Keep automatic startup focus for foreground tasks, never steal focus in background UI mode.
             if self._bg_observation is None and not bg_capable and not active.foreground():
-                if not active.controller.post_key_up(18).wait().succeeded:
+                if not _activate_adapter(active):
                     raise NavigationError("未能自动聚焦游戏，请检查窗口连接。")
                 # Give Unity ~180ms after WM_ACTIVATE so Raw Input re-binds and won't swallow the first key
                 # (matching the 0.15s foreground stability settle used on mid-task refocus recovery).
@@ -606,7 +614,7 @@ class ForegroundSession:
                     # Spaced out so a user alt-tabbing away can still reach the stop button.
                     if bring_back and (refocused_at is None or now-refocused_at >= REFOCUS_INTERVAL):
                         refocused_at = now
-                        active.controller.post_key_up(18).wait()
+                        _activate_adapter(active)
                 wall_time.sleep(.05)
             self._generation += 1
             self.notify("游戏已回到前台，任务继续。")

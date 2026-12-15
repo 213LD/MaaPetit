@@ -31,6 +31,15 @@ class GameKeyAction(CustomAction):
         return _execute_key_action(context, argv)
 
 
+@agent_action("maapetit.click_recognized")
+class ClickRecognizedAction(CustomAction):
+    def run(self, context, argv: CustomAction.RunArg) -> bool:
+        runtime = Runtime(context)
+        x, y, width, height = argv.box
+        runtime._foreground_guard()
+        return bool(runtime.controller.post_click(x + width // 2, y + height // 2).wait().succeeded)
+
+
 @agent_action("PressConfiguredKeyAction")
 class PressConfiguredKeyAction(CustomAction):
     def run(self, context, argv: CustomAction.RunArg) -> bool:

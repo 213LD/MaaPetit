@@ -21,8 +21,9 @@ MINIMAP_SCHEMA_VERSION: int = 1
 def default_minimap_state_path(cache_root: Path | str | None = None) -> Path:
     """返回悬浮小地图实时状态快照路径（默认 `<repo>/cache/runtime/minimap_state.json`）。"""
     if cache_root is None:
+        from maapetit.agent.runtime_paths import data_directory
         from maapetit.paths import app_root
-        base = app_root() / "cache"
+        base = data_directory(app_root()) / "cache"
     else:
         base = Path(cache_root)
     return base / "runtime" / "minimap_state.json"
@@ -31,8 +32,9 @@ def default_minimap_state_path(cache_root: Path | str | None = None) -> Path:
 def default_minimap_nav_target_path(cache_root: Path | str | None = None) -> Path:
     """返回悬浮小地图定点寻路指令文件路径（默认 `<repo>/cache/runtime/minimap_nav_target.json`）。"""
     if cache_root is None:
+        from maapetit.agent.runtime_paths import data_directory
         from maapetit.paths import app_root
-        base = app_root() / "cache"
+        base = data_directory(app_root()) / "cache"
     else:
         base = Path(cache_root)
     return base / "runtime" / "minimap_nav_target.json"
