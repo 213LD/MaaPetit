@@ -431,7 +431,7 @@ export function NotificationSection() {
       {/* 渠道列表头（方案 B） */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="text-sm font-bold text-text-primary">
-          推送渠道（{configs.length + Number(weixin.bound)}）
+          {t('notification.channelsTitle', { count: configs.length + Number(weixin.bound) })}
         </h3>
         <div className="flex flex-wrap items-center gap-2">
           {weixin.trigger}
@@ -442,7 +442,7 @@ export function NotificationSection() {
             className="mp-btn mp-btn-sm disabled:opacity-50"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>添加{t('notification.channelCustomWebhook')}</span>
+            <span>{t('notification.addChannel', { name: t('notification.channelCustomWebhook') })}</span>
           </button>
           <button
             type="button"
@@ -451,7 +451,7 @@ export function NotificationSection() {
             className="mp-btn mp-btn-sm disabled:opacity-50"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>添加{t('notification.channelQqBot')}</span>
+            <span>{t('notification.addChannel', { name: t('notification.channelQqBot') })}</span>
           </button>
         </div>
       </div>

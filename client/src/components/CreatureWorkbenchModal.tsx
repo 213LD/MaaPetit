@@ -51,6 +51,11 @@ import {
 const IDS = new Set(creatureById.keys());
 const PAGE_SIZE = 36;
 const MAX_COMPARE_PLANS = 3;
+/** Creature catalog sources are published in Chinese; unknown ones are shown as-is. */
+const SOURCE_LABEL_KEYS: Record<string, string> = {
+  钓鱼: 'sourceFishing', 捕虫: 'sourceBugCatching', 赶海: 'sourceClamming',
+  海岸区域捕获: 'sourceCoastalCatch', 河域钓取: 'sourceRiverFishing', 海域钓取: 'sourceSeaFishing',
+};
 
 const FILTER_OPTIONS = {
   progress: ['all', 'missing', 'owned'],
@@ -385,7 +390,7 @@ export function CreatureWorkbenchModal({
             </div>
           ))}
         </dl>
-        <p className="text-sm">{creature.sources.join(' · ')}</p>
+        <p className="text-sm">{creature.sources.map((source) => label(SOURCE_LABEL_KEYS[source] ?? source)).join(' · ')}</p>
         <p className="text-xs text-text-secondary">{t('handbook.conditionsHint')}</p>
       </HandbookSection>
 
@@ -545,7 +550,7 @@ export function CreatureWorkbenchModal({
                       <HandbookSearch
                         value={filters.query}
                         onChange={(value) => change('query', value)}
-                        placeholder="搜索生物名称、套装或拼音"
+                        placeholder={t('handbook.creatureSearchPlaceholder')}
                       />
                       <HandbookChoice
                         value={filters.kind}
@@ -779,7 +784,7 @@ export function CreatureWorkbenchModal({
                         }
                         subtitle={[
                           label(item.habitat),
-                          item.price !== null && `${item.price} 碎钱`,
+                          item.price !== null && t('handbook.coinsAmount', { price: item.price }),
                           item.seasons.map(label).join(' · ') || label('yearRound'),
                           item.time !== 'all' && label(item.time),
                           item.weather !== 'all' && label(item.weather),
@@ -804,28 +809,28 @@ export function CreatureWorkbenchModal({
                       const rankTone =
                         item.rank === 3 ? 'gold' : item.rank === 2 ? 'purple' : 'neutral';
                       const rankText =
-                        item.rank === 3 ? '金色' : item.rank === 2 ? '紫色' : '普通';
+                        label(item.rank === 3 ? 'gold' : item.rank === 2 ? 'purple' : 'common');
                       const whereText =
                         item.where === 'hexia'
-                          ? '禾夏'
+                          ? t('handbook.whereShort.hexia')
                           : item.where === 'tafa'
-                            ? '塔法'
+                            ? t('handbook.whereShort.tafa')
                             : item.where.startsWith('starsea')
-                              ? '星海'
-                              : '家园';
+                              ? t('handbook.whereShort.starsea')
+                              : t('handbook.whereShort.home');
                       const locText = item.habitat
                         ? `${whereText} · ${label(item.habitat)}`
                         : whereText;
                       const seasonPart =
                         item.seasons.length === 0 || item.seasons.length >= 4
                           ? label('yearRound')
-                          : item.seasons.map(label).join('');
+                          : item.seasons.map(label).join(language.toLowerCase().startsWith('zh') ? '' : '/');
                       const timePart =
                         item.weather !== 'all'
                           ? label(item.weather)
                           : item.time !== 'all'
                             ? label(item.time)
-                            : '全天';
+                            : label('allDay');
                       const isRestricted =
                         item.time !== 'all' || item.weather !== 'all' || item.seasons.length === 1;
                       const footPillText = `${seasonPart} · ${timePart}`;
@@ -851,7 +856,7 @@ export function CreatureWorkbenchModal({
                               {item.price !== null && (
                                 <div className="mp-dex-card-meta">
                                   <span className="font-semibold text-text-primary">
-                                    {item.price} 碎钱
+                                    {t('handbook.coinsAmount', { price: item.price })}
                                   </span>
                                 </div>
                               )}

@@ -1,5 +1,6 @@
 import data from '@/data/handbook/creatures.json';
-import { matchesHandbookQuery, matchesProgress, type HandbookNames } from './handbook';
+import { handbookName, matchesHandbookQuery, matchesProgress, type HandbookNames } from './handbook';
+import { normalizeFishLookupName } from './fishRarity';
 
 export type CreatureKind = 'fish' | 'shore' | 'insect';
 export type CreatureArea = 'hexia' | 'tafa' | 'starsea';
@@ -29,6 +30,18 @@ export interface Creature {
 
 export const creatures: readonly Creature[] = data.creatures as readonly Creature[];
 export const creatureById = new Map(creatures.map((item) => [item.id, item]));
+const creatureByZhName = new Map(creatures.map((item) => [item.names['zh-CN'], item]));
+
+/**
+ * Display name of a creature recorded by Chinese name (stats ledgers store OCR'd Chinese names).
+ * Normalizes traditional/OCR fish variants, then follows the UI language (official Vietnamese names,
+ * English fallback). Unknown names are returned unchanged.
+ */
+export function localizedCreatureName(zhName: string, language: string): string {
+  if (language.toLowerCase().startsWith('zh')) return zhName;
+  const creature = creatureByZhName.get(zhName.trim()) ?? creatureByZhName.get(normalizeFishLookupName(zhName));
+  return creature ? handbookName(creature.names, language) : zhName;
+}
 export const creatureSets = new Map(data.sets.map((set) => [set.id, set]));
 export const creatureKinds: readonly CreatureKind[] = ['fish', 'shore', 'insect'];
 export const creatureAreas: readonly CreatureArea[] = ['hexia', 'tafa', 'starsea'];

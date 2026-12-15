@@ -16,7 +16,7 @@ vi.mock('react', async importOriginal => {
     return actual.useState(initial as never);
   } };
 });
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-CN' } }) }));
 vi.mock('../src/components/aggregator/useAggregatorFeed', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/components/aggregator/useAggregatorFeed')>();
   return { ...actual, useAggregatorFeed: () => ({ response: fixture.response, loading: false, error: '', reset: fixture.reset, now: fixture.now, status: null, crops: [], hot: [], load: vi.fn(), updateItem: vi.fn(), resetPending: fixture.reset }) };
@@ -50,7 +50,7 @@ describe('F-02 catalog price and metadata', () => {
   it.each(['card', 'list'])('renders catalog fallback and category in %s without null or fabricated zero', view => {
     fixture.view = view; fixture.response = response('shop_items', [{ id: 'catalog', item_name: 'fixture', price: null, catalog_price: 540, catalog_category: '家具', notes: null }]);
     const html = renderToStaticMarkup(createElement(AggregatorPage));
-    expect(html).toContain('540'); expect(html).toContain('aggregator.currency'); expect(html).toContain('家具'); expect(html).not.toContain('null');
+    expect(html).toContain('540'); expect(html).toContain('aggregator.currency'); expect(html).toContain('aggregator.catalogCategory.furniture'); expect(html).not.toContain('null');
     fixture.response = response('shop_items', [{ id: 'no-price', item_name: 'fixture', price: null, catalog_price: null, notes: null }]);
     expect(renderToStaticMarkup(createElement(AggregatorPage))).not.toContain('aggregator.price');
   });

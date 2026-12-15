@@ -1,4 +1,5 @@
 import type { FishingStatsAccount } from '@/components/FishingReportPanel';
+import i18n from '@/i18n';
 
 function parseUpdatedAt(value?: string | null): number {
   if (!value) return Number.MIN_SAFE_INTEGER;
@@ -44,12 +45,19 @@ export function buildFishingStatsApiPath(
   return `${basePath}?accountKey=${encodeURIComponent(key)}`;
 }
 
+/** 账号显示名：后端为默认账本固定返回中文「默认记录」，按界面语言替换；UID 账号保持原样。 */
+export function localizeFishingAccountLabel(key: string, label: string | null | undefined): string {
+  if (key === 'default') return i18n.t('stats.page.account.default');
+  return label ?? key;
+}
+
 /** 格式化账号下拉选项文案。 */
 export function formatFishingAccountOption(account: FishingStatsAccount): string {
+  const label = localizeFishingAccountLabel(account.key, account.label);
   if (account.days_count > 0) {
-    return `${account.label}（${account.days_count} 天）`;
+    return i18n.t('stats.page.account.option', { label, days: account.days_count });
   }
-  return account.label;
+  return label;
 }
 
 /** 生成按账号区分的导出文件名。 */
@@ -86,7 +94,8 @@ export function resolveClearAccountTarget(
     return null;
   }
   const accounts = data?.accounts ?? [];
-  const label = accounts.find((acc) => acc.key === loadedKey)?.label ?? null;
+  const rawLabel = accounts.find((acc) => acc.key === loadedKey)?.label ?? null;
+  const label = rawLabel === null ? null : localizeFishingAccountLabel(loadedKey, rawLabel);
   const isScoped = accounts.length > 1 || loadedKey !== 'default';
   return { key: loadedKey, label, isScoped };
 }

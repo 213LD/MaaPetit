@@ -1,9 +1,15 @@
 import clsx from 'clsx';
+import { useTranslation } from 'react-i18next';
+import { localizedCreatureName } from '@/utils/handbookCreatures';
 import { CalendarDays } from 'lucide-react';
 import { SelectDropdown } from './ui/SelectDropdown';
 import { type HarvestDayDoc, type HarvestKindMeta } from '@/utils/harvestStats';
 
-const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
+/** 周一起始的星期表头；2024-01-01 为周一。 */
+function weekdayHeaders(language: string): string[] {
+  const formatter = new Intl.DateTimeFormat(language, { weekday: 'narrow', timeZone: 'UTC' });
+  return Array.from({ length: 7 }, (_, i) => formatter.format(new Date(Date.UTC(2024, 0, 1 + i))));
+}
 
 export interface HarvestCalendarCardProps {
   meta: HarvestKindMeta;
@@ -38,16 +44,18 @@ export function HarvestCalendarCard({
   monthRadiant,
   onSelectedDayChange,
 }: HarvestCalendarCardProps) {
+  const { t, i18n } = useTranslation();
+  const kind = meta.kind;
   return (
     <section className="mp-card p-4 flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex items-center gap-1.5 text-sm font-semibold text-text-primary">
           <CalendarDays className="h-4 w-4 text-accent" />
-          <span>月度记录日历</span>
+          <span>{t('stats.harvest.calendar.title')}</span>
         </div>
         {availableSpecies.length > 0 && (
           <SelectDropdown
-            ariaLabel={`筛选${meta.speciesLabel}`}
+            ariaLabel={t(`stats.harvest.kinds.${kind}.filterAria`)}
             value={speciesFilter}
             onChange={onSpeciesFilterChange}
             align="end"
@@ -55,10 +63,10 @@ export function HarvestCalendarCard({
             className="max-w-[168px]"
             triggerClassName="!h-7 !rounded-[6px] !border-border-strong !bg-bg-canvas !px-2 !text-xs !text-text-primary"
             options={[
-              { value: 'all', label: `全部${meta.speciesLabel}` },
+              { value: 'all', label: t(`stats.harvest.kinds.${kind}.filterAll`) },
               ...availableSpecies.map(([name, qty]) => ({
                 value: name,
-                label: `${name} (${qty})`,
+                label: `${localizedCreatureName(name, i18n.language)} (${qty})`,
               })),
             ]}
           />
@@ -66,8 +74,8 @@ export function HarvestCalendarCard({
       </div>
 
       <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-medium text-text-muted">
-        {WEEKDAYS.map((wd) => (
-          <div key={wd} className="py-1">
+        {weekdayHeaders(i18n.language).map((wd, idx) => (
+          <div key={idx} className="py-1">
             {wd}
           </div>
         ))}
@@ -109,11 +117,11 @@ export function HarvestCalendarCard({
                     ? 'border-border-strong'
                     : 'border-transparent hover:border-border-strong',
               )}
-              title={`${day}：${count} ${meta.unit}`}
+              title={t('stats.harvest.calendar.cellTitle', { day, n: count, unit: meta.unit })}
             >
               <span className="text-xs leading-tight">{Number(day.slice(-2))}</span>
               <span className="text-[10px] leading-tight text-text-secondary">
-                {count > 0 ? `${count}${meta.unit}` : '·'}
+                {count > 0 ? t('stats.harvest.calendar.cell', { n: count, unit: meta.unit }) : '·'}
               </span>
               {hasRare && count > 0 && (
                 <span
@@ -127,9 +135,9 @@ export function HarvestCalendarCard({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border text-[11px] text-text-muted tabular-nums">
-        <span>按 06:00 游戏日统计</span>
+        <span>{t('stats.harvest.calendar.footer')}</span>
         <span>
-          本月 金 {monthGold} · 紫 {monthPurple} · 焕彩 {monthRadiant}
+          {t('stats.harvest.calendar.monthLine', { gold: monthGold, purple: monthPurple, radiant: monthRadiant })}
         </span>
       </div>
     </section>

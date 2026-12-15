@@ -22,10 +22,11 @@ export function WorkbenchBackPill({
   label: string;
   onClick: () => void;
 }) {
+  const { t } = useTranslation();
   return (
     <button type="button" onClick={onClick} className="mp-dex-crumb">
       <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
-      <span>返回 {label}</span>
+      <span>{t('handbook.backTo', { label })}</span>
     </button>
   );
 }

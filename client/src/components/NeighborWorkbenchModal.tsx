@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useHandbookProgress } from '@/hooks/useHandbookProgress';
-import { daysUntilBirthday, handbookName } from '@/utils/handbook';
+import { daysUntilBirthday, handbookName, hasNeighborText, isVietnameseLanguage, neighborBondUnlock, neighborText } from '@/utils/handbook';
 import { cuisineByName } from '@/utils/handbookCooking';
 import { filterNeighbors, neighborById, neighbors } from '@/utils/handbookNeighbors';
 import { isletById } from '@/utils/handbookStarsea';
@@ -84,6 +84,9 @@ export function NeighborWorkbenchModal({
   const neighbor = id ? neighborById.get(id) : undefined;
   const visible = filterNeighbors(query, mode, owned);
   const name = neighbor && handbookName(neighbor.names, language);
+  const nt = (text: string) => neighborText(text, language);
+  // Player nicknames have no official Vietnamese source; show only translated ones there.
+  const playerNicknames = neighbor ? (isVietnameseLanguage(language) ? neighbor.playerNicknames.filter(hasNeighborText) : neighbor.playerNicknames).map(nt) : [];
   const recipe = neighbor && cuisineByName.get(neighbor.recipe.names['zh-CN']);
   const friend = neighbor?.friendId ? neighborById.get(neighbor.friendId) : undefined;
   const birthday = neighbor ? daysUntilBirthday(neighbor.birthday.month, neighbor.birthday.day) : 0;
@@ -93,14 +96,14 @@ export function NeighborWorkbenchModal({
       <HandbookHero
         name={name}
         icon={neighbor.names['zh-CN']}
-        caption={`${neighbor.names.en} · ${neighbor.names['zh-TW']} · ${neighbor.nickname}`}
+        caption={`${neighbor.names.en} · ${neighbor.names['zh-TW']} · ${nt(neighbor.nickname)}`}
       >
         <p className="text-sm">
           {neighbor.hobbies
-            .map((hobby) => (hobby.endsWith('高手') ? `☆ ${hobby}` : hobby))
+            .map((hobby) => (hobby.endsWith('高手') ? `☆ ${nt(hobby)}` : nt(hobby)))
             .join(' · ')}
         </p>
-        <p className="text-sm text-text-secondary">{neighbor.playerNicknames.join(' · ')}</p>
+        {playerNicknames.length > 0 && <p className="text-sm text-text-secondary">{playerNicknames.join(' · ')}</p>}
         <button
           type="button"
           onClick={() => toggle(neighbor.id)}
@@ -126,12 +129,12 @@ export function NeighborWorkbenchModal({
                     className="rounded-[6px] border border-border bg-bg-elevated p-2 text-xs"
                   >
                     <p>
-                      <strong>{gift.name.replace(/^#/, '')}</strong> ·{' '}
+                      <strong>{nt(gift.name.replace(/^#/, ''))}</strong> ·{' '}
                       {t('handbook.itemCount', { count: gift.itemCount ?? 0 })}
                     </p>
                     <div className="mt-1 flex flex-wrap gap-1">
                       {gift.preview?.map((itemName, index) => (
-                        <span key={`${itemName}-${index}`} title={itemName}>
+                        <span key={`${itemName}-${index}`} title={nt(itemName)}>
                           <HandbookItemIcon name={itemName} size={24} />
                         </span>
                       ))}
@@ -149,7 +152,7 @@ export function NeighborWorkbenchModal({
                         icon={gift.name}
                         onClick={giftRecipe ? () => setPeekRecipeId(giftRecipe.id) : undefined}
                       >
-                        {gift.name}
+                        {nt(gift.name.replace(/^#/, ''))}
                         {giftRecipe ? ` · ${t('handbook.viewRecipe')} ›` : ''}
                       </HandbookLink>
                     );
@@ -202,9 +205,9 @@ export function NeighborWorkbenchModal({
               className={`rounded-[8px] border p-2.5 text-sm ${ability.common ? 'border-border bg-bg-canvas' : 'border-accent/40 bg-[var(--mp-accent-soft)]'}`}
             >
               <strong>
-                Lv.{ability.level} · {ability.name}
+                Lv.{ability.level} · {nt(ability.name)}
               </strong>
-              <p className="mt-0.5 text-xs text-text-secondary">{ability.desc}</p>
+              <p className="mt-0.5 text-xs text-text-secondary">{nt(ability.desc)}</p>
             </li>
           ))}
         </ul>
@@ -223,12 +226,12 @@ export function NeighborWorkbenchModal({
                   <span className="inline-flex w-11 shrink-0 font-semibold tabular-nums text-accent">
                     Lv.{level}
                   </span>
-                  <span className="text-text-primary">{unlock}</span>
+                  <span className="text-text-primary">{neighborBondUnlock(unlock, t, language)}</span>
                 </div>
                 {reward && (
                   <span className="inline-flex items-center gap-1.5 text-xs text-text-secondary shrink-0">
                     <HandbookItemIcon name={reward.name} size={22} />
-                    <span>{reward.name}</span>
+                    <span>{nt(reward.name)}</span>
                   </span>
                 )}
               </li>
@@ -296,7 +299,7 @@ export function NeighborWorkbenchModal({
               <HandbookSearch
                 value={query}
                 onChange={setQuery}
-                placeholder={isPage ? '搜索友邻姓名、昵称、特长或拼音' : undefined}
+                placeholder={isPage ? t('handbook.neighborSearchPlaceholder') : undefined}
               />
               <HandbookChoice
                 value={mode}
@@ -342,10 +345,10 @@ export function NeighborWorkbenchModal({
                     icon={item.names['zh-CN']}
                     layout="list"
                     onOpen={() => setId(item.id)}
-                    badge={item.hobbies.slice(0, 2).join(' · ')}
+                    badge={item.hobbies.slice(0, 2).map((hobby) => neighborText(hobby, language)).join(' · ')}
                     subtitle={
                       <>
-                        {item.nickname} · {t('handbook.birthday', item.birthday)} ·{' '}
+                        {neighborText(item.nickname, language)} · {t('handbook.birthday', item.birthday)} ·{' '}
                         {handbookName(item.recipe.names, language)}
                       </>
                     }
@@ -377,7 +380,7 @@ export function NeighborWorkbenchModal({
                             {displayName}
                           </button>
                           <div className="mp-dex-card-meta">
-                            <span>{item.nickname}</span>
+                            <span>{neighborText(item.nickname, language)}</span>
                             <span>·</span>
                             <span>{t('handbook.birthday', item.birthday)}</span>
                           </div>
@@ -387,7 +390,7 @@ export function NeighborWorkbenchModal({
                           </div>
                           <div className="mp-dex-card-meta">
                             <span className="mp-pill neutral truncate max-w-full">
-                              {item.hobbies.slice(0, 2).join(' · ')}
+                              {item.hobbies.slice(0, 2).map((hobby) => neighborText(hobby, language)).join(' · ')}
                             </span>
                           </div>
                         </div>

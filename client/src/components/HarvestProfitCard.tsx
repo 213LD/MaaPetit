@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import clsx from 'clsx';
+import { useTranslation } from 'react-i18next';
 import { RotateCcw, SlidersHorizontal } from 'lucide-react';
 import {
   DEFAULT_FISHING_PROFIT_SETTINGS,
@@ -36,6 +37,7 @@ export function HarvestProfitCard({
   emptyHint,
   className,
 }: HarvestProfitCardProps) {
+  const { t, i18n } = useTranslation();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const meta = HARVEST_KIND_META[kind];
 
@@ -90,9 +92,7 @@ export function HarvestProfitCard({
             )}
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
-            <span>
-              {pct1}:{pct2}:{pct3} · 直卖估价
-            </span>
+            <span>{t('stats.harvest.profit.toggle', { ratio: `${pct1}:${pct2}:${pct3}` })}</span>
           </button>
         </div>
       </div>
@@ -101,21 +101,21 @@ export function HarvestProfitCard({
         {settingsOpen && (
           <div className="rounded-[8px] border border-border bg-bg-canvas p-3.5 space-y-3 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border">
-              <span className="font-semibold text-text-primary">收益估算参数（与渔获估算共用并自动保存）</span>
+              <span className="font-semibold text-text-primary">{t('stats.harvest.profit.settingsTitle')}</span>
               <button
                 type="button"
                 onClick={handleReset}
                 className="mp-btn mp-btn-sm mp-btn-ghost !h-7 !px-2 !text-xs"
               >
                 <RotateCcw className="h-3 w-3" />
-                <span>恢复默认</span>
+                <span>{t('stats.harvest.profit.reset')}</span>
               </button>
             </div>
 
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-medium text-text-secondary">
-                  1★ / 2★ / 3★ 回收占比（当前归一化 {pct1}% / {pct2}% / {pct3}%）
+                  {t('stats.harvest.profit.weightsLabel', { p1: pct1, p2: pct2, p3: pct3 })}
                 </span>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {STAR_WEIGHT_PRESETS.map((preset) => (
@@ -151,22 +151,20 @@ export function HarvestProfitCard({
                 ))}
               </div>
               {weightSum <= 0 && (
-                <p className="text-[11px] text-warning">权重之和为 0，已自动按默认 65/30/5 归一化估算。</p>
+                <p className="text-[11px] text-warning">{t('stats.harvest.profit.weightsZero')}</p>
               )}
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <span className="font-medium text-text-secondary">焕彩个体处理</span>
+              <span className="font-medium text-text-secondary">{t('stats.harvest.profit.radiantPolicy')}</span>
               <Segmented
-                label="焕彩个体处理"
+                label={t('stats.harvest.profit.radiantPolicy')}
                 value={settings.radiantPolicy}
                 onChange={handleRadiantPolicyChange}
-                options={
-                  [
-                    ['keep', '保留不计变现'],
-                    ['sell_star3', '按 3★ 价直卖'],
-                  ] as const
-                }
+                options={[
+                  ['keep', t('stats.harvest.profit.radiantKeep')],
+                  ['sell_star3', t('stats.harvest.profit.radiantSell')],
+                ] as const}
               />
             </div>
           </div>
@@ -174,68 +172,72 @@ export function HarvestProfitCard({
 
         {!hasAnyPriced ? (
           <p className="text-xs text-text-muted">
-            {emptyHint ?? `暂无可估价的${meta.speciesLabel}记录，开启常驻收获统计后将自动按图鉴回收价估算碎钱。`}
+            {emptyHint ?? t(`stats.harvest.kinds.${kind}.profitEmpty`)}
           </p>
         ) : (
           <>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="rounded-[8px] border border-border bg-bg-canvas p-3">
-                <div className="text-xs text-text-muted">期望直卖收益（{pct1}/{pct2}/{pct3}）</div>
+                <div className="text-xs text-text-muted">{t('stats.harvest.profit.expected', { p1: pct1, p2: pct2, p3: pct3 })}</div>
                 <div className="mt-1 flex items-baseline gap-1 text-xl font-bold tabular-nums text-text-primary">
                   <span>≈ {formatDough(estimate.directWeighted)}</span>
-                  <span className="text-xs font-medium text-text-secondary">碎钱</span>
+                  <span className="text-xs font-medium text-text-secondary">{t('stats.harvest.common.coins')}</span>
                 </div>
                 <div className="mt-1 text-[11px] text-text-muted tabular-nums">
-                  已估价 {estimate.pricedCount.toLocaleString('zh-CN')} {meta.unit}
-                  {estimate.weightedPerHour !== null && ` · 约 ${formatDough(estimate.weightedPerHour)}/时`}
+                  {t('stats.harvest.profit.pricedCount', {
+                    n: estimate.pricedCount.toLocaleString(i18n.language),
+                    unit: meta.unit,
+                  })}
+                  {estimate.weightedPerHour !== null &&
+                    t('stats.harvest.profit.perHour', { value: formatDough(estimate.weightedPerHour) })}
                 </div>
               </div>
 
               <div className="rounded-[8px] border border-border bg-bg-canvas p-3">
-                <div className="text-xs text-text-muted">1★ 保底 — 3★ 上限区间</div>
+                <div className="text-xs text-text-muted">{t('stats.harvest.profit.range')}</div>
                 <div className="mt-1 flex items-baseline gap-1 text-lg font-bold tabular-nums text-text-primary">
                   <span>{formatDough(estimate.directMin)}</span>
                   <span className="text-xs font-normal text-text-muted">~</span>
                   <span>{formatDough(estimate.directMax)}</span>
-                  <span className="text-xs font-medium text-text-secondary">碎钱</span>
+                  <span className="text-xs font-medium text-text-secondary">{t('stats.harvest.common.coins')}</span>
                 </div>
                 <div className="mt-1 text-[11px] text-text-muted tabular-nums">
-                  按图鉴 1★ / 2★ / 3★ 三档回收价计算
+                  {t('stats.harvest.profit.rangeHint')}
                 </div>
               </div>
 
               <div className="rounded-[8px] border border-border bg-bg-canvas p-3">
-                <div className="text-xs text-text-muted">品质收益占比</div>
+                <div className="text-xs text-text-muted">{t('stats.harvest.profit.shareTitle')}</div>
                 <div className="mt-1.5 flex h-2 w-full overflow-hidden rounded-full bg-border">
                   {goldShare > 0 && (
                     <div
                       className="h-full bg-amber-500"
                       style={{ width: `${goldShare}%` }}
-                      title={`金色 ${goldShare}%`}
+                      title={t('stats.harvest.profit.shareGold', { pct: goldShare })}
                     />
                   )}
                   {purpleShare > 0 && (
                     <div
                       className="h-full bg-purple-500"
                       style={{ width: `${purpleShare}%` }}
-                      title={`紫色 ${purpleShare}%`}
+                      title={t('stats.harvest.profit.sharePurple', { pct: purpleShare })}
                     />
                   )}
                   {normalShare > 0 && (
                     <div
                       className="h-full bg-slate-400/70"
                       style={{ width: `${normalShare}%` }}
-                      title={`普通 ${normalShare}%`}
+                      title={t('stats.harvest.profit.shareNormal', { pct: normalShare })}
                     />
                   )}
                 </div>
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-2 text-[11px] tabular-nums text-text-muted">
-                  <span className="font-semibold text-[#b45309] dark:text-amber-300">金 {goldShare}%</span>
-                  <span className="font-semibold text-[#7c3aed] dark:text-purple-300">紫 {purpleShare}%</span>
-                  <span>普通 {normalShare}%</span>
+                  <span className="font-semibold text-[#b45309] dark:text-amber-300">{t('stats.harvest.profit.shareGoldShort', { pct: goldShare })}</span>
+                  <span className="font-semibold text-[#7c3aed] dark:text-purple-300">{t('stats.harvest.profit.sharePurpleShort', { pct: purpleShare })}</span>
+                  <span>{t('stats.harvest.profit.shareNormal', { pct: normalShare })}</span>
                   {estimate.radiantKeptCount > 0 && (
                     <span className="text-[#c026d3] dark:text-fuchsia-300">
-                      · 保留焕彩 {estimate.radiantKeptCount} {meta.unit}
+                      {t('stats.harvest.profit.radiantKept', { n: estimate.radiantKeptCount, unit: meta.unit })}
                     </span>
                   )}
                 </div>

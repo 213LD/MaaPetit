@@ -21,6 +21,7 @@ import {
   getFamilyColorTiers,
   getFamilyName,
   getFlowerDisplayName,
+  getFlowerZhDisplayName,
   type FlowerColorId,
   type FlowerFamilyId,
   type FlowerRecipe,
@@ -28,7 +29,7 @@ import {
 import {
   MAX_FLOWER_STOCK, buildBreedRecommendations, updateFlowerStock, type BreedRecommendation, type FlowerInventory,
 } from '@/utils/flowerBoard';
-import { matchesPinyinQuery } from '@/utils/pinyinSearch';
+import { isVietnameseLanguage, matchesHandbookQuery } from '@/utils/handbook';
 
 interface Props {
   inventory: FlowerInventory;
@@ -95,7 +96,7 @@ export function FlowerBreedBoard({ inventory, focusFamily, onInventoryChange, on
     return FLOWER_FAMILIES.filter((family) => {
       const tiers = getFamilyColorTiers(family.id);
       const matchesQuery = normalizedQuery.length === 0
-        || matchesPinyinQuery(
+        || matchesHandbookQuery(
           query,
           getFamilyName(family.id),
           ...tiers.flatMap((tier) => [
@@ -103,6 +104,10 @@ export function FlowerBreedBoard({ inventory, focusFamily, onInventoryChange, on
             // 完整花名（如「青百合」/「White Daisy」）也要能搜到，别只匹配花系名和颜色名。
             getFlowerDisplayName(family.id, tier.color),
           ]),
+          // 越南语界面：传入中文名以映射官方越南语名，支持不带声调检索。
+          ...(isVietnameseLanguage(language || '')
+            ? [family.name, ...tiers.map((tier) => getFlowerZhDisplayName(family.id, tier.color))]
+            : []),
         );
       if (!matchesQuery) return false;
       if (!onlyOwned) return true;

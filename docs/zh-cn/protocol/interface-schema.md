@@ -55,11 +55,12 @@ MaaPetit 采用 MaaFramework ProjectInterface v2 规范（`interface_version: 2`
   "zh_tw": "resource/i18n/zh_cn.json",
   "en_us": "resource/i18n/en_us.json",
   "ja_jp": "resource/i18n/en_us.json",
-  "ko_kr": "resource/i18n/en_us.json"
+  "ko_kr": "resource/i18n/en_us.json",
+  "vi_vn": "resource/i18n/vi_vn.json"
 }
 ```
 
-在 `interface.json`、`tasks/*.json` 与 `options/*.json` 中，凡是 `label`、`description`、`pattern_msg` 字段以 `$` 开头（例如 `"$task.claim_mail.label"`），解析器会去掉前导 `$`，在当前语言 JSON 的扁平键值表中查找对应译文；若键名缺失则回退为去掉 `$` 后的原始键名字符串。`tests/test_i18n_integrity.py` 会在 CI 中校验中英语言包与所有 `$` 引用键的完整性。
+在 `interface.json`、`tasks/*.json` 与 `options/*.json` 中，凡是 `label`、`description`、`pattern_msg` 字段以 `$` 开头（例如 `"$task.claim_mail.label"`），解析器会去掉前导 `$`，在当前语言 JSON 的扁平键值表中查找对应译文；若键名缺失则回退为去掉 `$` 后的原始键名字符串。`tests/test_i18n_integrity.py` 会在 CI 中校验中英语言包与所有 `$` 引用键的完整性；`vi_vn.json` 为社区维护语言包，CI 只校验其键名均被引用且不含中文，缺失的越南语键不会阻断构建。
 
 ### 控制器声明（`controller`）
 

@@ -6,7 +6,7 @@ import { HandbookBack, HandbookCard, HandbookChoice, HandbookLayoutToggle, Handb
   WorkbenchNavigationBack, handbookControl, handbookGrid, handbookSelected, type HandbookLayout, type ProgressFilter } from './handbook/HandbookUI';
 import { HandbookItemIcon } from './handbook/HandbookItemIcon';
 import { cropDetails } from '@/utils/handbookCrops';
-import { matchesHandbookQuery, matchesProgress, readKnownProgress } from '@/utils/handbook';
+import { localizedItemName, matchesHandbookQuery, matchesProgress, readKnownProgress } from '@/utils/handbook';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -135,6 +135,7 @@ export function CropWorkbenchModal({
 }: CropWorkbenchModalProps) {
   const { t, i18n } = useTranslation();
   const isZh = (i18n.language || 'zh-CN').toLowerCase().startsWith('zh');
+  const cropName = (crop: { seedId: number; name: string }) => localizedItemName(crop.name, cropDetails[crop.seedId]?.enName, i18n.language || 'zh-CN');
   const isPage = variant === 'page';
 
   const dialog = useRef<HTMLDivElement>(null);
@@ -536,7 +537,7 @@ export function CropWorkbenchModal({
                     const detail = cropDetails[crop.seedId];
                     const fruitId = detail?.fruits.normal;
                     const planted = fruitId !== undefined && ownedFruits.has(fruitId);
-                    const name = isZh ? crop.name : detail?.enName || crop.name;
+                    const name = localizedItemName(crop.name, detail?.enName, i18n.language || 'zh-CN');
                     const cycleText = isZh
                       ? `${crop.stages} 天熟 · ${crop.rounds} 茬`
                       : crop.singleDay
@@ -622,7 +623,7 @@ export function CropWorkbenchModal({
                   </button>
                   <span className="text-xs text-text-secondary">
                     {t('cropWorkbench.cropSummaryMeta', {
-                      name: selectedCrop.name,
+                      name: cropName(selectedCrop),
                       cycle: selectedCrop.singleDay
                         ? t('cropWorkbench.singleDayCrop')
                         : t('cropWorkbench.multiDayCrop', { rounds: selectedCrop.rounds }),
@@ -652,7 +653,7 @@ export function CropWorkbenchModal({
                         )}
                       >
                         <HandbookItemIcon name={crop.name} size={24} />
-                        <span>{crop.name}</span>
+                        <span>{cropName(crop)}</span>
                         <span
                           className={clsx(
                             'rounded px-1 py-0.5 text-[10px] font-medium',
@@ -755,7 +756,7 @@ export function CropWorkbenchModal({
                               <div className="min-w-0">
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="text-sm font-bold text-text-primary">
-                                    {entry.mutant.name}
+                                    {localizedItemName(entry.mutant.name, undefined, i18n.language || 'zh-CN')}
                                   </span>
                                   {entry.mutant.isMaterial && (
                                     <span className="rounded bg-warning/20 px-1.5 py-0.5 text-[10px] font-bold text-text-primary">
@@ -1605,7 +1606,7 @@ export function CropWorkbenchModal({
                               : 'border-border bg-bg-secondary text-text-primary hover:border-accent/45',
                           )}
                         >
-                          {crop.name}
+                          {cropName(crop)}
                         </button>
                       ))}
                     </div>
@@ -1883,7 +1884,7 @@ export function CropWorkbenchModal({
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
                           <HandbookItemIcon name={crop.name} size={28} />
-                          <span className="text-sm font-bold text-text-primary">{crop.name}</span>
+                          <span className="text-sm font-bold text-text-primary">{cropName(crop)}</span>
                           <span className="rounded-full bg-bg-tertiary px-2 py-0.5 text-xs font-mono text-text-secondary">
                             {cnt}/{crop.fruits.length}
                           </span>

@@ -10,7 +10,7 @@ MaaPetit/
 |-- tasks/                    # 模块化任务、预任务与内置预设定义（*.json）
 |-- options/                  # 全局游戏键位、对话策略与窗口失焦/画面配置（*.json）
 |-- resource/
-|   |-- i18n/                 # 任务与选项的多语言字典（zh_cn.json / en_us.json）
+|   |-- i18n/                 # 任务与选项的多语言字典（zh_cn.json / en_us.json / 社区维护的 vi_vn.json）
 |   |-- image/                # UI 模板匹配素材
 |   |-- model/                # PP-OCRv6 small 模型及鱼影检测、海岸分割 ONNX 模型
 |   `-- pipeline/             # MaaFramework 流水线节点定义（*.json）

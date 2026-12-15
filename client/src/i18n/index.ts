@@ -5,6 +5,7 @@ import zhTW from './locales/zh-TW';
 import enUS from './locales/en-US';
 import jaJP from './locales/ja-JP';
 import koKR from './locales/ko-KR';
+import viVN from './locales/vi-VN';
 
 /**
  * 支持的语言配置
@@ -17,6 +18,7 @@ export const SUPPORTED_LANGUAGES = {
   'en-US': { interfaceKey: 'en_us' },
   'ja-JP': { interfaceKey: 'ja_jp' },
   'ko-KR': { interfaceKey: 'ko_kr' },
+  'vi-VN': { interfaceKey: 'vi_vn' },
 } as const;
 
 export type SupportedLanguage = keyof typeof SUPPORTED_LANGUAGES;
@@ -81,6 +83,7 @@ const resources = {
   'en-US': { translation: enUS },
   'ja-JP': { translation: jaJP },
   'ko-KR': { translation: koKR },
+  'vi-VN': { translation: viVN },
 };
 
 // 获取系统语言或存储的语言偏好

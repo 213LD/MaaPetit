@@ -263,6 +263,15 @@ export const EN_NOTES: Record<string, string> = {
   '通过鹤玉获得食谱': 'Recipe from Heyu',
 };
 
+/** Handbook detail notes (cookingDetails.json `notes`), keyed by the Chinese text. */
+export const EN_DETAIL_NOTES: Record<string, string> = {
+  '斜杠两侧食材任选其一。': 'Pick either ingredient on each side of the slash.',
+  '1.0 新增；游戏资料没有单条菜谱的解锁等级，待实机核实。':
+    'New in 1.0; game data has no per-recipe unlock level yet, to be verified in game.',
+  '见于 1.0 正式版配置；单条解锁条件尚未确认。':
+    'Found in the 1.0 release config; the per-recipe unlock condition is not confirmed yet.',
+};
+
 export const EN_RECIPE_NAMES: Record<string, string> = {
   '和煦花果茶': 'Blissful Floral & Fruit Tea',
   '菌菇汤': 'Mushroom Soup',

@@ -21,7 +21,7 @@ MaaPetit implements the MaaFramework ProjectInterface v2 contract split across a
 | `auto_update_ui` / `auto_update_maafw` | `boolean` | `true` | Enables client UI and MaaFramework update checks |
 | `icon` | `string` | `"resource/icon.png"` | Application icon relative to repository root |
 | `agent_OS` | `string[]` | `["win", "linux"]` | Supported operating system targets |
-| `languages` | `object` | `zh_cn`, `zh_tw`, `en_us`, `ja_jp`, `ko_kr` | Maps locale codes to translation JSON files |
+| `languages` | `object` | `zh_cn`, `zh_tw`, `en_us`, `ja_jp`, `ko_kr`, `vi_vn` | Maps locale codes to translation JSON files |
 | `controller` | `object[]` | `[petit_windows, petit_linux_gamescope, petit_linux_portal]` | Win32 and Linux controller definitions (filtered by backend OS) |
 | `resource` | `object[]` | `[default]` | Points MaaFramework at `./resource` for Windows and Linux controllers |
 | `agent` | `object` | `child_exec`, `child_args` | Spawns `./python/python.exe -u ./agent/main.py <socket_id>` (auto-resolved on Linux) |
@@ -88,12 +88,13 @@ MaaPetit implements the MaaFramework ProjectInterface v2 contract split across a
 
 ### Localization (`$i18n_key`) Resolution
 
-`languages` maps five locale codes to two translation dictionaries:
+`languages` maps six locale codes to three translation dictionaries:
 
 - `zh_cn` and `zh_tw` -> `resource/i18n/zh_cn.json`
 - `en_us`, `ja_jp`, and `ko_kr` -> `resource/i18n/en_us.json`
+- `vi_vn` -> `resource/i18n/vi_vn.json`
 
-Any UI text field (`label`, `description`, `welcome`, `contact`, or `pattern_msg`) beginning with `$` is looked up by stripping the leading `$` and matching the exact key in the active locale file (for example, `"$task.claim_mail.label"` -> `"Claim Mailbox"` in `en_us.json`). If a key is missing in the dictionary, resolvers fall back to the stripped key literal, and `tests/test_i18n_integrity.py` fails CI on missing or orphan keys.
+Any UI text field (`label`, `description`, `welcome`, `contact`, or `pattern_msg`) beginning with `$` is looked up by stripping the leading `$` and matching the exact key in the active locale file (for example, `"$task.claim_mail.label"` -> `"Claim Mailbox"` in `en_us.json`). If a key is missing in the dictionary, resolvers fall back to the stripped key literal, and `tests/test_i18n_integrity.py` fails CI on missing or orphan keys. `vi_vn.json` is community-maintained: CI only checks that its keys are referenced and that it contains no Chinese text, so missing Vietnamese keys fall back to the stripped key instead of failing the build.
 
 ## Task Groups & `HIDDEN_GROUPS`
 

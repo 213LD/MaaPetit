@@ -17,6 +17,7 @@ import { MyPostsDialog } from './aggregator/MyPostsDialog';
 import { useAggregatorFeed, responseBelongsToWindow } from './aggregator/useAggregatorFeed';
 import { resolveAggregatorItemIcons } from './aggregator/aggregatorIcons';
 import { AggregatorItemVisual } from './aggregator/AggregatorItemVisual';
+import { catalogTagLabel, marketItemName } from './aggregator/aggregatorLocale';
 import { isAggregatorFavorite, loadAggregatorFavorites, MAX_FAVORITES, toggleAggregatorFavorite } from './aggregator/aggregatorFavorites';
 import { aggregatorLikeKey, loadAggregatorLikes, optimisticAggregatorLikeCount, rollbackAggregatorLikeCount, saveAggregatorLikes, setAggregatorLikeState } from './aggregator/aggregatorLikes';
 import { AggregatorItemSubscriptionsPanel } from './aggregator/AggregatorItemSubscriptionsPanel';
@@ -37,7 +38,7 @@ type AggregatorPanel = 'channel' | 'favorites' | 'subscriptions' | 'priceSubscri
 const activeStatus = (item: AggregatorItem) => !['closed', 'fulfilled', 'sold_out', 'sold', 'completed'].includes(String(item.status ?? 'active'));
 
 export default function AggregatorPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const isMobile = useIsMobile();
   const isBelowLg = useMediaQuery('(max-width: 1023px)');
   const isCompactList = isMobile || isBelowLg;
@@ -252,12 +253,18 @@ export default function AggregatorPage() {
     if (!actions.length) return null;
     return <div className="flex flex-wrap items-center gap-1.5 min-w-0">{actions}</div>;
   };
-  const itemName = (item: AggregatorItem) => String(item.item_name ?? item.flower ?? item.title ?? t('aggregator.unnamed'));
+  const localName = (name: string) => marketItemName(name, i18n.language);
+  const itemName = (item: AggregatorItem) => {
+    const raw = item.item_name ?? item.flower ?? item.title;
+    return raw == null ? t('aggregator.unnamed') : localName(String(raw));
+  };
   const meaningfulNote = (item: AggregatorItem) => {
     const raw = String(item.notes ?? item.description ?? item.content ?? '').trim();
     if (!raw) return '';
     // 今日菜价上游在未填备注时会自动把 content 填成「星空码: XXX」或「UID: XXX」，与下方身份栏重复
     if (channel === 'vegetable_price' && /^(?:星空码|UID)\s*[:：]\s*[A-Za-z0-9]+$/i.test(raw)) return '';
+    // 未填备注时上游也可能直接写入频道名「今日菜价」，按界面语言显示
+    if (channel === 'vegetable_price' && raw === '今日菜价') return t('aggregator.channels.vegetable_price');
     return raw;
   };
   const details = (item: AggregatorItem, crops: CropPrice[] | null, mode: AggregatorViewMode = view) => {
@@ -267,12 +274,12 @@ export default function AggregatorPage() {
     return <>
       {crops && <div className="flex flex-wrap items-center gap-1.5 min-w-0">{crops.map(price => {
         const singleCard = mode === 'card' && crops.length === 1;
-        return <span key={price.crop} className={`inline-flex items-baseline gap-1 rounded-[6px] border tabular-nums ${singleCard ? 'px-2.5 py-0.5 border-[var(--mp-selected-border)] bg-[var(--mp-accent-soft)]' : 'h-6 px-2 border-border bg-bg-canvas text-xs text-text-primary'}`}>{(mode === 'list' || crops.length > 1) && <span className="text-text-secondary">{price.crop}</span>}<strong className={singleCard ? 'text-sm font-bold text-accent leading-5' : 'font-semibold text-accent'}>{price.price}</strong><span className="text-xs text-text-muted">{t('aggregator.currency')}</span></span>;
+        return <span key={price.crop} className={`inline-flex items-baseline gap-1 rounded-[6px] border tabular-nums ${singleCard ? 'px-2.5 py-0.5 border-[var(--mp-selected-border)] bg-[var(--mp-accent-soft)]' : 'h-6 px-2 border-border bg-bg-canvas text-xs text-text-primary'}`}>{(mode === 'list' || crops.length > 1) && <span className="text-text-secondary">{localName(price.crop)}</span>}<strong className={singleCard ? 'text-sm font-bold text-accent leading-5' : 'font-semibold text-accent'}>{price.price}</strong><span className="text-xs text-text-muted">{t('aggregator.currency')}</span></span>;
       })}</div>}
       {channel !== 'vegetable_price' && <div className="flex flex-wrap items-center gap-1.5 min-w-0">
         {displayPrice !== null && <span className="inline-flex items-baseline gap-1 px-2 py-0.5 rounded-[6px] border border-[var(--mp-selected-border)] bg-[var(--mp-accent-soft)] text-xs tabular-nums"><span className="text-text-secondary">{t('aggregator.price')}</span><strong className="text-[13px] font-bold text-accent">{displayPrice}</strong><span className="text-text-muted">{t('aggregator.currency')}</span></span>}
         <span className="inline-flex items-center gap-1 h-6 px-2 rounded-[6px] border border-border bg-bg-canvas text-xs text-text-secondary tabular-nums">{t('aggregator.quantity')}: <strong className="font-semibold text-text-primary">{String(item.item_count ?? 1)}</strong></span>
-        {shopTags.map((tag, index) => <span key={index} className="inline-flex items-center h-6 rounded-[6px] border border-border bg-bg-canvas px-2 text-xs text-text-secondary">{tag}</span>)}
+        {shopTags.map((tag, index) => <span key={index} className="inline-flex items-center h-6 rounded-[6px] border border-border bg-bg-canvas px-2 text-xs text-text-secondary">{catalogTagLabel(String(tag), t)}</span>)}
       </div>}
       {note && <p className="text-xs leading-relaxed text-text-muted whitespace-pre-wrap break-words line-clamp-2 lg:line-clamp-3" title={note}>{note}</p>}
     </>;
@@ -288,7 +295,7 @@ export default function AggregatorPage() {
     </div>;
   };
   const listingActions = (records: AggregatorItem[], showCompletedInline = true) => channel === 'vegetable_price'
-    ? <div className="space-y-1.5">{records.map((record, index) => <div key={String(record.id)} data-vegetable-record={String(record.id)} className={`flex flex-wrap items-center justify-between gap-1.5 ${index > 0 ? 'pt-1.5 border-t border-dashed border-border/70' : ''}`}>{records.length > 1 && <span className="text-xs font-medium text-text-secondary truncate max-w-[140px]">{parseCropsData(record.crops_data).map(price => price.crop).join(' / ') || String(record.related_name ?? record.title ?? '')}</span>}{itemActions(record, showCompletedInline)}</div>)}</div>
+    ? <div className="space-y-1.5">{records.map((record, index) => <div key={String(record.id)} data-vegetable-record={String(record.id)} className={`flex flex-wrap items-center justify-between gap-1.5 ${index > 0 ? 'pt-1.5 border-t border-dashed border-border/70' : ''}`}>{records.length > 1 && <span className="text-xs font-medium text-text-secondary truncate max-w-[140px]">{parseCropsData(record.crops_data).map(price => localName(price.crop)).join(' / ') || String(record.related_name ?? record.title ?? '')}</span>}{itemActions(record, showCompletedInline)}</div>)}</div>
     : itemActions(records[0], showCompletedInline);
   const clearAllFilters = () => { setSearch(''); setDebounced(''); setCrop(''); setFlower(''); setHabitat(false); setPage(1); };
   const hasActiveFilters = Boolean(search.trim() || debounced.trim() || crop || flower || habitat);
@@ -369,8 +376,8 @@ export default function AggregatorPage() {
             )}
             <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {channel === 'shop' && <label className="inline-flex h-7 px-2.5 rounded-full border border-border-strong bg-bg-elevated items-center gap-1.5 text-xs font-medium text-text-secondary cursor-pointer select-none whitespace-nowrap shrink-0"><input type="checkbox" checked={habitat} onChange={e => { setHabitat(e.target.checked); setPage(1); }} className="accent-accent" />{t('aggregator.habitatOnly')}</label>}
-              {channel === 'vegetable_price' && <><button type="button" className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${!crop ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary'}`} onClick={() => { setCrop(''); setPage(1); }}>{t('aggregator.all')}</button>{feed.crops.map(c => <button key={c} type="button" className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${crop === c ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary'}`} onClick={() => { setCrop(c); setPage(1); }}>{c}</button>)}<button type="button" className="h-7 px-2.5 rounded-full border border-border bg-bg-elevated text-xs text-text-secondary inline-flex items-center gap-1 whitespace-nowrap shrink-0" disabled={busyKeys.includes('export') || feed.resetPending} onClick={() => void exportPrices()}><Download className="w-3 h-3" />{t('aggregator.export')}</button></>}
-              {channel === 'featured_flower' && <><button type="button" className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${!flower ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary'}`} onClick={() => { setFlower(''); setPage(1); }}>{t('aggregator.all')}</button>{FEATURED_FLOWER_TYPES.map(f => <button key={f} type="button" className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${flower === f ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary'}`} onClick={() => { setFlower(f); setPage(1); }}>{f}</button>)}</>}
+              {channel === 'vegetable_price' && <><button type="button" className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${!crop ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary'}`} onClick={() => { setCrop(''); setPage(1); }}>{t('aggregator.all')}</button>{feed.crops.map(c => <button key={c} type="button" className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${crop === c ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary'}`} onClick={() => { setCrop(c); setPage(1); }}>{localName(c)}</button>)}<button type="button" className="h-7 px-2.5 rounded-full border border-border bg-bg-elevated text-xs text-text-secondary inline-flex items-center gap-1 whitespace-nowrap shrink-0" disabled={busyKeys.includes('export') || feed.resetPending} onClick={() => void exportPrices()}><Download className="w-3 h-3" />{t('aggregator.export')}</button></>}
+              {channel === 'featured_flower' && <><button type="button" className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${!flower ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary'}`} onClick={() => { setFlower(''); setPage(1); }}>{t('aggregator.all')}</button>{FEATURED_FLOWER_TYPES.map(f => <button key={f} type="button" className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${flower === f ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary'}`} onClick={() => { setFlower(f); setPage(1); }}>{localName(f)}</button>)}</>}
               {channel === 'consignment' && hiddenIds.length > 0 && <button type="button" className="h-7 px-2.5 rounded-full border border-border bg-bg-elevated text-xs text-accent whitespace-nowrap shrink-0" onClick={() => { hiddenIds.forEach(id => setConsignmentHidden(id, false)); setHiddenIds([]); }}>{t('aggregator.restoreHidden', { count: hiddenIds.length })}</button>}
               {hasActiveFilters && <button type="button" className="h-7 px-2.5 rounded-full border border-border bg-bg-panel text-xs text-text-secondary whitespace-nowrap shrink-0" onClick={clearAllFilters}>{t('aggregator.clearFilters')}</button>}
             </div>
@@ -381,9 +388,9 @@ export default function AggregatorPage() {
         <div className="flex flex-wrap lg:flex-nowrap items-center gap-2 min-w-0 flex-1">
           <form role="search" onSubmit={searchSubmit} className="relative flex-1 min-w-[150px] max-w-[220px] lg:flex-none lg:w-[196px] shrink-0"><Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-text-muted pointer-events-none" /><input type="search" aria-label={t('aggregator.search')} placeholder={t('aggregator.searchHint')} value={search} onChange={e => setSearch(e.target.value)} className={`${inputClass} !h-8 !py-0 !pl-8 !pr-7 text-xs`} />{search && <button type="button" className="absolute right-1.5 top-1.5 w-5 h-5 rounded-[4px] bg-bg-panel text-text-secondary hover:text-text-primary inline-flex items-center justify-center" aria-label={t('aggregator.clearFilters')} onClick={() => setSearch('')}><X className="w-3 h-3" /></button>}</form>
           {channel === 'shop' && <label className="inline-flex h-8 px-3 rounded-[8px] border border-border-strong bg-bg-elevated items-center gap-2 text-xs font-medium text-text-secondary cursor-pointer select-none whitespace-nowrap shrink-0"><input type="checkbox" checked={habitat} onChange={e => { setHabitat(e.target.checked); setPage(1); }} className="accent-accent" />{t('aggregator.habitatOnly')}</label>}
-          {channel === 'vegetable_price' && <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"><button type="button" className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${!crop ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary hover:text-text-primary'}`} onClick={() => { setCrop(''); setPage(1); }}>{t('aggregator.all')}</button>{feed.crops.map(c => <button key={c} type="button" className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${crop === c ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary hover:text-text-primary'}`} onClick={() => { setCrop(c); setPage(1); }}>{c}</button>)}</div>}
+          {channel === 'vegetable_price' && <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"><button type="button" className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${!crop ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary hover:text-text-primary'}`} onClick={() => { setCrop(''); setPage(1); }}>{t('aggregator.all')}</button>{feed.crops.map(c => <button key={c} type="button" className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${crop === c ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary hover:text-text-primary'}`} onClick={() => { setCrop(c); setPage(1); }}>{localName(c)}</button>)}</div>}
           {channel === 'vegetable_price' && <><SelectDropdown align="start" ariaLabel={t('aggregator.sort')} value={order} onChange={val => { setOrder(val as 'asc' | 'desc'); setPage(1); }} className="min-w-[116px] shrink-0" triggerClassName="!h-8 text-xs" minMenuWidth={132} options={[{ value: 'desc', label: t('aggregator.priceDesc') }, { value: 'asc', label: t('aggregator.priceAsc') }]} /><button type="button" className="mp-btn mp-btn-sm shrink-0" disabled={busyKeys.includes('export') || feed.resetPending} onClick={() => void exportPrices()}><Download className="w-3.5 h-3.5" />{t('aggregator.export')}</button></>}
-          {channel === 'featured_flower' && <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"><button type="button" className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${!flower ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary hover:text-text-primary'}`} onClick={() => { setFlower(''); setPage(1); }}>{t('aggregator.all')}</button>{FEATURED_FLOWER_TYPES.map(f => <button key={f} type="button" className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${flower === f ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary hover:text-text-primary'}`} onClick={() => { setFlower(f); setPage(1); }}>{f}</button>)}</div>}
+          {channel === 'featured_flower' && <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"><button type="button" className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${!flower ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary hover:text-text-primary'}`} onClick={() => { setFlower(''); setPage(1); }}>{t('aggregator.all')}</button>{FEATURED_FLOWER_TYPES.map(f => <button key={f} type="button" className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${flower === f ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary hover:text-text-primary'}`} onClick={() => { setFlower(f); setPage(1); }}>{localName(f)}</button>)}</div>}
           {channel !== 'vegetable_price' && <SelectDropdown ariaLabel={t('aggregator.pageSort')} value={localOrder} onChange={val => setLocalOrder(val as LocalItemOrder)} className="min-w-[126px] shrink-0" triggerClassName="!h-8 text-xs" minMenuWidth={152} options={(['recent', 'oldest', 'name', 'likes'] as const).map(option => ({ value: option, label: t(`aggregator.localSort.${option}`) }))} />}
           {channel === 'consignment' && hiddenIds.length > 0 && <button type="button" className="mp-btn mp-btn-sm mp-btn-ghost text-accent shrink-0" onClick={() => { hiddenIds.forEach(id => setConsignmentHidden(id, false)); setHiddenIds([]); }}>{t('aggregator.restoreHidden', { count: hiddenIds.length })}</button>}
           <button type="button" className="mp-btn mp-btn-sm mp-btn-ghost shrink-0" onClick={clearAllFilters}>{t('aggregator.clearFilters')}</button>
@@ -416,7 +423,7 @@ export default function AggregatorPage() {
           </span>
           {(feed.error || response?.stale) && (
             <button type="button" disabled={feed.loading || cooldown > 0} onClick={() => void feed.load(true)} className="mp-btn mp-btn-sm shrink-0">
-              重试同步
+              {t('aggregator.retrySync')}
             </button>
           )}
         </div>
@@ -430,7 +437,7 @@ export default function AggregatorPage() {
               <p role="alert" className="text-[13px] text-text-muted max-w-md">{t(getAggregatorErrorKey(feed.error))}</p>
               <div className="flex items-center gap-2 pt-1">
                 <button type="button" className="mp-btn mp-btn-sm mp-btn-primary" disabled={feed.loading || cooldown > 0} onClick={() => void feed.load(true)}>
-                  重试同步
+                  {t('aggregator.retrySync')}
                 </button>
               </div>
             </section>
@@ -461,7 +468,7 @@ export default function AggregatorPage() {
               <div className="flex items-start justify-between gap-2.5 sm:gap-3 min-w-0">
                 <div className="flex-1 min-w-0 space-y-1.5 sm:space-y-2">
                   <div className="flex items-start justify-between gap-1.5 min-w-0">
-                    <h3 className="font-semibold text-sm leading-5 break-words line-clamp-2 lg:line-clamp-3 min-w-0 flex-1">{crops ? (crops.map(price => price.crop).join(' / ') || itemName(item)) : itemName(item)}</h3>
+                    <h3 className="font-semibold text-sm leading-5 break-words line-clamp-2 lg:line-clamp-3 min-w-0 flex-1">{crops ? (crops.map(price => localName(price.crop)).join(' / ') || itemName(item)) : itemName(item)}</h3>
                     {(isMine || isSingleClosed) && <div className="flex items-center gap-1 shrink-0">{isMine && <span className="mp-pill mp-pill-accent">{t('aggregator.mine')}</span>}{isSingleClosed && <span className="mp-pill mp-pill-neutral">{t('aggregator.completed')}</span>}</div>}
                   </div>
                   {details(item, crops, 'card')}
@@ -482,7 +489,7 @@ export default function AggregatorPage() {
                   <AggregatorItemVisual variant="list" icons={resolveAggregatorItemIcons(channel, crops ? { crops } : item)} />
                   <div className="flex-1 min-w-0 flex flex-col gap-1">
                     <div className="flex items-start justify-between gap-1.5 min-w-0">
-                      <h3 className="font-semibold text-sm leading-5 text-text-primary break-words line-clamp-2 min-w-0 flex-1">{crops ? (crops.map(price => price.crop).join(' / ') || itemName(item)) : itemName(item)}</h3>
+                      <h3 className="font-semibold text-sm leading-5 text-text-primary break-words line-clamp-2 min-w-0 flex-1">{crops ? (crops.map(price => localName(price.crop)).join(' / ') || itemName(item)) : itemName(item)}</h3>
                       {(isMine || isSingleClosed) && <div className="flex items-center gap-1 shrink-0">{isMine && <span className="mp-pill mp-pill-accent">{t('aggregator.mine')}</span>}{isSingleClosed && <span className="mp-pill mp-pill-neutral">{t('aggregator.completed')}</span>}</div>}
                     </div>
                     {details(item, crops, 'list')}
@@ -492,7 +499,7 @@ export default function AggregatorPage() {
                 {actionsNode && <div className="pt-1.5 border-t border-border/80 min-w-0">{actionsNode}</div>}
               </div>;
             })}</div>
-              : <div className="mp-card w-full min-w-0 shrink-0 overflow-x-auto"><table className="mp-table table-fixed w-full min-w-[720px]"><colgroup><col className="w-[26%]" /><col className="w-[22%]" /><col className="w-[30%]" /><col className="w-[22%]" /></colgroup><thead><tr><th className="!pl-4">{t('aggregator.itemName')}</th><th>{t('aggregator.publisher')}</th><th>{t('aggregator.details')}</th><th className="r !pr-4">{t('aggregator.actions')}</th></tr></thead><tbody>{listings.map(({ key, item, records, crops }) => <tr key={key} className="transition-colors"><td className="font-medium !pl-4"><div className="flex items-center gap-3 min-w-0"><AggregatorItemVisual variant="list" icons={resolveAggregatorItemIcons(channel, crops ? { crops } : item)} /><div className="min-w-0 break-words">{crops ? crops.map(price => price.crop).join(' / ') : itemName(item)}<time className="block text-xs font-normal text-text-muted mt-0.5 tabular-nums">{formatItemTimestamp(item.published_at ?? item.created_at, feed.now)}</time></div></div></td><td>{identity(item)}</td><td className="space-y-1">{details(item, crops, 'list')}</td><td className="!pr-4"><div className="flex justify-end">{listingActions(records)}</div></td></tr>)}</tbody></table></div>}
+              : <div className="mp-card w-full min-w-0 shrink-0 overflow-x-auto"><table className="mp-table table-fixed w-full min-w-[720px]"><colgroup><col className="w-[26%]" /><col className="w-[22%]" /><col className="w-[30%]" /><col className="w-[22%]" /></colgroup><thead><tr><th className="!pl-4">{t('aggregator.itemName')}</th><th>{t('aggregator.publisher')}</th><th>{t('aggregator.details')}</th><th className="r !pr-4">{t('aggregator.actions')}</th></tr></thead><tbody>{listings.map(({ key, item, records, crops }) => <tr key={key} className="transition-colors"><td className="font-medium !pl-4"><div className="flex items-center gap-3 min-w-0"><AggregatorItemVisual variant="list" icons={resolveAggregatorItemIcons(channel, crops ? { crops } : item)} /><div className="min-w-0 break-words">{crops ? crops.map(price => localName(price.crop)).join(' / ') : itemName(item)}<time className="block text-xs font-normal text-text-muted mt-0.5 tabular-nums">{formatItemTimestamp(item.published_at ?? item.created_at, feed.now)}</time></div></div></td><td>{identity(item)}</td><td className="space-y-1">{details(item, crops, 'list')}</td><td className="!pr-4"><div className="flex justify-end">{listingActions(records)}</div></td></tr>)}</tbody></table></div>}
       </>
       )}
     </div>

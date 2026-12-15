@@ -9,7 +9,8 @@ resource/
 ├── icon.png                     # Application & tray icon
 ├── i18n/
 │   ├── zh_cn.json               # Simplified/Traditional Chinese UI dictionary
-│   └── en_us.json               # English (and fallback JA/KO) UI dictionary
+│   ├── en_us.json               # English (and fallback JA/KO) UI dictionary
+│   └── vi_vn.json               # Vietnamese UI dictionary (community-maintained)
 ├── image/                       # Cropped 720p UI templates (such as bite_icon.png)
 ├── model/
 │   ├── coastal/

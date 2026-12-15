@@ -3,6 +3,7 @@ import { expect, it } from 'vitest';
 import enUS from '@/i18n/locales/en-US';
 import jaJP from '@/i18n/locales/ja-JP';
 import koKR from '@/i18n/locales/ko-KR';
+import viVN from '@/i18n/locales/vi-VN';
 import zhCN from '@/i18n/locales/zh-CN';
 import zhTW from '@/i18n/locales/zh-TW';
 
@@ -44,5 +45,18 @@ it.each(Object.entries({ 'en-US': enUS, 'zh-TW': zhTW, 'ja-JP': jaJP, 'ko-KR': k
   '%s matches the zh-CN translation keys and interpolation placeholders',
   (_language, locale) => {
     expect(collectPlaceholders(locale)).toEqual(reference);
+  },
+);
+
+// Community-maintained locales may lag behind zh-CN: missing keys fall back to en-US at runtime,
+// so only the keys they do translate must keep the same interpolation placeholders.
+it.each(Object.entries({ 'vi-VN': viVN }))(
+  '%s keeps zh-CN interpolation placeholders for every translated key',
+  (_language, locale) => {
+    const actual = collectPlaceholders(locale as unknown as Locale);
+    const differences = Object.fromEntries(
+      Object.entries(actual).filter(([key, value]) => key in reference && value.join() !== reference[key].join()),
+    );
+    expect(differences).toEqual({});
   },
 );

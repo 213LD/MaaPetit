@@ -123,6 +123,7 @@ export function CustomAccentModal({
         'en-US': trimmedName,
         'ja-JP': trimmedName,
         'ko-KR': trimmedName,
+        'vi-VN': trimmedName,
       },
       colors: {
         default: safeDefault,

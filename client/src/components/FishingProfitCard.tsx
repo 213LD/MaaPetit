@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import {
   DEFAULT_FISHING_PROFIT_SETTINGS,
   DEFAULT_STAR_WEIGHTS,
@@ -35,9 +36,13 @@ export function FishingProfitCard({
   estimate,
   settings,
   onChangeSettings,
-  emptyHint = '暂无已识别鱼种，开启鱼名识别并钓获鱼类后将自动估算收益。',
+  emptyHint,
   className,
 }: FishingProfitCardProps) {
+  const { t, i18n } = useTranslation();
+  const lang = i18n.language || 'zh-CN';
+  const num = (val: number) => val.toLocaleString(lang);
+  const T = (key: string, vars?: Record<string, unknown>) => t(`stats.fishing.profitCard.${key}`, vars);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const normalized = normalizeStarWeights(settings.starWeights);
@@ -47,7 +52,7 @@ export function FishingProfitCard({
   const weightSum = settings.starWeights.star1 + settings.starWeights.star2 + settings.starWeights.star3;
 
   const soupLabel = getSoupTierDisplayLabel(settings);
-  const scopeLabel = settings.soupScope === 'normal_only' ? '仅普通鱼煮汤' : '全部合规鱼煮汤';
+  const scopeLabel = settings.soupScope === 'normal_only' ? T('scopeNormalOnly') : T('scopeAll');
   const hasAnyPriced = estimate.pricedCount > 0;
 
   const totalForShare = Math.max(1, estimate.soupStrategyWeighted);
@@ -129,10 +134,10 @@ export function FishingProfitCard({
         {settingsOpen && (
           <div className="rounded-[8px] border border-border bg-bg-canvas p-3.5 space-y-3 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border">
-              <span className="font-semibold text-text-primary">收益估算参数（自动保存到本地）</span>
+              <span className="font-semibold text-text-primary">{T('settingsTitle')}</span>
               <button type="button" onClick={handleReset} className="mp-btn mp-btn-sm mp-btn-ghost !h-7 !px-2 !text-xs">
                 <RotateCcw className="h-3 w-3" />
-                <span>恢复默认</span>
+                <span>{T('reset')}</span>
               </button>
             </div>
 
@@ -140,8 +145,12 @@ export function FishingProfitCard({
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-text-secondary tabular-nums">
-                  1 / 2 / 3 星概率权重（归一化 {pct1}% : {pct2}% : {pct3}%
-                  {weightSum !== 100 ? `，当前输入和 ${weightSum}` : ''}）
+                  {T('weightsLabel', {
+                    p1: pct1,
+                    p2: pct2,
+                    p3: pct3,
+                    sumNote: weightSum !== 100 ? T('weightsSumNote', { sum: weightSum }) : '',
+                  })}
                 </span>
                 <div className="flex flex-wrap gap-1.5">
                   {STAR_WEIGHT_PRESETS.map((preset) => {
@@ -175,9 +184,9 @@ export function FishingProfitCard({
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 {(
                   [
-                    ['star1', '1 星权重'],
-                    ['star2', '2 星权重'],
-                    ['star3', '3 星权重'],
+                    ['star1', T('starWeight', { n: 1 })],
+                    ['star2', T('starWeight', { n: 2 })],
+                    ['star3', T('starWeight', { n: 3 })],
                   ] as const
                 ).map(([key, label]) => (
                   <label
@@ -202,9 +211,9 @@ export function FishingProfitCard({
 
             {/* 时鱼汤食谱熟练度档位 */}
             <div className="space-y-2">
-              <span className="text-text-secondary">时鱼汤食谱熟练度倍率（食材回收总价 × 倍率）</span>
+              <span className="text-text-secondary">{T('soupTierLabel')}</span>
               <div className="flex flex-wrap items-center gap-2">
-                <div role="group" aria-label="时鱼汤熟练度档位" className="mp-segmented flex-wrap">
+                <div role="group" aria-label={T('soupTierAria')} className="mp-segmented flex-wrap">
                   {SOUP_PROFICIENCY_TIERS.map((tier) => (
                     <button
                       key={tier.id}
@@ -225,13 +234,13 @@ export function FishingProfitCard({
                       : 'border-border-strong bg-bg-elevated text-text-secondary',
                   )}
                 >
-                  <span>自定义 ×</span>
+                  <span>{T('customMultiplier')}</span>
                   <input
                     type="number"
                     min={1}
                     max={5}
                     step={0.05}
-                    aria-label="自定义时鱼汤倍率"
+                    aria-label={T('customMultiplierAria')}
                     value={settings.customSoupMultiplier}
                     onChange={(e) => handleCustomMultChange(e.target.value)}
                     className="w-14 h-6 rounded-[4px] border border-border-strong bg-bg-canvas px-1.5 text-right text-xs font-normal tabular-nums text-text-primary outline-none focus:border-accent"
@@ -243,30 +252,30 @@ export function FishingProfitCard({
             {/* 煮汤范围与焕彩策略 */}
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-text-secondary">入锅范围</span>
+                <span className="text-text-secondary">{T('scopeTitle')}</span>
                 <Segmented
-                  label="时鱼汤入锅范围"
+                  label={T('scopeAria')}
                   className="max-w-full flex-wrap"
                   value={settings.soupScope}
                   onChange={handleScopeChange}
                   options={
                     [
-                      ['normal_only', '仅普通鱼煮汤（紫/金直卖）'],
-                      ['all_eligible', '全部合规鱼煮汤'],
+                      ['normal_only', T('scopeNormalOnlyLong')],
+                      ['all_eligible', T('scopeAll')],
                     ] as const
                   }
                 />
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-text-secondary">焕彩个体</span>
+                <span className="text-text-secondary">{T('radiantTitle')}</span>
                 <Segmented
-                  label="焕彩个体处理"
+                  label={T('radiantAria')}
                   value={settings.radiantPolicy}
                   onChange={handleRadiantPolicyChange}
                   options={
                     [
-                      ['keep', '保留收藏'],
-                      ['sell_star3', '按 3 星直卖'],
+                      ['keep', T('radiantKeep')],
+                      ['sell_star3', T('radiantSell')],
                     ] as const
                   }
                 />
@@ -277,7 +286,7 @@ export function FishingProfitCard({
 
         {!hasAnyPriced ? (
           <div className="rounded-[8px] border border-dashed border-border bg-bg-canvas px-4 py-5 text-center text-xs text-text-muted">
-            {emptyHint}
+            {emptyHint ?? T('defaultEmpty')}
           </div>
         ) : (
           <>
@@ -286,12 +295,12 @@ export function FishingProfitCard({
               {/* 1. 生鱼直卖估算 */}
               <div className="rounded-[8px] border border-border bg-bg-canvas p-3.5 flex flex-col gap-1.5">
                 <div className="flex items-center justify-between gap-2 text-xs text-text-muted tabular-nums">
-                  <span className="font-medium">生鱼直卖估算</span>
-                  <span>共 {estimate.pricedCount.toLocaleString('zh-CN')} 条</span>
+                  <span className="font-medium">{T('directTitle')}</span>
+                  <span>{T('totalCount', { n: num(estimate.pricedCount) })}</span>
                 </div>
                 <div className="text-2xl font-bold leading-7 tabular-nums text-text-primary flex items-baseline gap-1">
                   <span>{formatDough(estimate.directWeighted)}</span>
-                  <span className="text-[13px] font-medium text-text-secondary">碎钱</span>
+                  <span className="text-[13px] font-medium text-text-secondary">{T('coins')}</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs tabular-nums text-text-muted">
                   <span>
@@ -299,7 +308,7 @@ export function FishingProfitCard({
                   </span>
                   {estimate.directCoinsPerHour > 0 && (
                     <span className="font-semibold text-accent">
-                      约 {formatDough(estimate.directCoinsPerHour)} / 时
+                      {T('perHour', { n: formatDough(estimate.directCoinsPerHour) })}
                     </span>
                   )}
                 </div>
@@ -308,7 +317,7 @@ export function FishingProfitCard({
               {/* 2. 时鱼汤加工方案估算 */}
               <div className="rounded-[8px] border border-[var(--mp-selected-border)] bg-[var(--mp-accent-soft)] p-3.5 flex flex-col gap-1.5">
                 <div className="flex items-center justify-between gap-2 text-xs text-text-secondary tabular-nums">
-                  <span className="font-semibold text-text-primary">时鱼汤方案</span>
+                  <span className="font-semibold text-text-primary">{T('soupTitle')}</span>
                   <span className="truncate text-text-muted">
                     {scopeLabel} · {soupLabel}
                   </span>
@@ -316,7 +325,7 @@ export function FishingProfitCard({
                 <div className="flex flex-wrap items-baseline gap-2">
                   <div className="text-2xl font-bold leading-7 tabular-nums text-text-primary flex items-baseline gap-1">
                     <span>{formatDough(estimate.soupStrategyWeighted)}</span>
-                    <span className="text-[13px] font-medium text-text-secondary">碎钱</span>
+                    <span className="text-[13px] font-medium text-text-secondary">{T('coins')}</span>
                   </div>
                   {estimate.soupNetGainWeighted > 0 && (
                     <span className="mp-pill mp-pill-ok">+{formatDough(estimate.soupNetGainWeighted)}</span>
@@ -324,12 +333,15 @@ export function FishingProfitCard({
                 </div>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs tabular-nums text-text-secondary">
                   <span>
-                    可煮 {estimate.soupPotCount.toLocaleString('zh-CN')} 锅（{estimate.cookedFishCount} 入锅 ·{' '}
-                    {estimate.directSoldFishCount} 直卖）
+                    {T('pots', {
+                      pots: num(estimate.soupPotCount),
+                      cooked: estimate.cookedFishCount,
+                      sold: estimate.directSoldFishCount,
+                    })}
                   </span>
                   {estimate.soupCoinsPerHour > 0 && (
                     <span className="font-semibold text-accent">
-                      约 {formatDough(estimate.soupCoinsPerHour)} / 时
+                      {T('perHour', { n: formatDough(estimate.soupCoinsPerHour) })}
                     </span>
                   )}
                 </div>
@@ -338,7 +350,7 @@ export function FishingProfitCard({
               {/* 3. 分品质收益构成 */}
               <div className="rounded-[8px] border border-border bg-bg-canvas p-3.5 flex flex-col gap-2">
                 <div className="flex items-center justify-between text-xs text-text-muted tabular-nums">
-                  <span className="font-medium">分品质收益构成（含煮汤）</span>
+                  <span className="font-medium">{T('breakdownTitle')}</span>
                   <span>100%</span>
                 </div>
                 <div className="flex h-2 overflow-hidden rounded-full bg-bg-panel" aria-hidden="true">
@@ -349,26 +361,36 @@ export function FishingProfitCard({
                 <div className="space-y-1 text-xs tabular-nums">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-[#b45309] dark:text-amber-300">
-                      金色{settings.soupScope === 'all_eligible' ? '估算' : '直卖'}（{estimate.byRarity.gold.count} 条）
+                      {T(settings.soupScope === 'all_eligible' ? 'goldEstimate' : 'goldDirect', {
+                        n: estimate.byRarity.gold.count,
+                      })}
                     </span>
                     <span className="text-text-primary">
-                      {formatDough(estimate.byRarity.gold.soupTotalWeighted)}（{goldShare}%）
+                      {T('share', { amount: formatDough(estimate.byRarity.gold.soupTotalWeighted), pct: goldShare })}
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-[#7c3aed] dark:text-purple-300">
-                      紫色{settings.soupScope === 'all_eligible' ? '估算' : '直卖'}（{estimate.byRarity.purple.count} 条）
+                      {T(settings.soupScope === 'all_eligible' ? 'purpleEstimate' : 'purpleDirect', {
+                        n: estimate.byRarity.purple.count,
+                      })}
                     </span>
                     <span className="text-text-primary">
-                      {formatDough(estimate.byRarity.purple.soupTotalWeighted)}（{purpleShare}%）
+                      {T('share', {
+                        amount: formatDough(estimate.byRarity.purple.soupTotalWeighted),
+                        pct: purpleShare,
+                      })}
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-text-secondary">
-                      普通煮汤（{estimate.byRarity.normal.count} 条）
+                      {T('normalSoup', { n: estimate.byRarity.normal.count })}
                     </span>
                     <span className="text-text-primary">
-                      {formatDough(estimate.byRarity.normal.soupTotalWeighted)}（{normalShare}%）
+                      {T('share', {
+                        amount: formatDough(estimate.byRarity.normal.soupTotalWeighted),
+                        pct: normalShare,
+                      })}
                     </span>
                   </div>
                 </div>
@@ -378,17 +400,16 @@ export function FishingProfitCard({
             {/* 口径与未计入说明 */}
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs leading-5 text-text-muted">
               <span>
-                口径：单鱼回收价按 1/2/3 星（{pct1}%:{pct2}%:{pct3}%）概率加权；时鱼汤每锅 2 条合规鱼 ×{' '}
-                {estimate.soupMultiplier.toFixed(2)}（不含隐藏大成功/完美随机触发）。
+                {T('basis', { p1: pct1, p2: pct2, p3: pct3, mult: estimate.soupMultiplier.toFixed(2) })}
               </span>
               {estimate.excludedRadiantCount > 0 && (
                 <span className="mp-pill mp-pill-radiant">
-                  保留焕彩 {estimate.excludedRadiantCount.toLocaleString('zh-CN')} 条（不计变现）
+                  {T('keptRadiant', { n: num(estimate.excludedRadiantCount) })}
                 </span>
               )}
               {estimate.unpricedCount > 0 && (
                 <span className="mp-pill mp-pill-neutral">
-                  未识别/暂无价目 {estimate.unpricedCount.toLocaleString('zh-CN')} 条未计入
+                  {T('unpriced', { n: num(estimate.unpricedCount) })}
                 </span>
               )}
             </div>

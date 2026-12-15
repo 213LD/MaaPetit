@@ -2012,7 +2012,7 @@ export function ConnectionPanel({
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[14px] font-semibold text-text-primary">
-                    {deviceList.some((d) => !d.isHistorical) ? '选择游戏窗口' : '未找到游戏窗口'}
+                    {deviceList.some((d) => !d.isHistorical) ? t('controller.selectGameWindow') : t('controller.gameWindowNotFound')}
                   </span>
                   <div className="flex items-center gap-3">
                   {isConnected && !isRunning && (
@@ -2037,7 +2037,7 @@ export function ConnectionPanel({
                     ) : (
                       <RefreshCw className="w-3.5 h-3.5" />
                     )}
-                    <span>重新扫描</span>
+                    <span>{t('controller.rescan')}</span>
                   </button>
                   </div>
                 </div>
@@ -2080,10 +2080,10 @@ export function ConnectionPanel({
                 ) : (
                   <div className="space-y-2.5">
                     <div className="rounded-[8px] border border-warning/40 bg-warning/10 px-3 py-2.5 text-xs leading-5 text-warning">
-                      {deviceError || '未检测到匹配的游戏窗口，请检查游戏是否已启动并进入主窗口。'}
+                      {deviceError || t('controller.noMatchingWindow')}
                     </div>
                     <p className="text-[12px] leading-5 text-text-secondary">
-                      若仅停留在启动器或位于其他虚拟桌面，请切回游戏主画面后点击「重新扫描」，双屏建议设为无边框窗口并以管理员身份运行。
+                      {t('controller.noMatchingWindowHint')}
                     </p>
                   </div>
                 )}
@@ -2141,7 +2141,7 @@ export function ConnectionPanel({
                     }}
                     className="w-full flex items-center justify-between text-[12.5px] font-medium text-accent hover:text-accent-hover transition-colors py-0.5"
                   >
-                    <span>前往设置 › 通用</span>
+                    <span>{t('controller.goToGeneralSettings')}</span>
                     <ChevronRight className="w-4 h-4 shrink-0" />
                   </button>
                 </div>

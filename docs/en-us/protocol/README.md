@@ -12,7 +12,7 @@ MaaPetit separates UI configuration, visual task execution, and external setup t
 
 ## Data Flow Between Layers
 
-1. **Manifest merge**: On startup, the client loads `interface.json` and merges every fragment listed in `import` (`options/*.json` and `tasks/*.json`) into one in-memory schema, resolving `$key` strings against `resource/i18n/zh_cn.json` or `resource/i18n/en_us.json`.
+1. **Manifest merge**: On startup, the client loads `interface.json` and merges every fragment listed in `import` (`options/*.json` and `tasks/*.json`) into one in-memory schema, resolving `$key` strings against `resource/i18n/zh_cn.json`, `resource/i18n/en_us.json`, or the community-maintained `resource/i18n/vi_vn.json`.
 2. **User state persistence**: Selected presets, per-page task queues, task `optionValues`, and `globalOptionValues` are saved to `config/mxu-MaaPetit.json`.
 3. **Override compilation**: Before starting a task queue or Resident Assist, the client folds the active option cases' `pipeline_override` blocks into a runtime override dictionary and passes it to MaaFramework's `Tasker.post_task(entry, override)`.
 4. **Node & Agent execution**: MaaFramework evaluates the entry node in `resource/pipeline/*.json` at a normalized `720p` short-side coordinate system (`1280x720` on `16:9`), executing declarative OCR/click nodes directly or invoking `@agent_action` and `@agent_recognition` handlers in `agent/`.

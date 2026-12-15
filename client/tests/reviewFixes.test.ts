@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { resolveDevProjectFile } from '../devProjectFiles';
 import { formatDuration } from '../src/components/FishingReportPanel';
 import { computeAnchoredPopoverStyle } from '../src/components/shell/popoverPosition';
@@ -13,6 +13,10 @@ import { starMaps } from '../src/utils/handbookStarsea';
 import { applyTheme } from '../src/themes';
 import { InstallConfirmModal } from '../src/components/InstallConfirmModal';
 import { useAppStore } from '../src/stores/appStore';
+
+// formatDuration reads the global i18n; back it with the real zh-CN locale so the Chinese units resolve.
+vi.mock('@/i18n', async () => (await import('./stubs/localeI18n')).localeI18nModule('zh-CN'));
+vi.mock('react-i18next', async () => (await import('./stubs/localeI18n')).localeReactI18nextModule());
 
 describe('devProjectFiles path whitelist & security boundaries', () => {
   let tmpRoot = '';

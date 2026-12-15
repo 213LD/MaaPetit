@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn plain_test_notifications_keep_the_source_in_every_locale() {
-    for locale in ["zh-CN", "zh-TW", "en-US", "ja-JP", "ko-KR"] {
+    for locale in ["zh-CN", "zh-TW", "en-US", "ja-JP", "ko-KR", "vi-VN"] {
         for kind in ["customWebhook", "qqBot"] {
             let mut config = delivery_config(kind);
             let before = chrono::Local::now().format("%m-%d").to_string();

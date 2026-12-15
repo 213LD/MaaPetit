@@ -15,6 +15,9 @@ vi.mock('@/components/ui/SelectDropdown', () => ({
   }, option.leading, option.label))),
 }));
 vi.mock('@/components/FishingProfitCard', () => ({ FishingProfitCard: () => null }));
+// The panel's copy and helpers resolve through i18n; use the real zh-CN locale so Chinese labels stay asserted.
+vi.mock('@/i18n', async () => (await import('./stubs/localeI18n')).localeI18nModule('zh-CN'));
+vi.mock('react-i18next', async () => (await import('./stubs/localeI18n')).localeReactI18nextModule());
 
 const day = '2026-12-01';
 function panel(fish: Record<string, number>, key = 'account-a', history = false, selectedDay = day) {

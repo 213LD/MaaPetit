@@ -1695,11 +1695,15 @@ fn test_message(config: &mut NotificationConfig, locale: Option<&str>) -> (Strin
             "테스트 알림",
             "현재 채널의 알림 전송을 확인하는 테스트 메시지입니다.",
         ),
+        Some("vi-VN") => (
+            "Thông báo thử",
+            "Đây là thông báo mẫu để kiểm tra việc gửi qua kênh hiện tại.",
+        ),
         Some("zh-TW") => ("測試通知", "這是一條示意通知，用於檢查目前管道的投遞狀態。"),
         _ => ("测试通知", "这是一条示意通知，用于检查当前渠道的投递状态。"),
     };
     let separator = match locale {
-        Some("en-US" | "ko-KR") => ": ",
+        Some("en-US" | "ko-KR" | "vi-VN") => ": ",
         _ => "：",
     };
     let title = format!("{}{separator}{title}", chrono::Local::now().format("%m-%d"));
@@ -1707,6 +1711,7 @@ fn test_message(config: &mut NotificationConfig, locale: Option<&str>) -> (Strin
         Some("en-US") => "Regards, MaaPetit",
         Some("ja-JP") => "MaaPetit より",
         Some("ko-KR") => "MaaPetit 드림",
+        Some("vi-VN") => "Trân trọng, MaaPetit",
         _ => "MaaPetit敬上",
     };
     if config.kind == "qqBot" && config.format.as_deref() == Some("markdown") {
@@ -1714,6 +1719,7 @@ fn test_message(config: &mut NotificationConfig, locale: Option<&str>) -> (Strin
             Some("en-US") => "🎣 Fishing summary\n⏱️ Duration 10 min\n1 session · 12 casts · 8 caught · 2 escaped · 2 timed out\n🟨Gold 1 · 🟪Purple 2 · Gold edge 1 · New 1\nRare catches · 🟨Gold ×1 · 🟪Purple ×2\nStop reason · Completed",
             Some("zh-TW") => "🎣 釣魚小結\n⏱️ 釣魚用時 10 分鐘\n1 場 · 拋竿 12 · 漁獲 8 · 逃脫 2 · 超時 2\n🟨金色 1 · 🟪紫色 2 · 金邊 1 · 新魚種 1\n稀有漁獲 · 🟨金色 ×1 · 🟪紫色 ×2\n停止原因 · 已完成",
             Some("ja-JP") => "🎣 釣りのまとめ\n⏱️ 釣り時間 10 分\n1 回 · 投げ 12 · 釣果 8 · 逃げ 2 · 時間切れ 2\n🟨金 1 · 🟪紫 2 · 金枠 1 · 新種 1\nレア釣果 · 🟨金 ×1 · 🟪紫 ×2\n終了理由 · 完了",
+            Some("vi-VN") => "🎣 Tóm tắt câu cá\n⏱️ Thời gian câu 10 phút\n1 lượt · 12 lần quăng · 8 con câu được · 2 con thoát · 2 lần hết giờ\n🟨Vàng 1 · 🟪Tím 2 · Viền vàng 1 · Loài mới 1\nCá hiếm · 🟨Vàng ×1 · 🟪Tím ×2\nLý do dừng · Hoàn tất",
             Some("ko-KR") => "🎣 낚시 요약\n⏱️ 낚시 시간 10분\n1회 · 투척 12 · 어획 8 · 도주 2 · 시간 초과 2\n🟨금색 1 · 🟪보라색 2 · 금테 1 · 신규 1\n희귀 어획 · 🟨금색 ×1 · 🟪보라색 ×2\n종료 사유 · 완료",
             _ => "🎣 钓鱼小结\n⏱️ 钓鱼用时 10 分钟\n1 场 · 抛竿 12 · 渔获 8 · 逃脱 2 · 超时 2\n🟨金色 1 · 🟪紫色 2 · 金边 1 · 新鱼种 1\n稀有渔获 · 🟨金色 ×1 · 🟪紫色 ×2\n停止原因 · 已完成",
         };

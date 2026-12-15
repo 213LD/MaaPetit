@@ -10,6 +10,7 @@
  */
 
 import i18n from '@/i18n';
+import { isVietnameseLanguage, VI_FLOWER_FAMILY_NAMES, vietnameseName } from './handbook';
 
 export type FlowerCategoryId = 'permanent' | 'starsea' | 'seasonal';
 
@@ -536,6 +537,10 @@ function isZhLocale(): boolean {
   return (i18n.language || '').toLowerCase().startsWith('zh');
 }
 
+function isViLocale(): boolean {
+  return isVietnameseLanguage(i18n.language || '');
+}
+
 export function getFlowerCategoryLabel(id: FlowerCategoryId | 'all'): string {
   if (!isZhLocale()) return EN_FLOWER_CATEGORIES[id];
   return FLOWER_CATEGORIES.find((c) => c.id === id)?.label ?? id;
@@ -546,11 +551,55 @@ export function getFamilyDef(family: FlowerFamilyId): FlowerFamilyDef {
 }
 
 export function getFamilyName(family: FlowerFamilyId): string {
+  if (isViLocale() && VI_FLOWER_FAMILY_NAMES[family]) return VI_FLOWER_FAMILY_NAMES[family];
   if (!isZhLocale()) return EN_FLOWER_FAMILY_NAMES[family] ?? family;
   return getFamilyDef(family).name;
 }
 
+const viColorBaseCache = new Map<FlowerFamilyId, readonly string[]>();
+
+/**
+ * Word prefixes shared by at least two official Vietnamese variant names of a family, longest first.
+ * The wiki names are not uniform (e.g. "Hoa Huệ Tây Đào Sữa" vs "Huệ Tây Cam", "Cây Hoa Chuông Lam Nhạt").
+ */
+function viColorBases(family: FlowerFamilyId): readonly string[] {
+  const cached = viColorBaseCache.get(family);
+  if (cached) return cached;
+  const counts = new Map<string, number>();
+  for (const { color } of getFamilyColorTiers(family)) {
+    const words = vietnameseName(getFlowerZhDisplayName(family, color))?.split(' ') ?? [];
+    for (let length = 1; length < words.length; length++) {
+      const prefix = words.slice(0, length).join(' ');
+      counts.set(prefix, (counts.get(prefix) ?? 0) + 1);
+    }
+  }
+  const bases = [...counts].filter(([, count]) => count >= 2).map(([prefix]) => prefix);
+  const familyName = VI_FLOWER_FAMILY_NAMES[family];
+  if (familyName && !bases.includes(familyName)) bases.push(familyName);
+  bases.sort((a, b) => b.split(' ').length - a.split(' ').length);
+  viColorBaseCache.set(family, bases);
+  return bases;
+}
+
+function viColorName(family: FlowerFamilyId, color: FlowerColorId): string | undefined {
+  const variant = vietnameseName(getFlowerZhDisplayName(family, color));
+  if (!variant) return undefined;
+  const padded = ` ${variant} `;
+  for (const base of viColorBases(family)) {
+    const index = padded.indexOf(` ${base} `);
+    if (index < 0) continue;
+    const rest = padded.slice(index + base.length + 2).trim();
+    if (rest) return rest;
+  }
+  // The plain family flower (purple violet) has no colour word in its official name.
+  return family === 'violet' && color === 'purple' ? 'Tím' : undefined;
+}
+
 export function getColorName(family: FlowerFamilyId, color: FlowerColorId): string {
+  if (isViLocale()) {
+    const vi = viColorName(family, color);
+    if (vi) return vi;
+  }
   if (!isZhLocale()) {
     return EN_FAMILY_COLOR_NAMES[family]?.[color] ?? EN_COLOR_NAMES[color];
   }
@@ -558,6 +607,10 @@ export function getColorName(family: FlowerFamilyId, color: FlowerColorId): stri
 }
 
 export function getFlowerDisplayName(family: FlowerFamilyId, color: FlowerColorId): string {
+  if (isViLocale()) {
+    // Vietnamese puts the colour after the flower name.
+    return vietnameseName(getFlowerZhDisplayName(family, color)) ?? `${getFamilyName(family)} ${getColorName(family, color)}`;
+  }
   if (!isZhLocale()) {
     return `${getColorName(family, color)} ${getFamilyName(family)}`;
   }

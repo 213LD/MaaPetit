@@ -10,7 +10,7 @@
 
 import i18n from '@/i18n';
 import recipeData from '@resource-data/cuisine_recipes.json';
-import { matchesPinyinQuery } from './pinyinSearch';
+import { isVietnameseLanguage, matchesHandbookQuery, vietnameseName } from './handbook';
 import {
   calculateRecipeMaterialCost,
   type RecipeSlotSelections,
@@ -22,6 +22,7 @@ import {
   EN_BUFF_FAMILIES,
   EN_BUFF_LABELS,
   EN_CATEGORY_LABELS,
+  EN_DETAIL_NOTES,
   EN_NOTES,
   EN_PANTRY_GROUPS,
   EN_PANTRY_OPTION_LABELS,
@@ -31,6 +32,20 @@ import {
   EN_SLOT_LABELS,
   EN_TAG_LABELS,
 } from './cuisineRecipesEn';
+import {
+  VI_APPLIANCE_LABELS,
+  VI_BUFF_FAMILIES,
+  VI_BUFF_LABELS,
+  VI_CATEGORY_LABELS,
+  VI_DETAIL_NOTES,
+  VI_NOTES,
+  VI_PANTRY_GROUPS,
+  VI_PANTRY_OPTION_LABELS,
+  VI_PANTRY_PRESETS,
+  VI_QUALITY_LABELS,
+  VI_SLOT_LABELS,
+  VI_TAG_LABELS,
+} from './cuisineRecipesVi';
 
 export type CookingApplianceId = 'pot' | 'oven' | 'juicer' | 'any';
 
@@ -342,81 +357,101 @@ function isZhLocale(): boolean {
   return (i18n.language || '').toLowerCase().startsWith('zh');
 }
 
+function isViLocale(): boolean {
+  return isVietnameseLanguage(i18n.language || '');
+}
+
+/** Official Vietnamese game name for a Chinese item/recipe name, only when the UI is Vietnamese. */
+function viGameName(zhName: string): string | undefined {
+  return isViLocale() ? vietnameseName(zhName) : undefined;
+}
+
+/** Vietnamese label from a community table, only when the UI is Vietnamese (falls back to English). */
+function viLabel<K extends string, V>(table: Partial<Record<K, V>>, key: K): V | undefined {
+  return isViLocale() ? table[key] : undefined;
+}
+
 export function getApplianceLabel(appliance: CookingApplianceId): string {
-  if (!isZhLocale()) return EN_APPLIANCE_LABELS[appliance] ?? appliance;
+  if (!isZhLocale()) return (viLabel(VI_APPLIANCE_LABELS, appliance) ?? EN_APPLIANCE_LABELS[appliance]) ?? appliance;
   return COOKING_APPLIANCES.find((a) => a.id === appliance)?.label ?? appliance;
 }
 
 export function getCategoryLabel(category: DishCategoryId): string {
-  if (!isZhLocale()) return EN_CATEGORY_LABELS[category]?.label ?? category;
+  if (!isZhLocale()) return (viLabel(VI_CATEGORY_LABELS, category) ?? EN_CATEGORY_LABELS[category])?.label ?? category;
   return DISH_CATEGORIES.find((c) => c.id === category)?.label ?? category;
 }
 
 export function getCategoryHint(category: DishCategoryId): string {
-  if (!isZhLocale()) return EN_CATEGORY_LABELS[category]?.hint ?? '';
+  if (!isZhLocale()) return (viLabel(VI_CATEGORY_LABELS, category) ?? EN_CATEGORY_LABELS[category])?.hint ?? '';
   return DISH_CATEGORIES.find((c) => c.id === category)?.hint ?? '';
 }
 
 export function getQualityLabel(quality: DishQuality): string {
-  if (!isZhLocale()) return EN_QUALITY_LABELS[quality]?.short ?? quality;
+  if (!isZhLocale()) return (viLabel(VI_QUALITY_LABELS, quality) ?? EN_QUALITY_LABELS[quality])?.short ?? quality;
   return DISH_QUALITIES.find((q) => q.id === quality)?.short ?? quality;
 }
 
 export function getBuffFamilyLabel(family: BuffFamilyId): string {
-  if (!isZhLocale()) return EN_BUFF_FAMILIES[family]?.label ?? family;
+  if (!isZhLocale()) return (viLabel(VI_BUFF_FAMILIES, family) ?? EN_BUFF_FAMILIES[family])?.label ?? family;
   return BUFF_FAMILIES.find((b) => b.id === family)?.label ?? family;
 }
 
 export function getBuffFamilySummary(family: BuffFamilyId): string {
-  if (!isZhLocale()) return EN_BUFF_FAMILIES[family]?.summary ?? '';
+  if (!isZhLocale()) return (viLabel(VI_BUFF_FAMILIES, family) ?? EN_BUFF_FAMILIES[family])?.summary ?? '';
   return BUFF_FAMILIES.find((b) => b.id === family)?.summary ?? '';
 }
 
 export function getPantryGroupLabel(group: PantryGroupId): string {
-  if (!isZhLocale()) return EN_PANTRY_GROUPS[group] ?? group;
+  if (!isZhLocale()) return viLabel(VI_PANTRY_GROUPS, group) ?? EN_PANTRY_GROUPS[group] ?? group;
   return PANTRY_GROUPS.find((g) => g.id === group)?.label ?? group;
 }
 
 export function getPantryOptionLabel(option: PantryOption): string {
-  if (!isZhLocale()) return EN_PANTRY_OPTION_LABELS[option.id] ?? option.label;
+  if (!isZhLocale()) return viGameName(option.label) ?? viLabel(VI_PANTRY_OPTION_LABELS, option.id) ?? EN_PANTRY_OPTION_LABELS[option.id] ?? option.label;
   return option.label;
 }
 
 export function getPantryPresetLabel(preset: PantryPreset): string {
-  if (!isZhLocale()) return EN_PANTRY_PRESETS[preset.id]?.label ?? preset.label;
+  if (!isZhLocale()) return (viLabel(VI_PANTRY_PRESETS, preset.id) ?? EN_PANTRY_PRESETS[preset.id])?.label ?? preset.label;
   return preset.label;
 }
 
 export function getPantryPresetDescription(preset: PantryPreset): string {
-  if (!isZhLocale()) return EN_PANTRY_PRESETS[preset.id]?.description ?? preset.description;
+  if (!isZhLocale()) return (viLabel(VI_PANTRY_PRESETS, preset.id) ?? EN_PANTRY_PRESETS[preset.id])?.description ?? preset.description;
   return preset.description;
 }
 
 export function getRecipeName(recipe: CuisineRecipe): string {
-  if (!isZhLocale()) return EN_RECIPE_NAMES[recipe.name] ?? recipe.name;
+  if (!isZhLocale()) return viGameName(recipe.name) ?? EN_RECIPE_NAMES[recipe.name] ?? recipe.name;
   return recipe.name;
 }
 
 export function getRecipeBuffLabel(recipe: CuisineRecipe): string {
   if (!recipe.buffLabel) return '';
-  if (!isZhLocale()) return EN_BUFF_LABELS[recipe.buffLabel] ?? recipe.buffLabel;
+  if (!isZhLocale()) return viLabel(VI_BUFF_LABELS, recipe.buffLabel) ?? EN_BUFF_LABELS[recipe.buffLabel] ?? recipe.buffLabel;
   return recipe.buffLabel;
 }
 
 export function getRecipeTagLabel(tag: string): string {
-  if (!isZhLocale()) return EN_TAG_LABELS[tag] ?? tag;
+  if (!isZhLocale()) return viLabel(VI_TAG_LABELS, tag) ?? EN_TAG_LABELS[tag] ?? tag;
   return tag;
 }
 
 export function getSlotLabel(slot: IngredientSlot): string {
-  if (!isZhLocale()) return EN_SLOT_LABELS[slot.label] ?? slot.label;
+  if (!isZhLocale()) return viGameName(slot.label) ?? viLabel(VI_SLOT_LABELS, slot.label) ?? EN_SLOT_LABELS[slot.label] ?? slot.label;
   return slot.label;
 }
 
 export function getRecipeNote(recipe: CuisineRecipe): string {
   if (!recipe.note) return '';
-  if (!isZhLocale()) return EN_NOTES[recipe.note] ?? recipe.note;
+  if (!isZhLocale()) return viLabel(VI_NOTES, recipe.note) ?? EN_NOTES[recipe.note] ?? recipe.note;
   return recipe.note;
+}
+
+/** Handbook detail note (cookingDetails.json `notes`) for the UI language. */
+export function getRecipeDetailNote(note: string): string {
+  if (isZhLocale()) return note;
+  return viLabel(VI_DETAIL_NOTES, note) ?? EN_DETAIL_NOTES[note] ?? note;
 }
 
 /** 菜谱是否全部只需普通品质食材（不含紫/金品质材料且有固定配方） */
@@ -566,7 +601,8 @@ export function filterRecipes(options: RecipeFilterOptions): CuisineRecipe[] {
       return false;
     }
     if (q) {
-      const matched = matchesPinyinQuery(
+      // matchesHandbookQuery adds the Vietnamese names of Chinese recipe/ingredient names in the Vietnamese UI.
+      const matched = matchesHandbookQuery(
         q,
         recipe.name,
         EN_RECIPE_NAMES[recipe.name],

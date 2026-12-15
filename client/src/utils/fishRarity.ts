@@ -6,6 +6,8 @@
  * - 未来新版本新增鱼种的运行时起鱼品质回退（来自统计账本记录的 `fish_rarity`）。
  */
 
+import i18n from '@/i18n';
+
 export type FishRarity = 'gold' | 'purple' | 'normal';
 
 const GOLD_FISH_NAMES = new Set<string>([
@@ -339,15 +341,38 @@ export function countFishMapByRarity(
   return { gold, purple, normal };
 }
 
+/** Compact count for the active UI language: Chinese keeps the `1.2w` (万) form, others use Intl compact notation. */
+export function formatCompactFishCount(total: number): string {
+  const language = i18n.language || 'zh-CN';
+  if (total >= 10000) {
+    if (language.toLowerCase().startsWith('zh')) return `${(total / 10000).toFixed(1)}w`;
+    return new Intl.NumberFormat(language, { notation: 'compact', maximumFractionDigits: 1 }).format(total);
+  }
+  return total.toLocaleString(language);
+}
+
+/**
+ * Dropdown option label. `name` stays the Chinese ledger key (rarity lookup); pass `displayName`
+ * (e.g. `localizedCreatureName(name, i18n.language)`) to show a localized fish name.
+ */
 export function formatFishSelectOption(
   name: string,
   total: number,
   recordedRarity?: string | null,
+  displayName: string = name,
 ): string {
   const rarity = getFishRarity(name, recordedRarity);
-  const prefix = rarity === 'gold' ? '【金】' : rarity === 'purple' ? '【紫】' : '';
-  const compact = total >= 10000 ? `${(total / 10000).toFixed(1)}w` : total.toLocaleString('zh-CN');
-  return `${prefix}${name}（累计 ${compact}）`;
+  const prefix =
+    rarity === 'gold'
+      ? i18n.t('stats.fishing.rarity.gold.prefix')
+      : rarity === 'purple'
+        ? i18n.t('stats.fishing.rarity.purple.prefix')
+        : '';
+  return i18n.t('stats.fishing.rarity.selectOption', {
+    prefix,
+    name: displayName,
+    total: formatCompactFishCount(total),
+  });
 }
 
 export const FISH_RARITY_META: Record<
@@ -364,8 +389,12 @@ export const FISH_RARITY_META: Record<
   }
 > = {
   gold: {
-    short: '金',
-    label: '金色品质',
+    get short() {
+      return i18n.t('stats.fishing.rarity.gold.short');
+    },
+    get label() {
+      return i18n.t('stats.fishing.rarity.gold.label');
+    },
     badgeClass:
       'border border-amber-500/45 bg-amber-500/20 text-amber-700 dark:text-amber-300',
     chipClass:
@@ -377,8 +406,12 @@ export const FISH_RARITY_META: Record<
     textClass: 'text-amber-700 dark:text-amber-300',
   },
   purple: {
-    short: '紫',
-    label: '紫色品质',
+    get short() {
+      return i18n.t('stats.fishing.rarity.purple.short');
+    },
+    get label() {
+      return i18n.t('stats.fishing.rarity.purple.label');
+    },
     badgeClass:
       'border border-purple-500/40 bg-purple-500/18 text-purple-700 dark:text-purple-300',
     chipClass:

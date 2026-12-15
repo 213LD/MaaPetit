@@ -7,6 +7,7 @@ import {
   getApplianceLabel,
   getCategoryLabel,
   getQualityLabel,
+  getRecipeDetailNote,
   getRecipeMaterialCost,
   getRecipeName,
   getRecipeNote,
@@ -15,9 +16,9 @@ import {
   type CuisineRecipe,
 } from '@/utils/cuisineRecipes';
 import { getSlotCandidateMaterials, type SlotSelections } from '@/utils/materialPrices';
-import { handbookName } from '@/utils/handbook';
+import { handbookName, localizedItemName } from '@/utils/handbook';
 import { cookingDetails, cookingItems, relatedRecipes } from '@/utils/handbookCooking';
-import { neighborById } from '@/utils/handbookNeighbors';
+import { neighborById, neighbors } from '@/utils/handbookNeighbors';
 import { CookingSlotPicker } from '../CookingSlotPicker';
 import { HandbookHero, HandbookLink, HandbookSection, handbookControl } from './HandbookUI';
 
@@ -63,8 +64,13 @@ export function CookingHandbookDetail({
   const quality = getQualityLabel(recipe.quality);
   const name = getRecipeName(recipe);
   const level = detail?.level ? t('handbook.cookingLevel', { level: detail.level }) : null;
+  // unlockSource is a neighbor's Chinese name; show it in the UI language.
+  const unlockNeighbor = detail?.unlockSource
+    ? neighbors.find((neighbor) => neighbor.names['zh-CN'] === detail.unlockSource)
+    : undefined;
+  const unlockSource = unlockNeighbor ? handbookName(unlockNeighbor.names, language) : detail?.unlockSource;
   const unlock =
-    detail?.unlockSource ||
+    unlockSource ||
     level ||
     (detail?.unlockKind === 'freeCooking' ? t('handbook.freeCooking') : getRecipeNote(recipe)) ||
     t('handbook.recipeSource');
@@ -74,7 +80,13 @@ export function CookingHandbookDetail({
       <HandbookHero
         name={name}
         icon={recipe.name}
-        caption={detail ? [detail.enName, detail.twName].filter(Boolean).join(' · ') : undefined}
+        caption={
+          detail
+            ? language.toLowerCase().startsWith('zh')
+              ? [detail.enName, detail.twName].filter(Boolean).join(' · ')
+              : detail.enName && detail.enName !== name ? detail.enName : undefined
+            : undefined
+        }
       >
         <p className="text-sm font-semibold text-text-primary">
           {category} · {quality}
@@ -157,7 +169,7 @@ export function CookingHandbookDetail({
 
         {(detail?.notes ?? []).map((note) => (
           <p className="text-xs text-text-secondary" key={note}>
-            {note}
+            {getRecipeDetailNote(note)}
           </p>
         ))}
 
@@ -175,7 +187,7 @@ export function CookingHandbookDetail({
                   return (
                     item && (
                       <HandbookLink key={id} icon={item.name} onClick={() => onIngredient(id)}>
-                        {language.startsWith('zh') ? item.name : item.enName || item.name} ·{' '}
+                        {localizedItemName(item.name, item.enName, language)} ·{' '}
                         {item.price}
                       </HandbookLink>
                     )

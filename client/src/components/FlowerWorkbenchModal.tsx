@@ -8,7 +8,7 @@ import { ColorChip } from './FlowerColorChip';
 import { HandbookBack, HandbookCard, HandbookChoice, HandbookLayoutToggle, HandbookMark, HandbookProgressPill, HandbookSearch, HandbookSection,
   WorkbenchNavigationBack, handbookSelected, type HandbookLayout, type ProgressFilter } from './handbook/HandbookUI';
 import { HandbookItemIcon } from './handbook/HandbookItemIcon';
-import { flowerPinyin, getFlowerDetails } from '@/utils/handbookFlowers';
+import { flowerIsletName, flowerPinyin, getFlowerDetails, localizeFlowerText } from '@/utils/handbookFlowers';
 import {
   FLOWER_INVENTORY_KEY,
   KNOWN_FLOWER_KEYS,
@@ -315,8 +315,15 @@ export function FlowerWorkbenchModal({
   onJumpToNeighbor,
   onJumpToStarsea,
 }: FlowerWorkbenchModalProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const isPage = variant === 'page';
+  /** First seed shop or islet, translated; Chinese-only sources are hidden in other UI languages. */
+  const flowerSourceLabel = (info: ReturnType<typeof getFlowerDetails>) => {
+    const shop = info?.seed?.shops?.[0]?.name;
+    if (shop) return localizeFlowerText(shop, t, i18n.language);
+    const islet = info?.acquisition[0];
+    return islet && flowerIsletName(islet, i18n.language);
+  };
   const [initial] = useState(() => ({ ...loadFlowerPlan(), maxFlowerCount: loadMaxFlowerCount() }));
   const [tab, setTab] = useState<WorkbenchTab>(initial.showSimulator ? 'simulator' : 'recipes');
   const [boardTarget, setBoardTarget] = useState<FlowerFamilyId | null>(null);
@@ -894,7 +901,7 @@ export function FlowerWorkbenchModal({
                 <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
                   <HandbookSearch
                     value={query}
-                    placeholder="搜索花色或拼音（如 hryj）"
+                    placeholder={t('flowerWorkbench.searchPlaceholder')}
                     onChange={(value) => {
                       setQuery(value);
                       const match = filteredFamilies.find(({ id }) =>
@@ -911,7 +918,7 @@ export function FlowerWorkbenchModal({
                       if (match && value.trim()) handleSelectFamily(match.id);
                     }}
                   />
-                  <div className="mp-segmented" role="group" aria-label="花系分类">
+                  <div className="mp-segmented" role="group" aria-label={t('flowerWorkbench.categoryGroupAria')}>
                     {FLOWER_CATEGORIES.map((cat) => (
                       <button
                         key={cat.id}
@@ -1012,7 +1019,7 @@ export function FlowerWorkbenchModal({
                       const name = getFlowerDisplayName(selectedFamily, color);
                       const info = getFlowerDetails(selectedFamily, color);
                       const recipe = familyRecipes.find((entry) => entry.result === color);
-                      const source = info?.seed?.shops?.[0]?.name ?? info?.acquisition[0]?.name;
+                      const source = flowerSourceLabel(info);
                       return (
                         <HandbookCard
                           key={color}
@@ -1049,12 +1056,12 @@ export function FlowerWorkbenchModal({
                       const info = getFlowerDetails(selectedFamily, color);
                       const recipe = familyRecipes.find((entry) => entry.result === color);
                       const quality = qualityOf(color, generation);
-                      const source = info?.seed?.shops?.[0]?.name ?? info?.acquisition[0]?.name;
+                      const source = flowerSourceLabel(info);
                       const genText =
                         generation === 0
                           ? t('flowerWorkbench.genBase')
-                          : `${generation} 代杂交`;
-                      const priceText = info?.price ? ` · ${info.price} 碎钱` : '';
+                          : t('flowerWorkbench.genHybrid', { generation });
+                      const priceText = info?.price ? ` · ${t('flowerWorkbench.priceCoins', { price: info.price })}` : '';
                       const isColorOwned = owned.has(flowerKey(selectedFamily, color));
 
                       return (
@@ -1123,15 +1130,15 @@ export function FlowerWorkbenchModal({
                                   onClick={() => handleSimulateRecipe(recipe)}
                                   className="relative z-10 mp-btn mp-btn-sm !h-6 !px-2 text-xs shrink-0"
                                 >
-                                  带入模拟
+                                  {t('flowerWorkbench.simulateRecipe')}
                                 </button>
                               </>
                             ) : (
                               <>
                                 <span className="text-text-muted truncate">
-                                  {source ?? '初始获取'}
+                                  {source ?? t('flowerWorkbench.initialSource')}
                                 </span>
-                                <span className="mp-pill neutral shrink-0">基础亲本</span>
+                                <span className="mp-pill neutral shrink-0">{t('flowerWorkbench.baseParent')}</span>
                               </>
                             )}
                           </div>
