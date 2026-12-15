@@ -2175,5 +2175,257 @@ class FishingStatsPollutedNewCatchesCleanupTests(unittest.TestCase):
             self.assertEqual(fs_mod.cleanup_all_polluted_new_catches_ledgers(root=root2), {})
 
 
+class FishingStatsGameDayRolloverTests(unittest.TestCase):
+    def test_coastal_sync_rolls_over_at_0600_without_duplicating_catches(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        tz = timezone(timedelta(hours=8))
+        clock = _FakeClock()
+        clock.now = 0.0
+        # 2026-12-15 00:54+08:00 belongs to game day 2026-12-14 (06:00 reset).
+        current_dt = [datetime(2026, 12, 15, 0, 54, 0, tzinfo=tz)]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(fs_mod.FishingSessionTracker, "_now_dt", lambda _self: current_dt[0]):
+                tracker = fs_mod.FishingSessionTracker(
+                    "coastal",
+                    root=root,
+                    min_flush_interval_s=0.0,
+                    clock=clock.monotonic,
+                    account_key="CN:123456789",
+                )
+                self.assertEqual(tracker.day_key, "2026-12-14")
+
+                # Pre-06:00 progress: 468 catches (500 casts) by 05:59:40.
+                clock.now = 18340.0
+                current_dt[0] = datetime(2026, 12, 15, 5, 59, 40, tzinfo=tz)
+                tracker.note_catch_rarity("星海幻鲸", "gold")
+                tracker.note_last_catch("星海幻鲸", rarity="gold", is_radiant=False, cast_no=500)
+                tracker.sync(
+                    casts=500,
+                    catches=468,
+                    gold_catches=12,
+                    eats=5,
+                    escaped=20,
+                    timeouts=12,
+                    fish={"沙丁鱼": 467, "星海幻鲸": 1},
+                )
+                self.assertTrue(tracker.flush(force=True))
+
+                # Cross 06:00 boundary at 06:00:10 (20s in 05:xx of 12-14, 10s in 06:xx of 12-15).
+                clock.now = 18370.0
+                current_dt[0] = datetime(2026, 12, 15, 6, 0, 10, tzinfo=tz)
+                tracker.note_catch_rarity("彩虹仙女龙鱼", "gold")
+                tracker.note_catch_radiant("彩虹仙女龙鱼")
+                tracker.new_catches += 1
+                tracker.note_last_catch("彩虹仙女龙鱼", rarity="gold", is_radiant=True, cast_no=501)
+                tracker.sync(
+                    casts=501,
+                    catches=469,
+                    gold_catches=13,
+                    eats=5,
+                    escaped=20,
+                    timeouts=12,
+                    fish={"沙丁鱼": 467, "星海幻鲸": 1, "彩虹仙女龙鱼": 1},
+                )
+                self.assertTrue(tracker.flush(force=True))
+
+                # Live ledger immediately shows 2026-12-15 as running so overlay updates.
+                mid_doc = json.loads(fs_mod.stats_path(root, "CN:123456789").read_text(encoding="utf-8"))
+                self.assertEqual(mid_doc["days"]["2026-12-14"]["summary"]["catches"], 468)
+                self.assertEqual(mid_doc["days"]["2026-12-14"]["sessions"][0]["status"], "completed")
+                self.assertEqual(mid_doc["days"]["2026-12-14"]["sessions"][0]["stop_reason"], "跨日切换")
+                self.assertEqual(mid_doc["days"]["2026-12-14"]["sessions"][0]["ended_at"], "2026-12-15T06:00:00+08:00")
+                self.assertNotIn("06", mid_doc["days"]["2026-12-14"].get("hourly", {}))
+                self.assertEqual(mid_doc["days"]["2026-12-15"]["summary"]["catches"], 1)
+                self.assertEqual(mid_doc["days"]["2026-12-15"]["sessions"][0]["status"], "running")
+                self.assertEqual(mid_doc["days"]["2026-12-15"]["sessions"][0]["started_at"], "2026-12-15T06:00:00+08:00")
+                self.assertEqual(mid_doc["days"]["2026-12-15"]["last_catch"]["cast_no"], 1)
+                self.assertEqual(mid_doc["days"]["2026-12-15"]["hourly"]["06"]["active_secs"], 10)
+                self.assertEqual(mid_doc["days"]["2026-12-15"]["hourly"]["06"]["catches"], 1)
+
+                # Continue until 10:26 (total 883 catches -> 415 on 2026-12-15) and finish.
+                clock.now = 34320.0
+                current_dt[0] = datetime(2026, 12, 15, 10, 26, 0, tzinfo=tz)
+                tracker.finish(
+                    status="completed",
+                    casts=950,
+                    catches=883,
+                    gold_catches=25,
+                    eats=9,
+                    escaped=35,
+                    timeouts=22,
+                    fish={"沙丁鱼": 881, "星海幻鲸": 1, "彩虹仙女龙鱼": 1},
+                )
+
+            doc = json.loads(fs_mod.stats_path(root, "CN:123456789").read_text(encoding="utf-8"))
+            day14 = doc["days"]["2026-12-14"]
+            day15 = doc["days"]["2026-12-15"]
+            self.assertEqual(day14["summary"]["catches"], 468)
+            self.assertEqual(day14["summary"]["casts"], 500)
+            self.assertEqual(day14["fish"], {"沙丁鱼": 467, "星海幻鲸": 1})
+            self.assertEqual(day14["sessions"][0]["duration_secs"], 18360)
+
+            self.assertEqual(day15["summary"]["catches"], 415)
+            self.assertEqual(day15["summary"]["casts"], 450)
+            self.assertEqual(day15["summary"]["gold_catches"], 13)
+            self.assertEqual(day15["summary"]["radiant_catches"], 1)
+            self.assertEqual(day15["summary"]["new_catches"], 1)
+            self.assertEqual(day15["fish"], {"沙丁鱼": 414, "彩虹仙女龙鱼": 1})
+            self.assertNotIn("星海幻鲸", day15.get("fish_rarity", {}))
+            self.assertEqual(day15["sessions"][0]["duration_secs"], 15960)
+
+            # Whole-task rarity hints stay intact for final summary logging.
+            self.assertEqual(tracker.fish_rarity.get("星海幻鲸"), "gold")
+            self.assertEqual(tracker.fish_rarity.get("彩虹仙女龙鱼"), "gold")
+
+            # Lifetime totals conserve every fish and cast with zero duplication.
+            self.assertEqual(doc["totals"]["total_catches"], 883)
+            self.assertEqual(doc["totals"]["total_casts"], 950)
+            self.assertEqual(doc["totals"]["active_days"], 2)
+
+    def test_inland_lake_record_catch_and_finish_across_two_game_days(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        tz = timezone(timedelta(hours=8))
+        clock = _FakeClock()
+        clock.now = 0.0
+        current_dt = [datetime(2026, 12, 15, 5, 50, 0, tzinfo=tz)]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(fs_mod.FishingSessionTracker, "_now_dt", lambda _self: current_dt[0]):
+                tracker = fs_mod.FishingSessionTracker(
+                    "inland_lake", root=root, min_flush_interval_s=0.0, clock=clock.monotonic,
+                )
+                # Day 1 (2026-12-14): 2 catches
+                clock.now = 60.0
+                current_dt[0] = datetime(2026, 12, 15, 5, 51, 0, tzinfo=tz)
+                tracker.record_catch("沙丁鱼", is_gold=True, casts=1)
+                clock.now = 120.0
+                current_dt[0] = datetime(2026, 12, 15, 5, 52, 0, tzinfo=tz)
+                tracker.record_catch("黄脚立", casts=2)
+
+                # Day 2 (2026-12-15): 2 catches of overlapping species
+                clock.now = 900.0
+                current_dt[0] = datetime(2026, 12, 15, 6, 5, 0, tzinfo=tz)
+                tracker.record_catch("沙丁鱼", casts=3)
+                clock.now = 960.0
+                current_dt[0] = datetime(2026, 12, 15, 6, 6, 0, tzinfo=tz)
+                tracker.record_catch("沙丁鱼", is_gold=True, casts=4)
+
+                # Day 3 (2026-12-16): 1 catch + cumulative finish
+                clock.now = 87300.0
+                current_dt[0] = datetime(2026, 12, 16, 6, 5, 0, tzinfo=tz)
+                tracker.record_catch("沙丁鱼", casts=5)
+                tracker.finish(
+                    status="completed",
+                    casts=5,
+                    catches=5,
+                    gold_catches=2,
+                    fish={"沙丁鱼": 4, "黄脚立": 1},
+                )
+
+            doc = json.loads(fs_mod.stats_path(root).read_text(encoding="utf-8"))
+            self.assertEqual(doc["days"]["2026-12-14"]["fish"], {"沙丁鱼": 1, "黄脚立": 1})
+            self.assertEqual(doc["days"]["2026-12-15"]["fish"], {"沙丁鱼": 2})
+            self.assertEqual(doc["days"]["2026-12-16"]["fish"], {"沙丁鱼": 1})
+            self.assertEqual(doc["days"]["2026-12-16"]["last_catch"]["cast_no"], 1)
+            self.assertEqual(doc["totals"]["total_catches"], 5)
+            self.assertEqual(doc["totals"]["total_casts"], 5)
+            self.assertEqual(doc["totals"]["total_gold_catches"], 2)
+
+    def test_finish_after_0600_without_new_activity_and_zero_cast_pre_0600_start(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        tz = timezone(timedelta(hours=8))
+        clock = _FakeClock()
+        clock.now = 0.0
+        current_dt = [datetime(2026, 12, 15, 5, 55, 0, tzinfo=tz)]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(fs_mod.FishingSessionTracker, "_now_dt", lambda _self: current_dt[0]):
+                tracker = fs_mod.FishingSessionTracker(
+                    "coastal", root=root, min_flush_interval_s=0.0, clock=clock.monotonic,
+                )
+                clock.now = 240.0
+                current_dt[0] = datetime(2026, 12, 15, 5, 59, 0, tzinfo=tz)
+                tracker.sync(casts=3, catches=2, fish={"沙丁鱼": 2})
+                tracker.flush(force=True)
+
+                # Stopped at 06:05 with no new casts/catches after 05:59:
+                # must finalize 2026-12-14 at 06:00:00 and NOT create an empty 2026-12-15 session.
+                clock.now = 600.0
+                current_dt[0] = datetime(2026, 12, 15, 6, 5, 0, tzinfo=tz)
+                tracker.finish(status="stopped", stop_reason="手动停止", casts=3, catches=2, fish={"沙丁鱼": 2})
+
+            doc = json.loads(fs_mod.stats_path(root).read_text(encoding="utf-8"))
+            self.assertEqual(list(doc["days"].keys()), ["2026-12-14"])
+            session = doc["days"]["2026-12-14"]["sessions"][0]
+            self.assertEqual(session["ended_at"], "2026-12-15T06:00:00+08:00")
+            self.assertEqual(session["duration_secs"], 300)
+            self.assertNotIn("06", doc["days"]["2026-12-14"].get("hourly", {}))
+
+        # Starting at 05:59:50 with 0 casts and first cast at 06:00:05 creates only 2026-12-15.
+        clock.now = 0.0
+        current_dt[0] = datetime(2026, 12, 15, 5, 59, 50, tzinfo=tz)
+        with tempfile.TemporaryDirectory() as tmp2:
+            root2 = Path(tmp2)
+            with patch.object(fs_mod.FishingSessionTracker, "_now_dt", lambda _self: current_dt[0]):
+                tracker2 = fs_mod.FishingSessionTracker(
+                    "coastal", root=root2, min_flush_interval_s=0.0, clock=clock.monotonic,
+                )
+                clock.now = 15.0
+                current_dt[0] = datetime(2026, 12, 15, 6, 0, 5, tzinfo=tz)
+                tracker2.record_catch("沙丁鱼", casts=1)
+                tracker2.finish(status="completed", casts=1, catches=1, fish={"沙丁鱼": 1})
+
+            doc2 = json.loads(fs_mod.stats_path(root2).read_text(encoding="utf-8"))
+            self.assertEqual(list(doc2["days"].keys()), ["2026-12-15"])
+            self.assertEqual(doc2["days"]["2026-12-15"]["summary"]["catches"], 1)
+
+    def test_backward_clock_jump_and_upgrade_recent_catch_stay_consistent(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        tz = timezone(timedelta(hours=8))
+        clock = _FakeClock()
+        clock.now = 0.0
+        current_dt = [datetime(2026, 12, 15, 5, 59, 59, tzinfo=tz)]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(fs_mod.FishingSessionTracker, "_now_dt", lambda _self: current_dt[0]):
+                tracker = fs_mod.FishingSessionTracker(
+                    "assist", root=root, min_flush_interval_s=0.0, clock=clock.monotonic,
+                )
+                clock.now = 1.0
+                tracker.record_catch("蓝唐王鱼", casts=1)
+
+                # Toast caught at 05:59:59, radiant dialogue finishes at 06:00:01 -> stays on 2026-12-14.
+                clock.now = 3.0
+                current_dt[0] = datetime(2026, 12, 15, 6, 0, 1, tzinfo=tz)
+                self.assertTrue(tracker.upgrade_recent_catch("蓝唐王鱼", is_radiant=True, is_new=True))
+                self.assertEqual(tracker.day_key, "2026-12-14")
+
+                # Next catch at 06:00:10 rolls over to 2026-12-15.
+                clock.now = 12.0
+                current_dt[0] = datetime(2026, 12, 15, 6, 0, 10, tzinfo=tz)
+                tracker.record_catch("沙丁鱼", casts=2)
+                self.assertEqual(tracker.day_key, "2026-12-15")
+
+                # Backward NTP clock jump to 05:59:58 must NOT roll backwards to 2026-12-14.
+                clock.now = 15.0
+                current_dt[0] = datetime(2026, 12, 15, 5, 59, 58, tzinfo=tz)
+                tracker.record_catch("黄脚立", casts=3)
+                self.assertEqual(tracker.day_key, "2026-12-15")
+
+            doc = json.loads(fs_mod.stats_path(root).read_text(encoding="utf-8"))
+            self.assertEqual(doc["days"]["2026-12-14"]["summary"]["radiant_catches"], 1)
+            self.assertEqual(doc["days"]["2026-12-14"]["summary"]["new_catches"], 1)
+            self.assertEqual(doc["days"]["2026-12-15"]["summary"]["catches"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

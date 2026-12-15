@@ -27,7 +27,7 @@ import time
 from typing import TYPE_CHECKING, Any, Protocol
 from uuid import uuid4
 
-from maapetit.agent.daily.clock import server_day_key, server_now
+from maapetit.agent.daily.clock import next_daily_reset, server_day_key, server_day_start, server_now
 from maapetit.agent.file_io import read_json, write_json
 from maapetit.agent.fish_rarity import RARE_TIERS, resolve_fish_rarity
 from maapetit.agent.img_types import Frame
@@ -1543,13 +1543,148 @@ class FishingSessionTracker:
         self.red_pauses = 0
         self.fish: Counter[str] = Counter()
         self.fish_rarity: dict[str, str] = {}
+        self._day_fish_rarity: dict[str, str] = {}
         self.radiant_fish: Counter[str] = Counter()
         self._hourly_catches: Counter[str] = Counter()
         self._hourly_active_secs: dict[str, float] = {}
         self.last_catch: dict[str, Any] | None = None
+        # Cumulative counts already committed to earlier game days when one
+        # continuous fishing task crosses the 06:00 daily reset boundary.
+        self._offset_casts = 0
+        self._offset_catches = 0
+        self._offset_gold_catches = 0
+        self._offset_new_catches = 0
+        self._offset_eats = 0
+        self._offset_escaped = 0
+        self._offset_timeouts = 0
+        self._offset_fish: Counter[str] = Counter()
 
     def _now_dt(self) -> datetime:
         return server_now()
+
+    @staticmethod
+    def _add_hourly_active_span(
+        hourly_secs: dict[str, float],
+        start_dt: datetime,
+        end_dt: datetime,
+        active_secs: float,
+    ) -> None:
+        if active_secs <= 0.0:
+            return
+        if (
+            start_dt.year == end_dt.year
+            and start_dt.month == end_dt.month
+            and start_dt.day == end_dt.day
+            and start_dt.hour == end_dt.hour
+        ):
+            key = f"{end_dt.hour:02d}"
+            hourly_secs[key] = hourly_secs.get(key, 0.0) + active_secs
+            return
+        wall_total = (end_dt - start_dt).total_seconds()
+        if wall_total <= 0.0:
+            key = f"{end_dt.hour:02d}"
+            hourly_secs[key] = hourly_secs.get(key, 0.0) + active_secs
+            return
+        cursor = start_dt
+        segments: list[tuple[str, float]] = []
+        while cursor < end_dt and len(segments) < 26:
+            next_hour = cursor.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+            seg_end = end_dt if end_dt < next_hour else next_hour
+            seg_wall = max(0.0, (seg_end - cursor).total_seconds())
+            if seg_wall > 0.0:
+                segments.append((f"{cursor.hour:02d}", seg_wall))
+            cursor = seg_end
+        seg_sum = sum(w for _, w in segments)
+        if seg_sum <= 0.0:
+            key = f"{end_dt.hour:02d}"
+            hourly_secs[key] = hourly_secs.get(key, 0.0) + active_secs
+        else:
+            for key, seg_wall in segments:
+                hourly_secs[key] = hourly_secs.get(key, 0.0) + active_secs * (seg_wall / seg_sum)
+
+    def _rollover_if_needed(self, now_dt: datetime | None = None) -> datetime:
+        """Roll over to a new game-day session when crossing the 06:00 reset boundary."""
+        cur_dt = server_now(now_dt if now_dt is not None else self._now_dt())
+        cur_day = server_day_key(cur_dt)
+        if cur_day <= self.day_key:
+            return cur_dt
+
+        cur_clock = self._clock()
+        delta_active = max(0.0, cur_clock - self._last_hourly_clock)
+        prev_dt = self._last_hourly_dt
+        prev_day_end = next_daily_reset(prev_dt)
+        new_day_start = server_day_start(cur_dt)
+        wall_total = (cur_dt - prev_dt).total_seconds()
+
+        if delta_active > 0.0 and wall_total > 0.0:
+            pre_wall = max(0.0, (prev_day_end - prev_dt).total_seconds())
+            pre_active = min(delta_active, delta_active * (pre_wall / wall_total))
+            if new_day_start <= prev_day_end:
+                post_active = max(0.0, delta_active - pre_active)
+            else:
+                post_wall = max(0.0, (cur_dt - new_day_start).total_seconds())
+                post_active = min(max(0.0, delta_active - pre_active), delta_active * (post_wall / wall_total))
+        else:
+            pre_active = 0.0
+            post_active = delta_active
+
+        if pre_active > 0.0:
+            self._add_hourly_active_span(self._hourly_active_secs, prev_dt, prev_day_end, pre_active)
+
+        prev_end_clock = self._last_hourly_clock + pre_active
+        prev_duration_secs = max(1, int(round(prev_end_clock - self._start_clock)))
+        if self.casts > 0 or self.catches > 0 or self._flushed_once:
+            self._flush_current(
+                force=True,
+                status="completed",
+                stop_reason="跨日切换",
+                ended_at=prev_day_end.isoformat(timespec="seconds"),
+                duration_secs=prev_duration_secs,
+                advance_hourly=False,
+            )
+
+        self._offset_casts += self.casts
+        self._offset_catches += self.catches
+        self._offset_gold_catches += self.gold_catches
+        self._offset_new_catches += self.new_catches
+        self._offset_eats += self.eats
+        self._offset_escaped += self.escaped
+        self._offset_timeouts += self.timeouts
+        self._offset_fish.update(self.fish)
+
+        self.day_key = cur_day
+        self.started_at = (
+            new_day_start.isoformat(timespec="seconds")
+            if post_active > 0.0 and new_day_start <= cur_dt
+            else cur_dt.isoformat(timespec="seconds")
+        )
+        self.session_id = f"{self.mode}-{uuid4().hex[:10]}"
+        self._start_clock = cur_clock - post_active
+        self._last_hourly_clock = cur_clock
+        self._last_hourly_dt = cur_dt
+        self._last_flush_mono = 0.0
+        self._flushed_once = False
+
+        self.casts = 0
+        self.catches = 0
+        self.gold_catches = 0
+        self.purple_catches = 0
+        self.gold_rarity_catches = 0
+        self.radiant_catches = 0
+        self.new_catches = 0
+        self.eats = 0
+        self.escaped = 0
+        self.timeouts = 0
+        self.red_pauses = 0
+        self.fish = Counter()
+        self._day_fish_rarity = {}
+        self.radiant_fish = Counter()
+        self._hourly_catches = Counter()
+        self._hourly_active_secs = {}
+        if post_active > 0.0:
+            self._add_hourly_active_span(self._hourly_active_secs, new_day_start, cur_dt, post_active)
+        self.last_catch = None
+        return cur_dt
 
     def _advance_hourly_time(self, now_dt: datetime | None = None) -> datetime:
         cur_dt = server_now(now_dt if now_dt is not None else self._now_dt())
@@ -1558,33 +1693,7 @@ class FishingSessionTracker:
         prev_dt = self._last_hourly_dt
         self._last_hourly_clock = cur_clock
         self._last_hourly_dt = cur_dt
-        if delta_active <= 0.0:
-            return cur_dt
-        if prev_dt.year == cur_dt.year and prev_dt.month == cur_dt.month and prev_dt.day == cur_dt.day and prev_dt.hour == cur_dt.hour:
-            key = f"{cur_dt.hour:02d}"
-            self._hourly_active_secs[key] = self._hourly_active_secs.get(key, 0.0) + delta_active
-            return cur_dt
-        wall_total = (cur_dt - prev_dt).total_seconds()
-        if wall_total <= 0.0:
-            key = f"{cur_dt.hour:02d}"
-            self._hourly_active_secs[key] = self._hourly_active_secs.get(key, 0.0) + delta_active
-            return cur_dt
-        cursor = prev_dt
-        segments: list[tuple[str, float]] = []
-        while cursor < cur_dt and len(segments) < 26:
-            next_hour = cursor.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
-            seg_end = cur_dt if cur_dt < next_hour else next_hour
-            seg_wall = max(0.0, (seg_end - cursor).total_seconds())
-            if seg_wall > 0.0:
-                segments.append((f"{cursor.hour:02d}", seg_wall))
-            cursor = seg_end
-        seg_sum = sum(w for _, w in segments)
-        if seg_sum <= 0.0:
-            key = f"{cur_dt.hour:02d}"
-            self._hourly_active_secs[key] = self._hourly_active_secs.get(key, 0.0) + delta_active
-        else:
-            for key, seg_wall in segments:
-                self._hourly_active_secs[key] = self._hourly_active_secs.get(key, 0.0) + delta_active * (seg_wall / seg_sum)
+        self._add_hourly_active_span(self._hourly_active_secs, prev_dt, cur_dt, delta_active)
         return cur_dt
 
     def _build_hourly_snapshot(self) -> dict[str, dict[str, int]]:
@@ -1607,15 +1716,21 @@ class FishingSessionTracker:
         caught_at: datetime | None = None,
     ) -> None:
         """Record metadata for the most recent catch event (used by live HUD overlay)."""
-        cur_dt = self._advance_hourly_time(caught_at)
+        cur_dt = self._rollover_if_needed(caught_at)
+        cur_dt = self._advance_hourly_time(cur_dt)
         clean_name = str(fish_name or "").strip()[:24]
         resolved = resolve_fish_rarity(clean_name or None, rarity) or "normal"
+        effective_cast_no = (
+            max(0, int(cast_no) - self._offset_casts)
+            if cast_no is not None
+            else max(self.casts, self.catches)
+        )
         self.last_catch = {
             "time": cur_dt.isoformat(timespec="seconds"),
             "name": clean_name,
             "rarity": resolved,
             "radiant": bool(is_radiant),
-            "cast_no": max(0, int(cast_no if cast_no is not None else max(self.casts, self.catches))),
+            "cast_no": effective_cast_no,
         }
 
     def _elapsed_secs(self) -> int:
@@ -1643,8 +1758,14 @@ class FishingSessionTracker:
                 self.bind_account_key(detected)
         return self.account_key
 
+    def note_new_catch(self) -> None:
+        """Record one newly discovered species catch in the current game day."""
+        self._rollover_if_needed()
+        self.new_catches += 1
+
     def note_catch_radiant(self, fish_name: str | None = None) -> None:
         """Record one radiant (`焕彩`) catch, optionally attributed to `fish_name`."""
+        self._rollover_if_needed()
         self.radiant_catches += 1
         if fish_name:
             self.radiant_fish[fish_name] += 1
@@ -1655,16 +1776,97 @@ class FishingSessionTracker:
         observed_rarity: str | None = None,
     ) -> str | None:
         """Record rarity for one caught fish (supports both known species and future unseen species)."""
+        self._rollover_if_needed()
         resolved = resolve_fish_rarity(fish_name, observed_rarity)
         if resolved == "gold":
             self.gold_rarity_catches += 1
             if fish_name:
                 self.fish_rarity[fish_name] = "gold"
+                self._day_fish_rarity[fish_name] = "gold"
         elif resolved == "purple":
             self.purple_catches += 1
             if fish_name and self.fish_rarity.get(fish_name) != "gold":
                 self.fish_rarity[fish_name] = "purple"
+            if fish_name and self._day_fish_rarity.get(fish_name) != "gold":
+                self._day_fish_rarity[fish_name] = "purple"
         return resolved
+
+    def _has_new_sync_delta(
+        self,
+        *,
+        casts: int | None = None,
+        catches: int | None = None,
+        gold_catches: int | None = None,
+        new_catches: int | None = None,
+        eats: int | None = None,
+        escaped: int | None = None,
+        timeouts: int | None = None,
+        fish: Counter[str] | dict[str, int] | None = None,
+    ) -> bool:
+        if casts is not None and int(casts) > self._offset_casts + self.casts:
+            return True
+        if catches is not None and int(catches) > self._offset_catches + self.catches:
+            return True
+        if gold_catches is not None and int(gold_catches) > self._offset_gold_catches + self.gold_catches:
+            return True
+        if new_catches is not None and int(new_catches) > self._offset_new_catches + self.new_catches:
+            return True
+        if eats is not None and int(eats) > self._offset_eats + self.eats:
+            return True
+        if escaped is not None and int(escaped) > self._offset_escaped + self.escaped:
+            return True
+        if timeouts is not None and int(timeouts) > self._offset_timeouts + self.timeouts:
+            return True
+        if fish is not None:
+            for k, v in fish.items():
+                name = str(k)
+                if int(v) > self._offset_fish.get(name, 0) + self.fish.get(name, 0):
+                    return True
+        return False
+
+    def _apply_sync(
+        self,
+        *,
+        casts: int | None = None,
+        catches: int | None = None,
+        gold_catches: int | None = None,
+        new_catches: int | None = None,
+        eats: int | None = None,
+        escaped: int | None = None,
+        timeouts: int | None = None,
+        fish: Counter[str] | dict[str, int] | None = None,
+        meta: Mapping[str, Any] | None = None,
+        now_dt: datetime | None = None,
+    ) -> None:
+        if casts is not None:
+            self.casts = max(0, int(casts) - self._offset_casts)
+        if catches is not None:
+            updated_catches = max(0, int(catches) - self._offset_catches)
+            delta_catches = updated_catches - self.catches
+            self.catches = updated_catches
+            if delta_catches > 0:
+                cur_dt = self._advance_hourly_time(now_dt)
+                self._hourly_catches[f"{cur_dt.hour:02d}"] += delta_catches
+        if gold_catches is not None:
+            self.gold_catches = max(0, int(gold_catches) - self._offset_gold_catches)
+        if new_catches is not None:
+            self.new_catches = max(0, int(new_catches) - self._offset_new_catches)
+        if eats is not None:
+            self.eats = max(0, int(eats) - self._offset_eats)
+        if escaped is not None:
+            self.escaped = max(0, int(escaped) - self._offset_escaped)
+        if timeouts is not None:
+            self.timeouts = max(0, int(timeouts) - self._offset_timeouts)
+        if fish is not None:
+            updated_fish: Counter[str] = Counter()
+            for k, v in fish.items():
+                name = str(k)
+                delta = int(v) - self._offset_fish.get(name, 0)
+                if delta > 0:
+                    updated_fish[name] = delta
+            self.fish = updated_fish
+        if meta:
+            self.meta.update(meta)
 
     def sync(
         self,
@@ -1679,29 +1881,19 @@ class FishingSessionTracker:
         fish: Counter[str] | dict[str, int] | None = None,
         meta: Mapping[str, Any] | None = None,
     ) -> None:
-        if casts is not None:
-            self.casts = max(0, int(casts))
-        if catches is not None:
-            updated_catches = max(0, int(catches))
-            delta_catches = updated_catches - self.catches
-            self.catches = updated_catches
-            if delta_catches > 0:
-                cur_dt = self._advance_hourly_time()
-                self._hourly_catches[f"{cur_dt.hour:02d}"] += delta_catches
-        if gold_catches is not None:
-            self.gold_catches = max(0, int(gold_catches))
-        if new_catches is not None:
-            self.new_catches = max(0, int(new_catches))
-        if eats is not None:
-            self.eats = max(0, int(eats))
-        if escaped is not None:
-            self.escaped = max(0, int(escaped))
-        if timeouts is not None:
-            self.timeouts = max(0, int(timeouts))
-        if fish is not None:
-            self.fish = Counter({str(k): int(v) for k, v in fish.items() if int(v) > 0})
-        if meta:
-            self.meta.update(meta)
+        cur_dt = self._rollover_if_needed()
+        self._apply_sync(
+            casts=casts,
+            catches=catches,
+            gold_catches=gold_catches,
+            new_catches=new_catches,
+            eats=eats,
+            escaped=escaped,
+            timeouts=timeouts,
+            fish=fish,
+            meta=meta,
+            now_dt=cur_dt,
+        )
 
     def record_catch(
         self,
@@ -1717,7 +1909,8 @@ class FishingSessionTracker:
         timeouts: int | None = None,
         meta: Mapping[str, Any] | None = None,
     ) -> None:
-        cur_dt = self._advance_hourly_time()
+        cur_dt = self._rollover_if_needed()
+        cur_dt = self._advance_hourly_time(cur_dt)
         self.catches += 1
         self._hourly_catches[f"{cur_dt.hour:02d}"] += 1
         if is_gold:
@@ -1731,12 +1924,11 @@ class FishingSessionTracker:
         if fish_name:
             self.fish[fish_name] += 1
         resolved_rarity = self.note_catch_rarity(fish_name, rarity)
-        self.sync(casts=casts, eats=eats, timeouts=timeouts, meta=meta)
+        self._apply_sync(casts=casts, eats=eats, timeouts=timeouts, meta=meta, now_dt=cur_dt)
         self.note_last_catch(
             fish_name,
             rarity=resolved_rarity,
             is_radiant=is_radiant,
-            cast_no=max(self.casts, self.catches),
             caught_at=cur_dt,
         )
         self.flush(force=True)
@@ -1754,7 +1946,9 @@ class FishingSessionTracker:
         clean_name = str(fish_name or "").strip()[:24]
         changed = False
         if is_radiant:
-            self.note_catch_radiant(clean_name or None)
+            self.radiant_catches += 1
+            if clean_name:
+                self.radiant_fish[clean_name] += 1
             if self.last_catch is not None and (not clean_name or self.last_catch.get("name") == clean_name):
                 self.last_catch["radiant"] = True
             changed = True
@@ -1762,16 +1956,26 @@ class FishingSessionTracker:
             self.new_catches += 1
             changed = True
         if changed:
-            self.flush(force=True)
+            self._flush_current(force=True, advance_hourly=False)
         return changed
 
-    def flush(self, *, force: bool = False, status: str = "running", stop_reason: str = "", ended_at: str | None = None) -> bool:
+    def _flush_current(
+        self,
+        *,
+        force: bool = False,
+        status: str = "running",
+        stop_reason: str = "",
+        ended_at: str | None = None,
+        duration_secs: int | None = None,
+        advance_hourly: bool = True,
+    ) -> bool:
         if self.casts <= 0 and self.catches <= 0 and not self._flushed_once:
             return False
         now_m = time.monotonic()
         if not force and (now_m - self._last_flush_mono) < self.min_flush_interval_s:
             return False
-        self._advance_hourly_time()
+        if advance_hourly:
+            self._advance_hourly_time()
         ok = try_upsert_fishing_session(
             session_id=self.session_id,
             mode=self.mode,
@@ -1788,12 +1992,12 @@ class FishingSessionTracker:
             escaped=self.escaped,
             timeouts=self.timeouts,
             red_pauses=self.red_pauses,
-            duration_secs=self._elapsed_secs(),
+            duration_secs=self._elapsed_secs() if duration_secs is None else max(1, int(duration_secs)),
             status=status,
             stop_reason=stop_reason,
             record_harvest=self.record_harvest,
             fish=self.fish,
-            fish_rarity=self.fish_rarity,
+            fish_rarity=self._day_fish_rarity,
             radiant_fish=self.radiant_fish,
             hourly=self._build_hourly_snapshot(),
             last_catch=self.last_catch,
@@ -1806,6 +2010,16 @@ class FishingSessionTracker:
             self._last_flush_mono = now_m
             self._flushed_once = True
         return ok
+
+    def flush(self, *, force: bool = False, status: str = "running", stop_reason: str = "", ended_at: str | None = None) -> bool:
+        if status == "running":
+            self._rollover_if_needed()
+        return self._flush_current(
+            force=force,
+            status=status,
+            stop_reason=stop_reason,
+            ended_at=ended_at,
+        )
 
     def finish(
         self,
@@ -1824,7 +2038,59 @@ class FishingSessionTracker:
         if self._finished:
             return False
         self._finished = True
-        self.sync(
+        now_dt = server_now(self._now_dt())
+        cur_day = server_day_key(now_dt)
+        has_new = self._has_new_sync_delta(
+            casts=casts,
+            catches=catches,
+            gold_catches=gold_catches,
+            eats=eats,
+            escaped=escaped,
+            timeouts=timeouts,
+            fish=fish,
+        )
+        if cur_day > self.day_key and stop_reason != "跨日切换" and has_new:
+            now_dt = self._rollover_if_needed(now_dt)
+            cur_day = self.day_key
+
+        if cur_day > self.day_key:
+            # Closing a prior game day after 06:00 with no new catches/casts:
+            # cap active duration and ended_at at the 06:00 boundary so the
+            # previous day's hourly buckets never leak into the new game day.
+            prev_dt = self._last_hourly_dt
+            prev_day_end = next_daily_reset(prev_dt)
+            cur_clock = self._clock()
+            delta_active = max(0.0, cur_clock - self._last_hourly_clock)
+            wall_total = (now_dt - prev_dt).total_seconds()
+            if delta_active > 0.0 and wall_total > 0.0:
+                pre_wall = max(0.0, (prev_day_end - prev_dt).total_seconds())
+                pre_active = min(delta_active, delta_active * (pre_wall / wall_total))
+            else:
+                pre_active = 0.0
+            if pre_active > 0.0:
+                self._add_hourly_active_span(self._hourly_active_secs, prev_dt, prev_day_end, pre_active)
+            duration_secs = max(1, int(round((self._last_hourly_clock + pre_active) - self._start_clock)))
+            self._apply_sync(
+                casts=casts,
+                catches=catches,
+                gold_catches=gold_catches,
+                eats=eats,
+                escaped=escaped,
+                timeouts=timeouts,
+                fish=fish,
+                meta=meta,
+                now_dt=prev_day_end,
+            )
+            return self._flush_current(
+                force=True,
+                status=status,
+                stop_reason=stop_reason,
+                ended_at=prev_day_end.isoformat(timespec="seconds"),
+                duration_secs=duration_secs,
+                advance_hourly=False,
+            )
+
+        self._apply_sync(
             casts=casts,
             catches=catches,
             gold_catches=gold_catches,
@@ -1833,6 +2099,13 @@ class FishingSessionTracker:
             timeouts=timeouts,
             fish=fish,
             meta=meta,
+            now_dt=now_dt,
         )
-        ended_iso = datetime.now().astimezone().isoformat(timespec="seconds")
-        return self.flush(force=True, status=status, stop_reason=stop_reason, ended_at=ended_iso)
+        self._advance_hourly_time(now_dt)
+        return self._flush_current(
+            force=True,
+            status=status,
+            stop_reason=stop_reason,
+            ended_at=now_dt.isoformat(timespec="seconds"),
+            advance_hourly=False,
+        )
