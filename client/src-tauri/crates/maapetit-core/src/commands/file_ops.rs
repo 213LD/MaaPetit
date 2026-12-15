@@ -11,6 +11,8 @@ use std::sync::Arc;
 use maapetit_storage::{get_app_data_dir, get_exe_directory, normalize_path};
 use maapetit_maa::maa_library_filename;
 
+pub mod feedback;
+
 /// 导出 zip 的大小上限（字节）。GitHub issue 附件上限为 25 MB，余量用于导出时仍在增长的日志。
 const MAX_ARCHIVE_BYTES: u64 = 24_500_000;
 /// 配置和 MaaFW 以外的文本日志最多占用的预算；它们体积小，却是定位问题的基本上下文。

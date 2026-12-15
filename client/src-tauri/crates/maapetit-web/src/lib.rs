@@ -532,6 +532,7 @@ protected_routes! {
     get "/system/locked" => diagnostics::locked,
     post "/maa/save-draw" => diagnostics::draw,
     get "/logs" => logs::get_all_logs,
+    get "/feedback-nodes" => logs::feedback_nodes,
     post "/logs/:id" => logs::push_log,
     delete "/logs/:id" => logs::clear_instance_logs,
     get "/heartbeat" => session::browser_heartbeat,

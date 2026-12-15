@@ -458,6 +458,12 @@ describe('multi-client config sync stability (WebUI + Desktop)', () => {
     useAppStore.getState().importConfig(makeConfig());
     useAppStore.getState().setConfigPersistenceReady(true);
 
+    useAppStore.getState().updateInstance('tab-1', {
+      isRunning: true, activeRunId: 'previous', runFrameSize: '1280×720',
+    });
+    useAppStore.getState().importConfig(makeConfig(), { preserveLocalState: true });
+    expect(useAppStore.getState().instances[0].runFrameSize).toBe('1280×720');
+
     useAppStore.getState().restoreBackendStates({
       instances: {
         'tab-1': {
@@ -483,6 +489,7 @@ describe('multi-client config sync stability (WebUI + Desktop)', () => {
 
     expect(useAppStore.getState().instances[0].isRunning).toBe(true);
     expect(useAppStore.getState().instances[0].activeRunId).toBe('run-1');
+    expect(useAppStore.getState().instances[0].runFrameSize).toBeUndefined();
     expect(useAppStore.getState().scheduleExecutions['tab-1']).toEqual({
       policyName: 'daily', startTime: 42,
     });

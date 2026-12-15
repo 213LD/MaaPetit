@@ -1,5 +1,12 @@
 //! Logs HTTP endpoints.
 use super::*;
+use maapetit_core::feedback;
+
+pub(super) async fn feedback_nodes(
+    Query(query): Query<feedback::Failure>,
+) -> Json<Vec<feedback::Node>> {
+    Json(feedback::read_nodes(query).await)
+}
 
 /// GET /api/logs — 获取所有实例的运行日志
 pub(super) async fn get_all_logs(State(state): State<WebState>) -> impl IntoResponse {

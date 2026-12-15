@@ -5,20 +5,37 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import { toast } from 'sonner';
 import { useAppStore } from '@/stores/appStore';
 import { collectRuntimeDiagnosticContext } from '@/utils/diagnosticContext';
-import { captureFeedback, feedbackUrl, formatFeedback, type FeedbackDraft } from '@/utils/feedbackReport';
-import type { FailureFeedback } from '@/utils/taskFailureFeedback';
+import { captureFeedback, feedbackUrl, formatFeedback, type FeedbackDraft, type FeedbackNode } from '@/utils/feedbackReport';
+import { apiGet } from '@/utils/backendApi';
+import { invoke } from '@tauri-apps/api/core';
+import { archiveRadius, type FailureFeedback } from '@/utils/taskFailureFeedback';
 import { isTauri } from '@/utils/paths';
 import { useExportLogs } from '@/utils/useExportLogs';
 import { ExportLogsModal } from './ExportLogsModal';
 import { FeedbackScreenshots } from './FeedbackScreenshots';
 
+async function readFailureNodes(failure?: FailureFeedback): Promise<FeedbackNode[]> {
+  if (!failure?.startedAt || !failure.failedAt || !failure.taskId || !failure.phase) return [];
+  if (failure.logs.findIndex((item) => item.taskEvent?.kind === 'failed') >= archiveRadius) return [];
+  const query = {
+    taskId: failure.taskId, node: failure.phase.node,
+    startedAt: failure.startedAt.getTime(), failedAt: failure.failedAt.getTime(),
+  };
+  if (isTauri()) return invoke('feedback_nodes', { query });
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) params.set(key, String(value));
+  return apiGet('/feedback-nodes?' + params);
+}
+
 export function FeedbackSection({ failure }: { failure?: FailureFeedback }) {
   const { t } = useTranslation();
   const desktop = isTauri();
   const { exportModal, handleExportLogs, closeExportModal, openExportedFile } = useExportLogs();
-  const [draft, setDraft] = useState<FeedbackDraft>({
-    problem: '', steps: '', expected: '', display: '', phase: '',
-  });
+  const [draft, setDraft] = useState<FeedbackDraft>(() => ({
+    problem: '', steps: '', expected: '',
+    display: failure?.display ? t('feedback.capturedSize', { size: failure.display }) : '',
+    phase: failure?.phase ? t(`feedback.${failure.phase.stage}`, { node: failure.phase.node }) : '',
+  }));
   const [includeLogs, setIncludeLogs] = useState(true);
   const [packing, setPacking] = useState(false);
   const [snapshot, setSnapshot] = useState<ReturnType<typeof captureFeedback> | null>(null);
@@ -28,11 +45,12 @@ export function FeedbackSection({ failure }: { failure?: FailureFeedback }) {
     if (snapshot) return;
     let cancelled = false;
     const state = useAppStore.getState();
-    void collectRuntimeDiagnosticContext()
-      .catch(() => ({ entries: [] }))
-      .then((context) => {
-        if (!cancelled) setSnapshot(captureFeedback(state, context, failure));
-      });
+    void Promise.all([
+      collectRuntimeDiagnosticContext().catch(() => ({ entries: [] })),
+      readFailureNodes(failure).catch(() => []),
+    ]).then(([context, nodes]) => {
+      if (!cancelled) setSnapshot(captureFeedback(state, context, failure, nodes));
+    });
     return () => { cancelled = true; };
   }, [snapshot, failure]);
 

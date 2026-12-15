@@ -1,7 +1,7 @@
 import { STARTUP_FREE_NOTICE_LOG_ID } from './runtimeLogPersistence';
 import type { AppState, LogEntry } from '@/stores/types';
 
-const archiveRadius = 25;
+export const archiveRadius = 25;
 
 type FailureState = Pick<AppState, 'instanceLogs' | 'maaTaskIdMapping'>;
 
@@ -12,6 +12,8 @@ export interface FailureFeedback {
   taskId?: number;
   startedAt?: Date;
   failedAt?: Date;
+  display?: string;
+  phase?: { node: string; stage: 'action' | 'recognition' };
   logs: LogEntry[];
 }
 
@@ -25,6 +27,42 @@ export function taskCallbackOwner(
   if (sourceInstanceId) return sourceInstanceId;
   const owners = Object.keys(mapping).filter((id) => mapping[id][taskId]);
   return owners.length === 1 ? owners[0] : undefined;
+}
+
+// 每个实例同时只有一个外层任务。Context.run_task 的子流水线会另取编号，
+// 只在同一来源明确收到子节点开始后，才把它的 Focus 日志归到当前任务。
+export interface FeedbackRun {
+  taskId: number;
+  children: Set<number>;
+  display?: string;
+  phase?: FailureFeedback['phase'];
+}
+
+export function trackFeedbackNode(
+  run: FeedbackRun,
+  message: string,
+  details: { task_id?: number; name?: string; node_details?: { name?: string } },
+  mapping: Record<number, string> | undefined,
+): number | undefined {
+  const id = details.task_id;
+  if (id === undefined || !Number.isSafeInteger(id) || id <= 0) return;
+  if (id !== run.taskId) {
+    if (mapping?.[id]) return;
+    if (message === 'Node.PipelineNode.Starting') run.children.add(id);
+    if (!run.children.has(id)) return;
+    if (message === 'Node.PipelineNode.Succeeded' || message === 'Node.PipelineNode.Failed') {
+      run.children.delete(id);
+    }
+  } else if (message === 'Node.PipelineNode.Failed') {
+    // 与遥测一致，命中节点后失败属于动作阶段，未命中则属于识别阶段。
+    const hit = details.node_details?.name;
+    const node = hit || details.name;
+    run.phase = node ? { node, stage: hit ? 'action' : 'recognition' } : undefined;
+  } else if (message === 'Node.PipelineNode.Starting' || message === 'Node.PipelineNode.Succeeded') {
+    // 已经转入后续节点，不能把恢复过的失败当成最终出错阶段。
+    run.phase = undefined;
+  }
+  return run.taskId;
 }
 
 // 详情只能通过本轮框架映射反查，不按显示名、任务顺序或最近错误猜测。
@@ -61,6 +99,7 @@ export function selectTaskFailure(
 
   const result: FailureFeedback = {
     taskName, taskId: event.taskId, failedAt: failed.timestamp, logs: [failed],
+    display: event.display, phase: event.phase,
   };
   if (!Number.isSafeInteger(event.taskId)) return result;
 

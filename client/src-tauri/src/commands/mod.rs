@@ -103,6 +103,7 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         core_bridge::log_to_stdout,
         core_bridge::push_log,
         core_bridge::get_all_logs,
+        core_bridge::feedback_nodes,
         core_bridge::clear_instance_logs,
         // 凭据与 MirrorChyan 更新命令（secret 只存在系统凭据库）
         core_bridge::set_credential,

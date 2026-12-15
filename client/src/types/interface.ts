@@ -458,6 +458,8 @@ export interface Instance {
   /** Runtime only. Never persisted with the task configuration. */
   activeRunId?: string;
   activeRunStartedAt?: number;
+  /** 本轮自动流启动时已有的截图尺寸，不随配置保存。 */
+  runFrameSize?: string;
   // 定时执行策略列表
   schedulePolicies?: SchedulePolicy[];
   preActions?: ActionConfig[];

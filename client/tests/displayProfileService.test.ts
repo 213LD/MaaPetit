@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { displayProfileFromFrameSize } from '@/services/displayProfileService';
+const capture = vi.hoisted(() => vi.fn());
+vi.mock('../src/services/maaService', () => ({ maaService: { captureFrameSize: capture } }));
+import { displayProfileFromFrameSize, syncDisplayProfile } from '@/services/displayProfileService';
 
 describe('displayProfileFromFrameSize', () => {
   it('uses the same bounded 16:10 window as game_view.py', () => {
@@ -15,4 +17,15 @@ describe('displayProfileFromFrameSize', () => {
     expect(displayProfileFromFrameSize(720, 1280)).toBeNull();
     expect(displayProfileFromFrameSize(3840, 1080)).toBeNull();
   });
+});
+
+it('reuses the one startup capture and leaves a missing frame blank on retry', async () => {
+  capture.mockResolvedValueOnce({ width: 1920, height: 1080 }).mockResolvedValueOnce(null);
+  const record = vi.fn();
+  await syncDisplayProfile('demo', record);
+  expect(capture).toHaveBeenCalledTimes(1);
+  expect(record).toHaveBeenCalledWith('1920×1080');
+  await syncDisplayProfile('demo', record);
+  expect(capture).toHaveBeenCalledTimes(2);
+  expect(record).toHaveBeenCalledTimes(1);
 });

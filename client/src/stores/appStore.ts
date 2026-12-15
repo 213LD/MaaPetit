@@ -1670,6 +1670,7 @@ export const useAppStore = create<AppState>()(
           isRunning: prevRunningByInstance.get(inst.id)?.isRunning ?? false,
           activeRunId: prevRunningByInstance.get(inst.id)?.activeRunId,
           activeRunStartedAt: prevRunningByInstance.get(inst.id)?.activeRunStartedAt,
+          runFrameSize: prevRunningByInstance.get(inst.id)?.runFrameSize,
           schedulePolicies: normalizeSchedulePolicies(inst),
           preActions: migratePreActions(inst, 'instances', currentState.lockedSecrets),
         };
@@ -2210,7 +2211,9 @@ export const useAppStore = create<AppState>()(
             activeRunStartedAt !== instance.activeRunStartedAt
           ) {
             instancesChanged = true;
-            return { ...instance, isRunning, activeRunId, activeRunStartedAt };
+            const runFrameSize = isRunning && activeRunId === instance.activeRunId
+              ? instance.runFrameSize : undefined;
+            return { ...instance, isRunning, activeRunId, activeRunStartedAt, runFrameSize };
           }
           return instance;
         });

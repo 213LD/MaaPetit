@@ -21,7 +21,7 @@ import {
   markdownToHtmlWithLocalImages,
 } from '@/services/contentResolver';
 import { hasRichTextFeatures } from '@/utils/richText';
-import { taskCallbackOwner } from './taskFailureFeedback';
+import { taskCallbackOwner, trackFeedbackNode, type FeedbackRun } from './taskFailureFeedback';
 import { buildTaskFailureHint } from '@/utils/taskFailureHints';
 import { withTimeout } from '@/utils/withTimeout';
 import { subscribeBackendEvent } from '@/utils/backendEvent';
@@ -226,6 +226,7 @@ export function useMaaCallbackLogger() {
   const { t } = useTranslation();
   const addLog = useAppStore((state) => state.addLog);
   const unlistenRef = useRef<(() => void) | null>(null);
+  const runs = useRef(new Map<string, FeedbackRun>()).current;
 
   useEffect(() => {
     let cancelled = false;
@@ -248,6 +249,22 @@ export function useMaaCallbackLogger() {
             (explorationEvent ? EXPLORATION_INSTANCE_ID : owner ?? state.activeInstanceId);
           if (!currentActiveId) return;
 
+          let run = sourceInstanceId ? runs.get(sourceInstanceId) : undefined;
+          if (sourceInstanceId && owner && details.task_id !== undefined) {
+            if (message === 'Tasker.Task.Starting' && details.entry !== 'MaaTaskerPostStop') {
+              const instance = state.instances.find((item) => item.id === owner);
+              runs.set(owner, {
+                taskId: details.task_id, children: new Set(),
+                display: instance?.isRunning ? instance.runFrameSize : undefined,
+              });
+            } else if (run?.taskId === details.task_id &&
+              (message === 'Tasker.Task.Failed' || message === 'Tasker.Task.Succeeded')) {
+              runs.delete(owner);
+            } else {
+              run = undefined;
+            }
+          }
+
           // 根据消息类型处理
           handleCallback(
             currentActiveId,
@@ -256,6 +273,7 @@ export function useMaaCallbackLogger() {
             t,
             addLog,
             owner === currentActiveId,
+            run,
             sourceInstanceId,
           );
         });
@@ -280,7 +298,7 @@ export function useMaaCallbackLogger() {
         unlistenRef.current = null;
       }
     };
-  }, [t, addLog]);
+  }, [t, addLog, runs]);
 }
 
 /**
@@ -346,21 +364,24 @@ function handleCallback(
   t: (key: string, options?: Record<string, unknown>) => string,
   addLog: AppState['addLog'],
   ownerConfirmed: boolean,
+  run: FeedbackRun | undefined,
   sourceInstanceId?: string,
 ) {
   // 获取 ID 名称映射函数
-  const { getCtrlName, getCtrlType, getResName, getResBatchInfo } = useAppStore.getState();
+  const { getCtrlName, getCtrlType, getResName, getResBatchInfo, maaTaskIdMapping: mapping } = useAppStore.getState();
 
   // 首先检查是否有 focus 字段，有展示内容则优先处理 focus 消息
   // （v2.9.1 起对象可以只配 trace 不配 content，这种没有展示内容，落回常规消息处理）
   const focus = details.focus as Record<string, FocusTemplate> | undefined;
   const focusTemplateEntry = focus?.[message];
   const focusEntry = focusTemplateEntry ? parseFocusEntry(focusTemplateEntry) : undefined;
+  const parentId = run && (focusEntry || message.startsWith('Node.PipelineNode.'))
+    ? trackFeedbackNode(run, message, details, mapping[instanceId]) : undefined;
   if (focusEntry) {
     const { content: focusTemplate, displayChannels } = focusEntry;
-    const owner = taskCallbackOwner(useAppStore.getState().maaTaskIdMapping, details.task_id, sourceInstanceId);
+    const owner = taskCallbackOwner(mapping, details.task_id, sourceInstanceId);
     const feedbackOrigin = owner === instanceId
-      ? feedbackOriginAtReceipt(instanceId, details.task_id) : undefined;
+      ? feedbackOriginAtReceipt(instanceId, parentId ?? details.task_id) : undefined;
 
     // 日志条目不支持原地更新，因此 {image} 占位符也等截图解析完成后再写入完整日志
     // （截图获取有超时保护），避免只留下“加载中”的占位文本而丢失真正的内容。
@@ -581,6 +602,8 @@ function handleCallback(
         type: 'error',
         taskEvent: ownerConfirmed ? {
           kind: 'failed',
+          phase: run?.phase,
+          display: run?.display,
           sourceInstanceId,
           taskId: details.task_id,
           name: selectedTask?.taskName || details.entry,

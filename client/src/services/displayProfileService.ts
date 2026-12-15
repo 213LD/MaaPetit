@@ -60,10 +60,14 @@ function profileLabel(profile: DisplayProfileCase): string {
  * Returns the profile actually applied (or `null` when the frame could not be
  * classified). Never throws: an unavailable screenshot must not block a task.
  */
-export async function syncDisplayProfile(instanceId: string): Promise<DisplayProfileCase | null> {
+export async function syncDisplayProfile(
+  instanceId: string,
+  onFrameSize?: (size: string) => void,
+): Promise<DisplayProfileCase | null> {
   try {
     const size = await maaService.captureFrameSize(instanceId);
     if (!size) return null;
+    if (size.width > 0 && size.height > 0) onFrameSize?.(`${size.width}×${size.height}`);
     const profile = displayProfileFromFrameSize(size.width, size.height);
     if (!profile) {
       log.warn(`画面尺寸 ${size.width}×${size.height} 不在支持的显示配置内，保留当前设置。`);

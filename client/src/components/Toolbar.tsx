@@ -1253,7 +1253,9 @@ export function Toolbar({
         releaseExploration = await reserveDailyWindow();
         runId = await maaService.beginManual(targetId);
         endRenewal = maaService.keepPreparationAlive(targetId, runId);
-        updateInstance(targetId, { activeRunId: runId, activeRunStartedAt: Date.now(), isRunning: true });
+        updateInstance(targetId, {
+          activeRunId: runId, activeRunStartedAt: Date.now(), isRunning: true, runFrameSize: undefined,
+        });
         await beginPreActionControl(targetId);
         // 在后端登记占用，桌面端空闲断开会跳过正在开始任务的实例（包括 WebUI 发起的）
         releaseWindowHold = await maaService.holdWindow(targetId).catch((err) => {
@@ -1368,7 +1370,8 @@ export function Toolbar({
 
         // 每个自动流开始时识别一次画面比例并写入设置；下面的 pipeline override
         // 会读取更新后的设置，Agent 侧只读取不再反复回写配置。
-        await syncDisplayProfile(targetId);
+        let runFrameSize: string | undefined;
+        await syncDisplayProfile(targetId, (size) => { runFrameSize = size; });
         if (useSavedPlan) await flushSaveConfigAsync();
 
         const taskNames = new Map<string, string>();
@@ -1419,7 +1422,7 @@ export function Toolbar({
           : undefined;
 
         beginTaskStart(targetId);
-        updateInstance(targetId, { isRunning: true });
+        updateInstance(targetId, { isRunning: true, runFrameSize });
         setInstanceTaskStatus(targetId, 'Running');
         setShowAddTaskPanel(false);
 

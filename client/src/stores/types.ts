@@ -45,6 +45,8 @@ export interface LogEntry {
   /** 仅本次会话保留，避免重新启动后把复用的框架编号关联到旧日志。 */
   taskEvent?: {
     kind: 'started' | 'succeeded' | 'failed' | 'unassigned';
+    display?: string;
+    phase?: import('@/utils/taskFailureFeedback').FailureFeedback['phase'];
     sourceInstanceId?: string;
     taskId?: number;
     name?: string;

@@ -4,7 +4,7 @@ pub mod single_instance;
 
 pub use commands::file_ops::{
     check_exe_path, cleanup_expired_logs, clear_log_files, export_logs, get_cwd, get_data_dir,
-    get_exe_dir, local_file_exists, read_local_file, read_local_file_base64,
+    feedback, get_exe_dir, local_file_exists, read_local_file, read_local_file_base64,
     resolve_local_file_path, set_executable, ExportClientContext,
 };
 pub use commands::storage_cleanup::{

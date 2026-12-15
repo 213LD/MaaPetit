@@ -1,4 +1,4 @@
-import type { FailureFeedback } from './taskFailureFeedback';
+import { archiveRadius, type FailureFeedback } from './taskFailureFeedback';
 import type { AppState } from '@/stores/types';
 import type { ClientConfigDiagnosticSnapshot } from './diagnosticContext';
 import { formatLocalDateTime, redactSensitiveText } from './logFormatter';
@@ -10,6 +10,13 @@ export const feedbackUrl =
 
 const reportRadius = 10;
 const recentLimit = 2 * reportRadius + 1;
+
+export interface FeedbackNode {
+  timestamp: number;
+  taskId: number;
+  event: string;
+  name: string;
+}
 
 export type FeedbackDraft = Record<'problem' | 'steps' | 'expected' | 'display' | 'phase', string>;
 
@@ -32,6 +39,7 @@ export function captureFeedback(
   >,
   context: ClientConfigDiagnosticSnapshot,
   failure?: FailureFeedback,
+  nodes: FeedbackNode[] = [],
 ) {
   const id = state.activeInstanceId;
   const active = state.instances.find((item) => item.id === id);
@@ -57,15 +65,29 @@ export function captureFeedback(
     entries.reverse();
   }
   const center = failure ? entries.findIndex((entry) => entry.taskEvent?.kind === 'failed') : -1;
-  const archiveLogs = entries.map(({ type, timestamp, message, taskEvent }, index) => {
+  const lines = entries.map(({ type, timestamp, message, taskEvent }, index) => {
     // 失败行的展示名可能是用户自定义别名。报告只使用任务标识及框架返回的错误。
     const text = taskEvent?.kind === 'failed'
       ? ['Tasker.Task.Failed', taskEvent.name, taskEvent.error].filter(Boolean).join(' ')
       : message;
     return `${index === center ? '>>> ' : ''}[${formatLocalDateTime(timestamp)}] [${type}] ${clean(text)}`;
   });
-  const logs = center < 0 ? archiveLogs
-    : archiveLogs.slice(Math.max(0, center - reportRadius), center + reportRadius + 1);
+  // 节点只填补失败前的空位，避免高频回调挤掉 Agent 异常和子任务提示。
+  const extra = nodes.map(({ timestamp, taskId, event, name }) => ({
+    timestamp,
+    line: `[${formatLocalDateTime(new Date(timestamp))}] [node] ${clean(`${event} ${name} (task_id=${taskId})`)}`,
+  }));
+  const windowLogs = (radius: number) => {
+    if (center < 0) return lines;
+    const start = Math.max(0, center - radius);
+    const end = center + radius + 1;
+    if (!extra.length || center >= radius) return lines.slice(start, end);
+    const before = lines.slice(0, center).map((line, i) => ({ timestamp: entries[i].timestamp.getTime(), line }));
+    const merged = [...before, ...extra.slice(center - radius)].sort((a, b) => a.timestamp - b.timestamp);
+    return [...merged.map((item) => item.line), ...lines.slice(center, end)];
+  };
+  const logs = windowLogs(reportRadius);
+  const archiveLogs = windowLogs(archiveRadius);
 
   const values = new Map(context.entries.map(({ key, value }) => [key, value]));
   const system = ['os', 'osVersion', 'arch'].map((key) => values.get(key)).filter(Boolean).join(' ');

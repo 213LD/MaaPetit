@@ -12,7 +12,7 @@ use maapetit_aggregator::{
 };
 use maapetit_config::{AppConfigState, ConfigRecoveryNotice, CredentialStatus};
 use maapetit_core::{
-    self as runtime, CacheCleanupResult, CleanupStats, ExportClientContext, StorageUsageReport,
+    self as runtime, feedback, CacheCleanupResult, CleanupStats, ExportClientContext, StorageUsageReport,
 };
 use maapetit_maa::{
     emit_callback_event, emit_state_changed, AdbDevice, AgentConfig, AllInstanceStates,
@@ -771,6 +771,11 @@ pub fn push_log(
     entry: LogEntryDto,
 ) -> Result<(), String> {
     maapetit_maa::push_log(&state, &instance_id, entry)
+}
+
+#[tauri::command]
+pub async fn feedback_nodes(query: feedback::Failure) -> Vec<feedback::Node> {
+    feedback::read_nodes(query).await
 }
 
 #[tauri::command]
