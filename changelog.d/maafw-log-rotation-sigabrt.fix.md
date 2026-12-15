@@ -1,0 +1,1 @@
+- (运行日志) 修复自动轮转超大活跃 MaaFramework 日志时与后台日志清理线程竞态导致进程触发 SIGABRT 闪退的问题。 @drnarika

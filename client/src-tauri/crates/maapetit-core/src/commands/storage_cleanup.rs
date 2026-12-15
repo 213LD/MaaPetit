@@ -363,10 +363,24 @@ fn next_rotated_backup_path(debug_dir: &Path) -> PathBuf {
     primary
 }
 
-/// 在不重启进程的前提下，通过短暂切换 MaaFramework 日志目录来释放 Windows 文件锁并轮转活跃 `maafw.log`。
+/// 计算轮转临时目录路径：放在 `debug_dir` 同级的父目录下（`<data_dir>/.rotate_staging`），
+/// 而不是 `debug_dir` 内部。
 ///
-/// 仅当 `debug_dir/maafw.log` 大小达到 `min_bytes` 时触发；无论中间重命名是否成功，都会切回 `debug_dir`。
-pub fn rotate_maafw_log_in_dir<F>(
+/// MaaFramework 的 `Logger::start_logging(log_dir)` 会启动一个 detached 后台 C++ 线程遍历
+/// `std::filesystem::recursive_directory_iterator(log_dir, ec)`，但 range-for 的 `operator++()`
+/// 不带 `error_code` 且无异常捕获；若 `.rotate_staging` 位于 `debug_dir` 内并在切回 `debug_dir`
+/// 后立即被删除，该后台线程会抛出未捕获的 `filesystem_error` 并直接 `abort()`（`SIGABRT`）。
+fn rotate_staging_dir_for(debug_dir: &Path) -> PathBuf {
+    debug_dir
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(debug_dir)
+        .join(ROTATE_STAGING_DIR_NAME)
+}
+
+/// 通过短暂切换到同级临时目录释放文件锁并轮转活跃 `maafw.log`（Windows 路径，全平台可测）。
+#[cfg_attr(unix, allow(dead_code))]
+fn rotate_maafw_log_via_staging<F>(
     debug_dir: &Path,
     min_bytes: u64,
     mut set_log_dir: F,
@@ -382,7 +396,7 @@ where
         return Ok(false);
     }
 
-    let staging_dir = debug_dir.join(ROTATE_STAGING_DIR_NAME);
+    let staging_dir = rotate_staging_dir_for(debug_dir);
     std::fs::create_dir_all(&staging_dir)
         .map_err(|e| format!("创建日志轮转临时目录失败 [{}]: {}", staging_dir.display(), e))?;
 
@@ -416,6 +430,51 @@ where
             );
             Ok(false)
         }
+    }
+}
+
+/// 在不重启进程的前提下轮转活跃 `debug_dir/maafw.log`。
+///
+/// - Unix（macOS/Linux）：POSIX 允许直接重命名打开中的文件，先原地重命名为
+///   `maafw.bak.<时间戳>.log`，再调用一次 `set_log_dir(debug_dir)` 让框架关闭旧 fd 并打开新文件；
+///   全程不创建/删除 `.rotate_staging` 子目录，彻底避免与 MaaFramework 后台日志清理线程竞态。
+/// - Windows：通过同级 `.rotate_staging` 临时目录释放文件句柄后再重命名并切回 `debug_dir`。
+pub fn rotate_maafw_log_in_dir<F>(
+    debug_dir: &Path,
+    min_bytes: u64,
+    #[cfg_attr(not(unix), allow(unused_mut))] mut set_log_dir: F,
+) -> Result<bool, String>
+where
+    F: FnMut(&Path) -> Result<(), String>,
+{
+    #[cfg(unix)]
+    {
+        let active_log = debug_dir.join("maafw.log");
+        let Ok(meta) = std::fs::metadata(&active_log) else {
+            return Ok(false);
+        };
+        if !meta.is_file() || meta.len() < min_bytes {
+            return Ok(false);
+        }
+
+        let backup_path = next_rotated_backup_path(debug_dir);
+        if let Err(err) = std::fs::rename(&active_log, &backup_path) {
+            log::debug!(
+                "轮转活跃 maafw.log 重命名失败 [{} -> {}]: {}",
+                active_log.display(),
+                backup_path.display(),
+                err
+            );
+            return Ok(false);
+        }
+
+        set_log_dir(debug_dir)?;
+        Ok(true)
+    }
+
+    #[cfg(not(unix))]
+    {
+        rotate_maafw_log_via_staging(debug_dir, min_bytes, set_log_dir)
     }
 }
 
@@ -820,14 +879,29 @@ pub fn enforce_log_size_budgets_at(
     exclude_file_name: Option<&str>,
     now: SystemTime,
 ) -> CleanupStats {
+    enforce_log_size_budgets_with_options(data_dir, exclude_file_name, now, true)
+}
+
+pub(crate) fn enforce_log_size_budgets_with_options(
+    data_dir: &Path,
+    exclude_file_name: Option<&str>,
+    now: SystemTime,
+    prune_debug_empty_subdirs: bool,
+) -> CleanupStats {
     let _guard = lock_log_cleanup();
-    enforce_log_size_budgets_unlocked(data_dir, exclude_file_name, now)
+    enforce_log_size_budgets_unlocked(
+        data_dir,
+        exclude_file_name,
+        now,
+        prune_debug_empty_subdirs,
+    )
 }
 
 fn enforce_log_size_budgets_unlocked(
     data_dir: &Path,
     exclude_file_name: Option<&str>,
     now: SystemTime,
+    prune_debug_empty_subdirs: bool,
 ) -> CleanupStats {
     let mut stats = CleanupStats::default();
     let debug_dir = data_dir.join(DEBUG_DIR);
@@ -877,7 +951,13 @@ fn enforce_log_size_budgets_unlocked(
         &mut stats,
     );
 
-    for root in [&debug_dir, &logs_dir, &exports_dir] {
+    // 若本轮刚刚调用过 `configure_logging(debug_dir)`，跳过 `debug/` 空目录删除，
+    // 避免与 MaaFramework 后台 detached `remove_old_files(debug_dir)` 线程的
+    // `recursive_directory_iterator::operator++()` 发生竞态触发 SIGABRT。
+    if prune_debug_empty_subdirs {
+        remove_empty_subdirs(&debug_dir);
+    }
+    for root in [&logs_dir, &exports_dir] {
         remove_empty_subdirs(root);
     }
 
@@ -893,6 +973,16 @@ pub fn cleanup_logs_with_policy_at(
     retention_days: u32,
     exclude_file_name: Option<&str>,
     now: SystemTime,
+) -> CleanupStats {
+    cleanup_logs_with_policy_with_options(data_dir, retention_days, exclude_file_name, now, true)
+}
+
+pub(crate) fn cleanup_logs_with_policy_with_options(
+    data_dir: &Path,
+    retention_days: u32,
+    exclude_file_name: Option<&str>,
+    now: SystemTime,
+    prune_debug_empty_subdirs: bool,
 ) -> CleanupStats {
     let _guard = lock_log_cleanup();
     let mut stats = CleanupStats::default();
@@ -923,7 +1013,12 @@ pub fn cleanup_logs_with_policy_at(
     }
 
     // 2. 分区容量上限兜底 + 回收空子目录（始终执行）
-    let budget_stats = enforce_log_size_budgets_unlocked(data_dir, exclude_file_name, now);
+    let budget_stats = enforce_log_size_budgets_unlocked(
+        data_dir,
+        exclude_file_name,
+        now,
+        prune_debug_empty_subdirs,
+    );
     stats.deleted_files = stats
         .deleted_files
         .saturating_add(budget_stats.deleted_files);
@@ -1256,8 +1351,17 @@ pub async fn trim_log_budgets_impl(
     let data_dir = get_app_data_dir()?;
     tokio::task::spawn_blocking(move || {
         let debug_dir = data_dir.join(DEBUG_DIR);
-        rotate_active_maafw_log_if_oversized(&state, &debug_dir, ACTIVE_MAAFW_LOG_ROTATE_BYTES);
-        enforce_log_size_budgets_at(&data_dir, exclude_file_name.as_deref(), SystemTime::now())
+        let rotated = rotate_active_maafw_log_if_oversized(
+            &state,
+            &debug_dir,
+            ACTIVE_MAAFW_LOG_ROTATE_BYTES,
+        );
+        enforce_log_size_budgets_with_options(
+            &data_dir,
+            exclude_file_name.as_deref(),
+            SystemTime::now(),
+            !rotated,
+        )
     })
     .await
     .map_err(|e| e.to_string())
@@ -1734,14 +1838,14 @@ mod tests {
     }
 
     #[test]
-    fn rotate_maafw_log_in_dir_rotates_oversized_and_rescues_staging_artifacts() {
-        let root = temp_root("rotate_maafw");
+    fn rotate_maafw_log_via_staging_places_staging_outside_debug_dir_and_rescues_artifacts() {
+        let root = temp_root("rotate_maafw_staging");
         let debug_dir = root.join(DEBUG_DIR);
         let active_log = debug_dir.join("maafw.log");
         write_sized_file(&active_log, 2048, 0, SystemTime::now());
 
         let mut calls: Vec<PathBuf> = Vec::new();
-        let rotated = rotate_maafw_log_in_dir(&debug_dir, 1024, |dir| {
+        let rotated = rotate_maafw_log_via_staging(&debug_dir, 1024, |dir| {
             calls.push(dir.to_path_buf());
             // 模拟框架在新目录打开 maafw.log，并极巧在 staging 窗口写入了一张 on_error 截图
             fs::create_dir_all(dir).unwrap();
@@ -1758,7 +1862,12 @@ mod tests {
         assert!(rotated);
         assert_eq!(calls.len(), 2);
         assert!(calls[0].ends_with(ROTATE_STAGING_DIR_NAME));
+        assert!(
+            !calls[0].starts_with(&debug_dir),
+            "staging dir must live outside debug_dir to avoid MaaFramework recursive_directory_iterator SIGABRT"
+        );
         assert_eq!(calls[1], debug_dir);
+        assert!(!calls[0].exists());
         assert!(!debug_dir.join(ROTATE_STAGING_DIR_NAME).exists());
         assert!(debug_dir.join("on_error/sample.jpg").is_file());
         assert_eq!(fs::read(&active_log).unwrap(), b"new-log");
@@ -1771,6 +1880,59 @@ mod tests {
             .collect();
         assert_eq!(backups.len(), 1);
         assert_eq!(fs::metadata(&backups[0]).unwrap().len(), 2048);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rotate_maafw_log_in_dir_on_unix_rotates_in_place_without_staging_dir() {
+        let root = temp_root("rotate_maafw_unix");
+        let debug_dir = root.join(DEBUG_DIR);
+        let active_log = debug_dir.join("maafw.log");
+        write_sized_file(&active_log, 2048, 0, SystemTime::now());
+
+        let mut calls: Vec<PathBuf> = Vec::new();
+        let rotated = rotate_maafw_log_in_dir(&debug_dir, 1024, |dir| {
+            calls.push(dir.to_path_buf());
+            fs::write(dir.join("maafw.log"), b"new-log").unwrap();
+            Ok(())
+        })
+        .unwrap();
+
+        assert!(rotated);
+        assert_eq!(calls, vec![debug_dir.clone()]);
+        assert!(!debug_dir.join(ROTATE_STAGING_DIR_NAME).exists());
+        assert!(!root.join(ROTATE_STAGING_DIR_NAME).exists());
+        assert_eq!(fs::read(&active_log).unwrap(), b"new-log");
+
+        let backups: Vec<_> = fs::read_dir(&debug_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| is_rotated_maafw_backup(p))
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::metadata(&backups[0]).unwrap().len(), 2048);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn enforce_log_size_budgets_defers_debug_empty_subdir_pruning_when_requested() {
+        let root = temp_root("defer_debug_empty_subdirs");
+        let now = SystemTime::now();
+        let empty_debug_subdir = root.join(DEBUG_DIR).join("on_error").join("empty_slot");
+        let empty_logs_subdir = root.join(LOGS_DIR).join("empty_logs_slot");
+        fs::create_dir_all(&empty_debug_subdir).unwrap();
+        fs::create_dir_all(&empty_logs_subdir).unwrap();
+
+        let _ = enforce_log_size_budgets_with_options(&root, None, now, false);
+        assert!(empty_debug_subdir.is_dir());
+        assert!(!empty_logs_subdir.exists());
+
+        let _ = enforce_log_size_budgets_with_options(&root, None, now, true);
+        assert!(!empty_debug_subdir.exists());
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1800,15 +1962,16 @@ mod tests {
     }
 
     #[test]
-    fn rotate_maafw_log_in_dir_preserves_staging_if_restore_fails_and_recovers_on_rename_err() {
+    fn rotate_maafw_log_via_staging_preserves_staging_if_restore_fails_and_recovers_on_rename_err() {
         let root = temp_root("rotate_maafw_edges");
         let debug_dir = root.join(DEBUG_DIR);
+        let staging_dir = rotate_staging_dir_for(&debug_dir);
         let active_log = debug_dir.join("maafw.log");
         write_sized_file(&active_log, 2048, 0, SystemTime::now());
 
         // 1. 重命名失败时（例如活动文件在切换期间消失或被占用）应切回 debug_dir、清理 staging 并返回 Ok(false)
         let mut calls = Vec::new();
-        let rotated = rotate_maafw_log_in_dir(&debug_dir, 1024, |dir| {
+        let rotated = rotate_maafw_log_via_staging(&debug_dir, 1024, |dir| {
             calls.push(dir.to_path_buf());
             if dir.ends_with(ROTATE_STAGING_DIR_NAME) {
                 let _ = fs::remove_file(&active_log);
@@ -1819,11 +1982,11 @@ mod tests {
         assert!(!rotated);
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[1], debug_dir);
-        assert!(!debug_dir.join(ROTATE_STAGING_DIR_NAME).exists());
+        assert!(!staging_dir.exists());
 
         // 2. 切回 debug_dir 失败时，不应删掉框架仍可能指向的 staging 目录
         write_sized_file(&active_log, 2048, 0, SystemTime::now());
-        let err = rotate_maafw_log_in_dir(&debug_dir, 1024, |dir| {
+        let err = rotate_maafw_log_via_staging(&debug_dir, 1024, |dir| {
             if dir == debug_dir {
                 Err("restore failed".to_string())
             } else {
@@ -1831,7 +1994,7 @@ mod tests {
             }
         });
         assert!(err.is_err());
-        assert!(debug_dir.join(ROTATE_STAGING_DIR_NAME).is_dir());
+        assert!(staging_dir.is_dir());
 
         let _ = fs::remove_dir_all(&root);
     }
