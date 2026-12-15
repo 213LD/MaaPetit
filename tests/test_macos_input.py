@@ -325,6 +325,44 @@ class TestMacFocus(TestCase):
         self.assertEqual(guarded, [True])
         self.assertEqual(clicked, [(120, 210)])
 
+    def test_foreground_ignores_same_process_traffic_light_chrome_overlay(self):
+        from maapetit.agent.mac import window as mac_window
+
+        game_info = {
+            "kCGWindowOwnerPID": 42,
+            "kCGWindowLayer": 0,
+            "kCGWindowIsOnscreen": True,
+            "kCGWindowBounds": {"X": 373.0, "Y": 181.0, "Width": 1280.0, "Height": 752.0},
+        }
+        chrome_child = {
+            "kCGWindowNumber": 901,
+            "kCGWindowOwnerPID": 42,
+            "kCGWindowLayer": 0,
+            "kCGWindowName": "Window",
+            "kCGWindowBounds": {"X": 379.0, "Y": 187.0, "Width": 66.0, "Height": 20.0},
+        }
+        sibling_dialog = {
+            "kCGWindowNumber": 902,
+            "kCGWindowOwnerPID": 42,
+            "kCGWindowLayer": 0,
+            "kCGWindowName": "Launcher",
+            "kCGWindowBounds": {"X": 400.0, "Y": 220.0, "Width": 400.0, "Height": 300.0},
+        }
+        other_app = {
+            "kCGWindowNumber": 903,
+            "kCGWindowOwnerPID": 99,
+            "kCGWindowLayer": 0,
+            "kCGWindowBounds": {"X": 379.0, "Y": 187.0, "Width": 66.0, "Height": 20.0},
+        }
+        with mock.patch("maapetit.agent.mac.window.frontmost_pid", return_value=42), \
+             mock.patch("maapetit.agent.mac.window.window_info", return_value=game_info):
+            with mock.patch("maapetit.agent.mac.window.windows_above", return_value=[chrome_child]):
+                self.assertTrue(mac_window.foreground(791))
+            with mock.patch("maapetit.agent.mac.window.windows_above", return_value=[chrome_child, sibling_dialog]):
+                self.assertFalse(mac_window.foreground(791))
+            with mock.patch("maapetit.agent.mac.window.windows_above", return_value=[other_app]):
+                self.assertFalse(mac_window.foreground(791))
+
 
 if __name__ == "__main__":
     unittest.main()

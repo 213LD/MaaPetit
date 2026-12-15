@@ -303,6 +303,22 @@ class TestDisplayProfiles(unittest.TestCase):
         self.assertEqual(viewport.to_capture(0, 0), (440, 0))
         self.assertEqual(viewport.to_capture(1279, 719), (2998, 1438))
 
+    def test_macos_windowed_titlebar_is_cropped_and_click_mapped(self):
+        # 1280x720 game client + 32pt macOS titlebar -> 1280x752, normalized to 1226x720.
+        capture = np.full((720, 1226, 3), 120, dtype=np.uint8)
+        capture[:30, :] = 34  # uniform dark titlebar
+        capture[30:, :] = np.arange(1226, dtype=np.uint8)[None, :, None]
+        viewport, content = parse_game_frame(capture, DisplayProfile.WINDOWED)
+        self.assertEqual(viewport.frame_size, (1226, 720))
+        self.assertEqual(viewport.top, 30)
+        self.assertEqual(viewport.content_size, (1226, 690))
+        self.assertEqual(viewport.detected_profile, DisplayProfile.WINDOWED)
+        normalized = viewport.normalize(content)
+        self.assertEqual(normalized.shape[:2], (720, 1280))
+        self.assertEqual(viewport.to_capture(0, 0), (0, 30))
+        self.assertEqual(viewport.to_capture(1279, 719), (1225, 719))
+        self.assertEqual(viewport.to_reference(0, 30), (0, 0))
+
     def test_dark_scene_edges_are_not_mistaken_for_pillarbox(self):
         for bar in (500, 760):
             capture = np.full((1440, 3440, 3), 60, dtype=np.uint8)

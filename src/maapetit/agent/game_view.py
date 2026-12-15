@@ -431,6 +431,16 @@ def _unsupported_hint(width: int, height: int) -> str:
     return "请将游戏设为 16:9 窗口模式（推荐 1920×1080 或 1280×720），或 16:10 全屏。"
 
 
+def _uniform_titlebar(band: Frame) -> bool:
+    """Detect a flat OS window titlebar (e.g. macOS ScreenCaptureKit windowed capture)."""
+    height, width = band.shape[:2]
+    if height < 8 or width < 64:
+        return False
+    # Sample the middle 50% width to skip left-aligned traffic lights and title text.
+    mid = band[:, width // 4 : (width * 3) // 4, :3].astype(np.float32)
+    return float(mid.std(axis=1).mean()) < 8.0 and float(mid.std(axis=(0, 1)).mean()) < 12.0
+
+
 def parse_game_frame(
     frame: Frame | None, profile: DisplayProfile = DisplayProfile.WINDOWED,
 ) -> tuple[GameViewport, Frame]:
@@ -455,6 +465,17 @@ def parse_game_frame(
         return (REFERENCE_VIEWPORT, frame)
     aspect = content_width / height
     ratio_dev = aspect / REFERENCE_ASPECT
+
+    # Windowed 16:9 capture that includes a top OS titlebar (e.g. macOS
+    # ScreenCaptureKit includes the 28-32pt titlebar, turning 1280x720 into
+    # 1280x748/1280x752 -> 1232x720/1226x720). Strip the titlebar so both visual
+    # normalization and `to_capture()` click coordinates align with the client area.
+    if 0.935 <= ratio_dev <= 0.985:
+        inner_height = round(content_width * 9 / 16)
+        top = height - inner_height
+        content = frame[:, left:right] if right else frame
+        if 8 <= top <= round(height * 0.08) and _uniform_titlebar(content[: max(1, top - 1)]):
+            return (GameViewport(size, top, inner_height, left, content_width), frame)
 
     # Native 16:9 (windowed or a borderless 16:9 render). Keep the raw frame and the
     # raw frame_size here: normalize() is the only place that crops, otherwise a
