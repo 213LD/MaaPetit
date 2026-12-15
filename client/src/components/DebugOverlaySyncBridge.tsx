@@ -204,6 +204,7 @@ export function DebugOverlaySyncBridge({ ready }: { ready: boolean }) {
         customX: debugOverlay.customX ?? null,
         customY: debugOverlay.customY ?? null,
         collapsed: debugOverlay.collapsed,
+        antiCapture: debugOverlay.antiCapture,
         clickThroughLocked: debugOverlay.clickThroughLocked,
         opacity: debugOverlay.opacity / 100,
         headerHeight: 36,

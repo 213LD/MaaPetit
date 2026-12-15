@@ -176,6 +176,7 @@ function normalizeFishingOverlaySettings(raw?: Partial<FishingOverlaySettings> |
     ...(customY !== undefined ? { customY } : {}),
     collapsed: Boolean(raw.collapsed),
     clickThroughLocked: Boolean(raw.clickThroughLocked),
+    antiCapture: raw.antiCapture !== false,
     opacity,
   };
 }

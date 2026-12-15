@@ -381,6 +381,27 @@ describe('multi-client config sync stability (WebUI + Desktop)', () => {
     expect(h.saved).toHaveLength(0);
   });
 
+  it('defaults legacy overlays to protected and persists their capture settings independently', async () => {
+    const config = makeConfig();
+    const { importConfig, setFishingOverlay, setDebugOverlay } = useAppStore.getState();
+    importConfig(config);
+    useAppStore.getState().setConfigPersistenceReady(true);
+    expect(useAppStore.getState().debugOverlay.antiCapture).toBe(true);
+    expect(useAppStore.getState().fishingOverlay.antiCapture).toBe(true);
+    setFishingOverlay({ antiCapture: false });
+    expect(useAppStore.getState().debugOverlay.antiCapture).toBe(true);
+    await flushSaveConfigAsync();
+    expect(h.saved).toHaveLength(1);
+    const saved = h.saved[0].config as unknown as MxuConfig;
+    setDebugOverlay({ antiCapture: false });
+    setFishingOverlay({ antiCapture: true });
+    expect(useAppStore.getState().debugOverlay.antiCapture).toBe(false);
+    expect(useAppStore.getState().fishingOverlay.antiCapture).toBe(true);
+    importConfig(saved);
+    expect(useAppStore.getState().debugOverlay.antiCapture).toBe(true);
+    expect(useAppStore.getState().fishingOverlay.antiCapture).toBe(false);
+  });
+
   it('does not echo saveConfig when applying external config-changed via importConfig', async () => {
     setTauriEnv(false);
     useAppStore.getState().importConfig(makeConfig());

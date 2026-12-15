@@ -11,6 +11,10 @@
 use serde::Serialize;
 use tauri::{PhysicalSize, WebviewWindow};
 
+pub fn default_anti_capture() -> bool {
+    true
+}
+
 pub const OVERLAY_ANCHOR_MARGIN_LOGICAL: f64 = 12.0;
 pub const MIN_OVERLAY_FIT_SCALE: f64 = 0.35;
 pub const MIN_PIXEL_RATIO: f64 = 0.5;
@@ -518,6 +522,7 @@ pub mod win32_overlay {
     use std::ffi::c_void;
     use tauri::WebviewWindow;
 
+    const WDA_NONE: u32 = 0;
     const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
     const SPI_GETWORKAREA: u32 = 0x0030;
     const MONITOR_DEFAULTTONEAREST: u32 = 2;
@@ -756,7 +761,7 @@ pub mod win32_overlay {
         primary_work_area()
     }
 
-    pub fn configure_overlay_window(window: &WebviewWindow, log_prefix: &str) {
+    pub fn configure_overlay_window(window: &WebviewWindow, log_prefix: &str, anti_capture: bool) {
         let Ok(raw_hwnd) = window.hwnd() else {
             return;
         };
@@ -765,13 +770,14 @@ pub mod win32_overlay {
             return;
         }
         unsafe {
-            // 排除在 WGC / DXGI / ScreenDC 截屏之外，确保图像识别零干扰；
             // 扩展窗口样式（WS_EX_NOACTIVATE / WS_EX_TRANSPARENT / VISIBLE）完全交由 Tauri/tao
             // 自身的 WindowState 维护，避免 set_ignore_cursor_events 与原生状态失步。
-            let ok = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            let affinity = if anti_capture { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+            let ok = SetWindowDisplayAffinity(hwnd, affinity);
             if ok == 0 {
                 log::warn!(
-                    "{log_prefix}: SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed"
+                    "{log_prefix}: SetWindowDisplayAffinity({affinity:#x}) failed: {}",
+                    std::io::Error::last_os_error()
                 );
             }
         }
@@ -886,7 +892,7 @@ pub mod win32_overlay {
         }
     }
 
-    pub fn configure_overlay_window(_window: &WebviewWindow, _log_prefix: &str) {}
+    pub fn configure_overlay_window(_window: &WebviewWindow, _log_prefix: &str, _anti_capture: bool) {}
 
     /// 返回 `true` 表示窗口当前已可见，或显示请求已成功提交给事件循环（实际显隐由后续 `is_visible()` 持续校验）。
     pub fn show_no_activate(window: &WebviewWindow) -> bool {

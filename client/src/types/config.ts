@@ -161,6 +161,7 @@ export interface DebugOverlaySettings {
   customY?: number;
   collapsed: boolean;
   clickThroughLocked: boolean;
+  antiCapture: boolean;
   /** 背景不透明度百分比（35–100，默认 86） */
   opacity: number;
   /** 是否显示 detail=True 的详细调试日志 */
@@ -175,6 +176,7 @@ export const defaultDebugOverlaySettings: DebugOverlaySettings = {
   position: 'top-left',
   collapsed: false,
   clickThroughLocked: false,
+  antiCapture: true,
   opacity: 86,
   showDetailLogs: true,
   maxLogLines: 60,
@@ -224,6 +226,7 @@ export function normalizeDebugOverlaySettings(
     customY,
     collapsed: Boolean(raw?.collapsed),
     clickThroughLocked: Boolean(raw?.clickThroughLocked),
+    antiCapture: raw?.antiCapture !== false,
     opacity,
     showDetailLogs:
       typeof raw?.showDetailLogs === 'boolean'
@@ -342,6 +345,7 @@ export interface FishingOverlaySettings {
   collapsed: boolean;
   /** 鼠标穿透锁定：true 全窗穿透（按住 Alt 悬停抬头临时解锁）；false 智能抬头交互 */
   clickThroughLocked: boolean;
+  antiCapture: boolean;
   /** 背景不透明度百分比（45-95，默认 84） */
   opacity: number;
 }
@@ -352,6 +356,7 @@ export const defaultFishingOverlaySettings: FishingOverlaySettings = {
   position: 'top-right',
   collapsed: false,
   clickThroughLocked: false,
+  antiCapture: true,
   opacity: 84,
 };
 

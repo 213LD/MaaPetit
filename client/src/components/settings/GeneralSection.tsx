@@ -539,6 +539,20 @@ export function GeneralSection() {
 
               {fishingOverlay.enabled && (
             <div className="px-4 py-4 border-t border-border bg-bg-canvas space-y-4">
+              <div className="flex items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-semibold text-text-primary">
+                    {t('settings.overlayAntiCapture')}
+                  </span>
+                  <HelpTip alwaysVisible content={t('settings.overlayAntiCaptureHint')} />
+                </div>
+                <SwitchButton
+                  ariaLabel={t('settings.overlayAntiCapture')}
+                  value={fishingOverlay.antiCapture}
+                  onChange={(v) => setFishingOverlay({ antiCapture: v })}
+                />
+              </div>
+
               {/* 1. 显示时机 */}
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-3">

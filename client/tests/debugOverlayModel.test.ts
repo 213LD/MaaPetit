@@ -16,6 +16,7 @@ import {
 
 describe('debugOverlayModel', () => {
   it('normalizes independent debugOverlay settings with safe bounds', () => {
+    expect(normalizeDebugOverlaySettings({ antiCapture: false }).antiCapture).toBe(false);
     expect(normalizeDebugOverlaySettings(undefined)).toEqual(defaultDebugOverlaySettings);
     expect(
       normalizeDebugOverlaySettings({
@@ -35,6 +36,7 @@ describe('debugOverlayModel', () => {
       customY: undefined,
       collapsed: false,
       clickThroughLocked: true,
+      antiCapture: true,
       opacity: 35,
       showDetailLogs: false,
       maxLogLines: 200,

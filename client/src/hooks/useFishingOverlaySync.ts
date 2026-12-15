@@ -93,6 +93,7 @@ interface FishingOverlaySyncPayload {
   customX: number | null;
   customY: number | null;
   collapsed: boolean;
+  antiCapture: boolean;
   clickThroughLocked: boolean;
   opacity: number;
   headerHeight: number;
@@ -239,6 +240,7 @@ export function useFishingOverlaySync(ready: boolean) {
       customX: fishingOverlay.customX ?? null,
       customY: fishingOverlay.customY ?? null,
       collapsed: fishingOverlay.collapsed,
+      antiCapture: fishingOverlay.antiCapture,
       clickThroughLocked: fishingOverlay.clickThroughLocked,
       opacity: fishingOverlay.opacity / 100,
       headerHeight: 36,
