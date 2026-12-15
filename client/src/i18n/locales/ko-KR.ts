@@ -4,6 +4,7 @@ export default {
     locateOnIslet: "강조",
     coinsAmount: "{{price}} 코인",
     creatureSearchPlaceholder: "생물 이름, 세트 또는 병음 검색",
+    creatureColPrice: "판매가",
     backTo: "{{label}}(으)로 돌아가기",
     whereShort: {
       hexia: "허샤",

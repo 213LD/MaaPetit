@@ -4,6 +4,7 @@ export default {
     locateOnIslet: "点亮",
     coinsAmount: "{{price}} 碎钱",
     creatureSearchPlaceholder: "搜索生物名称、套装或拼音",
+    creatureColPrice: "售价",
     backTo: "返回 {{label}}",
     whereShort: {
       hexia: "禾夏",

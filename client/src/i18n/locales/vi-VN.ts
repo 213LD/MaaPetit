@@ -6,6 +6,7 @@ export default {
     locateOnIslet: "Tô sáng",
     coinsAmount: "{{price}} xu",
     creatureSearchPlaceholder: "Tìm theo tên sinh vật hoặc bộ sưu tập",
+    creatureColPrice: "Giá bán",
     backTo: "Quay lại {{label}}",
     whereShort: {
       hexia: "Hexia",

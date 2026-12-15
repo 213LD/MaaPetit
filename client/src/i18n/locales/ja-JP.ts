@@ -4,6 +4,7 @@ export default {
     locateOnIslet: "ハイライト",
     coinsAmount: "{{price}} コイン",
     creatureSearchPlaceholder: "生き物の名前・セット・ピンインで検索",
+    creatureColPrice: "売価",
     backTo: "{{label}} に戻る",
     whereShort: {
       hexia: "禾夏",

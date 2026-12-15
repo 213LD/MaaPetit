@@ -4,6 +4,7 @@ export default {
     locateOnIslet: "Highlight",
     coinsAmount: "{{price}} coins",
     creatureSearchPlaceholder: "Search creature names, sets or pinyin",
+    creatureColPrice: "Price",
     backTo: "Back to {{label}}",
     whereShort: {
       hexia: "Hexia",
