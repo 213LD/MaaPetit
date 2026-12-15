@@ -53,8 +53,20 @@ export async function setWindowTitle(title: string) {
 /**
  * 设置窗口大小（逻辑像素）
  */
-export async function setWindowSize(width: number, height: number) {
-  if (!isValidWindowSize(width, height)) {
+export async function setWindowSize(
+  width: number,
+  height: number,
+  options?: { allowBelowMin?: boolean },
+) {
+  const valid = options?.allowBelowMin
+    ? Number.isFinite(width) &&
+      Number.isFinite(height) &&
+      width >= 1 &&
+      height >= 1 &&
+      width <= MAX_WINDOW_WIDTH &&
+      height <= MAX_WINDOW_HEIGHT
+    : isValidWindowSize(width, height);
+  if (!valid) {
     log.warn('窗口大小无效，跳过设置:', { width, height });
     return;
   }

@@ -85,6 +85,7 @@ import {
   focusWindow,
   showWindow,
 } from '@/utils/windowUtils';
+import { resolveRestoredWindowBounds } from '@/utils/windowBounds';
 import { LoadingScreen } from './components/app';
 import { useRunResultNotifier } from '@/utils/useRunResultNotifier';
 import { useRadiantCatchNotifier } from '@/utils/useRadiantCatchNotifier';
@@ -652,46 +653,79 @@ function App() {
         });
       }
 
-      // 应用保存的窗口大小和位置
-      if (config.settings.windowSize) {
-        const { width, height } = config.settings.windowSize;
-        if (isValidWindowSize(width, height)) {
-          await setWindowSize(width, height);
-        } else {
-          log.warn('保存的窗口大小无效，已回退默认值:', { width, height });
-          setWindowSizeStore(defaultWindowSize);
-          await setWindowSize(defaultWindowSize.width, defaultWindowSize.height);
-        }
-      }
-      if (config.settings.windowPosition && isTauri()) {
-        const { x, y } = config.settings.windowPosition;
-        // 先检查位置是否在可见显示器范围内
+      // 应用保存的窗口大小和位置（按目标显示器 workArea 钳制尺寸与坐标，避免越界或被任务栏遮挡）
+      if (isTauri()) {
         try {
-          const { getCurrentWindow, availableMonitors } = await import('@tauri-apps/api/window');
-          const monitors = await availableMonitors();
-          // monitor.position/size 与保存的坐标均为物理像素，直接比较
-          // 允许窗口左上角稍微超出屏幕边缘（标题栏仍可见）
-          const isOnScreen = monitors.some((m) => {
-            const mx = m.position.x;
-            const my = m.position.y;
-            const mw = m.size.width;
-            const mh = m.size.height;
-            return x >= mx - 100 && x < mx + mw && y >= my - 50 && y < my + mh;
+          const { getCurrentWindow, availableMonitors, primaryMonitor } = await import(
+            '@tauri-apps/api/window'
+          );
+          const currentWindow = getCurrentWindow();
+          const [monitors, primary, frameInset] = await Promise.all([
+            availableMonitors(),
+            primaryMonitor().catch(() => null),
+            Promise.all([currentWindow.outerSize(), currentWindow.innerSize()])
+              .then(([outer, inner]) => ({
+                width: Math.max(0, outer.width - inner.width),
+                height: Math.max(0, outer.height - inner.height),
+              }))
+              .catch(() => ({ width: 0, height: 0 })),
+          ]);
+          const bounds = resolveRestoredWindowBounds({
+            savedSize: config.settings.windowSize,
+            savedPosition: config.settings.windowPosition,
+            defaultSize: defaultWindowSize,
+            monitors,
+            primaryMonitor: primary,
+            frameInset,
           });
-          if (isOnScreen) {
-            await setWindowPosition(x, y);
+
+          if (
+            config.settings.windowSize &&
+            !isValidWindowSize(config.settings.windowSize.width, config.settings.windowSize.height)
+          ) {
+            log.warn('保存的窗口大小无效，已回退默认值:', config.settings.windowSize);
+          }
+
+          await setWindowSize(bounds.size.width, bounds.size.height, { allowBelowMin: true });
+          if (bounds.sizeAdjusted) {
+            setWindowSizeStore(bounds.size);
+          }
+
+          if (bounds.position) {
+            await setWindowPosition(bounds.position.x, bounds.position.y);
+            if (bounds.centered) {
+              setWindowPositionStore(undefined);
+            } else if (bounds.positionAdjusted) {
+              setWindowPositionStore(bounds.position);
+            }
           } else {
             await getCurrentWindow().center();
             setWindowPositionStore(undefined);
           }
         } catch (err) {
-          log.warn('检查窗口位置失败，居中显示:', err);
+          log.warn('恢复窗口大小或位置失败，回退默认尺寸并居中显示:', err);
+          const fallbackSize =
+            config.settings.windowSize &&
+            isValidWindowSize(config.settings.windowSize.width, config.settings.windowSize.height)
+              ? config.settings.windowSize
+              : defaultWindowSize;
+          if (fallbackSize === defaultWindowSize && config.settings.windowSize) {
+            setWindowSizeStore(defaultWindowSize);
+          }
+          await setWindowSize(fallbackSize.width, fallbackSize.height);
           try {
             const { getCurrentWindow } = await import('@tauri-apps/api/window');
             await getCurrentWindow().center();
+            setWindowPositionStore(undefined);
           } catch {
             // 浏览器环境忽略
           }
+        }
+      } else if (config.settings.windowSize) {
+        const { width, height } = config.settings.windowSize;
+        if (!isValidWindowSize(width, height)) {
+          log.warn('保存的窗口大小无效，已回退默认值:', { width, height });
+          setWindowSizeStore(defaultWindowSize);
         }
       }
 
