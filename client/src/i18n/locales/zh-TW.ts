@@ -21,6 +21,7 @@ export default {
     recipeCollectionPill: "食譜收集",
     creatureCollectionPill: "生物收集",
     isletVisitPill: "星嶼探訪",
+    starseaColStatus: "探訪狀態",
     "candidateFormula": "候選配方",
     "freeCooking": "自由烹飪",
     "isletTierEstimate": "該島檔次未核實，圖中為常見比例。",

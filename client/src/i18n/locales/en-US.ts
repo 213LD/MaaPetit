@@ -21,6 +21,7 @@ export default {
     recipeCollectionPill: "Recipes",
     creatureCollectionPill: "Creatures",
     isletVisitPill: "Islets Visited",
+    starseaColStatus: "Status",
     "candidateFormula": "Candidate formula",
     "freeCooking": "Free cooking",
     "isletTierEstimate": "This islet’s rates are unverified. The chart shows the usual distribution.",

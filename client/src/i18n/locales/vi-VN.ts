@@ -23,6 +23,7 @@ export default {
     recipeCollectionPill: "Công thức",
     creatureCollectionPill: "Sinh vật",
     isletVisitPill: "Đảo nhỏ đã ghé",
+    starseaColStatus: "Trạng thái",
     "candidateFormula": "Công thức ứng viên",
     "freeCooking": "Nấu ăn tự do",
     "isletTierEstimate": "Tỷ lệ của đảo nhỏ này chưa được xác minh. Biểu đồ hiển thị phân bố thông thường.",

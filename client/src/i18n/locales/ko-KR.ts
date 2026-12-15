@@ -21,6 +21,7 @@ export default {
     recipeCollectionPill: "레시피",
     creatureCollectionPill: "생물 수집",
     isletVisitPill: "별섬 탐방",
+    starseaColStatus: "탐방 상태",
     "candidateFormula": "후보 조합",
     "freeCooking": "자유 요리",
     "isletTierEstimate": "이 섬의 비율은 확인 중입니다. 차트는 일반적인 비율을 표시합니다.",

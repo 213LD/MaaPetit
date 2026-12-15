@@ -27,7 +27,6 @@ import { useIsMobile } from '@/hooks/useIsMobile';
 import { MobileSheet } from './shell/MobileSheet';
 import {
   HandbookCard,
-  HandbookMark,
   HandbookChoice,
   HandbookLink,
   HandbookModal,
@@ -42,6 +41,16 @@ import { StarseaMap } from './handbook/StarseaMap';
 
 const IDS = new Set(isletById.keys());
 type StarView = 'map' | 'grid' | 'list';
+
+function starseaThumbClass(plus: boolean | undefined, highlighted: boolean) {
+  if (highlighted) {
+    return 'bg-[var(--mp-accent-soft)] border-[var(--mp-selected-border)]';
+  }
+  if (plus) {
+    return 'bg-[#fff8e6] border-[#f3d796] dark:bg-[rgba(245,177,74,0.14)] dark:border-[rgba(245,177,74,0.38)]';
+  }
+  return 'bg-[#edf5ff] border-[#c5ddfc] dark:bg-[rgba(96,165,250,0.16)] dark:border-[rgba(96,165,250,0.36)]';
+}
 
 interface Props {
   open: boolean;
@@ -765,7 +774,7 @@ export function StarseaWorkbenchModal({
         <div className="flex-1 min-h-0 flex overflow-hidden">
           {/* Left Stage: Search + Region visited count + Option B Map (or Grid/List for encounters) */}
           <div className="flex-1 min-w-0 flex flex-col overflow-y-auto px-3 py-3 md:px-6 md:py-4 gap-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="rounded-[10px] border border-border bg-bg-elevated px-3.5 py-2.5 shadow-[var(--mp-card-shadow)] flex flex-wrap items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2.5 flex-1 min-w-[200px] max-w-[360px]">
                 <HandbookSearch
                   value={query}
@@ -818,7 +827,7 @@ export function StarseaWorkbenchModal({
               />
             ) : visible.length ? (
               effectiveView === 'grid' ? (
-                <div className={handbookGrid}>
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(285px,1fr))] gap-4 pt-2 pr-2 items-stretch" data-starsea-grid="true">
                   {visible.map((item) => {
                     const displayName = handbookName(item.names, locale);
                     const iconName = starItems[item.specialties[0]?.itemId]?.['zh-CN'] ?? item.names['zh-CN'];
@@ -828,99 +837,300 @@ export function StarseaWorkbenchModal({
                     const typeLabel = isHl
                       ? t('handbook.highlightMap')
                       : t(`handbook.labels.${item.type}`, { defaultValue: item.type });
+                    const specialtyNames = item.specialties
+                      .slice(0, 2)
+                      .map((spec) => {
+                        const entry = starItems[spec.itemId];
+                        return entry ? handbookName(entry, locale) : '';
+                      })
+                      .filter(Boolean);
 
                     return (
-                      <article
-                        key={item.id}
-                        className={clsx(
-                          'mp-dex-card mp-starsea-aurora',
-                          isHl && '!border-accent ring-1 ring-accent/35',
-                        )}
-                        onMouseMove={(e) => {
-                          const rect = e.currentTarget.getBoundingClientRect();
-                          e.currentTarget.style.setProperty('--mx', `${e.clientX - rect.left}px`);
-                          e.currentTarget.style.setProperty('--my', `${e.clientY - rect.top}px`);
-                        }}
-                      >
-                        <div className="mp-dex-card-top">
-                          <div className="mp-dex-thumb !bg-bg-tertiary/80 ring-1 ring-border">
-                            <HandbookItemIcon name={iconName} size={40} className="!bg-transparent" />
-                          </div>
-                          <div className="mp-dex-card-info">
-                            <button
-                              type="button"
-                              onClick={() => setSelected(item.id)}
-                              className="mp-dex-card-title text-left after:absolute after:inset-0 after:rounded-[8px]"
+                      <div key={item.id} className="relative @container min-w-0 flex flex-col">
+                        <button
+                          type="button"
+                          aria-pressed={isVisited}
+                          aria-label={`${t('handbook.markVisited')} · ${displayName}`}
+                          title={`${t('handbook.markVisited')} · ${displayName}`}
+                          onClick={() => toggle(item.id)}
+                          className={clsx(
+                            'absolute -top-[7px] -right-[7px] z-20 w-[26px] h-[26px] rounded-full inline-flex items-center justify-center transition-colors cursor-pointer',
+                            isVisited
+                              ? 'bg-accent text-on-accent shadow-[0_2px_6px_rgba(0,0,0,0.22)]'
+                              : 'bg-bg-elevated border border-border text-text-muted hover:border-accent hover:text-text-primary shadow-[0_1px_3px_rgba(15,23,42,0.08)] dark:border-border-strong dark:shadow-[0_2px_6px_rgba(0,0,0,0.35)]',
+                          )}
+                        >
+                          <Check size={14} strokeWidth={2.6} />
+                        </button>
+
+                        <article
+                          data-starsea-card={item.id}
+                          className={clsx(
+                            'mp-starsea-aurora flex-1 min-w-0 rounded-[10px] border border-border py-3.5 px-[clamp(14px,5cqi,18px)] shadow-[var(--mp-card-shadow)] flex flex-col gap-3',
+                            isHl && '!border-accent ring-1 ring-accent/35',
+                          )}
+                          onMouseMove={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            e.currentTarget.style.setProperty('--mx', `${e.clientX - rect.left}px`);
+                            e.currentTarget.style.setProperty('--my', `${e.clientY - rect.top}px`);
+                          }}
+                        >
+                          <div className="flex items-start gap-[clamp(16px,5.5cqi,20px)] min-w-0">
+                            <div
+                              className={clsx(
+                                'w-[72px] h-[72px] rounded-[10px] p-1 border shrink-0 inline-flex items-center justify-center overflow-hidden',
+                                starseaThumbClass(item.plus, isHl),
+                              )}
                             >
-                              {displayName}
-                            </button>
-                            <div className="mp-dex-card-meta">
-                              <span className={clsx('mp-pill', isHl ? 'accent' : 'neutral')}>
-                                {typeLabel}
-                              </span>
-                              {item.plus && <span className="mp-pill gold">{t('handbook.advancedIslet')}</span>}
+                              <HandbookItemIcon name={iconName} size={64} className="!bg-transparent" />
+                            </div>
+                            <div className="flex-1 min-w-0 min-h-[72px] pt-[1px] flex flex-col gap-[5px]">
+                              <button
+                                type="button"
+                                onClick={() => setSelected(item.id)}
+                                className="text-[16px] font-bold leading-[22px] text-text-primary pr-3.5 truncate text-left after:absolute after:inset-0 after:rounded-[10px]"
+                              >
+                                {displayName}
+                              </button>
+                              <div className="flex items-center gap-1 whitespace-nowrap overflow-hidden">
+                                <span
+                                  className={clsx(
+                                    'inline-flex items-center px-[5px] py-[1.5px] rounded-[4px] text-[11px] leading-[15px] shrink-0',
+                                    isHl
+                                      ? 'bg-[var(--mp-accent-soft)] text-accent font-semibold'
+                                      : 'bg-bg-panel text-text-secondary font-medium',
+                                  )}
+                                >
+                                  {typeLabel}
+                                </span>
+                                {item.plus && (
+                                  <span className="inline-flex items-center px-[5px] py-[1.5px] rounded-[4px] bg-[#fff8e6] text-[#925c0b] dark:bg-[rgba(245,177,74,0.14)] dark:text-[#f7ca7c] text-[11px] leading-[15px] font-semibold shrink-0">
+                                    {t('handbook.advancedIslet')}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1 min-h-[18px] whitespace-nowrap overflow-hidden">
+                                {specialtyNames.length > 0 ? (
+                                  specialtyNames.map((specName) => (
+                                    <span
+                                      key={specName}
+                                      className="inline-flex items-center px-[5px] py-[1.5px] rounded-[4px] border border-border/80 bg-bg-canvas/80 text-[11px] leading-[15px] text-text-secondary truncate max-w-[110px]"
+                                    >
+                                      {specName}
+                                    </span>
+                                  ))
+                                ) : (
+                                  <span className="text-[11.5px] text-text-muted truncate">
+                                    {getRegion(item.region ?? 'encounter')}
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           </div>
-                          <div className="relative z-10">
-                            <HandbookMark
-                              checked={isVisited}
-                              label={`${t('handbook.markVisited')} · ${displayName}`}
-                              onToggle={() => toggle(item.id)}
-                            />
+
+                          <div className="mt-auto pt-[9px] border-t border-border/60 flex flex-col gap-2">
+                            <div className="flex items-center justify-between gap-2 text-[11.5px] leading-4 text-text-secondary tabular-nums">
+                              <span className="font-semibold text-text-primary">
+                                {t('handbook.creatureCount', { count: creatureCount })}
+                              </span>
+                              <span
+                                className={clsx(
+                                  'inline-flex items-center h-6 px-2 rounded-[4px] text-[11.5px] font-semibold shrink-0',
+                                  isVisited
+                                    ? 'bg-success/15 text-success'
+                                    : 'bg-bg-panel text-text-muted font-medium',
+                                )}
+                              >
+                                {isVisited ? t('handbook.visited') : t('handbook.notVisited')}
+                              </span>
+                            </div>
+
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-bg-tertiary">
+                              <div
+                                className="h-full rounded-full transition-all duration-300"
+                                style={{
+                                  width: isVisited ? '100%' : '18%',
+                                  background: isVisited
+                                    ? 'var(--color-success, #10b981)'
+                                    : 'linear-gradient(90deg, var(--color-accent), #a855f7)',
+                                }}
+                              />
+                            </div>
                           </div>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-2 pt-1 text-xs text-text-secondary">
-                          <span>{t('handbook.creatureCount', { count: creatureCount })}</span>
-                          <span
-                            className={clsx(
-                              'rounded-full px-2 py-0.5 text-[11px] font-semibold',
-                              isVisited
-                                ? 'bg-success/15 text-success'
-                                : 'bg-bg-tertiary text-text-muted',
-                            )}
-                          >
-                            {isVisited ? t('handbook.visited') : t('handbook.notVisited')}
-                          </span>
-                        </div>
-
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-bg-tertiary">
-                          <div
-                            className="h-full rounded-full transition-all duration-300"
-                            style={{
-                              width: isVisited ? '100%' : '18%',
-                              background: isVisited
-                                ? 'var(--color-success, #10b981)'
-                                : 'linear-gradient(90deg, var(--color-accent), #a855f7)',
-                            }}
-                          />
-                        </div>
-                      </article>
+                        </article>
+                      </div>
                     );
                   })}
                 </div>
               ) : (
-                <div className="space-y-2">
-                  {visible.map((item) => (
-                    <HandbookCard
-                      key={item.id}
-                      name={handbookName(item.names, locale)}
-                      icon={starItems[item.specialties[0]?.itemId]?.['zh-CN'] ?? item.names['zh-CN']}
-                      layout="list"
-                      badge={
-                        highlighted.has(item.id)
-                          ? t('handbook.highlightMap')
-                          : t(`handbook.labels.${item.type}`, { defaultValue: item.type })
-                      }
-                      subtitle={t('handbook.creatureCount', { count: getIsletCreatureCount(item) })}
-                      onOpen={() => setSelected(item.id)}
-                      mark={{
-                        checked: owned.has(item.id),
-                        label: `${t('handbook.markVisited')} · ${handbookName(item.names, locale)}`,
-                        onToggle: () => toggle(item.id),
-                      }}
-                    />
-                  ))}
+                <div className="@container w-full" data-starsea-list-stage="true">
+                  <div className="hidden @[940px]:grid @[940px]:grid-cols-[262px_minmax(0,1fr)_110px_92px_38px] @[1120px]:grid-cols-[292px_minmax(0,1fr)_124px_104px_40px] @[1400px]:grid-cols-[332px_minmax(0,1fr)_140px_116px_44px] items-center gap-3 @[1120px]:gap-3.5 @[1400px]:gap-5 px-3.5 @[1120px]:px-4 @[1400px]:px-5 pt-0.5 pb-1.5 text-[11px] font-semibold text-text-muted">
+                    <span>{t('handbook.starsea')}</span>
+                    <span>{t('handbook.specialties')}</span>
+                    <span className="text-right">{t('handbook.creatures')}</span>
+                    <span className="text-right">{t('handbook.starseaColStatus')}</span>
+                    <span className="text-center">{t('handbook.visited')}</span>
+                  </div>
+                  <div className="flex flex-col gap-3.5 @[940px]:gap-2 pt-2 pr-2 @[940px]:pt-0 @[940px]:pr-0">
+                    {visible.map((item) => {
+                      const displayName = handbookName(item.names, locale);
+                      const iconName = starItems[item.specialties[0]?.itemId]?.['zh-CN'] ?? item.names['zh-CN'];
+                      const isVisited = owned.has(item.id);
+                      const isHl = highlighted.has(item.id);
+                      const creatureCount = getIsletCreatureCount(item);
+                      const typeLabel = isHl
+                        ? t('handbook.highlightMap')
+                        : t(`handbook.labels.${item.type}`, { defaultValue: item.type });
+                      const specialtyNames = item.specialties
+                        .slice(0, 3)
+                        .map((spec) => {
+                          const entry = starItems[spec.itemId];
+                          return entry ? handbookName(entry, locale) : '';
+                        })
+                        .filter(Boolean);
+                      const checkBtnClass = clsx(
+                        'w-[26px] h-[26px] rounded-full inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer',
+                        isVisited
+                          ? 'bg-accent text-on-accent shadow-[0_2px_6px_rgba(0,0,0,0.22)]'
+                          : 'bg-bg-elevated border border-border text-text-muted hover:border-accent hover:text-text-primary shadow-[0_1px_3px_rgba(15,23,42,0.08)] dark:border-border-strong dark:shadow-[0_2px_6px_rgba(0,0,0,0.35)]',
+                      );
+
+                      return (
+                        <article
+                          key={item.id}
+                          data-starsea-list-row={item.id}
+                          className={clsx(
+                            'relative min-w-0 rounded-[10px] border border-border bg-bg-elevated shadow-[var(--mp-card-shadow)] hover:border-border-strong transition-colors py-3.5 px-4 @[940px]:py-2.5 @[940px]:px-3.5 @[1120px]:px-4 @[1400px]:px-5 flex flex-col gap-3 @[940px]:grid @[940px]:grid-cols-[262px_minmax(0,1fr)_110px_92px_38px] @[1120px]:grid-cols-[292px_minmax(0,1fr)_124px_104px_40px] @[1400px]:grid-cols-[332px_minmax(0,1fr)_140px_116px_44px] @[940px]:items-center @[940px]:gap-3 @[1120px]:gap-3.5 @[1400px]:gap-5',
+                            isHl && '!border-accent ring-1 ring-accent/35',
+                          )}
+                        >
+                          <button
+                            type="button"
+                            aria-pressed={isVisited}
+                            aria-label={`${t('handbook.markVisited')} · ${displayName}`}
+                            title={`${t('handbook.markVisited')} · ${displayName}`}
+                            onClick={() => toggle(item.id)}
+                            className={clsx(checkBtnClass, 'absolute -top-[7px] -right-[7px] z-10 @[940px]:hidden')}
+                          >
+                            <Check size={14} strokeWidth={2.6} />
+                          </button>
+
+                          <div className="flex items-start gap-4 @[940px]:gap-3 min-w-0">
+                            <div
+                              className={clsx(
+                                'w-[72px] h-[72px] rounded-[10px] p-1 @[940px]:w-[50px] @[940px]:h-[50px] @[1120px]:w-[54px] @[1120px]:h-[54px] @[1400px]:w-[58px] @[1400px]:h-[58px] @[940px]:rounded-[9px] @[940px]:p-[3px] shrink-0 border inline-flex items-center justify-center overflow-hidden',
+                                starseaThumbClass(item.plus, isHl),
+                              )}
+                            >
+                              <HandbookItemIcon name={iconName} size={64} className="!w-full !h-full !bg-transparent" />
+                            </div>
+                            <div className="flex-1 min-w-0 pt-[1px] flex flex-col gap-[5px]">
+                              <button
+                                type="button"
+                                onClick={() => setSelected(item.id)}
+                                className="text-[16px] @[940px]:text-[15px] font-bold leading-[22px] @[940px]:leading-5 text-text-primary pr-3.5 @[940px]:pr-0 truncate text-left after:absolute after:inset-0 after:rounded-[10px]"
+                              >
+                                {displayName}
+                              </button>
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span
+                                  className={clsx(
+                                    'inline-flex items-center px-[5px] py-[1.5px] rounded-[4px] text-[11px] leading-[15px]',
+                                    isHl
+                                      ? 'bg-[var(--mp-accent-soft)] text-accent font-semibold'
+                                      : 'bg-bg-panel text-text-secondary font-medium',
+                                  )}
+                                >
+                                  {typeLabel}
+                                </span>
+                                {item.plus && (
+                                  <span className="inline-flex items-center px-[5px] py-[1.5px] rounded-[4px] bg-[#fff8e6] text-[#925c0b] dark:bg-[rgba(245,177,74,0.14)] dark:text-[#f7ca7c] text-[11px] leading-[15px] font-semibold">
+                                    {t('handbook.advancedIslet')}
+                                  </span>
+                                )}
+                              </div>
+                              {specialtyNames.length > 0 && (
+                                <div
+                                  data-starsea-l2-specs={item.id}
+                                  className="flex @[940px]:hidden flex-wrap items-center gap-1"
+                                >
+                                  {specialtyNames.slice(0, 2).map((specName) => (
+                                    <span
+                                      key={specName}
+                                      className="inline-flex items-center px-[5px] py-[1.5px] rounded-[4px] border border-border/80 bg-bg-canvas/80 text-[11px] leading-[15px] text-text-secondary truncate max-w-[110px]"
+                                    >
+                                      {specName}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="hidden @[940px]:flex items-center flex-wrap gap-1.5 min-w-0">
+                            {specialtyNames.length > 0 ? (
+                              specialtyNames.map((specName) => (
+                                <span
+                                  key={specName}
+                                  className="inline-flex items-center h-6 px-2 rounded-[4px] border border-border bg-bg-canvas text-[11.5px] font-medium text-text-primary whitespace-nowrap"
+                                >
+                                  {specName}
+                                </span>
+                              ))
+                            ) : (
+                              <span className="text-[11.5px] text-text-muted">—</span>
+                            )}
+                          </div>
+
+                          <div className="hidden @[940px]:block text-right text-[12.5px] font-semibold text-text-primary tabular-nums whitespace-nowrap">
+                            {t('handbook.creatureCount', { count: creatureCount })}
+                          </div>
+
+                          <div className="hidden @[940px]:flex justify-end">
+                            <span
+                              className={clsx(
+                                'inline-flex items-center h-6 px-2 rounded-[4px] text-[11.5px] whitespace-nowrap',
+                                isVisited
+                                  ? 'bg-success/15 text-success font-semibold'
+                                  : 'bg-bg-panel text-text-muted font-medium',
+                              )}
+                            >
+                              {isVisited ? t('handbook.visited') : t('handbook.notVisited')}
+                            </span>
+                          </div>
+
+                          <div className="hidden @[940px]:flex items-center justify-end relative z-10">
+                            <button
+                              type="button"
+                              aria-pressed={isVisited}
+                              aria-label={`${t('handbook.markVisited')} · ${displayName}`}
+                              title={`${t('handbook.markVisited')} · ${displayName}`}
+                              onClick={() => toggle(item.id)}
+                              className={checkBtnClass}
+                            >
+                              <Check size={14} strokeWidth={2.6} />
+                            </button>
+                          </div>
+
+                          <div className="mt-auto pt-[9px] border-t border-border/60 flex @[940px]:hidden items-center justify-between gap-2 text-[11.5px] leading-4 text-text-secondary tabular-nums">
+                            <span className="font-semibold text-text-primary">
+                              {t('handbook.creatureCount', { count: creatureCount })}
+                            </span>
+                            <span
+                              className={clsx(
+                                'inline-flex items-center h-6 px-2 rounded-[4px] text-[11.5px] shrink-0',
+                                isVisited
+                                  ? 'bg-success/15 text-success font-semibold'
+                                  : 'bg-bg-panel text-text-muted font-medium',
+                              )}
+                            >
+                              {isVisited ? t('handbook.visited') : t('handbook.notVisited')}
+                            </span>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
                 </div>
               )
             ) : (

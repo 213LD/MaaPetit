@@ -21,6 +21,7 @@ export default {
     recipeCollectionPill: "レシピ収集",
     creatureCollectionPill: "生き物収集",
     isletVisitPill: "星島探訪",
+    starseaColStatus: "探訪状態",
     "candidateFormula": "候補レシピ",
     "freeCooking": "自由調理",
     "isletTierEstimate": "この島の比率は未確認です。図は一般的な比率です。",
