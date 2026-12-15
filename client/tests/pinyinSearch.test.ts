@@ -8,10 +8,44 @@ import { creatures, filterCreatures, type CreatureFilters } from '@/utils/handbo
 import { filterNeighbors, neighbors } from '@/utils/handbookNeighbors';
 import { filterIslets, islets, starItems } from '@/utils/handbookStarsea';
 import { MATERIAL_PRICES, searchMaterials } from '@/utils/materialPrices';
-import { matchesPinyinQuery, matchesPinyinText } from '@/utils/pinyinSearch';
+import { isPinyinSearchQuery, matchesPinyinQuery, matchesPinyinText } from '@/utils/pinyinSearch';
 import { filterClientItems } from '@/components/aggregator/aggregatorUtils';
 
 describe('pinyinSearch core matching', () => {
+  it('uses local pinyin filtering for shop initials and keeps IDs on server search', () => {
+    expect(isPinyinSearchQuery('xm')).toBe(true);
+    expect(isPinyinSearchQuery('时yt')).toBe(true);
+    expect(isPinyinSearchQuery('x')).toBe(false);
+    expect(isPinyinSearchQuery('AB12CD34')).toBe(false);
+    expect(isPinyinSearchQuery('ab12cd34')).toBe(false);
+    expect(isPinyinSearchQuery('ABCDEFGH')).toBe(false);
+    expect(isPinyinSearchQuery('huanggua')).toBe(true);
+    expect(isPinyinSearchQuery('fenyueji')).toBe(true);
+    expect(isPinyinSearchQuery('baiyueji')).toBe(true);
+    expect(isPinyinSearchQuery('xiangcai')).toBe(true);
+    expect(isPinyinSearchQuery('lü')).toBe(true);
+    expect(isPinyinSearchQuery('lv')).toBe(true);
+    expect(isPinyinSearchQuery('ü')).toBe(false);
+    expect(isPinyinSearchQuery('小麦')).toBe(false);
+    expect(matchesPinyinText('绿向日葵', 'lü')).toBe(true);
+    expect(filterClientItems('shop', [
+      { id: 1, item_name: '小麦', author_name: '云果' },
+      { id: 2, item_name: '水稻', author_name: '阿莱' },
+    ] as never, { search: 'xm' }).map((item) => item.id)).toEqual([1]);
+    expect(filterClientItems('shop', [
+      { id: 3, item_name: '水稻', description: '可去小麦田采集' },
+      { id: 4, item_name: '水稻', description: '可去池塘采集' },
+    ] as never, { search: 'xiaomaitian' }).map((item) => item.id)).toEqual([3]);
+    expect(filterClientItems('consignment', [
+      { id: 5, item_name: '时鱼汤' },
+      { id: 6, item_name: '水稻' },
+    ] as never, { search: 'syt' }).map((item) => item.id)).toEqual([5]);
+    expect(filterClientItems('wanted', [
+      { id: 7, item_name: '黑绒月季' },
+      { id: 8, item_name: '小麦' },
+    ] as never, { search: 'hryj' }).map((item) => item.id)).toEqual([7]);
+  });
+
   it('supports initials, full pinyin, partial syllable prefix, spaced pinyin, and mixed Chinese+pinyin', () => {
     expect(matchesPinyinText('时鱼汤', 'syt')).toBe(true);
     expect(matchesPinyinText('时鱼汤', 'SYT')).toBe(true);

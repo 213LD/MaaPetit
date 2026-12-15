@@ -45,6 +45,24 @@ const PINYIN_MATCH_OPTIONS = {
 } as const;
 
 /**
+ * Aggregator list endpoints use literal server-side search, so Latin pinyin
+ * and mixed Han/pinyin queries must be filtered against unsearched results.
+ * Keep single-letter input, digit-bearing star codes, and uppercase
+ * eight-letter star codes on the server so those searches retain backend
+ * pagination, while allowing 8-letter lowercase full pinyin (e.g. `huanggua`)
+ * to match locally. English nicknames and lowercase star codes can use the
+ * explicit server-search fallback exposed by the aggregator UI.
+ */
+export function isPinyinSearchQuery(query: string): boolean {
+  const normalized = query.normalize('NFKC').trim();
+  if (!normalized || /\d/.test(normalized) || !/\p{Script=Latin}/u.test(normalized)) return false;
+  if (/^[A-Z]{8}$/.test(normalized)) return false;
+  if (!/^[\p{Script=Han}\p{Script=Latin}\s]+$/u.test(normalized)) return false;
+  const latinLetters = normalized.match(/\p{Script=Latin}/gu)?.length ?? 0;
+  return latinLetters >= 2 || /\p{Script=Han}/u.test(normalized);
+}
+
+/**
  * 收集文本中除索引 0 以外的词起始位置，避免拼音首字母跨词腰误命中
  * （例如 `yg` 不应匹配「钓[鱼高]手」，但仍可匹配「云果」「通过云果获得食谱」「大花马齿苋」的 `mcx`）。
  */

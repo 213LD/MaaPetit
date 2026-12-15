@@ -151,7 +151,7 @@ export function filterAggregatorWindowItems(endpoint: AggregatorEndpoint, data: 
 function present(r: AggregatorFetchResponse, n: ReturnType<typeof normalizeAggregatorRequest>): AggregatorFetchResponse {
   const data = r.data as Record<string, unknown>;
   if (!n.habitat || !Array.isArray(data?.items)) return r;
-  const items = data.items.filter(item => !n.search || matchesPinyinQuery(n.search, ...['item_name', 'author_name', 'star_code', 'author_uid', 'catalog_category', 'notes'].map(key => String((item as Record<string, unknown>)?.[key] ?? ''))));
+  const items = data.items.filter(item => !n.search || matchesPinyinQuery(n.search, ...['item_name', 'author_name', 'star_code', 'author_uid', 'catalog_category', 'notes', 'description'].map(key => String((item as Record<string, unknown>)?.[key] ?? ''))));
   const total = items.length;
   return { ...r, data: { ...data, items: items.slice((n.page - 1) * n.limit, n.page * n.limit), pagination: { page: n.page, limit: n.limit, total, totalPages: Math.ceil(total / n.limit) } } };
 }

@@ -281,12 +281,17 @@ export function filterClientItems(
   }
 
   const keyword = (options.search ?? '').trim().toLowerCase();
-  if (keyword && (channel === 'vegetable_price' || channel === 'featured_flower')) {
+  if (keyword && ['shop', 'consignment', 'wanted', 'vegetable_price', 'featured_flower'].includes(channel)) {
     list = list.filter((item) => {
       const fields = [
+        typeof item.item_name === 'string' ? item.item_name : '',
         getItemStarCode(item),
         getItemAuthorName(item),
         getItemAuthorUid(item),
+        typeof item.catalog_category === 'string' ? item.catalog_category : '',
+        typeof item.catalog_quality === 'string' ? item.catalog_quality : '',
+        typeof item.notes === 'string' ? item.notes : '',
+        typeof item.description === 'string' ? item.description : '',
         typeof item.flower === 'string' ? item.flower : '',
         typeof item.crops_data === 'string' ? item.crops_data : '',
         typeof item.related_name === 'string' ? item.related_name : '',

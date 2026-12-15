@@ -32,6 +32,7 @@ import { AGGREGATOR_VEGETABLE_PRICE_SUBSCRIPTIONS_UPDATED, loadAggregatorVegetab
 import type { AggregatorVegetablePriceSubscription } from './aggregator/aggregatorVegetablePriceSubscriptions';
 import { SelectDropdown } from './ui/SelectDropdown';
 import { getAggregatorErrorKey, getVegetableReportTarget } from './aggregator/aggregatorUtils';
+import { isPinyinSearchQuery } from '@/utils/pinyinSearch';
 
 type Overlay = { type: 'identity' } | { type: 'my_posts' } | { type: 'publish' } | { type: 'confirm'; item: AggregatorItem; action: AggregatorMutateRequest } | { type: 'help'; item: AggregatorItem } | { type: 'offers'; item: AggregatorItem } | { type: 'matches'; items: AggregatorItem[] } | { type: 'report_risk'; item: AggregatorItem } | null;
 type AggregatorPanel = 'channel' | 'favorites' | 'subscriptions' | 'priceSubscriptions';
@@ -47,6 +48,7 @@ export default function AggregatorPage() {
   const notificationConfigured = getConfiguredExternalNotificationConfigs(externalNotification).length > 0;
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [channel, setChannel] = useState<AggregatorChannel>('shop'), [search, setSearch] = useState(''), [debounced, setDebounced] = useState('');
+  const [serverSearchFallback, setServerSearchFallback] = useState(false);
   const [page, setPage] = useState(1), [limit, setLimit] = useState(24), [crop, setCrop] = useState(''), [flower, setFlower] = useState(''), [habitat, setHabitat] = useState(false), [order, setOrder] = useState<'asc' | 'desc'>('desc');
   const [view, setView] = useState<AggregatorViewMode>(loadSavedViewMode), [hiddenIds, setHiddenIds] = useState(getHiddenConsignmentIds), [offerIds, setOfferIds] = useState(getMyWantedOfferIds);
   const [favorites, setFavorites] = useState(loadAggregatorFavorites), [activePanel, setActivePanel] = useState<AggregatorPanel>('channel');
@@ -63,22 +65,29 @@ export default function AggregatorPage() {
   const confirmedLikes = useRef(new Set(initialLikes));
   const [liked, setLiked] = useState(() => new Set(initialLikes));
   useEffect(() => { const timer = window.setTimeout(() => { setDebounced(search.trim()); setPage(1); }, 350); return () => window.clearTimeout(timer); }, [search]);
-  const query = useMemo<AggregatorFetchRequest>(() => ({ endpoint: CHANNEL_ENDPOINT_MAP[channel], page, limit, ...(['shop', 'consignment', 'wanted'].includes(channel) ? { search: debounced } : {}), ...(channel === 'shop' ? { habitat } : {}), ...(channel === 'vegetable_price' ? { crop, sort: 'price' as const, order } : {}), ...(channel === 'featured_flower' ? { flower } : {}) }), [channel, page, limit, debounced, habitat, crop, order, flower]);
+  const localPinyinSearch = isPinyinSearchQuery(debounced) && !serverSearchFallback;
+  const hasServerSearch = ['shop', 'consignment', 'wanted'].includes(channel);
+  const habitatLocalPinyin = channel === 'shop' && habitat && localPinyinSearch;
+  const query = useMemo<AggregatorFetchRequest>(() => ({ endpoint: CHANNEL_ENDPOINT_MAP[channel], page: habitatLocalPinyin ? 1 : page, limit: habitatLocalPinyin ? 50 : limit, ...(hasServerSearch && !localPinyinSearch ? { search: debounced } : {}), ...(channel === 'shop' ? { habitat } : {}), ...(channel === 'vegetable_price' ? { crop, sort: 'price' as const, order } : {}), ...(channel === 'featured_flower' ? { flower } : {}) }), [channel, page, limit, debounced, habitat, crop, order, flower, hasServerSearch, localPinyinSearch, habitatLocalPinyin]);
   const feed = useAggregatorFeed(query);
-  const response = feed.response && feed.response.endpoint === query.endpoint && responseBelongsToWindow(feed.response, feed.now) ? feed.response : null;
-  const filteredItems = filterClientItems(channel, response?.data.items ?? [], { search, hiddenConsignmentIds: new Set(hiddenIds), now: feed.now });
-  const items = channel === 'vegetable_price' ? filteredItems : sortClientItems(filteredItems, localOrder);
+  const response = feed.response && feed.responseMatchesRequest !== false && feed.response.endpoint === query.endpoint && responseBelongsToWindow(feed.response, feed.now) ? feed.response : null;
+  const clientSearch = localPinyinSearch || channel === 'vegetable_price' || channel === 'featured_flower' ? debounced : '';
+  const filteredItems = filterClientItems(channel, response?.data.items ?? [], { search: clientSearch, hiddenConsignmentIds: new Set(hiddenIds), now: feed.now });
+  const sortedItems = channel === 'vegetable_price' ? filteredItems : sortClientItems(filteredItems, localOrder);
+  const total = habitatLocalPinyin ? sortedItems.length : Number(response?.data.pagination?.total ?? 0), totalPages = Math.max(1, Math.ceil(total / limit));
+  const currentPage = habitatLocalPinyin ? Math.min(page, totalPages) : page;
+  const items = habitatLocalPinyin ? sortedItems.slice((currentPage - 1) * limit, currentPage * limit) : sortedItems;
   const listings = channel === 'vegetable_price'
     ? mergeVegetablePlayers(items).map(player => ({ key: player.key, item: player.items[0], records: player.items, crops: player.crops as CropPrice[] | null }))
     : items.map(item => ({ key: String(item.id), item, records: [item], crops: null as CropPrice[] | null }));
-  const total = Number(response?.data.pagination?.total ?? 0), totalPages = Math.max(1, Math.ceil(total / limit));
   const owners = getAggregatorOwnerTokens(CHANNEL_OWNER_ENDPOINT[channel], feed.now);
   const cooldown = Math.max(0, Math.ceil(((response?.cooldownUntil ?? 0) - feed.now) / 1000));
   const nextReset = nextChannelResetMs(channel, feed.now);
   const switchChannel = (next: AggregatorChannel) => {
     if (next === channel) { setActivePanel('channel'); return; }
-    setChannel(next); setActivePanel('channel'); setPage(1); setSearch(''); setDebounced(''); setCrop(''); setFlower(''); setLocalOrder('recent'); setOverlay(null);
+    setChannel(next); setActivePanel('channel'); setPage(1); setSearch(''); setDebounced(''); setServerSearchFallback(false); setCrop(''); setFlower(''); setLocalOrder('recent'); setOverlay(null);
   };
+  const updateSearch = (value: string) => { setSearch(value); setServerSearchFallback(false); };
   useEffect(() => {
     const refreshSubscriptions = () => setSubscriptions(loadAggregatorItemSubscriptions());
     window.addEventListener(AGGREGATOR_ITEM_SUBSCRIPTIONS_UPDATED, refreshSubscriptions);
@@ -118,7 +127,7 @@ export default function AggregatorPage() {
     }));
   };
   const searchFavoriteInShop = (itemName: string) => {
-    setChannel('shop'); setActivePanel('channel'); setPage(1); setSearch(itemName); setDebounced(itemName); setCrop(''); setFlower(''); setHabitat(false); setLocalOrder('recent');
+    setChannel('shop'); setActivePanel('channel'); setPage(1); setSearch(itemName); setDebounced(itemName); setServerSearchFallback(false); setCrop(''); setFlower(''); setHabitat(false); setLocalOrder('recent');
   };
   const activateTabAt = (index: number) => {
     const favoritesIndex = AGGREGATOR_CHANNELS.length;
@@ -297,7 +306,7 @@ export default function AggregatorPage() {
   const listingActions = (records: AggregatorItem[], showCompletedInline = true) => channel === 'vegetable_price'
     ? <div className="space-y-1.5">{records.map((record, index) => <div key={String(record.id)} data-vegetable-record={String(record.id)} className={`flex flex-wrap items-center justify-between gap-1.5 ${index > 0 ? 'pt-1.5 border-t border-dashed border-border/70' : ''}`}>{records.length > 1 && <span className="text-xs font-medium text-text-secondary truncate max-w-[140px]">{parseCropsData(record.crops_data).map(price => localName(price.crop)).join(' / ') || String(record.related_name ?? record.title ?? '')}</span>}{itemActions(record, showCompletedInline)}</div>)}</div>
     : itemActions(records[0], showCompletedInline);
-  const clearAllFilters = () => { setSearch(''); setDebounced(''); setCrop(''); setFlower(''); setHabitat(false); setPage(1); };
+  const clearAllFilters = () => { setSearch(''); setDebounced(''); setServerSearchFallback(false); setCrop(''); setFlower(''); setHabitat(false); setPage(1); };
   const hasActiveFilters = Boolean(search.trim() || debounced.trim() || crop || flower || habitat);
 
   return <section className="aggregator-surface flex-1 min-h-0 flex flex-col w-full bg-bg-canvas text-text-primary overflow-hidden" aria-label={t('aggregator.tabTitle')} data-testid="aggregator-page">
@@ -365,7 +374,7 @@ export default function AggregatorPage() {
       {isMobile ? (
         <div className="shrink-0 flex flex-col gap-2 min-w-0">
           <div className="flex items-center gap-2 min-w-0">
-            <form role="search" onSubmit={searchSubmit} className="relative flex-1 min-w-0"><Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-text-muted pointer-events-none" /><input type="search" aria-label={t('aggregator.search')} placeholder={t('aggregator.searchHint')} value={search} onChange={e => setSearch(e.target.value)} className={`${inputClass} !h-8 !py-0 !pl-8 !pr-7 text-xs`} />{search && <button type="button" className="absolute right-1.5 top-1.5 w-5 h-5 rounded-[4px] bg-bg-panel text-text-secondary hover:text-text-primary inline-flex items-center justify-center" aria-label={t('aggregator.clearFilters')} onClick={() => setSearch('')}><X className="w-3 h-3" /></button>}</form>
+            <form role="search" onSubmit={searchSubmit} className="relative flex-1 min-w-0"><Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-text-muted pointer-events-none" /><input type="search" aria-label={t('aggregator.search')} placeholder={t('aggregator.searchHint')} value={search} onChange={e => updateSearch(e.target.value)} className={`${inputClass} !h-8 !py-0 !pl-8 !pr-7 text-xs`} />{search && <button type="button" className="absolute right-1.5 top-1.5 w-5 h-5 rounded-[4px] bg-bg-panel text-text-secondary hover:text-text-primary inline-flex items-center justify-center" aria-label={t('aggregator.clearFilters')} onClick={() => updateSearch('')}><X className="w-3 h-3" /></button>}</form>
             <div className="mp-segmented shrink-0">{(['card', 'list'] as const).map(mode => <button key={mode} type="button" title={t(`aggregator.${mode}View`)} aria-label={t(`aggregator.${mode}View`)} aria-pressed={view === mode} className={`mp-segmented-item !px-2 ${view === mode ? 'is-active' : ''}`} onClick={() => { setView(mode); saveViewMode(mode); }}>{mode === 'card' ? <LayoutGrid className="w-3.5 h-3.5" /> : <List className="w-3.5 h-3.5" />}</button>)}</div>
           </div>
           <div className="flex items-center gap-1.5 min-w-0">
@@ -386,7 +395,7 @@ export default function AggregatorPage() {
       ) : (
       <div className="shrink-0 flex flex-wrap lg:flex-nowrap items-start lg:items-center justify-between gap-2 min-w-0">
         <div className="flex flex-wrap lg:flex-nowrap items-center gap-2 min-w-0 flex-1">
-          <form role="search" onSubmit={searchSubmit} className="relative flex-1 min-w-[150px] max-w-[220px] lg:flex-none lg:w-[196px] shrink-0"><Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-text-muted pointer-events-none" /><input type="search" aria-label={t('aggregator.search')} placeholder={t('aggregator.searchHint')} value={search} onChange={e => setSearch(e.target.value)} className={`${inputClass} !h-8 !py-0 !pl-8 !pr-7 text-xs`} />{search && <button type="button" className="absolute right-1.5 top-1.5 w-5 h-5 rounded-[4px] bg-bg-panel text-text-secondary hover:text-text-primary inline-flex items-center justify-center" aria-label={t('aggregator.clearFilters')} onClick={() => setSearch('')}><X className="w-3 h-3" /></button>}</form>
+          <form role="search" onSubmit={searchSubmit} className="relative flex-1 min-w-[150px] max-w-[220px] lg:flex-none lg:w-[196px] shrink-0"><Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-text-muted pointer-events-none" /><input type="search" aria-label={t('aggregator.search')} placeholder={t('aggregator.searchHint')} value={search} onChange={e => updateSearch(e.target.value)} className={`${inputClass} !h-8 !py-0 !pl-8 !pr-7 text-xs`} />{search && <button type="button" className="absolute right-1.5 top-1.5 w-5 h-5 rounded-[4px] bg-bg-panel text-text-secondary hover:text-text-primary inline-flex items-center justify-center" aria-label={t('aggregator.clearFilters')} onClick={() => updateSearch('')}><X className="w-3 h-3" /></button>}</form>
           {channel === 'shop' && <label className="inline-flex h-8 px-3 rounded-[8px] border border-border-strong bg-bg-elevated items-center gap-2 text-xs font-medium text-text-secondary cursor-pointer select-none whitespace-nowrap shrink-0"><input type="checkbox" checked={habitat} onChange={e => { setHabitat(e.target.checked); setPage(1); }} className="accent-accent" />{t('aggregator.habitatOnly')}</label>}
           {channel === 'vegetable_price' && <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"><button type="button" className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${!crop ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary hover:text-text-primary'}`} onClick={() => { setCrop(''); setPage(1); }}>{t('aggregator.all')}</button>{feed.crops.map(c => <button key={c} type="button" className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${crop === c ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary hover:text-text-primary'}`} onClick={() => { setCrop(c); setPage(1); }}>{localName(c)}</button>)}</div>}
           {channel === 'vegetable_price' && <><SelectDropdown align="start" ariaLabel={t('aggregator.sort')} value={order} onChange={val => { setOrder(val as 'asc' | 'desc'); setPage(1); }} className="min-w-[116px] shrink-0" triggerClassName="!h-8 text-xs" minMenuWidth={132} options={[{ value: 'desc', label: t('aggregator.priceDesc') }, { value: 'asc', label: t('aggregator.priceAsc') }]} /><button type="button" className="mp-btn mp-btn-sm shrink-0" disabled={busyKeys.includes('export') || feed.resetPending} onClick={() => void exportPrices()}><Download className="w-3.5 h-3.5" />{t('aggregator.export')}</button></>}
@@ -401,6 +410,11 @@ export default function AggregatorPage() {
         </div>
       </div>
       )}
+
+      {localPinyinSearch && <div role="note" className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-[8px] border border-border bg-bg-elevated text-xs text-text-secondary">
+        <span>{habitatLocalPinyin ? t('aggregator.pinyinSearchHabitatHint') : t('aggregator.pinyinSearchPageHint')}</span>
+        {hasServerSearch && !habitatLocalPinyin && <button type="button" className="mp-btn mp-btn-sm mp-btn-ghost shrink-0" onClick={() => { setPage(1); setServerSearchFallback(true); }}>{t('aggregator.searchTextFallback')}</button>}
+      </div>}
 
       {channel === 'vegetable_price' && (
         <div role="note" className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-[10px] border border-warning/40 bg-warning/10 text-xs text-text-primary">
@@ -513,7 +527,7 @@ export default function AggregatorPage() {
         {feed.status && <><span aria-hidden="true" className="hidden lg:inline">·</span><span className="hidden lg:inline tabular-nums">{t('aggregator.cacheStats', { hits: feed.status.totalCacheHits, requests: feed.status.totalUpstreamRequests })}</span></>}
         </>}
       </div>
-      {activePanel === 'channel' && <div className="flex items-center gap-1.5 md:gap-2 shrink-0"><SelectDropdown ariaLabel={t('aggregator.pageSize')} value={String(limit)} onChange={val => { setLimit(Number(val)); setPage(1); }} className="hidden sm:block w-[96px]" triggerClassName="!h-7 text-xs" minMenuWidth={108} options={PAGE_SIZE_OPTIONS.map(n => ({ value: String(n), label: t('aggregator.perPage', { count: n }) }))} /><button className="mp-icon-btn !w-7 !h-7" aria-label={t('aggregator.previousPage')} disabled={page <= 1 || feed.loading} onClick={() => setPage(p => p - 1)}><ChevronLeft className="w-3.5 h-3.5" /></button><span className="tabular-nums text-text-primary font-medium">{page} / {totalPages}</span><button className="mp-icon-btn !w-7 !h-7" aria-label={t('aggregator.nextPage')} disabled={page >= totalPages || feed.loading} onClick={() => setPage(p => p + 1)}><ChevronRight className="w-3.5 h-3.5" /></button></div>}
+      {activePanel === 'channel' && <div className="flex items-center gap-1.5 md:gap-2 shrink-0"><SelectDropdown ariaLabel={t('aggregator.pageSize')} value={String(limit)} onChange={val => { setLimit(Number(val)); setPage(1); }} className="hidden sm:block w-[96px]" triggerClassName="!h-7 text-xs" minMenuWidth={108} options={PAGE_SIZE_OPTIONS.map(n => ({ value: String(n), label: t('aggregator.perPage', { count: n }) }))} /><button className="mp-icon-btn !w-7 !h-7" aria-label={t('aggregator.previousPage')} disabled={currentPage <= 1 || feed.loading} onClick={() => setPage(Math.max(1, currentPage - 1))}><ChevronLeft className="w-3.5 h-3.5" /></button><span className="tabular-nums text-text-primary font-medium">{currentPage} / {totalPages}</span><button className="mp-icon-btn !w-7 !h-7" aria-label={t('aggregator.nextPage')} disabled={currentPage >= totalPages || feed.loading} onClick={() => setPage(Math.min(totalPages, currentPage + 1))}><ChevronRight className="w-3.5 h-3.5" /></button></div>}
     </footer>
     {isMobile && mobileMoreOpen && (
       <MobileSheet open onClose={() => setMobileMoreOpen(false)} title={t('aggregator.tabTitle', '聚合站')}>
