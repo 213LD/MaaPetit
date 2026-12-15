@@ -13,6 +13,13 @@ export type AggregatorIconInput = string | {
 
 export const WIKI_ICON_BASE = 'https://patchwiki.biligame.com/images/xbgd/';
 export const WIKI_ICON_PATH = /^[0-9a-f]\/[0-9a-f]{2}\/[A-Za-z0-9_-]+\.(?:png|webp|jpe?g)$/;
+export function iconPathVersion(path: string): string {
+  const file = path.slice(path.lastIndexOf('/') + 1);
+  return file.split('.')[0].slice(0, 8);
+}
+export function buildAggregatorIconUrl(base: string, label: string, path: string): string {
+  return `${base}/aggregator/icon?name=${encodeURIComponent(label)}&v=${iconPathVersion(path)}`;
+}
 const paths: Readonly<Record<string, string>> = iconPaths;
 const genericNames = new Set(['种子', '家具', '服饰', '物品', '围栏', '连衣裙', '连体裤', '材料', '菜品', '菜谱', '秘方', '图纸', '商品', '食物']);
 const aliases: Readonly<Record<string, string>> = {
@@ -44,7 +51,7 @@ function exact(name: string): AggregatorItemIcon | undefined {
   if (!name || genericNames.has(name) || socialOnly(name)) return;
   const label = Object.prototype.hasOwnProperty.call(paths, name) ? name : Object.prototype.hasOwnProperty.call(aliases, name) ? aliases[name] : name.replace(/色(?=雏菊|月季|百合|帝王花|向日葵|朱顶红)/g, '');
   const path = Object.prototype.hasOwnProperty.call(paths, label) ? paths[label] : '';
-  return WIKI_ICON_PATH.test(path) ? { label, url: `${typeof window === 'undefined' ? '/api' : getApiBase()}/aggregator/icon?name=${encodeURIComponent(label)}`, fallbackUrl: WIKI_ICON_BASE + path } : undefined;
+  return WIKI_ICON_PATH.test(path) ? { label, url: buildAggregatorIconUrl(typeof window === 'undefined' ? '/api' : getApiBase(), label, path), fallbackUrl: WIKI_ICON_BASE + path } : undefined;
 }
 /** Strict exact-match + explicit structured alias lookup for crops, flowers, recipes and fishing UI. */
 export function resolveExactItemIcon(rawName: string): AggregatorItemIcon | undefined {

@@ -25,6 +25,9 @@ pub(super) async fn aggregator_status(State(state): State<WebState>) -> impl Int
 #[serde(deny_unknown_fields)]
 pub(super) struct AggregatorIconQuery {
     name: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    v: Option<String>,
 }
 pub(super) async fn aggregator_icon(
     State(state): State<WebState>,
@@ -113,6 +116,20 @@ mod aggregator_route_tests {
             headers.insert(header::ORIGIN, "http://localhost:1420".parse().unwrap());
             assert!(aggregator_mutation_origin_allowed(&headers));
         }
+    }
+
+    #[test]
+    fn icon_query_accepts_optional_version_and_rejects_unknown_fields() {
+        let plain: AggregatorIconQuery = serde_json::from_str(r#"{"name":"鳄雀鳝"}"#).unwrap();
+        assert_eq!(plain.name, "鳄雀鳝");
+        assert!(plain.v.is_none());
+        let versioned: AggregatorIconQuery =
+            serde_json::from_str(r#"{"name":"鳄雀鳝","v":"ntnh81cn"}"#).unwrap();
+        assert_eq!(versioned.v.as_deref(), Some("ntnh81cn"));
+        assert!(serde_json::from_str::<AggregatorIconQuery>(
+            r#"{"name":"鳄雀鳝","extra":"1"}"#
+        )
+        .is_err());
     }
 }
 #[derive(serde::Deserialize)]

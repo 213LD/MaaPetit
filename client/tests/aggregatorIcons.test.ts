@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import paths from '../src/data/aggregatorWikiIcons.json';
-import { resolveAggregatorItemIcons, WIKI_ICON_BASE, WIKI_ICON_PATH } from '../src/components/aggregator/aggregatorIcons';
+import { buildAggregatorIconUrl, resolveAggregatorItemIcons, WIKI_ICON_BASE, WIKI_ICON_PATH } from '../src/components/aggregator/aggregatorIcons';
 import { AggregatorItemVisual, getItemVisualLayout } from '../src/components/aggregator/AggregatorItemVisual';
 
 const state = vi.hoisted(() => ({ failed: new Set<string>(), update: vi.fn() }));
@@ -52,7 +52,7 @@ describe('four-stage controlled item matching', () => {
   it('returns local-first safe URLs, deduplicates repeats and isolates cached results from callers', () => {
     const first = resolveAggregatorItemIcons('wanted', '原木、原木、水稻');
     expect(first.map(i => i.label)).toEqual(['原木', '水稻']);
-    expect(first.every(i => i.url === `/api/aggregator/icon?name=${encodeURIComponent(i.label)}`)).toBe(true);
+    expect(first.every(i => i.url === buildAggregatorIconUrl('/api', i.label, paths[i.label as keyof typeof paths]))).toBe(true);
     expect(first.every(i => i.fallbackUrl.startsWith(WIKI_ICON_BASE) && WIKI_ICON_PATH.test(i.fallbackUrl.slice(WIKI_ICON_BASE.length)))).toBe(true);
     first[0].label = 'mutated'; expect(resolveAggregatorItemIcons('wanted', '原木、原木、水稻')[0].label).toBe('原木');
   });

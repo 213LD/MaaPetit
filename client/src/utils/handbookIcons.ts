@@ -1,5 +1,5 @@
 import iconPaths from '@/data/aggregatorWikiIcons.json';
-import { WIKI_ICON_BASE, WIKI_ICON_PATH, type AggregatorItemIcon } from '@/components/aggregator/aggregatorIcons';
+import { buildAggregatorIconUrl, WIKI_ICON_BASE, WIKI_ICON_PATH, type AggregatorItemIcon } from '@/components/aggregator/aggregatorIcons';
 import { getApiBase } from '@/utils/backendApi';
 
 const paths: Readonly<Record<string, string>> = iconPaths;
@@ -19,7 +19,7 @@ export function resolveHandbookIcon(name: string): AggregatorItemIcon | null {
     const path = Object.prototype.hasOwnProperty.call(paths, label) ? paths[label] : '';
     if (WIKI_ICON_PATH.test(path)) {
       const base = typeof window === 'undefined' ? '/api' : getApiBase();
-      return { label, url: `${base}/aggregator/icon?name=${encodeURIComponent(label)}`, fallbackUrl: WIKI_ICON_BASE + path };
+      return { label, url: buildAggregatorIconUrl(base, label, path), fallbackUrl: WIKI_ICON_BASE + path };
     }
   }
   return null;

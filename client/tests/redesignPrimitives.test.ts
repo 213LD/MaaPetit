@@ -3,11 +3,13 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  buildAggregatorIconUrl,
   resolveExactItemIcon,
   STRUCTURED_ITEM_ALIASES,
   WIKI_ICON_BASE,
   WIKI_ICON_PATH,
 } from '../src/components/aggregator/aggregatorIcons';
+import wikiIconPaths from '../src/data/aggregatorWikiIcons.json';
 import { ItemIcon } from '../src/components/ui/ItemIcon';
 import { DialogFrame } from '../src/components/ui/DialogFrame';
 import { Segmented } from '../src/components/ui/Segmented';
@@ -48,7 +50,9 @@ describe('exact structured item icon resolution (no substring false hits)', () =
       const resolved = resolveExactItemIcon(alias);
       expect(resolved, alias).toBeDefined();
       expect(resolved?.label).toBe(target);
-      expect(resolved?.url).toBe(`/api/aggregator/icon?name=${encodeURIComponent(target)}`);
+      expect(resolved?.url).toBe(
+        buildAggregatorIconUrl('/api', target, wikiIconPaths[target as keyof typeof wikiIconPaths]),
+      );
       expect(resolved?.fallbackUrl.startsWith(WIKI_ICON_BASE)).toBe(true);
       expect(WIKI_ICON_PATH.test(resolved!.fallbackUrl.slice(WIKI_ICON_BASE.length))).toBe(true);
     }

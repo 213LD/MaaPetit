@@ -51,13 +51,29 @@ describe('handbook catalog integration', () => {
     expect(names.filter((name) => !resolveHandbookIcon(name))).toEqual([]);
   });
 
-  it('uses the canonical Wiki file hash path for every creature portrait', async () => {
+  it('uses the canonical Wiki file hash path and unique portrait art for every creature', async () => {
     const { default: iconPaths } = await import('@/data/aggregatorWikiIcons.json');
+    const stems = new Map<string, string>();
     for (const creature of creatures) {
       const name = creature.names['zh-CN'];
+      const rel = iconPaths[name as keyof typeof iconPaths];
       const hash = createHash('md5').update(name + '.png').digest('hex');
-      expect(iconPaths[name], name).toMatch(new RegExp('^' + hash[0] + '/' + hash.slice(0, 2) + '/'));
+      expect(rel, name).toMatch(new RegExp('^' + hash[0] + '/' + hash.slice(0, 2) + '/'));
+      const stem = rel.split('/').pop()!;
+      expect(stems.get(stem), `${name} duplicates ${stems.get(stem)}`).toBeUndefined();
+      stems.set(stem, name);
     }
+    // Issue #648: verify corrected BWIKI sprites for all 10 re-uploaded fish.
+    expect(iconPaths['鳄雀鳝']).toBe('6/60/ntnh81cnd52jh6l20tl94ad6vo2a4wc.png');
+    expect(iconPaths['红纹鳜']).toBe('2/2e/poz2h8ne5vdlryjc07nswfuxxw6v7wr.png');
+    expect(iconPaths['鳕鱼']).toBe('6/60/l8c1buogx586pe3ybzenfcornwg3k9k.png');
+    expect(iconPaths['鳇鱼']).toBe('9/91/fkqhcat6stiet8sdo121791uqfu6xne.png');
+    expect(iconPaths['蓝鳍金枪鱼']).toBe('2/2f/4k2zkicsmgunp6pln5jxeyvfr3jqb60.png');
+    expect(iconPaths['黄鳍金枪鱼']).toBe('a/a6/a4m5ltpikepg7yxwep0f2qmx23fdlpe.png');
+    expect(iconPaths['多宝鱼']).toBe('d/dc/gqms2hlvxeewxburvqqj9i448nh4686.png');
+    expect(iconPaths['狮鲆']).toBe('8/8a/i9hiudhpqbhfj3icdq3y5qkg0cz0ll2.png');
+    expect(iconPaths['鞭尾魟']).toBe('6/69/13uoc5lujnkqtw3orppvfkpv93knm48.png');
+    expect(iconPaths['写鲤']).toBe('b/bc/rpb63hd81lkvoc2iymfycb9id03xofd.png');
   });
 
   it('renders a clear image placeholder for an unmapped handbook item', () => {

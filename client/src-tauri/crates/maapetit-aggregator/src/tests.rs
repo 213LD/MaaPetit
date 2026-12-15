@@ -1206,6 +1206,91 @@ fn local_icon_cache_single_flight_disk_hit_and_traversal_rejection() {
 }
 
 #[test]
+fn startup_prunes_stale_cached_icons_across_legacy_and_manifest_updates() {
+    let dir = std::env::temp_dir().join(format!("maapetit-agg-icon-prune-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let icons_dir = dir.join("icons");
+    std::fs::create_dir_all(&icons_dir).unwrap();
+    // 1. Pre-manifest upgrade: legacy wrong creature sprites are pruned while valid sprites stay.
+    std::fs::write(icons_dir.join("鳄雀鳝.png"), b"old-gar").unwrap();
+    std::fs::write(icons_dir.join("红纹鳜.png"), b"old-perch").unwrap();
+    std::fs::write(icons_dir.join("塔法花树种子.png"), b"valid-seed").unwrap();
+    let _ = AggregatorState::new(Some(dir.clone())).unwrap();
+    assert!(!icons_dir.join("鳄雀鳝.png").exists());
+    assert!(!icons_dir.join("红纹鳜.png").exists());
+    assert!(icons_dir.join("塔法花树种子.png").is_file());
+    assert!(icons_dir.join("manifest.json").is_file());
+
+    // 2. Subsequent manifest diff: only entries whose mapped CDN path changed (with allowed image extension) are pruned.
+    std::fs::write(icons_dir.join("鳕鱼.png"), b"old-cod").unwrap();
+    std::fs::write(icons_dir.join("keep.txt"), b"do-not-delete").unwrap();
+    let mut old_manifest = icon_paths().clone();
+    old_manifest.insert("鳕鱼".into(), "6/60/old_cod_path_for_test.png".into());
+    old_manifest.insert("keep".into(), "0/00/tampered.txt".into());
+    std::fs::write(
+        icons_dir.join("manifest.json"),
+        serde_json::to_vec(&old_manifest).unwrap(),
+    )
+    .unwrap();
+    let state = AggregatorState::new(Some(dir.clone())).unwrap();
+    assert!(!icons_dir.join("鳕鱼.png").exists());
+    assert!(icons_dir.join("keep.txt").is_file());
+    assert!(icons_dir.join("塔法花树种子.png").is_file());
+    assert!(state.icon_manifest_ready.load(Ordering::Acquire));
+    assert_eq!(
+        std::fs::read(icons_dir.join("manifest.json")).unwrap(),
+        ICON_MANIFEST_RAW.as_bytes()
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn concurrent_cold_start_icon_downloads_write_manifest_once_without_tmp_collision() {
+    runtime(async {
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".to_vec();
+        let dir = std::env::temp_dir().join(format!(
+            "maapetit-agg-icon-cold-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let payload = png.clone();
+        let app = Router::new().fallback(any(move || {
+            let payload = payload.clone();
+            async move { ([(axum::http::header::CONTENT_TYPE, "image/png")], payload).into_response() }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let mut state = AggregatorState::new(Some(dir.clone())).unwrap();
+        assert!(!state.icon_manifest_ready.load(Ordering::Acquire));
+        state.icon_origin = format!("http://{addr}/");
+        state.client = reqwest::Client::builder().no_proxy().no_gzip().build().unwrap();
+        let state = Arc::new(state);
+
+        let names = ["鳄雀鳝", "红纹鳜", "鳕鱼", "鳇鱼"];
+        let results = futures_util::future::join_all(names.iter().map(|n| state.get_icon(n))).await;
+        for res in results {
+            let icon = res.unwrap();
+            assert_eq!(icon.mime_type, "image/png");
+            assert_eq!(icon.bytes, png);
+        }
+        assert!(state.icon_manifest_ready.load(Ordering::Acquire));
+        let icons_dir = dir.join("icons");
+        assert_eq!(
+            std::fs::read(icons_dir.join("manifest.json")).unwrap(),
+            ICON_MANIFEST_RAW.as_bytes()
+        );
+        for entry in std::fs::read_dir(&icons_dir).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(!name.ends_with(".tmp"), "stray temp file left behind: {name}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    });
+}
+
+#[test]
 fn shop_item_catalog_requires_keyword_and_stays_memory_only() {
     let empty = request(AggregatorEndpoint::ShopItemCatalog);
     assert!(normalize(&empty).is_err());
