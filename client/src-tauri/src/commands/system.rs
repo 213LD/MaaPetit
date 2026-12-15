@@ -26,6 +26,16 @@ pub fn cleanup_before_exit(app_handle: &tauri::AppHandle) {
     );
     super::fishing_overlay::destroy_overlay(app_handle);
     super::debug_overlay::destroy_overlay(app_handle);
+    // 放在最后：正常退出期间锁必须一直有效，否则收尾那几百毫秒里的第二次启动会真的多开。
+    release_single_instance_lock(app_handle);
+}
+
+/// 幂等释放单实例锁：普通退出与 `restart_app` 在 `cleanup_before_exit` 末尾调用；
+/// `restart_as_admin` 因已先拉起新进程并由 `--replace-pid` 交接，可在清理前提前放锁避免超时。
+fn release_single_instance_lock(app_handle: &tauri::AppHandle) {
+    if let Some(guard) = app_handle.try_state::<maapetit_core::single_instance::InstanceGuard>() {
+        guard.release();
+    }
 }
 
 /// 优雅重启应用：先清理 Agent 子进程并等待 Web 服务器关闭监听套接字，再拉起新进程。
@@ -40,6 +50,12 @@ pub fn restart_app(
     }
     info!("restart_app: shutting down services before relaunch");
     cleanup_before_exit(&app_handle);
+    // Windows 下传递当前 PID 给新进程做重启交接兜底（Unix 在多线程环境下不调用 set_var，且锁已同步释放）。
+    #[cfg(windows)]
+    std::env::set_var(
+        maapetit_core::single_instance::REPLACE_PID_ENV,
+        std::process::id().to_string(),
+    );
     app_handle.restart();
 }
 
@@ -57,8 +73,14 @@ pub fn restart_as_admin(app_handle: tauri::AppHandle) -> Result<(), String> {
 
         info!("restart_as_admin: restarting with admin privileges");
 
+        let replace_params = format!(
+            "{} {}",
+            maapetit_core::single_instance::REPLACE_PID_ARG,
+            std::process::id()
+        );
         let result = ShellExecuteEx(&SHELLEXECUTEINFO {
             file: &exe_path_str,
+            parameters: Some(&replace_params),
             verb: Option::from("runas"),
             show: SW::SHOWNORMAL,
             mask: SEE_MASK::NOASYNC | SEE_MASK::FLAG_NO_UI,
@@ -70,6 +92,7 @@ pub fn restart_as_admin(app_handle: tauri::AppHandle) -> Result<(), String> {
             Err(format!("以管理员身份启动失败: 错误码 {}", e.raw()))
         } else {
             info!("restart_as_admin: new process started, exiting current");
+            release_single_instance_lock(&app_handle);
             cleanup_before_exit(&app_handle);
             // 退出当前进程
             app_handle.exit(0);

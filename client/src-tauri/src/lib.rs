@@ -144,6 +144,19 @@ fn session_marker_json() -> Option<String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 在初始化日志、清理 WebView2 缓存及构建 Tauri 前正式抢占同目录单实例锁，
+    // 兜底处理冷启动瞬间并发双击导致的竞态。
+    let instance_guard = match core_commands::utils::get_app_data_dir() {
+        Ok(data_dir) => match maapetit_core::single_instance::acquire(
+            &data_dir,
+            core_commands::system::is_autostart(),
+        ) {
+            maapetit_core::single_instance::AcquireOutcome::Acquired(guard) => Some(guard),
+            maapetit_core::single_instance::AcquireOutcome::HandedOff => std::process::exit(0),
+        },
+        Err(_) => None,
+    };
+
     // 日志目录：exe 目录/debug/logs（与前端日志同目录）
     let logs_dir = core_commands::utils::get_logs_dir();
 
@@ -181,7 +194,12 @@ pub fn run() {
                 .level(log::LevelFilter::Debug)
                 .build(),
         )
-        .setup(|app| {
+        .setup(move |app| {
+            if let Some(guard) = instance_guard {
+                guard.flush_startup_warnings();
+                app.manage(guard);
+            }
+
             // 注入桌面壳运行时标识，供 User-Agent 与系统环境信息复用
             core_commands::utils::set_user_agent_runtime(format!("Tauri/{}", tauri::VERSION));
 
@@ -406,6 +424,22 @@ pub fn run() {
                 builder.build()?.show()?;
                 #[cfg(not(target_os = "linux"))]
                 builder.build()?;
+            }
+
+            // 绑定同目录单实例唤醒回调：与托盘单击共用 tray::show_main_window，保证窗口状态一致
+            if let Some(guard) = app.try_state::<maapetit_core::single_instance::InstanceGuard>() {
+                let handle = app.handle().clone();
+                guard.set_wake_handler(move |action| match action {
+                    maapetit_core::single_instance::WakeAction::ShowMainWindow => {
+                        let h = handle.clone();
+                        let _ = handle.run_on_main_thread(move || {
+                            tray::show_main_window(&h);
+                        });
+                    }
+                    maapetit_core::single_instance::WakeAction::IgnoreAutostart => {
+                        log::info!("Single instance: ignored --autostart wake from secondary launch");
+                    }
+                });
             }
 
             // 初始化系统托盘

@@ -389,18 +389,23 @@ pub fn build_user_agent() -> String {
     format!("MXU/{} ({}; {}) {}", version, os, arch, runtime)
 }
 
-/// 原子写入文件：先写入同目录 `.tmp` 临时文件并落盘 (`sync_all`)，再原子重命名覆盖目标文件。
+/// 原子写入文件：先写入同目录唯一 `.tmp` 临时文件并落盘 (`sync_all`)，再原子重命名覆盖目标文件。
 pub fn write_atomic(path: &std::path::Path, bytes: impl AsRef<[u8]>) -> Result<(), std::io::Error> {
     use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
         }
     }
+    let pid = std::process::id();
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_name = match path.file_name().and_then(|n| n.to_str()) {
-        Some(name) => format!("{name}.tmp"),
-        None => "write.tmp".to_string(),
+        Some(name) => format!("{name}.{pid}.{seq}.tmp"),
+        None => format!("write.{pid}.{seq}.tmp"),
     };
     let tmp_path = path.with_file_name(tmp_name);
     let write_res = (|| -> Result<(), std::io::Error> {
@@ -610,5 +615,53 @@ mod tests {
             PathBuf::from("/srv/app/data")
         );
         assert_eq!(normalize_runtime_dir(Path::new(".")), PathBuf::from("."));
+    }
+
+    #[test]
+    fn write_atomic_handles_concurrent_writes_without_tmp_collision() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::{Arc, Barrier};
+
+        static SEQ: AtomicU64 = AtomicU64::new(1);
+        let dir = std::env::temp_dir().join(format!(
+            "maapetit-write-atomic-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let target = Arc::new(dir.join("mxu-MaaPetit.json"));
+        let workers = 8usize;
+        let barrier = Arc::new(Barrier::new(workers));
+        let mut handles = Vec::with_capacity(workers);
+
+        for idx in 0..workers {
+            let target = Arc::clone(&target);
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                let payload = format!("{{\"worker\":{idx}}}");
+                barrier.wait();
+                for _ in 0..5 {
+                    write_atomic(&target, &payload).unwrap();
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+
+        let final_content = std::fs::read_to_string(target.as_ref()).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&final_content).unwrap();
+        assert!(parsed.get("worker").and_then(|v| v.as_u64()).is_some());
+
+        let leftover_tmps: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftover_tmps.is_empty(), "leftover tmp files: {leftover_tmps:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

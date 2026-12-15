@@ -57,6 +57,7 @@ MaaPetit 运行期由四个层次协同工作：前端界面负责配置管理�
 
 - `crates/maapetit-core/src/commands/`：封装 MaaFramework 实例管理（`maa_core.rs`、`maa_agent.rs`）、在线增量更新与多线路测速（`update.rs`、`update_mirrors.rs`）、钓鱼统计（`fishing_stats.rs`）、失败现场打包上传（`task_diagnostics.rs`、`diagnostic_upload.rs`）和匿名遥测（`telemetry.rs`）；桌面壳专用窗口/托盘/悬浮窗命令位于 `src/commands/`。
 - `commands/aggregator.rs` 在 IPC 与 HTTP 入口间共享进程内缓存；`user_routes.rs` 管理路线文件，Agent 使用前再次校验。`debug_overlay.rs` 管理调试悬浮窗与本地 UDP 接收，`storage_cleanup.rs` 按时间与容量清理缓存和日志。
+- `crates/maapetit-core/src/single_instance.rs`：目录级单实例锁。作用域为规范化后的数据目录与当前用户标识联合计算的 SHA-256 哈希；Windows 以命名管道（`FILE_FLAG_FIRST_PIPE_INSTANCE` + 当前用户 SID DACL + Medium 完整性标签）同时承担互斥与唤醒通道，普通权限双击可直接唤醒并置顶管理员实例且不重复触发 UAC；Unix 用 `flock` + 每用户运行目录下的 Unix socket + `poll` 自管道退出。启动探测位于 UAC 自提权与 WebView2 检测之前，应用内重启通过 `--replace-pid` / `MAAPETIT_REPLACE_PID` 等待旧进程退出后交接。
 - `crates/maapetit-core/src/mouse_guard.rs`：在独立线程维护 Windows `WH_MOUSE_LL` 低级鼠标钩子，通过共享内存与 Python Agent 协同保护点击瞬间不被物理手部移动带偏。
 - `webview2/`（`detection.rs`、`dialog.rs`、`install.rs`、`mod.rs`）：启动前探测系统 WebView2 Runtime，缺失时弹窗引导下载。
 - **受限环境兼容细节**：`Cargo.toml` 中 `tauri-plugin-http` 显式关闭默认 `cookies` 特性，避免插件初始化时在 `%LOCALAPPDATA%\org.maapetit.desktop\.cookies` 触发权限异常（`os error 5`）导致客户端启动崩溃。

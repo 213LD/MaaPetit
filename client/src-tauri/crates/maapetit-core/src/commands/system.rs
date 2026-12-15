@@ -76,6 +76,8 @@ pub struct Cli {
     pub instance: Option<String>,
     #[arg(short = 'q', long = "quit-after-run")]
     pub quit_after_run: bool,
+    #[arg(long = "replace-pid", hide = true)]
+    pub replace_pid: Option<u32>,
 }
 
 pub fn init_cli() -> &'static Cli {
@@ -1616,6 +1618,17 @@ pub fn get_start_instance() -> Option<String> {
 /// 检查命令行是否包含 -q/--quit-after-run 参数（任务完成后关闭自身）
 pub fn has_quit_after_run_flag() -> bool {
     init_cli().quit_after_run
+}
+
+/// 获取应用内重启交接时传入的旧进程 PID（环境变量优先，命令行 `--replace-pid` 兜底）。
+///
+/// `AppHandle::restart()` 会原样复用当前进程的 argv，`restart_as_admin` 传过的
+/// `--replace-pid` 因此会一代代继承成陈旧 PID；环境变量每次重启都会重写，优先级更高。
+pub fn get_replace_pid() -> Option<u32> {
+    std::env::var(crate::single_instance::REPLACE_PID_ENV)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u32>().ok())
+        .or(init_cli().replace_pid)
 }
 
 #[cfg(windows)]
