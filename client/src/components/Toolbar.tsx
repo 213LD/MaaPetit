@@ -1888,6 +1888,7 @@ export function Toolbar({
         desktopHeaderMode
           ? clsx(
               'mp-btn mp-btn-sm whitespace-nowrap shrink-0',
+              !isMobile && 'mp-header-action',
               isMobile && 'max-w-[116px] overflow-hidden',
             )
           : 'flex items-center gap-1.5 px-3.5 h-9 rounded-[8px] text-sm font-semibold whitespace-nowrap shrink-0 transition-all',
@@ -1903,7 +1904,7 @@ export function Toolbar({
                   : 'bg-bg-active text-text-tertiary cursor-not-allowed'
                 : 'mp-btn-primary',
       )}
-      title={getButtonTitle() ?? (isMobile ? startStopLabel : undefined)}
+      title={getButtonTitle() ?? startStopLabel}
     >
       {isStopping ? (
         <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
@@ -1914,7 +1915,12 @@ export function Toolbar({
       ) : (
         <Play className="w-3.5 h-3.5 shrink-0" />
       )}
-      <span className={clsx(desktopHeaderMode && isMobile && 'truncate min-w-0')}>
+      <span
+        className={clsx(
+          desktopHeaderMode && !isMobile && 'mp-header-action-label',
+          desktopHeaderMode && isMobile && 'truncate min-w-0',
+        )}
+      >
         {startStopLabel}
       </span>
     </button>

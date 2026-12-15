@@ -125,12 +125,12 @@ export function PhotoAlbumHeader({
 
         <button
           type="button"
-          className="mp-btn mp-btn-sm"
+          className="mp-btn mp-btn-sm mp-header-action"
           onClick={onPickGameDir}
           title={displayGameDir || t('photoAlbum.selectGameDir')}
         >
           <FolderSearch className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">{t('photoAlbum.selectGameDir')}</span>
+          <span className="mp-header-action-label">{t('photoAlbum.selectGameDir')}</span>
         </button>
 
         <button

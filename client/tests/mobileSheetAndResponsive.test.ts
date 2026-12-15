@@ -284,6 +284,30 @@ describe('MobileSheet modal focus stack, a11y, and gesture safety', () => {
     expect(triggers[1].getAttribute('aria-label')).toContain('(2)');
   });
 
+  it('marks the desktop ScheduleButton label for narrow-window collapse while keeping title and badge', async () => {
+    await render(
+      React.createElement(ScheduleButton, {
+        desktopHeaderMode: true,
+        enabledCount: 2,
+        nextScheduleLabel: '08:30',
+        scheduleExecution: null,
+        showPanel: false,
+        onToggle: vi.fn(),
+      }),
+    );
+
+    const trigger = dom.document.body
+      .elements('button')
+      .find((el) => el.getAttribute('data-schedule-trigger') === 'true');
+    expect(trigger).toBeDefined();
+    expect(trigger?.getAttribute('title')).toContain('08:30');
+    const spans = trigger?.elements('span') ?? [];
+    const label = spans.find((el) => el.textContent === '08:30');
+    expect(label?.className).toContain('mp-header-action-label');
+    expect(label?.className).not.toContain('sm:inline');
+    expect(spans.some((el) => el.textContent === '2')).toBe(true);
+  });
+
   it('defines all redesign.mobile keys across all 5 locales', () => {
     const baseKeys = Object.keys(cn.redesign.mobile).sort();
     expect(baseKeys.length).toBeGreaterThan(0);

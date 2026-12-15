@@ -654,7 +654,7 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
                 disabled={loading}
                 aria-label={t('redesign.mobile.refreshStats', '刷新统计')}
                 title={t('redesign.mobile.refreshStats', '刷新统计')}
-                className="w-9 h-9 rounded-[8px] border border-border-strong bg-bg-elevated text-text-secondary hover:bg-bg-hover hover:text-text-primary inline-flex items-center justify-center shrink-0 shadow-[var(--mp-shadow-ctrl)] transition-colors disabled:opacity-50"
+                className="mp-icon-btn"
               >
                 <RefreshCw className={clsx('w-4 h-4', loading && 'animate-spin')} />
               </button>
@@ -663,7 +663,7 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
                 onClick={() => setMobileMoreOpen(true)}
                 aria-label={t('redesign.mobile.moreActions', '更多操作')}
                 title={t('redesign.mobile.moreActions', '更多操作')}
-                className="w-9 h-9 rounded-[8px] border border-border-strong bg-bg-elevated text-text-secondary hover:bg-bg-hover hover:text-text-primary inline-flex items-center justify-center shrink-0 shadow-[var(--mp-shadow-ctrl)] transition-colors"
+                className="mp-icon-btn"
               >
                 <MoreHorizontal className="w-4 h-4" />
               </button>
@@ -722,10 +722,12 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
                     onClick={handleExportJson}
                     disabled={loading || !availableDayKeys.length || !clearTarget}
                     title={t(`stats.page.export.${reportKind}`)}
-                    className="mp-btn mp-btn-sm"
+                    className="mp-btn mp-btn-sm mp-header-action"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    <span>{t('stats.page.header.export')}</span>
+                    <span className="mp-header-action-label">
+                      {t('stats.page.header.export')}
+                    </span>
                   </button>
                 </>
               )}
@@ -733,10 +735,11 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
                 type="button"
                 onClick={() => void loadStats()}
                 disabled={loading}
-                className="mp-btn mp-btn-sm"
+                title={t('stats.page.header.refresh')}
+                className="mp-btn mp-btn-sm mp-header-action"
               >
                 <RefreshCw className={clsx('h-3.5 w-3.5', loading && 'animate-spin')} />
-                <span>{t('stats.page.header.refresh')}</span>
+                <span className="mp-header-action-label">{t('stats.page.header.refresh')}</span>
               </button>
               <button
                 type="button"

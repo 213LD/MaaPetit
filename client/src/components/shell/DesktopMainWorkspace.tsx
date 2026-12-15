@@ -1339,14 +1339,16 @@ export function DesktopMainWorkspace() {
                   aria-expanded={addFlowOpen}
                   title={t('redesign.nav.newInstance', '新建自动流')}
                   className={clsx(
-                    'h-8 px-2 rounded-[8px] inline-flex items-center gap-1 text-[13px] font-medium transition-colors whitespace-nowrap shrink-0',
+                    'mp-header-action h-8 px-2 rounded-[8px] inline-flex items-center gap-1 text-[13px] font-medium transition-colors whitespace-nowrap shrink-0',
                     addFlowOpen
                       ? 'bg-bg-panel text-text-primary'
                       : 'text-text-secondary hover:bg-bg-panel hover:text-text-primary',
                   )}
                 >
                   <Plus className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t('redesign.nav.newInstance', '新建自动流')}</span>
+                  <span className="mp-header-action-label">
+                    {t('redesign.nav.newInstance', '新建自动流')}
+                  </span>
                 </button>
               )}
 
@@ -1358,14 +1360,16 @@ export function DesktopMainWorkspace() {
                   aria-expanded={showRecentlyClosed}
                   title={t('recentlyClosed.title', '最近关闭')}
                   className={clsx(
-                    'h-8 px-2 rounded-[8px] inline-flex items-center gap-1 text-[13px] font-medium transition-colors whitespace-nowrap shrink-0',
+                    'mp-header-action h-8 px-2 rounded-[8px] inline-flex items-center gap-1 text-[13px] font-medium transition-colors whitespace-nowrap shrink-0',
                     showRecentlyClosed
                       ? 'bg-bg-panel text-text-primary'
                       : 'text-text-secondary hover:bg-bg-panel hover:text-text-primary',
                   )}
                 >
                   <History className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t('recentlyClosed.title', '最近关闭')}</span>
+                  <span className="mp-header-action-label">
+                    {t('recentlyClosed.title', '最近关闭')}
+                  </span>
                 </button>
               )}
 

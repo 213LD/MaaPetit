@@ -17,6 +17,7 @@ export function ConnectPopover() {
     connectAnchorRef,
     activeConnectAnchorEl,
     setConnectionSlotEl,
+    sidebarCollapsed,
   } = useShell();
   const panelRef = useRef<HTMLDivElement>(null);
   const prevPageRef = useRef(currentPage);
@@ -52,7 +53,14 @@ export function ConnectPopover() {
     updatePosition();
     window.addEventListener('resize', updatePosition);
     return () => window.removeEventListener('resize', updatePosition);
-  }, [connectPopoverOpen, isMobile, activeConnectAnchorEl, connectAnchorRef, setConnectionSlotEl]);
+  }, [
+    connectPopoverOpen,
+    isMobile,
+    activeConnectAnchorEl,
+    connectAnchorRef,
+    setConnectionSlotEl,
+    sidebarCollapsed,
+  ]);
 
   useEffect(() => {
     if (!connectPopoverOpen || isMobile) return;

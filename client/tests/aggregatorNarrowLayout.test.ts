@@ -328,7 +328,14 @@ describe('Issue #535 narrow-screen aggregator card density and hierarchy', () =>
     fixture.isBelowLg = true;
     const desktopHtml = renderToStaticMarkup(createElement(AggregatorPage));
     expect(desktopHtml).toContain('flex-wrap lg:flex-nowrap items-start lg:items-center');
-    expect(desktopHtml).toContain('hidden lg:inline');
+    // 顶部三个图标按钮统一走 mp-header-action 契约（32px 方形 + 视觉隐藏标签），
+    // 不再各用 hidden lg:inline（display:none 会连读屏名称一起移除）。
+    // t 在测试里直接返回 key，因此渲染产物中的标签文本就是 i18n key。
+    expect(desktopHtml).toContain('mp-btn mp-btn-sm mp-header-action"');
+    expect(desktopHtml).toContain('mp-header-action-label">aggregator.identityTitle');
+    expect(desktopHtml).toContain('mp-header-action-label">aggregator.myPosts.title');
+    expect(desktopHtml).not.toContain('hidden lg:inline">aggregator.identityTitle');
+    expect(desktopHtml).not.toContain('hidden lg:inline">aggregator.myPosts.title');
   });
 
   it('drops the 375px shell min-width floor when rendering the aggregator page so 320px viewports stay overflow-free', async () => {

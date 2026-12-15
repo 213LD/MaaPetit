@@ -52,6 +52,7 @@
 
   /* Responsive desktop shell dimensions (Chapter 8 Scheme 1 / Scheme A) */
   --mp-sidebar-width: 180px;
+  --mp-sidebar-collapsed-width: 56px;
   --mp-queue-width: 320px;
   --mp-log-height: 256px;
 }
@@ -229,6 +230,27 @@ html.dark .mp-icon-btn:hover:not(:disabled) {
 .mp-icon-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+/* 顶部操作按钮的窄窗收起契约（<1024px，与悬浮小地图按钮的收起断点一致）：
+   - .mp-header-action-label：文字视觉隐藏，保留读屏名称（勿用 hidden lg:inline，
+     display:none 会连读屏名称一起移除）。
+   - .mp-header-action：按钮收为 32px 方形（定义在 @layer components 之后）。
+   适用于主工作区顶部（新建自动流/最近关闭/小地图/定时/开始停止），
+   以及页面级 .mp-page-header-right 操作区（聚合站、统计、本地相册、常驻辅助）。
+   新增顶部图标按钮时请复用这两个类，不要另造断点。 */
+@media (max-width: 1023px) {
+  .mp-header-action-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border-width: 0;
+  }
 }
 
 /* Artideck 64px unified page header & flush underline tabs */
@@ -994,6 +1016,66 @@ html.dark .mp-conn-pill-connecting {
   background: var(--color-accent);
 }
 
+/* 导航栏收起为图标栏时的分组标记：文字标题退化为居中细横线，
+   与侧栏内其它发丝线（分隔线、滚动条）同色系，双主题自适应。 */
+.mp-nav-group-rule {
+  display: block;
+  width: 20px;
+  height: 1px;
+  border-radius: 1px;
+  background: var(--color-border-strong);
+}
+
+/* Desktop navigation seam collapse handle (hover/focus reveal, no scrollbar overlap) */
+.mp-sidebar-toggle-zone {
+  position: absolute;
+  inset-block: 0;
+  left: 100%;
+  width: 12px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+}
+.mp-sidebar-toggle {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 20px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--color-border-chrome);
+  border-left: 0;
+  border-radius: 0 6px 6px 0;
+  background: var(--mxu-bg-chrome, var(--color-bg-chrome));
+  color: var(--color-text-secondary);
+  box-shadow: var(--mp-shadow-ctrl);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms var(--mp-ease), color 120ms var(--mp-ease),
+    background-color 120ms var(--mp-ease);
+}
+.mp-sidebar-toggle-zone:hover .mp-sidebar-toggle,
+.mp-sidebar-toggle-zone:focus-within .mp-sidebar-toggle {
+  opacity: 1;
+  pointer-events: auto;
+}
+.mp-sidebar-toggle:hover:not(:disabled) {
+  color: var(--color-text-primary);
+  filter: brightness(0.985);
+}
+html.dark .mp-sidebar-toggle:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+@media (any-hover: none) {
+  .mp-sidebar-toggle {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
 /* Chapter 8 Pill Modifiers / Dex Card / Search Primitives (dual-theme; base .mp-pill defined above) */
 .mp-pill.neutral {
   background: var(--color-bg-panel);
@@ -1292,6 +1374,29 @@ html.dark .mp-welcome-prose a {
   content: none !important;
 }
 } /* end @layer components */
+
+/* 顶部操作按钮在窄窗收起文字后统一为 32px 圆角方形，避免同一行出现
+   mp-btn-sm / !px-2 / h-8 px-2 三种不同宽度（图标按钮对齐同一网格）。
+   顺带建立定位上下文，让 mp-header-action-label 的绝对定位收敛在按钮内，
+   调用点无需再各自补 relative。
+   必须留在 layer 之外：Tailwind 的 px-* / w-* 在 @layer utilities，
+   会盖掉 @layer components 里的同名声明。 */
+@media (max-width: 1023px) {
+  .mp-header-action {
+    position: relative;
+    width: 2rem;
+    min-width: 2rem;
+    padding-inline: 0;
+    justify-content: center;
+  }
+}
+
+/* 始终只有图标的顶部按钮（小地图编辑/窗口模式），任何宽度下都是 32px 方形。 */
+.mp-header-icon-action {
+  width: 2rem;
+  min-width: 2rem;
+  padding-inline: 0;
+}
 
 /* Defensive custom chevron fallback if any native single-line <select> is rendered. */
 select:not([multiple]):not([size]) {

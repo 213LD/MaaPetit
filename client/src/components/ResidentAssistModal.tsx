@@ -233,9 +233,14 @@ export function ResidentAssistModal({
       </div>
 
       <div className="mp-page-header-right">
-        <button type="button" onClick={handleResetDefaults} className="mp-btn mp-btn-sm">
+        <button
+          type="button"
+          onClick={handleResetDefaults}
+          title={t('residentAssist.resetDefaults')}
+          className="mp-btn mp-btn-sm mp-header-action"
+        >
           <RotateCcw className="h-3.5 w-3.5" />
-          <span>{t('residentAssist.resetDefaults')}</span>
+          <span className="mp-header-action-label">{t('residentAssist.resetDefaults')}</span>
         </button>
         <button
           type="button"

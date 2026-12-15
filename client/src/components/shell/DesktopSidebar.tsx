@@ -2,7 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
-import { Images, Settings, X, type LucideIcon } from 'lucide-react';
+import {
+  Images,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Settings,
+  X,
+  type LucideIcon,
+} from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { GAME_ICONS } from '@/assets/gameIcons';
 import { useAppStore } from '@/stores/appStore';
@@ -53,10 +60,32 @@ const COMMUNITY_TOOL_ITEMS: SidebarNavItem[] = [
   { page: 'statistics', labelKey: 'redesign.nav.statistics', fallback: '统计', iconSrc: GAME_ICONS.cards },
 ];
 
+/** 导航分组标题：展开时显示文字，收起为图标栏时退化为一条居中细横线，保持分组间距节奏一致。 */
+function NavGroupHeading({ label, collapsed }: { label: string; collapsed: boolean }) {
+  if (collapsed) {
+    return (
+      <div className="h-5 flex items-center justify-center" aria-hidden="true">
+        <span className="mp-nav-group-rule" />
+      </div>
+    );
+  }
+  return (
+    <div className="px-2 h-5 flex items-center text-[12px] font-semibold text-text-muted tracking-[0.01em]">
+      {label}
+    </div>
+  );
+}
+
 export function DesktopSidebar() {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
-  const { navigateRootPage, mobileDrawerOpen, setMobileDrawerOpen } = useShell();
+  const {
+    navigateRootPage,
+    mobileDrawerOpen,
+    setMobileDrawerOpen,
+    sidebarCollapsed,
+    toggleSidebarCollapsed,
+  } = useShell();
   const drawerRef = useRef<HTMLElement>(null);
   const tauriRuntime = isTauri();
   const [now, setNow] = useState(() => Date.now());
@@ -102,17 +131,20 @@ export function DesktopSidebar() {
 
   const resetCountdown = nextDailyResetCountdown(now);
 
-  const renderNavItem = (item: SidebarNavItem, mobileRow = false) => {
+  const renderNavItem = (item: SidebarNavItem, mobileRow = false, collapsed = false) => {
     const active = currentPage === item.page;
+    const label = t(item.labelKey, item.fallback);
     return (
       <button
         key={item.page}
         type="button"
         onClick={() => navigateRootPage(item.page)}
         aria-current={active ? 'page' : undefined}
+        title={collapsed ? label : undefined}
         className={clsx(
-          'w-full px-2 rounded-[8px] flex items-center gap-2 text-[13px] transition-colors select-none text-left focus-visible:outline-2 focus-visible:outline-accent',
+          'w-full rounded-[8px] flex items-center text-[13px] transition-colors select-none text-left focus-visible:outline-2 focus-visible:outline-accent',
           mobileRow ? 'h-10' : 'h-8',
+          collapsed ? 'justify-center px-0' : 'gap-2 px-2',
           active
             ? 'bg-[var(--mp-selected-bg)] text-accent font-semibold'
             : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary font-medium',
@@ -135,12 +167,12 @@ export function DesktopSidebar() {
             aria-hidden="true"
           />
         ) : null}
-        <span className="flex-1 min-w-0 truncate">{t(item.labelKey, item.fallback)}</span>
+        <span className={collapsed ? 'sr-only' : 'flex-1 min-w-0 truncate'}>{label}</span>
       </button>
     );
   };
 
-  const navContent = (mobileRow: boolean) => (
+  const navContent = (mobileRow: boolean, collapsed = false) => (
     <nav className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-4">
       {/* Pinned primary entry: 自动流 */}
       <div>
@@ -149,9 +181,11 @@ export function DesktopSidebar() {
           type="button"
           onClick={() => navigateRootPage('main')}
           aria-current={currentPage === 'main' ? 'page' : undefined}
+          title={collapsed ? t('redesign.nav.instances', '自动流') : undefined}
           className={clsx(
-            'w-full px-2 rounded-[8px] flex items-center gap-2 text-[14px] transition-colors text-left focus-visible:outline-2 focus-visible:outline-accent',
+            'w-full rounded-[8px] flex items-center text-[14px] transition-colors text-left focus-visible:outline-2 focus-visible:outline-accent',
             mobileRow ? 'h-10' : 'h-9',
+            collapsed ? 'relative justify-center px-0' : 'gap-2 px-2',
             currentPage === 'main'
               ? 'bg-[var(--mp-selected-bg)] text-accent font-semibold'
               : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary font-medium',
@@ -163,43 +197,55 @@ export function DesktopSidebar() {
             aria-hidden="true"
             className="w-[18px] h-[18px] shrink-0 object-contain select-none"
           />
-          <span className="flex-1 min-w-0 truncate">
+          <span className={collapsed ? 'sr-only' : 'flex-1 min-w-0 truncate'}>
             {t('redesign.nav.instances', '自动流')}
           </span>
-          {runningCount > 0 && (
-            <span
-              className="inline-flex items-center gap-1 px-1.5 h-5 rounded-full bg-[var(--mp-accent-soft)] border border-[var(--mp-selected-border)] text-accent text-[12px] font-semibold tabular-nums shrink-0"
-              title={t('redesign.nav.running')}
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-accent task-running-indicator" />
-              <span>{runningCount > 1 ? runningCount : t('redesign.nav.running', '运行中')}</span>
-            </span>
-          )}
+          {runningCount > 0 &&
+            (collapsed ? (
+              <>
+                <span
+                  className="absolute right-1 top-1 w-1.5 h-1.5 rounded-full bg-accent task-running-indicator"
+                  aria-hidden="true"
+                />
+                <span className="sr-only">{t('redesign.nav.running', '运行中')}</span>
+              </>
+            ) : (
+              <span
+                className="inline-flex items-center gap-1 px-1.5 h-5 rounded-full bg-[var(--mp-accent-soft)] border border-[var(--mp-selected-border)] text-accent text-[12px] font-semibold tabular-nums shrink-0"
+                title={t('redesign.nav.running')}
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-accent task-running-indicator" />
+                <span>{runningCount > 1 ? runningCount : t('redesign.nav.running', '运行中')}</span>
+              </span>
+            ))}
         </button>
       </div>
 
       {/* Group 1: 规划 */}
       <div className="space-y-1">
-        <div className="px-2 h-5 flex items-center text-[12px] font-semibold text-text-muted tracking-[0.01em]">
-          {t('redesign.nav.planning', '规划')}
+        <NavGroupHeading label={t('redesign.nav.planning', '规划')} collapsed={collapsed} />
+        <div className="space-y-1">
+          {PLANNING_ITEMS.map((item) => renderNavItem(item, mobileRow, collapsed))}
         </div>
-        <div className="space-y-1">{PLANNING_ITEMS.map((item) => renderNavItem(item, mobileRow))}</div>
       </div>
 
       {/* Group 2: 图鉴 */}
       <div className="space-y-1">
-        <div className="px-2 h-5 flex items-center text-[12px] font-semibold text-text-muted tracking-[0.01em]">
-          {t('handbook.menu', '图鉴')}
+        <NavGroupHeading label={t('handbook.menu', '图鉴')} collapsed={collapsed} />
+        <div className="space-y-1">
+          {HANDBOOK_ITEMS.map((item) => renderNavItem(item, mobileRow, collapsed))}
         </div>
-        <div className="space-y-1">{HANDBOOK_ITEMS.map((item) => renderNavItem(item, mobileRow))}</div>
       </div>
 
       {/* Group 3: 社区与工具 */}
       <div className="space-y-1">
-        <div className="px-2 h-5 flex items-center text-[12px] font-semibold text-text-muted tracking-[0.01em]">
-          {t('redesign.nav.communityAndTools', '社区与工具')}
+        <NavGroupHeading
+          label={t('redesign.nav.communityAndTools', '社区与工具')}
+          collapsed={collapsed}
+        />
+        <div className="space-y-1">
+          {visibleTools.map((item) => renderNavItem(item, mobileRow, collapsed))}
         </div>
-        <div className="space-y-1">{visibleTools.map((item) => renderNavItem(item, mobileRow))}</div>
       </div>
     </nav>
   );
@@ -282,11 +328,18 @@ export function DesktopSidebar() {
 
   return (
     <aside
+      id="desktop-sidebar"
+      data-collapsed={sidebarCollapsed ? 'true' : 'false'}
       aria-label={t('redesign.nav.sidebarLabel', 'Navigation')}
-      className="w-[var(--mp-sidebar-width)] shrink-0 bg-bg-chrome border-r border-border-chrome flex flex-col min-h-0 select-none"
+      className={clsx(
+        'relative shrink-0 bg-bg-chrome border-r border-border-chrome flex flex-col min-h-0 select-none',
+        sidebarCollapsed
+          ? 'w-[var(--mp-sidebar-collapsed-width)]'
+          : 'w-[var(--mp-sidebar-width)]',
+      )}
     >
-      {/* Top pinned flow entry + 3 semantic groups (Chapter 8 Option B 180px static sidebar) */}
-      {navContent(false)}
+      {/* Top pinned flow entry + 3 semantic groups (expanded 180px / collapsed icon rail) */}
+      {navContent(false, sidebarCollapsed)}
 
       {/* Bottom 40px flush footer: 设置 (aligned with bottom 40px Logs bar; monochrome gear only) */}
       <div className="h-10 shrink-0 border-t border-border-chrome px-3 flex items-center">
@@ -294,8 +347,10 @@ export function DesktopSidebar() {
           type="button"
           onClick={() => navigateRootPage('settings')}
           aria-current={currentPage === 'settings' ? 'page' : undefined}
+          title={sidebarCollapsed ? t('settings.title', '设置') : undefined}
           className={clsx(
-            'w-full h-8 px-2 rounded-[8px] flex items-center gap-2 text-[13px] transition-colors text-left focus-visible:outline-2 focus-visible:outline-accent',
+            'w-full h-8 rounded-[8px] flex items-center text-[13px] transition-colors text-left focus-visible:outline-2 focus-visible:outline-accent',
+            sidebarCollapsed ? 'justify-center px-0' : 'gap-2 px-2',
             currentPage === 'settings'
               ? 'bg-[var(--mp-selected-bg)] text-accent font-semibold'
               : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary font-medium',
@@ -308,7 +363,36 @@ export function DesktopSidebar() {
             )}
             strokeWidth={1.75}
           />
-          <span className="flex-1 min-w-0 truncate">{t('settings.title', '设置')}</span>
+          <span className={sidebarCollapsed ? 'sr-only' : 'flex-1 min-w-0 truncate'}>
+            {t('settings.title', '设置')}
+          </span>
+        </button>
+      </div>
+
+      <div className="mp-sidebar-toggle-zone">
+        <button
+          type="button"
+          onClick={toggleSidebarCollapsed}
+          aria-label={
+            sidebarCollapsed
+              ? t('redesign.nav.expandSidebar', '展开侧边栏')
+              : t('redesign.nav.collapseSidebar', '收起侧边栏')
+          }
+          aria-expanded={!sidebarCollapsed}
+          aria-controls="desktop-sidebar"
+          title={
+            sidebarCollapsed
+              ? t('redesign.nav.expandSidebar', '展开侧边栏')
+              : t('redesign.nav.collapseSidebar', '收起侧边栏')
+          }
+          data-testid="sidebar-collapse-toggle"
+          className="mp-sidebar-toggle"
+        >
+          {sidebarCollapsed ? (
+            <PanelLeftOpen className="w-3.5 h-3.5" />
+          ) : (
+            <PanelLeftClose className="w-3.5 h-3.5" />
+          )}
         </button>
       </div>
     </aside>
