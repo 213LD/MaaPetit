@@ -114,6 +114,13 @@ Rather than shipping a separate `onnxruntime` Python wheel, `ort_ctypes.py` bind
   - `fish_rarity.py` and `fishing_vision.py`: combine `fish_det.onnx` shadow detection with `recognize_catch_info()`, matching dialogue bubbles against `ALL_KNOWN_FISH_NAMES` (the union of `ACTIVE_FISH_NAMES` and `EXTRA_FISH_NAMES`) to record first-time catches and radiant individuals (`fishing_stats.py` + `FishingReportPanel.tsx`).
   - `food_vision.py`: verifies an unobstructed main HUD before pressing `Z` to consume stamina food so popups or transitions do not swallow keystrokes.
 
+### Orchard map and route planner
+
+- `orchard.py` uses `GameViewport` on a normalized 1280×720 capture. Near the edges or with unusually sized labels, it uses `navigation/map_player_locator.py` to confirm the orange arrow for that label. White off-screen arrows only indicate a pan direction. The task layer coordinates map controls and recovery with `navigation/map_return.py`.
+- `Atlas` in `orchard_map.py` hides the UID and nameplates before stitching. Registration excludes fixed controls and mask boundaries. If the first frame fails to match, edge selections narrow the search. Matching views must agree on the measured position. The selection code includes a version digest of both images, crown coordinates and exclusions. Unknown terrain, water and exclusions remain impassable.
+- Manual tree selection and exclusions target irregular, single-level groves. Regular rows keep the existing blind and line-guided routes. The offline picker displays the map, selections and an optional legend from its caller. The caller owns task instructions and result semantics. Some plants do not appear on the map, so candidate counts cannot measure coverage.
+- `Route.approach` in `orchard_navigation.py` plans each leg using measured positions. Filtering the next goals preserves the full set of trunks and their spacing for avoidance and positioning. A return visit generates no facing input and preserves the outstanding targets. The planner has no window or input access and cannot infer elevation or maturity from the map.
+
 ### DirectML and Humanized Mouse Motion
 
 - **DirectML**: Inference defaults to CPU. With `MaaPetit_DirectMLAcceleration` enabled, `ort_ctypes.py` tries DirectML devices in turn and falls back to a CPU session if none works or the first inference fails.

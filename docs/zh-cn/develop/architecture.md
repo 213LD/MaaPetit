@@ -136,6 +136,13 @@ Python Agent 运行在独立子进程 `./python/python.exe -u -m maapetit.agent 
 - `fish_rarity.py` 将 `ACTIVE_FISH_NAMES` 和 `EXTRA_FISH_NAMES` 合并为已知鱼名集合 `ALL_KNOWN_FISH_NAMES`，并维护蓝/紫/金稀有度映射，供 `fishing_stats.py` 落盘统计并在客户端报表中支持焕彩标记与筛选。
 - `food_vision.py` 在饥饿值为 0 触发自动进食前，先做界面无遮挡确认，防止残留弹窗吞掉快捷进食 `Z` 键。
 
+### 林区地图与路线规划
+
+- `orchard.py` 在 1280×720 归一化截图上用 `GameViewport` 区分边缘控件和居中的地图。名牌靠近边缘、过短或过长时，复用 `navigation/map_player_locator.py` 确认同一名牌的橙色箭头。离屏白箭头只提示拖图方向。开关地图、找回视野等需要输入的操作由任务层协调现有 `navigation/map_return.py`。
+- `orchard_map.py` 的 `Atlas` 在拼接前遮挡 UID 和名牌。配准也避开固定界面和遮罩边界。首帧定位失败时只用边缘选点缩小搜索范围，各视野必须给出一致的实测位置。选树码包含两张参考图的摘要、树冠点与禁行点，摘要只检查版本。未扫描区域、水面和禁行区不可通行。
+- 手动选树和禁行标注面向同层、不规则林区。规则树阵沿用已有盲砍和白线方案。离线页只展示地图、选点与调用方提供的图例，任务入口和回执含义留给调用方。地图可能漏显植物，候选数不能衡量全林覆盖率。
+- `orchard_navigation.py` 的 `Route.approach` 按实际落点分段规划。目标子集只决定去哪里，完整树位与原始树距始终参与避障和站位选择。折返不生成朝向动作，也不消耗待砍队列。规划器不读取窗口、不发送输入，无法从平面图确认高度或树龄。
+
 ### DirectML 与拟人鼠标
 
 - **DirectML**：推理默认使用 CPU。启用 `MaaPetit_DirectMLAcceleration` 后，`ort_ctypes.py` 依次尝试 DirectML 设备；设备不可用或首次推理失败时回退到 CPU 会话。
