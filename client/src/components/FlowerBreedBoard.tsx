@@ -7,7 +7,7 @@
  * 布局：宽屏左右分栏（左库存、右推荐且右侧吸顶），窄屏把推荐提到最前面，
  * 避免库存列表太长时用户要翻半天才看得到结果。
  *
- * 全部本地计算：规则来自 `flowerHybrid.ts`，数量存 localStorage，不依赖游戏画面。
+ * 推荐在本地计算。库存可手动编辑，也可从游戏花卉栏批量读取。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -30,6 +30,7 @@ import {
   MAX_FLOWER_STOCK, buildBreedRecommendations, updateFlowerStock, type BreedRecommendation, type FlowerInventory,
 } from '@/utils/flowerBoard';
 import { isVietnameseLanguage, matchesHandbookQuery } from '@/utils/handbook';
+import { FlowerScanButton } from './FlowerPlacementPanel';
 
 interface Props {
   inventory: FlowerInventory;
@@ -120,6 +121,7 @@ export function FlowerBreedBoard({ inventory, focusFamily, onInventoryChange, on
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         <p className="min-w-0 flex-1 text-sm text-text-secondary">{t('flowerWorkbench.boardHint')}</p>
+        <FlowerScanButton />
         <label className="flex items-center gap-1.5 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-sm focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/30">
           <Search className="h-3.5 w-3.5 text-text-secondary" aria-hidden />
           <input

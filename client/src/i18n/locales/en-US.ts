@@ -2493,6 +2493,22 @@ export default {
 
   // Flower Hybridization Workbench
   flowerWorkbench: {
+    placement: {
+      title: 'Auto-place flowers',
+      help: 'How to auto-place flowers',
+      check: 'Read flower counts automatically',
+      scanHint: 'Scan storage and add buds and flowering plants of the same color together. Keep board counts for colors that were not detected.',
+      noResult: 'No results for this scan. The board was left unchanged.',
+      synced: 'Synced {{count}} colors to the board. Other counts were kept.',
+      capped: 'These counts exceed the board limit and were capped at 99 each. {{names}}',
+      stock: 'Keep the buds or flowering plants listed above in game storage. The assistant checks the entire layout first. If any color is short, it shows how many more you need and places no flowers.',
+      sizeLimit: 'The current layout is {{rows}}×{{cols}}. Automatic placement supports up to {{limit}}×{{limit}}. Reduce both dimensions to {{limit}} or fewer cells.',
+      autoLocate: 'Find a clear {{rows}}×{{cols}} area in the game and center it on screen. After starting, switch back to the game and release the mouse. The assistant sets an overhead view at level 10 and checks only the four corners before placing flowers. It places flowers on green squares, skips red squares and continues. If the outline is unclear, it stops. Placed flowers stay in place.',
+      desktop: 'Requires the Windows desktop app and Simplified Chinese game UI.',
+      starting: 'Connecting. Switch to the game window.',
+      stop: 'Stop',
+      start: 'Start placing',
+    },
     capacityReferenceTitle: "16×16 flower capacity reference ({{cap}} flowers)",
     capacityReferenceLoad: "Load {{load}} / {{limit}}",
     capacityReferenceFlowers: "{{total}} / {{cap}} flowers",

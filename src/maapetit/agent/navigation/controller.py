@@ -320,7 +320,7 @@ class ForegroundInput:
                 raise NavigationError("按键释放失败。")
             self.held.discard(binding.code)
 
-    def mouse_down(self, button=0):
+    def mouse_down(self, button=0, *, verify_position: Callable[[], None] | None = None):
         raise NotImplementedError
 
     def mouse_up(self, button=0):
@@ -575,13 +575,15 @@ class LinuxForegroundInput(ForegroundInput):
         except (OSError, RuntimeError, ValueError):
             pass
 
-    def mouse_down(self, button=0):
+    def mouse_down(self, button=0, *, verify_position: Callable[[], None] | None = None):
         if button not in (0, 1, 2, 3, 4):
             raise NavigationError("鼠标按键未登记。")
         if button in (3, 4):
             # MaaFramework 5.14.2 UInput 把 X1/X2 映射成 BTN_LEFT，静默降级会误触发主键。
             raise NavigationError("Linux 输入不支持鼠标侧键。")
         self.check()
+        if verify_position is not None:
+            verify_position()
         self.buttons.add(button)
         # Linux 控制器没有独立的鼠标按下接口；用屏幕中心 touch_down 保持与 mouse_up 配对。
         if not self.controller.post_touch_down(640, 360, button).wait().succeeded:
@@ -1584,18 +1586,19 @@ class Win32ForegroundInput(ForegroundInput):
         self.user32.mouse_event({0: 0x0004, 1: 0x0010, 2: 0x0040, 3: 0x0100, 4: 0x0100}[button],
                                 0, 0, button-2 if button >= 3 else 0, 0)
 
-    def mouse_down(self, button=0):
+    def mouse_down(self, button=0, *, verify_position: Callable[[], None] | None = None):
         if button not in (0, 1, 2, 3, 4):
             raise NavigationError("鼠标按键未登记。")
         self.check()
-        self.buttons.add(button)
         # Maa Seize touch_down relocates the cursor before pressing. Scene
         # buttons must only press, otherwise that warp can turn the camera.
         # Only recenter when the OS cursor has escaped the game's safe client bounds
         # (e.g. over the taskbar or another window), otherwise pressing would steal focus.
         if not self._ensure_cursor_in_bounds():
-            self.buttons.discard(button)
             raise NavigationError("游戏窗口当前无安全可点击区域，已取消鼠标按下以防误触外部窗口。")
+        if verify_position is not None:
+            verify_position()
+        self.buttons.add(button)
         flags = {0: 0x0002, 1: 0x0008, 2: 0x0020, 3: 0x0080, 4: 0x0080}[button]
         if not send_mouse(self.user32, flags, data=button-2 if button >= 3 else 0):
             self.buttons.discard(button)
@@ -1793,7 +1796,7 @@ def swipe_controller(
     hold_ms = max(0, min(1000, int(end_hold_ms or 0)))
 
     if hold_ms <= 0:
-        return bool(controller.post_swipe(sx1, sy1, sx2, sy2, max(100, dur_ms)).wait().succeeded)
+        return bool(controller.post_swipe(sx1, sy1, sx2, sy2, max(100, dur_ms), contact=contact).wait().succeeded)
 
     # Hover start point first so Unity EventSystem updates pointer position before LMB down.
     if not controller.post_touch_move(sx1, sy1, contact).wait().succeeded:

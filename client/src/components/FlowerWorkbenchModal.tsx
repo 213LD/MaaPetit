@@ -3,6 +3,7 @@ import { DialogFrame } from './ui/DialogFrame';
 import { MobileNavTrigger } from './shell/MobileNavTrigger';
 import { FlowerFormula, FlowerHandbookDetail } from './handbook/FlowerHandbookDetail';
 import { FlowerBreedBoard } from './FlowerBreedBoard';
+import { FlowerPlacementPanel, useFlowerScan } from './FlowerPlacementPanel';
 import { FlowerBreedingChart } from './FlowerBreedingChart';
 import { ColorChip } from './FlowerColorChip';
 import { HandbookBack, HandbookCard, HandbookChoice, HandbookLayoutToggle, HandbookMark, HandbookProgressPill, HandbookSearch, HandbookSection,
@@ -100,7 +101,7 @@ import {
 
 const OWNED_STORAGE_KEY = 'maapetit-flower-owned-v1';
 const MAX_COUNT_STORAGE_KEY = 'maapetit-flower-max-count-v1';
-const DEFAULT_MAX_FLOWER_COUNT = 50;
+const DEFAULT_MAX_FLOWER_COUNT = MAX_FLOWER_STOCK;
 const MIN_MAX_FLOWER_COUNT = 4;
 const CUSTOM_GARDEN_SIZE_OPTIONS = Array.from(
   { length: CUSTOM_GARDEN_MAX_SIZE - CUSTOM_GARDEN_MIN_SIZE + 1 },
@@ -500,12 +501,13 @@ export function FlowerWorkbenchModal({
     [baseRatePct, guestWaterCount, npcWaterCount],
   );
 
-  const changeInventory = (next: FlowerInventory) => {
+  const changeInventory = (next: FlowerInventory, keepLayout = false) => {
     setInventory(next);
     const { affectsPlan, remaining } = syncParentDraft(simFamily, parentColors, colorCounts, inventory, next);
-    if (affectsPlan) reSolve({ quantityMode: 'fixed_pair', colorCounts: remaining });
+    if (affectsPlan) (keepLayout ? updatePlan : reSolve)({ quantityMode: 'fixed_pair', colorCounts: remaining });
     else if (remaining !== colorCounts) updatePlan({ colorCounts: remaining });
   };
+  useFlowerScan(open, inventory, next => changeInventory(next, true));
 
   useEffect(() => {
     if (!open) {
@@ -1618,6 +1620,8 @@ export function FlowerWorkbenchModal({
                           ))}
                         </div>
                       )}
+                      <FlowerPlacementPanel rows={displayRows} cols={displayCols} cells={displayCells}
+                        obstacles={displayObstacles} computing={deferredParams !== solveParams} />
                     </div>
                   );
                 })()}

@@ -2424,6 +2424,22 @@ export default {
 
   // 花朵雜交工作台
   flowerWorkbench: {
+    placement: {
+      title: '自動擺陣',
+      help: '自動擺陣說明',
+      check: '自動讀取花朵數量',
+      scanHint: '掃描倉庫，合計同色花苞和花株。只更新辨識到的花色，其他看板數量保留。',
+      noResult: '未取得本次掃描結果，種花看板未更新。',
+      synced: '種花看板已同步 {{count}} 種花色，其餘保留。',
+      capped: '以下花色超過看板上限，按 99 株記錄：{{names}}。',
+      stock: '請在遊戲倉庫備好上方所列的花苞或花株。擺放前會核對整個陣型的用量，任一花色不足時會提示缺少的數量，整個陣型都不擺放。',
+      sizeLimit: '目前陣型為 {{rows}}×{{cols}}，自動擺陣最多支援 {{limit}}×{{limit}}。請將行數和列數都調到 {{limit}} 以內。',
+      autoLocate: '請先在遊戲裡找好一片能放下 {{rows}}×{{cols}} 陣型的無障礙空地，對準畫面中央。啟動後切回遊戲並放開滑鼠。助手會自動調至俯視和 10 層，擺放前只檢查四角。只有綠框才會放花，遇到紅框會跳過該格並繼續擺放。無法確認時會停止，已擺好的花會保留。',
+      desktop: '請在 Windows 桌面用戶端使用，遊戲介面需為簡體中文。',
+      starting: '正在連線，請切回遊戲視窗。',
+      stop: '停止',
+      start: '開始擺放',
+    },
     capacityReferenceTitle: "16×16 區塊花朵承載參考（上限 {{cap}} 朵）",
     capacityReferenceLoad: "負載 {{load}} / {{limit}}",
     capacityReferenceFlowers: "{{total}} / {{cap}} 朵",

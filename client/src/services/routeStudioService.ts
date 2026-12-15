@@ -1,24 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { create } from 'zustand';
-import { toast } from 'sonner';
-import { useAppStore } from '@/stores/appStore';
-import { normalizeAgentConfigs, type SelectedTask } from '@/types/interface';
-import {
-  connectPreferredController,
-  requiresUnlockedWorkstation,
-  resolvePreferredController,
-} from '@/utils/controller';
-import { computeResourcePaths } from '@/utils/resourcePath';
-import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
-import { buildPiEnvVars } from '@/utils/piEnv';
-import { getInterfaceLangKey } from '@/i18n';
-import { isTauri } from '@/utils/paths';
-import { focusWindow } from '@/utils/windowUtils';
-import { startGlobalCallbackListener, waitForCtrlResult, waitForResResult, waitForTaskResult } from '@/components/connection/callbackCache';
-import { maaService } from './maaService';
-import { syncDisplayProfile } from './displayProfileService';
-import { dailyWindowReserved, reserveDailyWindow } from './explorationService';
-import { stopInstanceTasks } from './taskStopService';
+import { runWorkbenchTask } from './workbenchTask';
 import type { Recording, RouteDocument } from './routeDocument';
 
 const INSTANCE_ID = 'maapetit-route';
@@ -73,99 +55,15 @@ function session(status: Status, label: string, entry: string, params: Record<st
   const abort = new AbortController();
   cancellation = abort;
   useRouteStudioStore.setState({ status: 'starting' });
-  pending = run(status, label, entry, params, abort.signal, poll).finally(() => {
+  pending = runWorkbenchTask({
+    instanceId: INSTANCE_ID, taskName: `route_${status}`, label, entry, params, signal: abort.signal,
+    onStarted: () => useRouteStudioStore.setState({ status }), poll,
+  }).finally(() => {
     pending = null;
     cancellation = null;
     useRouteStudioStore.setState({ status: 'idle', recording: null });
   });
   return pending;
-}
-
-async function run(status: Status, label: string, entry: string, params: Record<string, unknown>,
-  signal: AbortSignal, poll?: () => Promise<void>) {
-  let release: (() => void) | undefined;
-  let created = false;
-  let submitted = false;
-  let timer: number | undefined;
-  const check = () => { if (signal.aborted) throw new Error(`${label}已停止`); };
-  try {
-    if (!isTauri()) throw new Error(`请在桌面客户端${label}。`);
-    const state = useAppStore.getState();
-    const busy = `请等待当前任务结束后再${label}。`;
-    if (dailyWindowReserved() || state.instances.some((instance) => instance.isRunning)) throw new Error(busy);
-    const pi = state.projectInterface;
-    const activeInstance = state.instances.find((item) => item.id === state.activeInstanceId);
-    const preferredName = state.activeInstanceId
-      ? state.selectedController[state.activeInstanceId]
-      : undefined;
-    const controller = resolvePreferredController(
-      pi?.controller ?? [],
-      preferredName || activeInstance?.controllerName,
-    );
-    const resource = pi?.resource[0];
-    if (!pi || !controller || !resource) throw new Error('请先加载项目资源。');
-    if (requiresUnlockedWorkstation(controller.type) && await maaService.isWorkstationLocked()) {
-      throw new Error(`请解锁桌面后再${label}。`);
-    }
-    check();
-    release = await reserveDailyWindow();
-    check();
-    const backend = await maaService.getAllStates();
-    if (!backend) throw new Error('无法读取任务状态。');
-    if (Object.values(backend.instances).some((item) => item.isRunning)) throw new Error(busy);
-    if (!state.maaInitialized) await maaService.init();
-    await startGlobalCallbackListener();
-    check();
-    await maaService.createInstance(INSTANCE_ID);
-    created = true;
-    const connection = await connectPreferredController(controller, activeInstance?.savedDevice, {
-      mode: state.hdrCaptureMode,
-      brightness: state.hdrBrightness,
-    });
-    if (!connection) throw new Error('请先打开游戏。');
-    const ctrlId = await maaService.connectController(INSTANCE_ID, connection.config);
-    state.registerCtrlIdName(INSTANCE_ID, ctrlId, connection.deviceName, connection.targetType);
-    if (await waitForCtrlResult(ctrlId) !== 'succeeded') throw new Error('连接游戏窗口失败。');
-    await syncDisplayProfile(INSTANCE_ID);
-    check();
-    const resources = await maaService.loadResource(INSTANCE_ID, computeResourcePaths(resource, controller, state.basePath));
-    const loaded = await Promise.all(resources.map((value) => waitForResResult(value, 60000)));
-    if (!resources.length || loaded.some((result) => result !== 'succeeded')) throw new Error(`${label}资源加载失败。`);
-    check();
-    const taskName = `route_${status}`;
-    const task: SelectedTask = { id: INSTANCE_ID, taskName, enabled: true, expanded: false, optionValues: {} };
-    const definition = { ...pi, task: [...pi.task, { name: taskName, label, entry }] };
-    const override = JSON.parse(generateTaskPipelineOverride(task, definition, controller.name, resource.name, state.globalOptionValues) || '[]');
-    const envs = buildPiEnvVars({ projectInterface: pi, controllerName: controller.name, resourceName: resource.name,
-      language: state.language, maaVersion: state.maaVersion,
-      translations: state.interfaceTranslations[getInterfaceLangKey(state.language)] });
-    state.registerEntryTaskName(entry, label);
-    submitted = true;
-    const ids = await maaService.startTasks(INSTANCE_ID, [{ entry, task_name: taskName, selected_task_id: INSTANCE_ID,
-      pipeline_override: JSON.stringify([...override, { [entry]: { custom_action_param: params } }]) }],
-    normalizeAgentConfigs(pi.agent), state.basePath, state.tcpCompatMode, envs, { name: controller.name, type: controller.type });
-    ids.forEach((value) => state.registerTaskIdName(value, label));
-    if (ids.length !== 1) throw new Error(`${label}提交失败。`);
-    useRouteStudioStore.setState({ status });
-    if (poll) timer = window.setInterval(() => void poll(), 400);
-    const outcome = await waitForTaskResult(ids[0], { signal });
-    check();
-    if (outcome !== 'succeeded') throw new Error(`${label}未完成，请查看日志。`);
-    if (!poll) toast.success(`${label}完成`);
-  } catch (error) {
-    if (!signal.aborted) toast.error(String(error instanceof Error ? error.message : error));
-  } finally {
-    window.clearInterval(timer);
-    try {
-      if (submitted && !await stopInstanceTasks(INSTANCE_ID)) toast.error(`${label}尚未停止，请稍后再试。`);
-      if (created) await maaService.destroyInstance(INSTANCE_ID);
-    } catch (error) {
-      toast.error(String(error instanceof Error ? error.message : error));
-    }
-    release?.();
-    if (submitted) await focusWindow().catch(() => {});
-    await poll?.();
-  }
 }
 
 /** Record the player's own run. The agent only observes and sends no game input. */

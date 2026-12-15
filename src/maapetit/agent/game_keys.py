@@ -18,6 +18,7 @@ DEFAULTS: dict[str, tuple[str, str]] = {
     "tool_ring": ("Tab", "工具环"),
     "backpack": ("E", "背包"),
     "footprints": ("L", "络米足迹"),
+    "construction": ("K", "星球建设"),
     "star_bay": ("X", "星湾"),
     "camera": ("C", "相机"),
     "map": ("M", "地图"),

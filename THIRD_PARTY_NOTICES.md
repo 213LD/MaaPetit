@@ -31,3 +31,5 @@ JS 和 Rust 依赖的精确版本见 `client/pnpm-lock.yaml` 和 `client/src-tau
 `resource/data/cuisine_ingredient_icons.npz` 的料理食材识别缩略图由 `scripts/build_cuisine_atlas.py` 依据 `client/src/data/aggregatorWikiIcons.json` 从 [星布谷地 BWIKI](https://wiki.biligame.com/xbgd/) 公开图标缩略生成，仅用于本地离线食材视觉识别；相关游戏图标与数据权利归相应权利人。
 
 `client/src/data/handbook/viNames.json` 的越南语图鉴名称（友邻、鱼类、昆虫、赶海生物、作物、花卉与菜谱）以及 `client/src/data/aggregatorViNames.json` 的聚合站物品越南语名称（家具、服饰、套装、树木与材料）由 `scripts/sync_handbook_vi_names.py` 从 [gameta.gg 星布谷地越南语资料站](https://gameta.gg/petit-planet/vi/) 公开页面整理，仅用于越南语界面显示与检索；游戏数据权利归相应权利人。
+
+`resource/data/flower_inventory.npz` 由 `scripts/build_flower_atlas.py` 根据[星布谷地 BWIKI 花卉图鉴](https://wiki.biligame.com/xbgd/花卉图鉴)的花苞与花株图标生成。`resource/data/flower_ui.npz` 包含从游戏界面提取的按钮与数字识别模板。两者仅用于本地离线识别，相关游戏素材权利归相应权利人。

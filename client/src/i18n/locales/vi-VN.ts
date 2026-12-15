@@ -2454,6 +2454,22 @@ export default {
 
   // Flower Hybridization Workbench
   flowerWorkbench: {
+    placement: {
+      title: 'Tự động xếp hoa',
+      help: 'Hướng dẫn xếp hoa tự động',
+      check: 'Tự động đọc số lượng hoa',
+      scanHint: 'Quét kho và cộng số nụ hoa với số cây hoa cùng màu. Bảng lai tạo giữ nguyên số lượng của các màu không nhận diện được.',
+      noResult: 'Lần quét này không có kết quả. Bảng lai tạo vẫn giữ nguyên.',
+      synced: 'Đã cập nhật {{count}} màu trên bảng lai tạo. Các màu khác giữ nguyên số lượng.',
+      capped: 'Các màu sau vượt giới hạn nên bảng chỉ ghi nhận 99 cây mỗi màu. {{names}}',
+      stock: 'Hãy chuẩn bị sẵn số nụ hoa hoặc cây hoa nêu trên trong kho của trò chơi. Trợ lý sẽ kiểm tra số lượng cho toàn bộ bố cục trước. Nếu thiếu bất kỳ màu nào, trợ lý sẽ báo số lượng còn thiếu và không xếp hoa.',
+      sizeLimit: 'Bố cục hiện tại là {{rows}}×{{cols}}. Tính năng xếp hoa tự động hỗ trợ tối đa {{limit}}×{{limit}}. Hãy điều chỉnh để số hàng và số cột đều không vượt quá {{limit}}.',
+      autoLocate: 'Tìm một khoảng đất trống {{rows}}×{{cols}} không có vật cản và đưa vào giữa màn hình. Sau khi bắt đầu, hãy chuyển sang cửa sổ trò chơi và thả chuột. Trợ lý sẽ chỉnh góc nhìn từ trên xuống ở tầng 10 và chỉ kiểm tra bốn góc trước khi xếp. Trợ lý đặt hoa ở ô có viền xanh, bỏ qua ô có viền đỏ và tiếp tục xếp. Nếu không nhận diện được viền, trợ lý sẽ dừng. Hoa đã đặt vẫn ở nguyên vị trí.',
+      desktop: 'Cần dùng ứng dụng Windows và đặt giao diện trò chơi thành tiếng Trung giản thể.',
+      starting: 'Đang kết nối. Hãy chuyển sang cửa sổ trò chơi.',
+      stop: 'Dừng',
+      start: 'Bắt đầu xếp',
+    },
     capacityReferenceTitle: "Tham chiếu sức chứa hoa 16×16 ({{cap}} hoa)",
     capacityReferenceLoad: "Tải {{load}} / {{limit}}",
     capacityReferenceFlowers: "{{total}} / {{cap}} hoa",

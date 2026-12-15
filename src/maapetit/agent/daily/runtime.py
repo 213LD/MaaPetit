@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 import time as _wall_time
-from typing import TYPE_CHECKING, Iterable, Sequence
+from typing import TYPE_CHECKING, Callable, Iterable, Sequence
 
 import cv2
 
@@ -327,6 +327,66 @@ class Runtime:
         cx, cy = self._input_viewport().to_capture(x, y)
         return bool(self.controller.post_touch_move(cx, cy).wait().succeeded)
 
+    def drag_with_preview(
+        self, start: tuple[int, int], preview: Callable[[], bool], *, cancel_key: str,
+        confirm_cancel: Callable[[], None] | None = None,
+    ) -> bool:
+        """Keep LMB down during inspection. Only an explicit True commits the drop."""
+        code = self.game_keys.get(cancel_key).code
+        if not self.move(*start):
+            raise RuntimeError("无法定位拖动起点。")
+        self.sleep(.06)
+
+        def verify_position() -> None:
+            # mouse_down may have waited for the game to regain focus.
+            pointer = self.cursor_position()
+            if pointer is None or max(abs(pointer[0] - start[0]), abs(pointer[1] - start[1])) > 5:
+                raise RuntimeError("鼠标未到达拖动起点。")
+
+        adapter = self._foreground_input()
+        commit = False
+        adapter.mouse_down(0, verify_position=verify_position)
+        try:
+            self.sleep(.05)
+            commit = preview() is True and not self.stopped
+        finally:
+            try:
+                if not commit and adapter.foreground():
+                    # Cleanup also runs on TaskStopped, when press_key's task guard refuses input.
+                    cancelled = self.controller.post_click_key(code).wait().succeeded
+                    if not self.stopped:
+                        self.sleep(.25)
+                        if confirm_cancel is not None:
+                            confirm_cancel()
+                        elif not cancelled:
+                            raise RuntimeError("无法取消拖动预览，请检查游戏。")
+            finally:
+                adapter.release_mouse(0)
+        self.sleep(.55)
+        return commit
+
+    def cursor_position(self) -> tuple[int, int] | None:
+        """Read the foreground game's pointer in the same reference coordinates as move()."""
+        import ctypes
+        from ctypes import wintypes
+
+        from maapetit.agent.navigation.controller import Win32ForegroundInput
+
+        adapter = self._foreground_input()
+        if not isinstance(adapter, Win32ForegroundInput) or not adapter.foreground():
+            return None
+        point, rect = wintypes.POINT(), wintypes.RECT()
+        user = adapter.user32
+        with adapter._per_monitor_dpi():
+            if not (user.GetCursorPos(ctypes.byref(point))
+                    and user.ScreenToClient(adapter.hwnd, ctypes.byref(point))
+                    and user.GetClientRect(adapter.hwnd, ctypes.byref(rect))
+                    and 0 <= point.x < rect.right and 0 <= point.y < rect.bottom):
+                return None
+        viewport = self._input_viewport()
+        w, h = viewport.frame_size
+        return viewport.to_reference(round(point.x*w/rect.right), round(point.y*h/rect.bottom))
+
     def click(self, x: int, y: int, *, post_delay: float = 0.45, hold_alt: bool = False) -> bool:
         self._foreground_guard()
         viewport = self._input_viewport()
@@ -412,12 +472,13 @@ class Runtime:
         duration_ms: int = 160,
         end_hold_ms: int = 300,
         post_delay: float = 0.35,
+        contact: int = 0,
     ) -> bool:
-        self._foreground_guard()
+        self._foreground_guard(require_foreground=bool(contact))
         viewport = self._input_viewport()
         sx1, sy1 = viewport.to_capture(x1, y1)
         sx2, sy2 = viewport.to_capture(x2, y2)
-        if self._use_background_input():
+        if not contact and self._use_background_input():
             succeeded = bool(
                 self._foreground_input().swipe_window_pos(
                     (sx1, sy1),
@@ -439,11 +500,12 @@ class Runtime:
                     self.controller,
                     (sx1, sy1),
                     (sx2, sy2),
+                    contact=contact,
                     duration_ms=max(80, int(duration_ms)),
                     end_hold_ms=max(0, int(end_hold_ms)),
                     stopped=lambda: self.stopped,
                     ready=(adapter.foreground if adapter is not None else None),
-                    release_fallback=(lambda: adapter.force_release_mouse(0)) if adapter is not None else None,
+                    release_fallback=(lambda: adapter.force_release_mouse(contact)) if adapter is not None else None,
                 )
             )
         if succeeded and post_delay > 0:

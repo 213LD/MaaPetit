@@ -1,6 +1,7 @@
 import {
   FLOWER_FAMILIES,
   getFamilyRecipes,
+  getFlowerIconName,
   getMultiRecipeTopology,
   type BoundaryMode,
   type FlowerColorId,
@@ -18,6 +19,16 @@ export const FLOWER_PLAN_KEY = 'maapetit-flower-plan-v1';
 export const CUSTOM_GARDEN_MIN_SIZE = 3;
 export const CUSTOM_GARDEN_MAX_SIZE = 16;
 export const MAX_MAX_FLOWER_COUNT = 300;
+export const MAX_PLACEMENT_SIDE = 13;
+
+export function exceedsPlacementLimit(rows: number, cols: number) {
+  return rows > MAX_PLACEMENT_SIDE || cols > MAX_PLACEMENT_SIDE;
+}
+
+export function placementCells(cells: readonly (FlowerPlantCell | null)[], obstacles: readonly boolean[]) {
+  return cells.map((cell, index) =>
+    cell && !obstacles[index] ? getFlowerIconName(cell.family, cell.color) : null);
+}
 
 export type TargetPriority = 'balanced' | 'quality' | 'custom';
 
