@@ -312,14 +312,14 @@ export default function AggregatorPage() {
     const displayPrice = channel !== 'vegetable_price' ? getItemDisplayPrice(item) : null;
     const shopTags = channel === 'shop' ? [item.catalog_category, item.catalog_quality].filter(Boolean) : [];
     return <>
-      {crops && <div className="flex flex-wrap items-center gap-1.5 min-w-0">{crops.map(price => {
+      {crops && <div className="flex flex-wrap items-center gap-[5px] min-w-0">{crops.map(price => {
         const singleCard = mode === 'card' && crops.length === 1;
-        return <span key={price.crop} className={`inline-flex items-baseline gap-1 rounded-[6px] border tabular-nums ${singleCard ? 'px-2.5 py-0.5 border-[var(--mp-selected-border)] bg-[var(--mp-accent-soft)]' : 'h-6 px-2 border-border bg-bg-canvas text-xs text-text-primary'}`}>{(mode === 'list' || crops.length > 1) && <span className="text-text-secondary">{localName(price.crop)}</span>}<strong className={singleCard ? 'text-sm font-bold text-accent leading-5' : 'font-semibold text-accent'}>{price.price}</strong><span className="text-xs text-text-muted">{t('aggregator.currency')}</span></span>;
+        return <span key={price.crop} className={`inline-flex items-center gap-1 h-6 px-2 rounded-[4px] border tabular-nums ${singleCard ? 'border-[var(--mp-selected-border)] bg-[var(--mp-accent-soft)]' : 'border-border bg-bg-canvas text-[11.5px] text-text-primary'}`}>{(mode === 'list' || crops.length > 1) && <span className="text-text-secondary">{localName(price.crop)}</span>}<strong className={singleCard ? 'text-[13.5px] font-bold text-accent leading-none' : 'text-[12.5px] font-semibold text-accent leading-none'}>{price.price}</strong><span className="text-[11px] text-text-muted">{t('aggregator.currency')}</span></span>;
       })}</div>}
-      {channel !== 'vegetable_price' && <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-        {displayPrice !== null && <span className="inline-flex items-baseline gap-1 px-2 py-0.5 rounded-[6px] border border-[var(--mp-selected-border)] bg-[var(--mp-accent-soft)] text-xs tabular-nums"><span className="text-text-secondary">{t('aggregator.price')}</span><strong className="text-[13px] font-bold text-accent">{displayPrice}</strong><span className="text-text-muted">{t('aggregator.currency')}</span></span>}
-        <span className="inline-flex items-center gap-1 h-6 px-2 rounded-[6px] border border-border bg-bg-canvas text-xs text-text-secondary tabular-nums">{t('aggregator.quantity')}: <strong className="font-semibold text-text-primary">{String(item.item_count ?? 1)}</strong></span>
-        {shopTags.map((tag, index) => <span key={index} className="inline-flex items-center h-6 rounded-[6px] border border-border bg-bg-canvas px-2 text-xs text-text-secondary">{catalogTagLabel(String(tag), t)}</span>)}
+      {channel !== 'vegetable_price' && <div className="flex flex-wrap items-center gap-[5px] min-w-0">
+        {displayPrice !== null && <span className="inline-flex items-center gap-1 h-6 px-2 rounded-[4px] border border-[var(--mp-selected-border)] bg-[var(--mp-accent-soft)] text-[11.5px] tabular-nums"><span className="text-text-secondary">{t('aggregator.price')}</span><strong className="text-[13px] font-bold text-accent">{displayPrice}</strong><span className="text-[11px] text-text-muted">{t('aggregator.currency')}</span></span>}
+        <span className="inline-flex items-center gap-1 h-6 px-2 rounded-[4px] border border-border bg-bg-canvas text-[11.5px] text-text-secondary tabular-nums">{t('aggregator.quantity')}: <strong className="font-semibold text-text-primary">{String(item.item_count ?? 1)}</strong></span>
+        {shopTags.map((tag, index) => <span key={index} className="inline-flex items-center h-6 rounded-[4px] border border-border bg-bg-canvas px-2 text-[11.5px] text-text-secondary">{catalogTagLabel(String(tag), t)}</span>)}
       </div>}
       {note && <p className="text-xs leading-relaxed text-text-muted whitespace-pre-wrap break-words line-clamp-2 lg:line-clamp-3" title={note}>{note}</p>}
     </>;
@@ -418,19 +418,21 @@ export default function AggregatorPage() {
             <span className="text-xs text-text-muted tabular-nums">{t('aggregator.favoriteCount', { count: favorites.length })}</span>
           </div>
           {favorites.length ? (
-            <div className="grid grid-cols-1 @[660px]:grid-cols-2 @[1020px]:grid-cols-3 gap-2.5 sm:gap-3 content-start">
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(min(285px,100%),1fr))] gap-4 content-start items-stretch">
               {favorites.map(favorite => (
-                <article key={favorite.itemName} data-aggregator-favorite-card="true" className="mp-card p-3 sm:p-3.5 lg:p-4 flex flex-col gap-2.5 sm:gap-3 min-w-0 hover:border-border-strong transition-colors">
-                  <div className="flex items-start justify-between gap-2.5 sm:gap-3 min-w-0">
-                    <div className="flex-1 min-w-0 space-y-1.5">
-                      <h3 className="font-semibold text-sm leading-5 break-words line-clamp-2 lg:line-clamp-3">{favorite.itemName}</h3>
-                      {(favorite.catalogCategory || favorite.catalogQuality) && <div className="flex flex-wrap gap-1.5">{[favorite.catalogCategory, favorite.catalogQuality].filter(Boolean).map((tag, index) => <span key={index} className="inline-flex items-center h-6 rounded-[6px] border border-border bg-bg-canvas px-2 text-xs text-text-secondary">{tag}</span>)}</div>}
+                <article key={favorite.itemName} data-aggregator-favorite-card="true" className="mp-card @container !rounded-[10px] flex flex-col min-w-0 hover:border-border-strong transition-colors">
+                  <div className="flex-1 min-w-0 py-3.5 px-[clamp(14px,5cqi,18px)] flex flex-col gap-3">
+                    <div className="flex items-start justify-between gap-[clamp(14px,5cqi,18px)] min-w-0">
+                      <div className="flex-1 min-w-0 space-y-1.5">
+                        <h3 className="font-bold text-[16px] leading-[22px] break-words line-clamp-2 lg:line-clamp-3">{favorite.itemName}</h3>
+                        {(favorite.catalogCategory || favorite.catalogQuality) && <div className="flex flex-wrap gap-[5px]">{[favorite.catalogCategory, favorite.catalogQuality].filter(Boolean).map((tag, index) => <span key={index} className="inline-flex items-center h-6 rounded-[4px] border border-border bg-bg-canvas px-2 text-[11.5px] text-text-secondary">{tag}</span>)}</div>}
+                      </div>
+                      <AggregatorItemVisual icons={resolveAggregatorItemIcons('shop', { item_name: favorite.itemName })} />
                     </div>
-                    <AggregatorItemVisual icons={resolveAggregatorItemIcons('shop', { item_name: favorite.itemName })} />
-                  </div>
-                  <div className="pt-2 border-t border-border flex flex-wrap items-center justify-end gap-1.5 min-w-0">
-                    <button type="button" className={`${compactBtn} shrink-0`} aria-label={t('aggregator.searchFavorite')} title={t('aggregator.searchFavorite')} onClick={() => searchFavoriteInShop(favorite.itemName)}><Search className="w-3.5 h-3.5" /><span>{t('aggregator.searchFavorite')}</span></button>
-                    <button type="button" className={`${compactBtn} shrink-0`} aria-label={t('aggregator.removeFavorite')} title={t('aggregator.removeFavorite')} onClick={() => setFavorites(current => toggleAggregatorFavorite(current, favorite))}><Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" /><span>{t('aggregator.removeFavorite')}</span></button>
+                    <div className="mt-auto pt-[9px] border-t border-border/60 flex flex-wrap items-center justify-end gap-1.5 min-w-0">
+                      <button type="button" className={`${compactBtn} shrink-0`} aria-label={t('aggregator.searchFavorite')} title={t('aggregator.searchFavorite')} onClick={() => searchFavoriteInShop(favorite.itemName)}><Search className="w-3.5 h-3.5" /><span>{t('aggregator.searchFavorite')}</span></button>
+                      <button type="button" className={`${compactBtn} shrink-0`} aria-label={t('aggregator.removeFavorite')} title={t('aggregator.removeFavorite')} onClick={() => setFavorites(current => toggleAggregatorFavorite(current, favorite))}><Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" /><span>{t('aggregator.removeFavorite')}</span></button>
+                    </div>
                   </div>
                 </article>
               ))}
@@ -463,9 +465,9 @@ export default function AggregatorPage() {
           </div>
         </div>
       ) : (
-      <div className="shrink-0 flex flex-wrap lg:flex-nowrap items-start lg:items-center justify-between gap-2 min-w-0">
+      <div className="shrink-0 rounded-[10px] border border-border bg-bg-elevated px-3.5 py-2.5 shadow-[var(--mp-card-shadow)] flex flex-wrap lg:flex-nowrap items-start lg:items-center justify-between gap-2 min-w-0">
         <div className="flex flex-wrap lg:flex-nowrap items-center gap-2 min-w-0 flex-1">
-          <form role="search" onSubmit={searchSubmit} className="relative flex-1 min-w-[150px] max-w-[220px] lg:flex-none lg:w-[196px] shrink-0"><Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-text-muted pointer-events-none" /><input type="search" aria-label={t('aggregator.search')} placeholder={t('aggregator.searchHint')} value={search} onChange={e => updateSearch(e.target.value)} className={`${inputClass} !h-8 !py-0 !pl-8 !pr-7 text-xs`} />{search && <button type="button" className="absolute right-1.5 top-1.5 w-5 h-5 rounded-[4px] bg-bg-panel text-text-secondary hover:text-text-primary inline-flex items-center justify-center" aria-label={t('aggregator.clearFilters')} onClick={() => updateSearch('')}><X className="w-3 h-3" /></button>}</form>
+          <form role="search" onSubmit={searchSubmit} className="relative flex-1 min-w-[160px] max-w-[268px] lg:flex-none lg:w-[210px] xl:w-[248px] shrink-0"><Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-text-muted pointer-events-none" /><input type="search" aria-label={t('aggregator.search')} placeholder={t('aggregator.searchHint')} value={search} onChange={e => updateSearch(e.target.value)} className={`${inputClass} !h-8 !py-0 !pl-8 !pr-7 text-xs`} />{search && <button type="button" className="absolute right-1.5 top-1.5 w-5 h-5 rounded-[4px] bg-bg-panel text-text-secondary hover:text-text-primary inline-flex items-center justify-center" aria-label={t('aggregator.clearFilters')} onClick={() => updateSearch('')}><X className="w-3 h-3" /></button>}</form>
           {channel === 'shop' && <label className="inline-flex h-8 px-3 rounded-[8px] border border-border-strong bg-bg-elevated items-center gap-2 text-xs font-medium text-text-secondary cursor-pointer select-none whitespace-nowrap shrink-0"><input type="checkbox" checked={habitat} onChange={e => { setHabitat(e.target.checked); setPage(1); }} className="accent-accent" />{t('aggregator.habitatOnly')}</label>}
           {channel === 'vegetable_price' && <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"><button type="button" className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${!crop ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary hover:text-text-primary'}`} onClick={() => { setCrop(''); setPage(1); }}>{t('aggregator.all')}</button>{feed.crops.map(c => <button key={c} type="button" className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${crop === c ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary hover:text-text-primary'}`} onClick={() => { setCrop(c); setPage(1); }}>{localName(c)}</button>)}</div>}
           {channel === 'vegetable_price' && <><SelectDropdown align="start" ariaLabel={t('aggregator.sort')} value={order} onChange={val => { setOrder(val as 'asc' | 'desc'); setPage(1); }} className="min-w-[116px] shrink-0" triggerClassName="!h-8 text-xs" minMenuWidth={132} options={[{ value: 'desc', label: t('aggregator.priceDesc') }, { value: 'asc', label: t('aggregator.priceAsc') }]} /><button type="button" className="mp-btn mp-btn-sm shrink-0" disabled={busyKeys.includes('export') || feed.resetPending} onClick={() => void exportPrices()}><Download className="w-3.5 h-3.5" />{t('aggregator.export')}</button></>}
@@ -513,7 +515,7 @@ export default function AggregatorPage() {
         </div>
       )}
 
-      {feed.loading && !response ? <div className="grid grid-cols-1 @[660px]:grid-cols-2 @[1020px]:grid-cols-3 gap-2.5 sm:gap-3 content-start" aria-label={t('common.loading')}>{Array.from({ length: 9 }, (_, i) => <div key={i} className="mp-card p-3 sm:p-3.5 lg:p-4 h-40 animate-pulse space-y-3"><div className="h-4 w-2/3 rounded bg-bg-panel" /><div className="h-7 rounded bg-bg-panel" /><div className="h-3 w-1/2 rounded bg-bg-panel" /><div className="h-6 w-1/3 rounded bg-bg-panel" /></div>)}</div>
+      {feed.loading && !response ? <div className="grid grid-cols-[repeat(auto-fill,minmax(min(285px,100%),1fr))] gap-4 content-start items-stretch" aria-label={t('common.loading')}>{Array.from({ length: 9 }, (_, i) => <div key={i} className="mp-card !rounded-[10px] py-3.5 px-4 h-44 animate-pulse space-y-3"><div className="h-4 w-2/3 rounded bg-bg-panel" /><div className="h-7 rounded bg-bg-panel" /><div className="h-3 w-1/2 rounded bg-bg-panel" /><div className="h-6 w-1/3 rounded bg-bg-panel" /></div>)}</div>
         : !items.length ? (
           feed.error && !response ? (
             <section className="flex-1 min-h-56 rounded-[8px] border border-dashed border-error/40 bg-bg-elevated flex flex-col items-center justify-center text-center gap-3 p-8">
@@ -543,47 +545,49 @@ export default function AggregatorPage() {
             </section>
           )
         )
-          : view === 'card' ? <div className="grid grid-cols-1 @[660px]:grid-cols-2 @[1020px]:grid-cols-3 gap-2.5 sm:gap-3 content-start">{listings.map(({ key, item, records, crops }) => {
+          : view === 'card' ? <div className="grid grid-cols-[repeat(auto-fill,minmax(min(285px,100%),1fr))] gap-4 content-start items-stretch">{listings.map(({ key, item, records, crops }) => {
             const isMine = records.some(record => owners[String(record.id)]);
             const isSingleClosed = channel !== 'vegetable_price' && !activeStatus(item);
             const timestamp = formatItemTimestamp(item.published_at ?? item.created_at, feed.now);
             const actionsNode = listingActions(records, false);
-            return <article key={key} data-aggregator-card={channel} className="mp-card p-3 sm:p-3.5 lg:p-4 flex flex-col gap-2.5 sm:gap-3 min-w-0 hover:border-border-strong transition-colors">
-              <div className="flex items-start justify-between gap-2.5 sm:gap-3 min-w-0">
-                <div className="flex-1 min-w-0 space-y-1.5 sm:space-y-2">
-                  <div className="flex items-start justify-between gap-1.5 min-w-0">
-                    <h3 className="font-semibold text-sm leading-5 break-words line-clamp-2 lg:line-clamp-3 min-w-0 flex-1">{crops ? (crops.map(price => localName(price.crop)).join(' / ') || itemName(item)) : itemName(item)}</h3>
-                    {(isMine || isSingleClosed) && <div className="flex items-center gap-1 shrink-0">{isMine && <span className="mp-pill mp-pill-accent">{t('aggregator.mine')}</span>}{isSingleClosed && <span className="mp-pill mp-pill-neutral">{t('aggregator.completed')}</span>}</div>}
+            return <article key={key} data-aggregator-card={channel} className="mp-card @container !rounded-[10px] flex flex-col min-w-0 hover:border-border-strong transition-colors">
+              <div className="flex-1 min-w-0 py-3.5 px-[clamp(14px,5cqi,18px)] flex flex-col gap-3">
+                <div className="flex items-start justify-between gap-[clamp(14px,5cqi,18px)] min-w-0">
+                  <div className="flex-1 min-w-0 space-y-1.5 sm:space-y-2">
+                    <div className="flex items-start justify-between gap-1.5 min-w-0">
+                      <h3 className="font-bold text-[16px] leading-[22px] break-words line-clamp-2 lg:line-clamp-3 min-w-0 flex-1">{crops ? (crops.map(price => localName(price.crop)).join(' / ') || itemName(item)) : itemName(item)}</h3>
+                      {(isMine || isSingleClosed) && <div className="flex items-center gap-1 shrink-0">{isMine && <span className="mp-pill mp-pill-accent">{t('aggregator.mine')}</span>}{isSingleClosed && <span className="mp-pill mp-pill-neutral">{t('aggregator.completed')}</span>}</div>}
+                    </div>
+                    {details(item, crops, 'card')}
                   </div>
-                  {details(item, crops, 'card')}
+                  <AggregatorItemVisual icons={resolveAggregatorItemIcons(channel, crops ? { crops } : item)} />
                 </div>
-                <AggregatorItemVisual icons={resolveAggregatorItemIcons(channel, crops ? { crops } : item)} />
+                <div className="mt-auto min-w-0">{identity(item, timestamp, records.some(activeStatus))}</div>
+                {actionsNode && <div className="pt-[9px] border-t border-border/60 min-w-0">{actionsNode}</div>}
               </div>
-              <div className="mt-auto min-w-0">{identity(item, timestamp, records.some(activeStatus))}</div>
-              {actionsNode && <div className="pt-2 border-t border-border min-w-0">{actionsNode}</div>}
             </article>;
           })}</div>
-            : isCompactList ? <div data-aggregator-mobile-list="true" data-aggregator-compact-list="true" className="mp-card w-full min-w-0 shrink-0 divide-y divide-border overflow-hidden">{listings.map(({ key, item, records, crops }) => {
+            : isCompactList ? <div data-aggregator-mobile-list="true" data-aggregator-compact-list="true" className="mp-card !rounded-[10px] w-full min-w-0 shrink-0 divide-y divide-border overflow-hidden">{listings.map(({ key, item, records, crops }) => {
               const isMine = records.some(record => owners[String(record.id)]);
               const isSingleClosed = channel !== 'vegetable_price' && !activeStatus(item);
               const timestamp = formatItemTimestamp(item.published_at ?? item.created_at, feed.now);
               const actionsNode = listingActions(records, false);
-              return <div key={key} data-aggregator-list-row={channel} className="p-3 sm:p-3.5 flex flex-col gap-2 min-w-0">
-                <div className="flex items-start gap-2.5 sm:gap-3 min-w-0">
+              return <div key={key} data-aggregator-list-row={channel} className="py-3.5 px-4 flex flex-col gap-2.5 min-w-0">
+                <div className="flex items-start gap-3 min-w-0">
                   <AggregatorItemVisual variant="list" icons={resolveAggregatorItemIcons(channel, crops ? { crops } : item)} />
-                  <div className="flex-1 min-w-0 flex flex-col gap-1">
+                  <div className="flex-1 min-w-0 flex flex-col gap-1.5">
                     <div className="flex items-start justify-between gap-1.5 min-w-0">
-                      <h3 className="font-semibold text-sm leading-5 text-text-primary break-words line-clamp-2 min-w-0 flex-1">{crops ? (crops.map(price => localName(price.crop)).join(' / ') || itemName(item)) : itemName(item)}</h3>
+                      <h3 className="font-bold text-[15px] leading-5 text-text-primary break-words line-clamp-2 min-w-0 flex-1">{crops ? (crops.map(price => localName(price.crop)).join(' / ') || itemName(item)) : itemName(item)}</h3>
                       {(isMine || isSingleClosed) && <div className="flex items-center gap-1 shrink-0">{isMine && <span className="mp-pill mp-pill-accent">{t('aggregator.mine')}</span>}{isSingleClosed && <span className="mp-pill mp-pill-neutral">{t('aggregator.completed')}</span>}</div>}
                     </div>
                     {details(item, crops, 'list')}
                   </div>
                 </div>
                 {identity(item, timestamp, records.some(activeStatus))}
-                {actionsNode && <div className="pt-1.5 border-t border-border/80 min-w-0">{actionsNode}</div>}
+                {actionsNode && <div className="pt-[9px] border-t border-border/60 min-w-0">{actionsNode}</div>}
               </div>;
             })}</div>
-              : <div className="mp-card w-full min-w-0 shrink-0 overflow-x-auto"><table className="mp-table table-fixed w-full min-w-[720px]"><colgroup><col className="w-[26%]" /><col className="w-[22%]" /><col className="w-[30%]" /><col className="w-[22%]" /></colgroup><thead><tr><th className="!pl-4">{t('aggregator.itemName')}</th><th>{t('aggregator.publisher')}</th><th>{t('aggregator.details')}</th><th className="r !pr-4">{t('aggregator.actions')}</th></tr></thead><tbody>{listings.map(({ key, item, records, crops }) => <tr key={key} className="transition-colors"><td className="font-medium !pl-4"><div className="flex items-center gap-3 min-w-0"><AggregatorItemVisual variant="list" icons={resolveAggregatorItemIcons(channel, crops ? { crops } : item)} /><div className="min-w-0 break-words">{crops ? crops.map(price => localName(price.crop)).join(' / ') : itemName(item)}<time className="block text-xs font-normal text-text-muted mt-0.5 tabular-nums">{formatItemTimestamp(item.published_at ?? item.created_at, feed.now)}</time></div></div></td><td>{identity(item, undefined, records.some(activeStatus))}</td><td className="space-y-1">{details(item, crops, 'list')}</td><td className="!pr-4"><div className="flex justify-end">{listingActions(records)}</div></td></tr>)}</tbody></table></div>}
+              : <div className="mp-card !rounded-[10px] w-full min-w-0 shrink-0 overflow-x-auto"><table className="mp-table table-fixed w-full min-w-[720px]"><colgroup><col className="w-[26%]" /><col className="w-[22%]" /><col className="w-[30%]" /><col className="w-[22%]" /></colgroup><thead><tr><th className="!pl-4">{t('aggregator.itemName')}</th><th>{t('aggregator.publisher')}</th><th>{t('aggregator.details')}</th><th className="r !pr-4">{t('aggregator.actions')}</th></tr></thead><tbody>{listings.map(({ key, item, records, crops }) => <tr key={key} className="transition-colors"><td className="font-medium !pl-4 !py-2.5"><div className="flex items-start gap-3 min-w-0"><AggregatorItemVisual variant="list" icons={resolveAggregatorItemIcons(channel, crops ? { crops } : item)} /><div className="min-w-0 break-words pt-0.5"><div className="text-[15px] font-bold leading-5 text-text-primary">{crops ? crops.map(price => localName(price.crop)).join(' / ') : itemName(item)}</div><time className="block text-xs font-normal text-text-muted mt-1 tabular-nums">{formatItemTimestamp(item.published_at ?? item.created_at, feed.now)}</time></div></div></td><td className="!py-2.5">{identity(item, undefined, records.some(activeStatus))}</td><td className="space-y-1 !py-2.5">{details(item, crops, 'list')}</td><td className="!pr-4 !py-2.5"><div className="flex justify-end">{listingActions(records)}</div></td></tr>)}</tbody></table></div>}
       </>
       )}
     </div>
