@@ -37,6 +37,7 @@ vi.mock('../src/services/maaService', () => ({
     getAllStates: mocks.getAllStates,
     connectController: vi.fn(async () => 1),
     loadResource: vi.fn(async () => [2]),
+    beginManual: vi.fn(async () => 'assist-run'),
     startTasks: mocks.startTasks,
     init: vi.fn(async () => undefined),
     destroyInstance: vi.fn(async () => undefined),

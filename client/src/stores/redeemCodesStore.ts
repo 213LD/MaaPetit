@@ -46,6 +46,7 @@ export interface RedeemCodesStateResponse {
   active_key?: string | null;
   accounts: RedeemAccountSummary[];
   catalog: RedeemCatalogMeta;
+  summary: RedeemCodesSummary;
   codes: RedeemCodeItem[];
   custom_redeemed: RedeemCustomRecord[];
 }
@@ -59,13 +60,6 @@ export interface RedeemCodesSummary {
   total: number;
 }
 
-const STATUS_SORT_RANK: Record<RedeemCodeStatus, number> = {
-  available: 0,
-  redeemed: 1,
-  invalid: 2,
-  expired: 3,
-};
-
 export function buildRedeemCodesApiPath(
   accountKey?: string | null,
   forceRefresh = false,
@@ -76,50 +70,6 @@ export function buildRedeemCodesApiPath(
   if (forceRefresh) params.set('forceRefresh', 'true');
   const qs = params.toString();
   return qs ? `/redeem-codes?${qs}` : '/redeem-codes';
-}
-
-export function summarizeRedeemCodes(data: RedeemCodesStateResponse | null): RedeemCodesSummary {
-  if (!data) {
-    return { available: 0, redeemed: 0, invalid: 0, expired: 0, activeTotal: 0, total: 0 };
-  }
-  let available = 0;
-  let redeemed = 0;
-  let invalid = 0;
-  let expired = 0;
-  let activeTotal = 0;
-  for (const item of data.codes) {
-    if (!item.is_expired) {
-      activeTotal += 1;
-    }
-    if (item.status === 'available') {
-      available += 1;
-    } else if (item.status === 'redeemed') {
-      redeemed += 1;
-    } else if (item.status === 'invalid') {
-      invalid += 1;
-    } else if (item.status === 'expired') {
-      expired += 1;
-    }
-  }
-  return {
-    available,
-    redeemed,
-    invalid,
-    expired,
-    activeTotal,
-    total: data.codes.length,
-  };
-}
-
-export function sortRedeemCodesForDisplay(codes: readonly RedeemCodeItem[]): RedeemCodeItem[] {
-  return codes
-    .map((item, index) => ({ item, index }))
-    .sort((a, b) => {
-      const rankDiff = STATUS_SORT_RANK[a.item.status] - STATUS_SORT_RANK[b.item.status];
-      if (rankDiff !== 0) return rankDiff;
-      return a.index - b.index;
-    })
-    .map((entry) => entry.item);
 }
 
 export function formatRedeemAccountOption(

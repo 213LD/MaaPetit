@@ -72,6 +72,21 @@ describe('wsService (Issue #208)', () => {
     vi.resetModules();
   });
 
+  it('keeps the browser origin and stops reconnecting after logout', async () => {
+    const wsService = await import('@/services/wsService');
+    vi.stubGlobal('window', { location: { protocol: 'https:', host: 'host.local:8443', reload: reloadMock } });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 401 })));
+    wsService.connect();
+    const socket = MockWebSocket.instances[0];
+    expect(socket.url).toBe('wss://host.local:8443/api/ws');
+    socket.emit('open');
+    socket.emit('close', { code: 1006 });
+    wsService.disconnect();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(reloadMock).not.toHaveBeenCalled();
+    expect(MockWebSocket.instances).toHaveLength(1);
+  });
+
   it('ignores stale socket events and resets state on disconnect so reconnect does not reload', async () => {
     const wsService = await import('@/services/wsService');
     wsService.connect();

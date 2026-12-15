@@ -11,6 +11,7 @@
     "test:watch": "vitest",
     "tauri": "tauri",
     "build:app": "tauri build --no-bundle -- --locked",
+    "dev:daemon": "node devDaemon.mjs",
     "dev:app": "tauri dev"
   },
   "dependencies": {

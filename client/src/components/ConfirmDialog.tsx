@@ -12,6 +12,7 @@ export function ConfirmDialog({
   cancelText,
   destructive,
   confirmDisabled,
+  confirmOnEnter = true,
   secondaryConfirmDisabled,
   secondaryDestructive,
   onConfirm,
@@ -27,6 +28,7 @@ export function ConfirmDialog({
   cancelText: string;
   destructive?: boolean;
   confirmDisabled?: boolean;
+  confirmOnEnter?: boolean;
   secondaryConfirmDisabled?: boolean;
   secondaryDestructive?: boolean;
   onConfirm: () => void;
@@ -45,7 +47,7 @@ export function ConfirmDialog({
 
   // ConfirmDialog 特有的 Enter 快捷确认；Escape 和 Tab 循环由通用模态 hook 处理（仅栈顶响应）。
   useEffect(() => {
-    if (!open) return;
+    if (!open || !confirmOnEnter) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Enter' || !isTopModal()) return;
@@ -71,6 +73,7 @@ export function ConfirmDialog({
   }, [
     open,
     isTopModal,
+    confirmOnEnter,
     onConfirm,
     confirmDisabled,
     secondaryConfirmText,

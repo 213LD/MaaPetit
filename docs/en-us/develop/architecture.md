@@ -79,10 +79,10 @@ Standard 8-bit window capture blows out highlights and shifts UI template colors
 
 `hdrCaptureMode` (`auto` by default, `force`, or `off`) is desktop-only (`isTauri()`); switching between `off` and `auto`/`force` requires reconnecting, whereas `hdrBrightness` (`50%` to `150%`, step `5%`) updates an atomic multiplier live without reconnecting. On the Python side, `coastal_samples.py`, `telemetry.py`, and `fishing_vision.py` recognize `custom+hwnd` controller metadata and exempt Windows Graphics Capture border pixels properly.
 
-### Axum Web Server (`crates/maapetit-core/src/web_server.rs`, `events.rs`)
+### Axum Web Server (`crates/maapetit-web`)
 
-- **Port & binding**: defaults to `DEFAULT_PORT = 12701` (probing `12702..` if busy). Binds `127.0.0.1` by default, or `0.0.0.0` when `allowLanAccess` is enabled; changing port or LAN binding requires restarting the application.
-- **Endpoints**: serves the compiled frontend SPA alongside `/ws` (WebSocket state, log, and frame stream), `/interface`, `/account-state`, `/fishing-stats`, `/logs`, `/heartbeat`, `/maa/state`, `/maa/devices`, `/maa/windows`, and `/maa/instances/:id/*` for instance queue control and live screenshots from phones or LAN browsers.
+- **Port and binding** — The default is `127.0.0.1:12701`. The desktop can try the next port when busy and binds `0.0.0.0` only after the user confirms `allowLanHttp` and restarts. The daemon requires an available port and a separate `--allow-lan` flag for LAN access. Both serve unencrypted HTTP.
+- **Endpoints** under `/api` include `/ws` (WebSocket state, log, and frame stream), `/interface`, `/account-state`, `/fishing-stats`, `/logs`, `/heartbeat`, `/maa/state`, `/maa/devices`, `/maa/windows`, and `/maa/instances/:id/*` for instance queue control and live screenshots from phones or LAN browsers.
 
 ## Python 3.12 Agent Core (`maapetit.agent`)
 

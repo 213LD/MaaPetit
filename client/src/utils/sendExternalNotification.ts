@@ -1,3 +1,4 @@
+import { command } from '@/services/hostClient';
 import { automaticWeixin, currentWeixin, handleWeixinResult } from '@/utils/weixinSession';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '@/stores/appStore';
@@ -97,9 +98,9 @@ export function testWeixinNotification(id: string, locale?: string) {
   if (config?.id === id) return testChannel(config, locale);
 }
 
-async function testChannel(config: { id: string; type: string }, locale?: string): Promise<void> {
+async function testChannel(config: { id: string; type: string }, locale?: string) {
   if (useAppStore.getState().notificationDeliveryHistory.pendingTests.has(config.id)) return;
-  await deliver([config], 'test', async () => [
-    await invoke<ChannelDeliveryResult>('test_external_notification_v2', { config, locale }),
+  return deliver([config], 'test', async () => [
+    await command<ChannelDeliveryResult>('test_external_notification_v2', '/notifications/test', { config, locale }),
   ]);
 }

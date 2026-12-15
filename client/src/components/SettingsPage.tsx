@@ -254,15 +254,13 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
       items.push({ id: 'task-settings', labelKey: 'settings.taskSettings' });
     }
     items.push({ id: 'general', labelKey: 'settings.general' });
-    if (tauriRuntime) {
-      items.push({ id: 'notification', labelKey: 'notification.title' });
-    }
+    items.push({ id: 'notification', labelKey: 'notification.title' });
     items.push({ id: 'hotkeys', labelKey: 'settings.hotkeys' });
     if (tauriRuntime) {
       items.push({ id: 'ai-assistant', labelKey: 'settings.aiAssistant' });
     }
     items.push({ id: 'webserver', labelKey: 'webserver.title' });
-    if (tauriRuntime && (projectInterface?.mirrorchyan_rid || projectInterface?.github)) {
+    if (projectInterface?.mirrorchyan_rid || projectInterface?.github) {
       items.push({ id: 'update', labelKey: 'mirrorChyan.title' });
     }
     items.push(
@@ -419,7 +417,7 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
 
             {effectiveSection === 'general' && <GeneralSection />}
 
-            {effectiveSection === 'notification' && tauriRuntime && <NotificationSection />}
+            {effectiveSection === 'notification' && <NotificationSection />}
 
             {effectiveSection === 'hotkeys' && <HotkeySection />}
 
@@ -427,7 +425,7 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
 
             {effectiveSection === 'webserver' && <WebServerSection />}
 
-            {effectiveSection === 'update' && tauriRuntime && <UpdateSection />}
+            {effectiveSection === 'update' && <UpdateSection />}
 
             {effectiveSection === 'debug' && <DebugSection />}
 

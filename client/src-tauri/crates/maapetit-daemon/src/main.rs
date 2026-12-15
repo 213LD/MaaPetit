@@ -8,20 +8,17 @@
 
 mod logger;
 
+use maapetit_web::WebSettings;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
 
 use clap::{Parser, ValueEnum};
-use maapetit_core::commands::{
-    self as core_commands, aggregator::AggregatorState, AppConfigState, MaaState,
-};
-use maapetit_core::events::EventBus;
-use maapetit_core::web_server;
+use maapetit_aggregator::AggregatorState;
+use maapetit_config::AppConfigState;
+use maapetit_core as runtime;
+use maapetit_maa::{EventBus, MaaState};
 
-/// 停服阶段等待 HTTP/WS 任务退出的上限时长。
-const WEB_SERVER_JOIN_TIMEOUT: Duration = Duration::from_secs(3);
 /// 领域事件总线广播通道容量。
 const EVENT_BUS_CAPACITY: usize = 256;
 
@@ -68,7 +65,7 @@ struct Cli {
     #[arg(long, value_name = "U16", value_parser = clap::value_parser!(u16).range(1..))]
     port: Option<u16>,
 
-    /// Allow binding `0.0.0.0` (defaults to config `settings.allowLanAccess` > false)
+    /// Listen on all IPv4 interfaces over unencrypted HTTP. Use only on a trusted LAN.
     #[arg(long)]
     allow_lan: bool,
 
@@ -88,17 +85,6 @@ struct RuntimeDirs {
     base_dir: PathBuf,
     /// 包含 `config/`、`cache/`、`debug/` 的数据目录。
     data_dir: PathBuf,
-}
-
-/// 决议后的内置 HTTP/WS 服务器运行设置。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct WebServerSettings {
-    /// 是否启用内置 HTTP/WS 服务器。
-    enabled: bool,
-    /// 目标监听端口（端口冲突时由 `web_server::start_web_server` 自动顺延探测）。
-    port: u16,
-    /// 为 `true` 时绑定 `0.0.0.0`，否则仅绑定 `127.0.0.1`。
-    allow_lan: bool,
 }
 
 /// 根据命令行参数与默认回退函数决议运行目录。
@@ -135,32 +121,12 @@ where
 ///
 /// 优先级：CLI 参数 > 配置文件 `settings.*` > 默认值。
 /// 无头守护进程默认启用 HTTP/WS 服务器，除非显式传入 `--no-web`。
-fn resolve_web_settings(cli: &Cli, config: &serde_json::Value) -> WebServerSettings {
-    let settings = config.get("settings");
-
-    let config_port = settings
-        .and_then(|s| s.get("webServerPort"))
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|v| u16::try_from(v).ok())
-        .filter(|&p| p > 0);
-
-    let port = cli
-        .port
-        .filter(|&p| p > 0)
-        .or(config_port)
-        .unwrap_or(web_server::DEFAULT_PORT);
-
-    let config_allow_lan = settings
-        .and_then(|s| s.get("allowLanAccess"))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-
-    let allow_lan = cli.allow_lan || config_allow_lan;
-
-    WebServerSettings {
+fn resolve_web_settings(cli: &Cli, config: &serde_json::Value) -> WebSettings {
+    let desktop = WebSettings::desktop(config);
+    WebSettings {
         enabled: !cli.no_web,
-        port,
-        allow_lan,
+        port: cli.port.unwrap_or(desktop.port),
+        allow_lan: cli.allow_lan,
     }
 }
 
@@ -201,6 +167,16 @@ async fn wait_for_shutdown_signal() {
         }
     }
 
+    #[cfg(windows)]
+    {
+        if let Ok(mut signal) = tokio::signal::windows::ctrl_break() {
+            tokio::select! {
+                _=signal.recv()=>log::info!("Received Ctrl-Break"),
+                _=tokio::signal::ctrl_c()=>log::info!("Received Ctrl-C"),
+            }
+            return;
+        }
+    }
     #[cfg(not(unix))]
     {
         match tokio::signal::ctrl_c().await {
@@ -216,64 +192,49 @@ async fn serve_until_shutdown(
     maa_state: Arc<MaaState>,
     events: Arc<EventBus>,
     aggregator: Arc<AggregatorState>,
-    web_settings: WebServerSettings,
-) {
-    let web_handle = if web_settings.enabled {
-        web_server::set_web_server_enabled(true);
-        let cfg = Arc::clone(&app_config);
-        let maa = Arc::clone(&maa_state);
-        let bus = Arc::clone(&events);
-        let agg = Arc::clone(&aggregator);
-        Some(tokio::spawn(async move {
-            web_server::start_web_server(
-                cfg,
-                maa,
-                bus,
-                agg,
-                web_settings.port,
-                web_settings.allow_lan,
-                None,
-            )
-            .await;
-        }))
-    } else {
-        web_server::set_web_server_enabled(false);
-        log::info!("HTTP/WS server disabled via --no-web");
-        None
-    };
-
-    wait_for_shutdown_signal().await;
-
-    // 停服收尾包含同步等待条件变量（shutdown_web_server），放到阻塞池中执行，
-    // 确保 Tokio worker 线程可以驱动 web_server 任务释放监听套接字。
-    let cleanup_state = Arc::clone(&maa_state);
-    if let Err(err) = tokio::task::spawn_blocking(move || {
-        core_commands::system::cleanup_core_before_exit(Some(&cleanup_state));
-    })
-    .await
-    {
-        log::error!("Core shutdown cleanup task failed: {err}");
-    }
-
-    if let Some(handle) = web_handle {
-        match tokio::time::timeout(WEB_SERVER_JOIN_TIMEOUT, handle).await {
-            Ok(Ok(())) => log::info!("Web server task exited cleanly"),
-            Ok(Err(err)) => log::error!("Web server task panicked during shutdown: {err}"),
-            Err(_) => log::warn!(
-                "Timed out after {}s waiting for web server task to exit",
-                WEB_SERVER_JOIN_TIMEOUT.as_secs()
-            ),
+    web_settings: WebSettings,
+) -> Result<bool, String> {
+    let result = async {
+        let startup = maapetit_app::schedule::startup(&app_config.snapshot().value,false,None);
+        let clock=maapetit_app::unattended(app_config.clone(),maa_state.clone(),events.clone(),startup,||{});
+        if !web_settings.enabled {
+            tokio::select!{()=clock=>return Err("Scheduler exited unexpectedly".into()),()=wait_for_shutdown_signal()=>{}}
+            return Ok(false);
+        }
+        if web_settings.allow_lan {
+            eprintln!("Warning: LAN HTTP is unencrypted. Pairing codes, sessions and screenshots may be intercepted. Use only on a trusted network.");
+        }
+        let mut server = maapetit_web::WebServer::bind(
+            web_settings,
+            false,
+            app_config,
+            maa_state.clone(),
+            events,
+            aggregator,
+        )
+        .await
+        .map_err(|e| e.to_string())?
+        .spawn();
+        let restart=server.restart_requested();
+        tokio::select! {
+            ()=restart=>server.stop().await.map(|()|true).map_err(|e|e.to_string()),
+            ()=clock=>Err("Scheduler exited unexpectedly".into()),
+            result=server.serve_terminal(|code|eprintln!("MaaPetit pairing code (10 min): {code}"))=>Err(format!("Web service terminated unexpectedly: {result:?}")),
+            ()=wait_for_shutdown_signal()=>server.stop().await.map(|()|false).map_err(|e|e.to_string()),
         }
     }
+    .await;
+    maapetit_app::shutdown(&maa_state).await;
+    tokio::task::spawn_blocking(move || runtime::cleanup_core_before_exit(Some(&maa_state)))
+        .await
+        .map_err(|e| e.to_string())?;
+    result
 }
 
 /// 初始化核心状态并运行守护进程主循环。
 fn run(cli: &Cli, dirs: &RuntimeDirs) -> Result<(), String> {
-    core_commands::utils::set_runtime_dirs(
-        Some(dirs.base_dir.clone()),
-        Some(dirs.data_dir.clone()),
-    );
-    core_commands::utils::set_user_agent_runtime("Headless");
+    maapetit_storage::set_runtime_dirs(Some(dirs.base_dir.clone()), Some(dirs.data_dir.clone()));
+    maapetit_platform::set_user_agent_runtime("Headless");
 
     log::info!(
         "Starting maapetitd {} (base_dir={}, data_dir={})",
@@ -282,11 +243,10 @@ fn run(cli: &Cli, dirs: &RuntimeDirs) -> Result<(), String> {
         dirs.data_dir.display()
     );
 
-    let app_config = Arc::new(AppConfigState::default());
-    app_config.load_interface(&dirs.base_dir);
-    app_config.load_config(&dirs.data_dir);
-
-    match core_commands::credential::migrate_legacy_at_startup(&app_config, &dirs.data_dir) {
+    let app_config = Arc::new(
+        AppConfigState::acquire(&dirs.base_dir, &dirs.data_dir).map_err(|e| e.to_string())?,
+    );
+    match maapetit_config::migrate_legacy_at_startup(&app_config, &dirs.data_dir) {
         Ok(report) if !report.migrated.is_empty() => {
             log::info!("Credential migration: migrated {:?}", report.migrated);
         }
@@ -296,10 +256,10 @@ fn run(cli: &Cli, dirs: &RuntimeDirs) -> Result<(), String> {
         }
     }
 
-    core_commands::telemetry::init_at_startup(&app_config);
+    maapetit_telemetry::init_at_startup(&app_config);
 
     let web_settings = {
-        let config = app_config.config_snapshot()?;
+        let config = app_config.snapshot().value;
         resolve_web_settings(cli, &config)
     };
 
@@ -310,7 +270,7 @@ fn run(cli: &Cli, dirs: &RuntimeDirs) -> Result<(), String> {
             .map_err(|err| format!("Failed to initialize aggregator state: {err}"))?,
     );
 
-    match core_commands::maa_library::load(&maa_state, None) {
+    match maa_state.library.load(None) {
         Ok(version) => log::info!("MaaFramework loaded, version: {version}"),
         Err(err) => {
             log::error!(
@@ -324,21 +284,30 @@ fn run(cli: &Cli, dirs: &RuntimeDirs) -> Result<(), String> {
         .build()
         .map_err(|err| format!("Failed to build Tokio runtime: {err}"))?;
 
-    runtime.block_on(serve_until_shutdown(
+    let restart = runtime.block_on(serve_until_shutdown(
         app_config,
         maa_state,
         events,
         aggregator,
         web_settings,
-    ));
-
+    ))?;
+    drop(runtime);
+    if restart {
+        let executable = dirs
+            .base_dir
+            .join(format!("maapetitd{}", std::env::consts::EXE_SUFFIX));
+        std::process::Command::new(executable)
+            .args(std::env::args_os().skip(1))
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
 /// 进程入口：Windows 下优先拦截鼠标守护子进程命令，随后解析 CLI 并启动无头守护进程。
 fn main() -> ExitCode {
     #[cfg(target_os = "windows")]
-    if let Some(code) = maapetit_core::mouse_guard::maybe_run_cli() {
+    if let Some(code) = maapetit_platform::run_mouse_guard_cli() {
         std::process::exit(code);
     }
 
@@ -346,8 +315,8 @@ fn main() -> ExitCode {
     let dirs = match resolve_dirs(
         cli.base_dir.as_deref(),
         cli.data_dir.as_deref(),
-        core_commands::utils::get_exe_directory,
-        core_commands::utils::get_app_data_dir,
+        maapetit_storage::get_exe_directory,
+        maapetit_storage::get_app_data_dir,
     ) {
         Ok(dirs) => dirs,
         Err(err) => {
@@ -386,9 +355,9 @@ mod tests {
 
         assert_eq!(
             resolved,
-            WebServerSettings {
+            WebSettings {
                 enabled: true,
-                port: web_server::DEFAULT_PORT,
+                port: maapetit_web::DEFAULT_PORT,
                 allow_lan: false,
             }
         );
@@ -408,10 +377,10 @@ mod tests {
         let resolved = resolve_web_settings(&cli, &config);
         assert_eq!(
             resolved,
-            WebServerSettings {
+            WebSettings {
                 enabled: true,
                 port: 18080,
-                allow_lan: true,
+                allow_lan: false,
             }
         );
     }
@@ -429,7 +398,7 @@ mod tests {
         let resolved = resolve_web_settings(&cli, &config);
         assert_eq!(
             resolved,
-            WebServerSettings {
+            WebSettings {
                 enabled: false,
                 port: 19876,
                 allow_lan: true,
@@ -444,7 +413,7 @@ mod tests {
         for invalid in [json!(0), json!(70000), json!(-1), json!("12701")] {
             let config = json!({ "settings": { "webServerPort": invalid } });
             let resolved = resolve_web_settings(&cli, &config);
-            assert_eq!(resolved.port, web_server::DEFAULT_PORT);
+            assert_eq!(resolved.port, maapetit_web::DEFAULT_PORT);
         }
     }
 
@@ -453,7 +422,10 @@ mod tests {
         assert!(Cli::try_parse_from(["maapetitd", "--port", "0"]).is_err());
 
         let cli = parse_cli(&["maapetitd", "--log-level", "debug"]);
-        assert_eq!(log::LevelFilter::from(cli.log_level), log::LevelFilter::Debug);
+        assert_eq!(
+            log::LevelFilter::from(cli.log_level),
+            log::LevelFilter::Debug
+        );
     }
 
     #[test]

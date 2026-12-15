@@ -73,6 +73,7 @@ If the log shows that MaaPetit detected the start or stop hotkey, check the foll
 - **Release game window when idle** (`Settings -> General`, Windows only, on by default): While connected, MaaPetit keeps capturing the game window, which lowers the frame rate on screens that show the mouse cursor, such as the tool wheel or planet building. With this on, MaaPetit disconnects when tasks finish (the run log and task results are kept), reconnects when a task starts, and no longer connects at startup. Resident Assist is not affected. Turn it off to restore the previous behavior: connect at startup and stay connected.
 - **Web Server** (`Settings -> Web Server`): MaaPetit embeds a local HTTP and WebSocket server that is **disabled by default**. Enable it manually in Settings when needed; once enabled, it listens on port **`12701`** by default (stepping up to `12702+` if `12701` is busy) and binds to `127.0.0.1`. Turning on **Allow LAN Access** binds `0.0.0.0` (restart required) so you can view live logs, inspect fishing statistics, and start or stop tasks from a phone or another browser on your local network.
 
+  - Generate a one-time pairing code in **Settings → Web Server** and enter it in the browser. LAN access uses unencrypted HTTP. After upgrading, enable it again and confirm the warning.
   - On desktop, use the active port shown in **Web Server Address**. Server, port, and LAN access changes take effect after a restart. When several addresses are available, MaaPetit favors Ethernet and Wi-Fi. If your phone cannot connect, select the adapter on the same network as your phone. This choice only affects **Copy** and **Open**. The server keeps listening on the same interfaces.
 
 | Wi-Fi recommended | Ethernet selected manually |
@@ -80,7 +81,27 @@ If the log shows that MaaPetit detected the start or stop hotkey, check the foll
 | ![Address list in light mode](../../images/web-server-light.png) | ![Selected Ethernet address in dark mode](../../images/web-server-dark.png) |
 
 > [!CAUTION]
-> The local Web Server is intended for trusted home networks only and does not add an external password layer. Keep **Allow LAN Access** disabled on public Wi-Fi and never expose port `12701` directly to the public internet.
+> Pair only devices you trust as local operators. They can view screenshots and logs, change settings and run tasks with the permissions of the MaaPetit process, including administrator privileges when elevated. Keep the pairing code and terminal output private. Do not expose the port to the public internet.
+
+## Headless service
+
+Run `./maapetitd.exe` on Windows or `./maapetitd.sh` on Linux from the full package in the game session. Keep the desktop session active. A fresh directory supports first-time setup in a browser. Only one host can own a data directory. Pair with the desktop server directly, or exit the desktop client before starting the daemon on that directory.
+
+Open `http://127.0.0.1:12701/` and enter the single-use code printed in the terminal or generated in desktop Web Server settings. Terminal codes rotate on use or after ten minutes. Device grants in `config/web-devices.json` survive restarts. The browser cookie lasts one year and renews on use. Pair again after clearing cookies, changing hostnames or switching browsers. Unpairing immediately closes the connection and revokes access across restarts. Closing the browser leaves jobs running. Pair only trusted devices. They can control the game, revoke sessions, edit instances, reorder tasks, select controllers and resources, and configure schedules, startup targets and notifications. Proxy and credential replacements never reveal the previous secret. Theme, layout and active tab are client preferences.
+
+Use `--port` to select an exact port, `--base-dir` to locate interface.json, `--data-dir` to isolate data and `--no-web` to run only the scheduler. Stop with Ctrl+C. Enable LAN access only on a trusted network. Confirm the warning in desktop settings and restart, or explicitly pass `--allow-lan` to the daemon. Both listen on all IPv4 interfaces. Open `http://<LAN-IP>:12701/` using the actual port. HTTP exposes pairing codes, long-lived credentials and screenshots to interception. Unpair any device whose credentials may have leaked. Avoid public networks and never forward this port to the internet.
+
+Use a LAN IP or `.local` hostname and the listening port. The browser uses the page origin, and the host still checks the hostname, port and origin. Arbitrary proxy domains and different external ports are unsupported.
+
+The scheduler records the first matching policy per instance and local minute before submission. It skips missed minutes and does not retry in the same minute after failure or restart. Automatic launch uses the saved startup instance and manual-launch preference. Unattended discovery supports one matching Win32 window or one Gamescope instance. The browser can select a registered pre-action or the project launcher. Register new programs, arguments and paths on the host. Complete Portal authorization in the game session. Check `debug/maapetitd.log` for errors. The log panel shows the latest 200 runs. Result delivery supports custom and legacy webhooks and QQ bots.
+
+In General settings, back up and restore shared settings or transfer JSON between hosts. Transfers exclude executable registrations, credentials, notification channels, proxies and background files. Browser log downloads contain client-visible logs. Export the full diagnostic archive locally.
+
+The browser can check official releases. Installation requires a matching Windows x64 portable package with a digest and both host executables in the project directory. Updates retain pairings when the host uses the same data directory.
+
+| Pair with the host using a one-time code | Choose starter instances on first use |
+| --- | --- |
+| ![Pair with the host using a one-time code](../../images/web-pairing.png) | ![Choose starter instances on first use](../../images/web-setup.png) |
 
 ## Online Incremental Updates & Proxy
 

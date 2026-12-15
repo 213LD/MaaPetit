@@ -1,0 +1,11 @@
+[package]
+name = "maapetit-platform"
+version.workspace = true
+edition = "2021"
+publish = false
+
+[dependencies]
+log.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winsafe = { workspace = true, features = ["kernel"] }

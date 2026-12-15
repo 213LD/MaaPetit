@@ -144,15 +144,6 @@ describe('randomUUID non-secure context compatibility', () => {
       { pi_envs: Record<string, string> },
     ];
     expect(endpoint).toBe('/maa/instances/inst-lan/tasks/start');
-    const plan = JSON.parse(body.pi_envs.PI_MAAPETIT_RUN_PLAN) as {
-      schema_version: number;
-      id: string;
-      instance: string;
-      entries: string[];
-    };
-    expect(plan.schema_version).toBe(1);
-    expect(plan.instance).toBe('inst-lan');
-    expect(plan.entries).toEqual(['MaaPetit_CoastalFishing']);
-    expect(plan.id).toMatch(UUID_V4_RE);
+    expect(body.pi_envs?.PI_MAAPETIT_RUN_PLAN).toBeUndefined();
   });
 });

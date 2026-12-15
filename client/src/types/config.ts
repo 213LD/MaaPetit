@@ -430,7 +430,7 @@ export interface AppSettings {
   minimap?: import('../windows/minimapTypes').MinimapSettings;
   tcpCompatMode?: boolean; // 通信兼容模式，强制使用 TCP 而非 IPC
   webServerEnabled?: boolean; // Web 服务器是否启用（默认 false，重启生效）
-  allowLanAccess?: boolean; // Web UI 允许局域网访问（绑定 0.0.0.0，重启生效）
+  allowLanHttp?: boolean; // 已确认通过明文 HTTP 允许局域网访问（绑定 0.0.0.0，重启生效）
   webServerPort?: number; // Web 服务器监听端口（默认 12701，重启生效）
   minimizeToTray?: boolean; // 关闭时最小化到托盘（默认 false）
   releaseWindowWhenIdle?: boolean; // 没有任务时断开游戏窗口，开始任务时再连接（默认 true）

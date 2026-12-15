@@ -15,7 +15,6 @@ vi.mock('@/utils/paths', async (importOriginal) => {
   };
 });
 
-import { consumeSelfSave } from '@/services/configService';
 import {
   deleteCredential,
   getCredentialStatus,
@@ -37,9 +36,7 @@ beforeEach(() => {
   invokeMock.mockReset();
   invokeMock.mockResolvedValue(status);
   pathState.tauriAvailable = true;
-  while (consumeSelfSave()) {
-    // drain pending self-save counters between tests
-  }
+
 });
 
 afterEach(() => {
@@ -70,22 +67,28 @@ describe('credentialService Tauri command wrappers', () => {
     expect(invokeMock).toHaveBeenCalledWith('credential_status');
   });
 
-  it('refuses to call Tauri when not running inside the desktop shell', async () => {
+  it('uses the authenticated API in a browser', async () => {
     pathState.tauriAvailable = false;
-    await expect(setCredential('cdk', 'abc')).rejects.toThrow('仅支持桌面端');
-    expect(invokeMock).not.toHaveBeenCalled();
+    const post = vi.fn().mockResolvedValue(Response.json(status));
+    vi.stubGlobal('window', { location: { host: 'localhost' } });
+    vi.stubGlobal('fetch', post);
+    try {
+      expect(await setCredential('cdk', 'abc')).toEqual(status);
+      expect(post).toHaveBeenCalledWith('/api/credentials/set', expect.objectContaining({
+        method: 'POST', body: JSON.stringify({ kind: 'cdk', value: 'abc' }),
+      }));
+      expect(invokeMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
-  it('marks self-save on set/delete success and releases the mark on failure', async () => {
+  it('propagates host vault failures', async () => {
     await setCredential('cdk', 'secret-123456789');
-    expect(consumeSelfSave()).toBe(true);
-    expect(consumeSelfSave()).toBe(false);
 
     await deleteCredential('cdk');
-    expect(consumeSelfSave()).toBe(true);
 
     invokeMock.mockRejectedValueOnce(new Error('vault unavailable'));
     await expect(setCredential('cdk', 'secret-123456789')).rejects.toThrow('vault unavailable');
-    expect(consumeSelfSave()).toBe(false);
   });
 });

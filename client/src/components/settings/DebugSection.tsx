@@ -1,3 +1,4 @@
+import { command } from '@/services/hostClient';
 import { useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { RefreshCw, RotateCcw } from 'lucide-react';
@@ -94,10 +95,9 @@ export function DebugSection() {
   const cacheInUse = downloadStatus === 'downloading' || installStatus === 'installing';
 
   const refreshStorageUsage = useCallback(async () => {
-    if (!isTauri()) return;
     setLoadingStorage(true);
     try {
-      const report = await invoke<StorageUsageReport>('get_storage_usage', {
+      const report = await command<StorageUsageReport>('get_storage_usage', '/storage/usage', {
         pendingUpdatePath: downloadSavePath || null,
       });
       setStorageUsage(report);
@@ -117,7 +117,7 @@ export function DebugSection() {
     setConfirmClearLogs(false);
     setClearingLogs(true);
     try {
-      await invoke<number>('clear_log_files', {
+      await command<number>('clear_log_files', '/storage/logs', {
         excludeFileName: getCurrentLogFileName(),
         confirmed: true,
       });
@@ -136,9 +136,9 @@ export function DebugSection() {
     setConfirmClearCache(false);
     setClearingCache(true);
     try {
-      const result = await invoke<CacheCleanupResult>('cleanup_cache_artifacts', {
+      const result = await command<CacheCleanupResult>('cleanup_cache_artifacts', '/storage/cleanup', {
         pendingUpdatePath: downloadSavePath || null,
-        forceManual: true,
+        forceManual: true, confirmed: true,
       });
       const freedText = formatStorageBytes(result.freedBytes);
       if (result.freedBytes > 0 && result.webviewCleanupScheduled) {
@@ -359,7 +359,6 @@ export function DebugSection() {
       <div className="mp-card">
         <div className="mp-card-head">
           <h3 className="mp-card-title">{t('debug.storageUsageTitle')}</h3>
-          {tauriRuntime && (
             <button
               type="button"
               onClick={() => void refreshStorageUsage()}
@@ -369,7 +368,7 @@ export function DebugSection() {
               <RefreshCw className={`w-3.5 h-3.5 ${loadingStorage ? 'animate-spin' : ''}`} />
               <span>{t('debug.storageUsageRefresh')}</span>
             </button>
-          )}
+
         </div>
 
         <div className="mp-set-row">
@@ -389,24 +388,22 @@ export function DebugSection() {
                   }
                 />
               </div>
-              {tauriRuntime && (
                 <span className="mp-pill mp-pill-neutral font-mono tabular-nums">
                   {storageUsage ? formatStorageBytes(storageUsage.logsBytes) : '—'}
                 </span>
-              )}
+
             </div>
           </div>
           <div className="mp-set-row-right">
             <button
               type="button"
               onClick={handleExportLogs}
-              disabled={!tauriRuntime || (exportModal.show && exportModal.status === 'exporting')}
-              title={!tauriRuntime ? t('common.desktopOnly') : t('debug.exportLogs')}
+              disabled={(exportModal.show && exportModal.status === 'exporting')}
+              title={t('debug.exportLogs')}
               className="mp-btn mp-btn-sm disabled:opacity-45 disabled:cursor-not-allowed"
             >
               {t('debug.exportLogs')}
             </button>
-            {tauriRuntime && (
               <button
                 type="button"
                 onClick={() => setConfirmClearLogs(true)}
@@ -416,11 +413,10 @@ export function DebugSection() {
               >
                 {t('debug.clearLogFiles')}
               </button>
-            )}
+
           </div>
         </div>
 
-        {tauriRuntime && (
           <>
             <div className="mp-set-row">
               <div className="mp-set-row-left">
@@ -454,7 +450,7 @@ export function DebugSection() {
               </div>
             </div>
 
-            {storageUsage && storageUsage.webviewRuntimeBytes > 0 && (
+            {tauriRuntime && storageUsage && storageUsage.webviewRuntimeBytes > 0 && (
               <div className="mp-set-row">
                 <div className="mp-set-row-left">
                   <div className="flex flex-wrap items-center gap-2">
@@ -522,7 +518,7 @@ export function DebugSection() {
               </div>
             </div>
           </>
-        )}
+
       </div>
 
       {/* 开发者调试开关 */}

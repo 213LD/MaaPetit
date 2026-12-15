@@ -1,4 +1,3 @@
-import type { ExternalNotificationDeliverySettings } from '@/types/config';
 import type { RadiantCatchAgentEvent } from '@/types/radiantCatch';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -42,32 +41,5 @@ export function parseRadiantCatchEvent(raw: unknown): RadiantCatchAgentEvent | n
       fish_name: fishName,
       cast_index: castIndex as number | null,
     },
-  };
-}
-
-export function shouldSendRadiantExternalNotification(
-  delivery: ExternalNotificationDeliverySettings,
-  channelCount: number,
-  isDesktop: boolean,
-): boolean {
-  return (
-    isDesktop &&
-    delivery.enable &&
-    delivery.sendOnRadiantCatch !== false &&
-    channelCount > 0
-  );
-}
-
-type Translate = (key: string, options?: Record<string, unknown>) => string;
-
-export function formatRadiantCatchNotification(
-  event: RadiantCatchAgentEvent,
-  t: Translate,
-): { title: string; content: string } {
-  return {
-    title: t('radiantCatch.notificationTitle'),
-    content: event.data.fish_name
-      ? t('radiantCatch.notificationFish', { name: event.data.fish_name })
-      : t('radiantCatch.notificationFallback'),
   };
 }

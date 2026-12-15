@@ -1,0 +1,81 @@
+//! Host-owned storage operations. Client paths and file exclusions are never trusted.
+use super::*;
+use serde_json::{json, Value};
+
+/// Only return aggregate byte counts.
+pub(super) async fn usage() -> impl IntoResponse {
+    maapetit_core::get_storage_usage(None)
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct Confirmation {
+    confirmed: bool,
+}
+
+/// Keep exclusion until cleanup finishes even if a paired device disconnects.
+async fn clean(state: WebState, confirmed: bool, cache: bool) -> Result<Json<Value>, StatusCode> {
+    if !confirmed {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    tokio::spawn(async move {
+        if !matches!(
+            maapetit_maa::try_begin_update_install(&state.maa_state),
+            Ok(true)
+        ) {
+            return Err(StatusCode::CONFLICT);
+        }
+        let result = if cache {
+            maapetit_core::cleanup_cache_artifacts(None, Some(true), true)
+                .await
+                .map(|report| json!(report))
+        } else {
+            maapetit_core::clear_log_files(&state.maa_state, Some("maapetitd.log".into()), true)
+                .map(|count| json!(count))
+        };
+        let _ = maapetit_maa::end_update_install(&state.maa_state);
+        result
+            .map(Json)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+}
+
+/// Limit cache cleanup to host-managed artifacts.
+pub(super) async fn cleanup(
+    State(state): State<WebState>,
+    Json(request): Json<Confirmation>,
+) -> impl IntoResponse {
+    clean(state, request.confirmed, true).await
+}
+
+/// Clear inactive log files only after explicit confirmation.
+pub(super) async fn logs(
+    State(state): State<WebState>,
+    Json(request): Json<Confirmation>,
+) -> impl IntoResponse {
+    clean(state, request.confirmed, false).await
+}
+
+/// Win32 input requires an unlocked interactive session.
+pub(super) async fn locked() -> Json<bool> {
+    Json(maapetit_core::is_workstation_locked())
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct Draw {
+    enabled: bool,
+}
+
+/// Diagnostic images are written by the framework to its own debug directory.
+pub(super) async fn draw(
+    State(state): State<WebState>,
+    Json(request): Json<Draw>,
+) -> impl IntoResponse {
+    state.maa_state.library.set_save_draw(request.enabled)
+        .map(Json)
+        .map_err(|_| StatusCode::CONFLICT)
+}

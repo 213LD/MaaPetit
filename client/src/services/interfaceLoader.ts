@@ -510,33 +510,7 @@ export async function autoLoadInterface(): Promise<LoadResult> {
     };
 
     // 1. 先通过 Vite proxy（相对路径）尝试（短超时，proxy 正常时应很快）
-    let apiResult = await tryFetchInterface('/api/interface', 2000);
-
-    // 2. proxy 失败时，并行探测后端端口范围（使用页面 hostname 而非 localhost，以支持局域网访问）
-    if (!apiResult) {
-      const DEFAULT_PORT = 12701;
-      const MAX_PROBE = 10;
-      const probeHost = window.location.hostname || 'localhost';
-      const probes = Array.from({ length: MAX_PROBE }, (_, i) => {
-        const port = DEFAULT_PORT + i;
-        return tryFetchInterface(`http://${probeHost}:${port}/api/interface`, 3000).then(
-          (result) => {
-            if (result) return { result, port };
-            throw new Error('not available');
-          },
-        );
-      });
-
-      try {
-        const found = await Promise.any(probes);
-        apiResult = found.result;
-        log.info(`探测到后端在端口 ${found.port}`);
-        setBackendPort(found.port);
-      } catch {
-        // 所有端口探测均失败
-      }
-    }
-
+    const apiResult = await tryFetchInterface('/api/interface', 5000);
     if (apiResult) {
       log.info('从后端 HTTP API 加载 interface.json');
       // 以后端返回的 OS 为准过滤（远程浏览器 OS 可能与后端不同）

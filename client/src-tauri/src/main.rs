@@ -6,18 +6,18 @@ mod webview2;
 
 fn main() {
     #[cfg(target_os = "windows")]
-    if let Some(code) = mxu_lib::mouse_guard::maybe_run_cli() {
+    if let Some(code) = maapetit_platform::run_mouse_guard_cli() {
         std::process::exit(code);
     }
 
-    if let Some(code) = mxu_lib::commands::system::maybe_run_maintenance_cli() {
+    if let Some(code) = mxu_lib::maybe_run_maintenance_cli() {
         std::process::exit(code);
     }
 
-    let cli = mxu_lib::commands::system::init_cli();
+    let cli = mxu_lib::init_cli();
 
     // 若本次启动由应用内重启（restart_app / restart_as_admin）拉起，先等待旧进程退出再探测单实例锁。
-    let replace_pid = maapetit_core::commands::system::get_replace_pid();
+    let replace_pid = maapetit_core::get_replace_pid();
     // 单线程启动早期清理交接环境变量，避免被后续 Agent / 外部动作子进程继承。
     if std::env::var_os(maapetit_core::single_instance::REPLACE_PID_ENV).is_some() {
         std::env::remove_var(maapetit_core::single_instance::REPLACE_PID_ENV);
@@ -25,7 +25,7 @@ fn main() {
     maapetit_core::single_instance::wait_for_replaced_process(replace_pid);
 
     // 提权与 WebView2 检测前快速探测：若同目录已有实例在运行，直接跨权限唤醒并退出，避免重复弹 UAC。
-    if let Ok(data_dir) = maapetit_core::commands::utils::get_app_data_dir() {
+    if let Ok(data_dir) = maapetit_storage::get_app_data_dir() {
         if maapetit_core::single_instance::try_notify_existing(&data_dir, cli.autostart) {
             std::process::exit(0);
         }
@@ -67,7 +67,7 @@ fn main() {
         // 启动时自动请求管理员权限：如果当前不是管理员，则自提权重启并退出当前进程
         // 说明：用户在 UAC 对话框中取消时，ShellExecuteEx 会返回 Err，此时继续以普通权限启动。
         // 调试模式下不请求管理员权限，方便开发调试
-        if !cfg!(debug_assertions) && !mxu_lib::commands::system::is_elevated() {
+        if !cfg!(debug_assertions) && !mxu_lib::is_elevated() {
             let exe_path = match std::env::current_exe() {
                 Ok(p) => p,
                 Err(_) => {

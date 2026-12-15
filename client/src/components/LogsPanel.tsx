@@ -1,3 +1,4 @@
+import { RunHistory } from './RunHistory';
 import {
   memo,
   useRef,
@@ -272,7 +273,6 @@ export function LogsPanel({
           id: 'export-logs',
           label: t('debug.exportLogs'),
           icon: Archive,
-          disabled: !isTauri(),
           onClick: handleExportLogs,
         },
         {
@@ -415,16 +415,15 @@ export function LogsPanel({
             )}
           </button>
           <div className="flex items-center gap-1.5 shrink-0">
+            <RunHistory instance={activeInstanceId} />
             {(!isMobile || isTauri()) && (
               <button
                 type="button"
                 onClick={handleExportLogs}
-                disabled={!isTauri() || (exportModal.show && exportModal.status === 'exporting')}
+                disabled={(exportModal.show && exportModal.status === 'exporting')}
                 className={clsx(
                   'p-1 rounded-lg transition-colors',
-                  !isTauri()
-                    ? 'text-text-muted cursor-not-allowed'
-                    : 'text-text-secondary hover:bg-bg-tertiary hover:text-text-primary',
+                  'text-text-secondary hover:bg-bg-tertiary hover:text-text-primary',
                 )}
                 title={t('debug.exportLogs')}
               >
@@ -482,17 +481,16 @@ export function LogsPanel({
         >
           <span className="text-sm font-medium text-text-primary">{t('logs.title')}</span>
           <div className="flex items-center gap-1.5 shrink-0">
+            <RunHistory instance={activeInstanceId} />
             <button
               onClick={(e) => {
                 e.stopPropagation();
                 handleExportLogs();
               }}
-              disabled={!isTauri() || (exportModal.show && exportModal.status === 'exporting')}
+              disabled={(exportModal.show && exportModal.status === 'exporting')}
               className={clsx(
                 'p-1 rounded-lg transition-colors',
-                !isTauri()
-                  ? 'text-text-muted cursor-not-allowed'
-                  : 'text-text-secondary hover:bg-bg-tertiary hover:text-text-primary',
+                'text-text-secondary hover:bg-bg-tertiary hover:text-text-primary',
               )}
               title={t('debug.exportLogs')}
             >
@@ -550,7 +548,8 @@ export function LogsPanel({
               )}
             </>
           }
-          headerRight={
+          headerRight={<>
+            <RunHistory instance={activeInstanceId} />
             <button
               type="button"
               onClick={handleClear}
@@ -566,7 +565,7 @@ export function LogsPanel({
             >
               <Eraser className="w-3.5 h-3.5" />
             </button>
-          }
+          </>}
           bodyClassName="overflow-hidden bg-bg-elevated"
         >
           <div

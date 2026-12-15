@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use super::utils::{get_app_data_dir, get_exe_directory, maa_library_filename, normalize_path};
+use maapetit_storage::{get_app_data_dir, get_exe_directory, normalize_path};
+use maapetit_maa::maa_library_filename;
 
 /// 导出 zip 的大小上限（字节）。GitHub issue 附件上限为 25 MB，余量用于导出时仍在增长的日志。
 const MAX_ARCHIVE_BYTES: u64 = 24_500_000;
@@ -383,7 +384,7 @@ impl<W: Write + Seek> BudgetedZip<W> {
             if has_extension(path, &["png"]) {
                 let sanitized = std::fs::read(path)
                     .map_err(|error| error.to_string())
-                    .and_then(|bytes| super::diagnostic_images::sanitize_png(&bytes));
+                    .and_then(|bytes| maapetit_telemetry::sanitize_png(&bytes));
                 match sanitized {
                     Ok(bytes) if bytes.len() as u64 > available => {
                         return AddOutcome::TooLarge {
@@ -822,7 +823,7 @@ fn clear_debug_artifact_subdirs(debug_dir: &Path) -> u64 {
 /// 日志导出产物（保留目录本身）。
 /// 可选择排除一个当前正在使用的日志文件。返回删除的文件与产物总数。
 pub fn clear_log_files(
-    state: &super::types::MaaState,
+    state: &maapetit_maa::MaaState,
     exclude_file_name: Option<String>,
     confirmed: bool,
 ) -> Result<u64, String> {
@@ -863,7 +864,7 @@ pub fn clear_log_files(
 /// Retention applies to individual files; directory timestamps do not expire newer reports.
 /// `retention_days == 0` skips age-based expiry while still enforcing per-directory size budgets.
 pub async fn cleanup_expired_logs(
-    state: Arc<super::types::MaaState>,
+    state: Arc<maapetit_maa::MaaState>,
     retention_days: u32,
     exclude_file_name: Option<String>,
 ) -> Result<u64, String> {

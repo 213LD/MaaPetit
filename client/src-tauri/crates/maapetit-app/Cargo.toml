@@ -1,0 +1,25 @@
+[package]
+name = "maapetit-app"
+version.workspace = true
+edition = "2021"
+publish = false
+
+[dependencies]
+maapetit-account.workspace = true
+maapetit-config.workspace = true
+maapetit-core.workspace = true
+maapetit-maa.workspace = true
+maapetit-platform.workspace = true
+maapetit-notification.workspace = true
+maapetit-storage.workspace = true
+chrono.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sys-locale = "0.3"
+tokio = {workspace=true,features=["rt","time","macros"]}
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+axum.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

@@ -51,7 +51,10 @@ vi.mock('@tauri-apps/api/core', () => ({
   }),
 }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
-vi.mock('@/utils/paths', () => ({ isTauri: () => true }));
+vi.mock('@/utils/paths', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/utils/paths')>(),
+  isTauri: () => true,
+}));
 vi.mock('@/utils/backendApi', () => ({ apiGet: vi.fn(), apiPost: vi.fn() }));
 vi.mock('@/stores/appStore', () => ({
   useAppStore: (select: (state: { instances: unknown[] }) => unknown) => select({ instances: [] }),

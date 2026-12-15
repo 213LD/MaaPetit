@@ -19,13 +19,7 @@ const h = vi.hoisted(() => ({
           }
       >)
     | null,
-  loadImpl: null as
-    | ((
-        dataPath: string,
-        projectName?: string,
-        options?: { allowFallback?: boolean },
-      ) => Promise<{ config: Record<string, unknown>; lockedSecrets: unknown[]; storeError?: string | null }>)
-    | null,
+  loadImpl: null as null | (() => Promise<{ config: Record<string, unknown>; lockedSecrets: unknown[]; storeError?: string | null }>),
   resetImpl: null as
     | ((
         dataPath?: string,
@@ -55,11 +49,9 @@ vi.mock('@/services/configService', () => ({
     // 与生产返回结构一致，确保 drainConfigSaveQueue 的锁定状态/合成键分支被真正执行
     return { ok: true, lockedSecrets: [] };
   },
-  loadConfig: async (dataPath: string, projectName?: string, options?: { allowFallback?: boolean }) => {
-    if (h.loadImpl) {
-      return await h.loadImpl(dataPath, projectName, options);
-    }
-    return { config: {}, lockedSecrets: [], storeError: null };
+  refreshConfiguration: async (apply: (config: unknown, status: unknown) => boolean) => {
+    const status = await h.loadImpl!();
+    return apply(status.config, status);
   },
   resetLockedConfigSecrets: async (dataPath?: string, projectName?: string) => {
     if (h.resetImpl) {
@@ -438,7 +430,7 @@ describe('multi-client config sync stability (WebUI + Desktop)', () => {
     expect(useAppStore.getState().instances[0].selectedTasks[0].enabled).toBe(false);
   });
 
-  it('skips saveConfig when only runtime-only isRunning changes via restoreBackendStates', async () => {
+  it('restores a scheduled run on reconnect without echoing runtime state to config', async () => {
     setTauriEnv(true);
     useAppStore.getState().importConfig(makeConfig());
     useAppStore.getState().setConfigPersistenceReady(true);
@@ -450,6 +442,7 @@ describe('multi-client config sync stability (WebUI + Desktop)', () => {
           resourceLoaded: true,
           taskerInited: true,
           isRunning: true,
+          activeRun: { id: 'run-1', policy: 'daily', startedAt: 42, trigger: 'schedule' },
           taskRunState: {
             statuses: { 'task-1': 'running' },
             mappings: { '101': 'task-1' },
@@ -466,6 +459,12 @@ describe('multi-client config sync stability (WebUI + Desktop)', () => {
     });
 
     expect(useAppStore.getState().instances[0].isRunning).toBe(true);
+    expect(useAppStore.getState().instances[0].activeRunId).toBe('run-1');
+    expect(useAppStore.getState().scheduleExecutions['tab-1']).toEqual({
+      policyName: 'daily', startTime: 42,
+    });
+    useAppStore.getState().importConfig(makeConfig(), { preserveLocalState: true });
+    expect(useAppStore.getState().instances[0].activeRunId).toBe('run-1');
     expect(hasPendingConfigSave()).toBe(false);
 
     await vi.advanceTimersByTimeAsync(1000);
@@ -510,6 +509,7 @@ describe('multi-client config sync stability (WebUI + Desktop)', () => {
     useAppStore.getState().importConfig(makeConfig({ lastActiveInstanceId: 'tab-1' }));
     useAppStore.getState().setConfigPersistenceReady(true);
 
+    useAppStore.setState({ dataPath: '' });
     // Clicking tab-2 on WebUI stores preference locally and does NOT trigger saveConfig
     useAppStore.getState().setActiveInstance('tab-2');
     expect(useAppStore.getState().activeInstanceId).toBe('tab-2');
@@ -825,7 +825,7 @@ describe('multi-client config sync stability (WebUI + Desktop)', () => {
     // Queue an immediate flush without changing state while save 1 is still in flight.
     const flushPromise = flushSaveConfigAsync();
     releaseFirstSave();
-    await flushPromise;
+    await expect(flushPromise).rejects.toThrow('Failed to persist host configuration');
 
     // Must not spin-retry the identical failed snapshot inside the same drain cycle.
     expect(attempt).toBe(1);
@@ -889,6 +889,21 @@ describe('multi-client config sync stability (WebUI + Desktop)', () => {
     expect(windowPin.clickThrough).toBe(false);
   });
 
+  it('keeps edits made while the host is reopening locked fields', async () => {
+    setTauriEnv(true);
+    useAppStore.getState().importConfig(makeConfig());
+    useAppStore.getState().setLockedSecretStatus({ lockedSecrets: [], storeError: 'offline' });
+    useAppStore.getState().setConfigPersistenceReady(true);
+    h.loadImpl = async () => {
+      useAppStore.getState().setTheme('dark');
+      return { config: makeConfig({ settings: { theme: 'light' } }) as unknown as Record<string, unknown>, lockedSecrets: [] };
+    };
+    useAppStore.getState().setTheme('light');
+    await vi.advanceTimersByTimeAsync(600);
+    expect(useAppStore.getState().theme).toBe('dark');
+    expect(useAppStore.getState().secretStoreError).toBe('offline');
+  });
+
   it('reloads full config when saveConfig returns staleDegradedView or exits degraded mode', async () => {
     setTauriEnv(true);
     useAppStore.getState().importConfig(makeConfig());
@@ -911,9 +926,9 @@ describe('multi-client config sync stability (WebUI + Desktop)', () => {
     });
     useAppStore.getState().setConfigPersistenceReady(true);
 
-    const loadCalls: Array<{ allowFallback?: boolean }> = [];
-    h.loadImpl = async (_dataPath, _projectName, options) => {
-      loadCalls.push(options ?? {});
+    let loadCalls = 0;
+    h.loadImpl = async () => {
+      loadCalls++;
       return {
         config: makeConfig({ settings: { theme: 'light' } }) as unknown as Record<string, unknown>,
         lockedSecrets: [],
@@ -925,7 +940,7 @@ describe('multi-client config sync stability (WebUI + Desktop)', () => {
     useAppStore.getState().setTheme('light');
     await vi.advanceTimersByTimeAsync(600);
 
-    expect(loadCalls).toEqual([{ allowFallback: false }]);
+    expect(loadCalls).toBe(1);
     expect(useAppStore.getState().lockedSecrets).toEqual([]);
     expect(useAppStore.getState().secretStoreError).toBeNull();
   });
@@ -1000,10 +1015,10 @@ describe('multi-client config sync stability (WebUI + Desktop)', () => {
     });
     useAppStore.getState().setConfigPersistenceReady(true);
 
-    const loadCalls: Array<{ allowFallback?: boolean }> = [];
+    let loadCalls = 0;
     h.saveImpl = async () => ({ ok: true, lockedSecrets: [] });
-    h.loadImpl = async (_dataPath, _projectName, options) => {
-      loadCalls.push({ allowFallback: options?.allowFallback });
+    h.loadImpl = async () => {
+      loadCalls++;
       return {
         config: makeConfig({ settings: { theme: 'light' } }) as unknown as Record<string, unknown>,
         lockedSecrets: [],
@@ -1014,7 +1029,7 @@ describe('multi-client config sync stability (WebUI + Desktop)', () => {
     useAppStore.getState().setTheme('light');
     await vi.advanceTimersByTimeAsync(600);
 
-    expect(loadCalls).toEqual([{ allowFallback: false }]);
+    expect(loadCalls).toBe(1);
     expect(useAppStore.getState().lockedSecrets).toEqual([]);
     expect(useAppStore.getState().secretStoreError).toBeNull();
   });

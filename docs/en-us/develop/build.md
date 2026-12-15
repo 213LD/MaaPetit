@@ -13,6 +13,12 @@ This guide covers setting up a Windows x64 build machine, compiling the Tauri de
 - **Python & uv**: [uv](https://docs.astral.sh/uv/) (automatically provisions CPython `3.12.10` from `.python-version` and installs locked wheels from `uv.lock`), or Python `>= 3.11` with `uv` on `PATH` when assembling runtimes. The packaged release embeds standalone CPython `3.12.10`.
 - **Shell & Network**: PowerShell (`pwsh` 7+ or Windows PowerShell) and HTTPS access to `npmjs.org`, `crates.io`, `pypi.org` (`files.pythonhosted.org`), `python.org`, and `github.com`.
 
+## Headless development
+
+From `client/`, run `pnpm run dev:daemon` to start both Vite and the Rust daemon. Open the printed MaaPetit Web URL and enter the one-time code. Use `pnpm run dev:daemon --allow-lan` only on a trusted network. Restart the command after Rust changes.
+
+The development hosts share the repository data directory by default. Stop the current host before switching. To reuse a running desktop development server, run `cargo run -p maapetit-daemon -- --port 12702 --data-dir <separate-directory>` from `client/src-tauri/`.
+
 ## Linux Development & Runtime (Experimental)
 
 Linux supports compiling and running the Tauri 2 (`WebKitGTK`) desktop client, connecting Linux controllers, and executing Python Agent tasks. The release workflow packages Linux separately from the Windows build script.

@@ -40,7 +40,7 @@ let queue: Promise<unknown> = Promise.resolve();
 let dailyReservations = 0;
 let created = false;
 let active = false;
-let needsStop = false;
+let pendingRun: string | undefined;
 let appliedSettings = '';
 let resourceKey = '';
 let revision = 0;
@@ -59,13 +59,14 @@ function dailyBusy() {
   return dailyReservations > 0 || useAppStore.getState().instances.some((instance) => instance.isRunning);
 }
 
-async function stop(destroy = false) {
+async function stop(destroy = false, failed = false) {
   if (!created) return;
   // Await the Python action's finally blocks (input release and overlay close)
   // before allowing a daily controller to acquire the window.
-  if (needsStop && !await stopInstanceTasks(instanceId)) throw new Error(i18n.t('residentAssist.error.stopTimeout'));
+  if (pendingRun && !await stopInstanceTasks(instanceId, pendingRun,
+    active ? 'stop' : failed ? 'preparationFailed' : 'preparationCancelled')) throw new Error(i18n.t('residentAssist.error.stopTimeout'));
   active = false;
-  needsStop = false;
+  pendingRun = undefined;
   appliedSettings = '';
   // Controller 仍在连接池中：日常结束后重连不会再次弹出 Portal 授权框。
   if (!destroy) portalConnectArmed = true;
@@ -183,7 +184,8 @@ async function reconcile() {
     created = true;
   }
   check();
-  const ctrlId = await maaService.connectController(instanceId, connection.config);
+  pendingRun = await maaService.beginManual(instanceId);
+  const ctrlId = await maaService.connectController(instanceId, connection.config, pendingRun);
   state.registerCtrlIdName(instanceId, ctrlId, connection.deviceName, connection.targetType);
   if (await waitForCtrlResult(ctrlId) !== 'succeeded') throw new Error(i18n.t('residentAssist.error.connectFailed'));
   await syncDisplayProfile(instanceId);
@@ -191,7 +193,7 @@ async function reconcile() {
   const paths = computeResourcePaths(resource, controller, state.basePath);
   const nextResourceKey = JSON.stringify(paths);
   if (resourceKey !== nextResourceKey) {
-    const ids = await maaService.loadResource(instanceId, paths);
+    const ids = await maaService.loadResource(instanceId, paths, pendingRun);
     const results = await Promise.all(ids.map((id) => waitForResResult(id, 60000)));
     if (!ids.length || results.some((result) => result !== 'succeeded')) throw new Error(i18n.t('residentAssist.error.resourceFailed'));
     resourceKey = nextResourceKey;
@@ -221,11 +223,10 @@ async function reconcile() {
     throw new Error(i18n.t('config.lockedRunBlocked', { label: lockedBlocker.label }));
   }
   state.registerEntryTaskName('MaaPetit_Exploration', assistTaskLabel);
-  needsStop = true;
   const ids = await maaService.startTasks(instanceId, [{
     entry: 'MaaPetit_Exploration', task_name: 'exploration', selected_task_id: instanceId,
-    pipeline_override: generateTaskPipelineOverride(task, runtimeInterface, controller.name, resource.name, assistOptions),
-  }], normalizeAgentConfigs(pi.agent), state.basePath, state.tcpCompatMode, envs, { name: controller.name, type: controller.type });
+    pipeline_override: generateTaskPipelineOverride(task, runtimeInterface, controller.name, resource.name, state.globalOptionValues),
+  }], normalizeAgentConfigs(pi.agent), state.basePath, state.tcpCompatMode, envs, { name: controller.name, type: controller.type }, undefined, pendingRun);
   ids.forEach((id) => state.registerTaskIdName(id, assistTaskLabel));
   active = true;
   appliedSettings = signature;
@@ -246,7 +247,7 @@ async function reconcileSafely() {
       } catch (stopError) { error = stopError; }
     }
     useExplorationStore.setState({ enabled: false });
-    try { await stop(true); } catch (cleanupError) { loggers.task.error('辅助功能停止失败:', cleanupError); }
+    try { await stop(true, true); } catch (cleanupError) { loggers.task.error('辅助功能停止失败:', cleanupError); }
     const message = String(error instanceof Error ? error.message : error);
     useExplorationStore.setState({ status: 'error', error: message });
     useAppStore.getState().addLog(instanceId, { type: 'error', message });
@@ -272,7 +273,7 @@ export function initializeExploration(enabled: boolean) {
 }
 
 export function explorationOwnsWindow() {
-  return needsStop;
+  return pendingRun !== undefined;
 }
 
 /** 常驻辅助开关是否打开（含 starting / waiting：尚未占用窗口，但轮询随时会拉起任务）。 */

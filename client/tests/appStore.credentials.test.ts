@@ -64,7 +64,7 @@ vi.mock('@/services/credentialService', () => {
   };
 });
 
-import { flushConfig, useAppStore } from '@/stores/appStore';
+import { flushConfig, hasPendingConfigSave, useAppStore } from '@/stores/appStore';
 
 const initialState = useAppStore.getState();
 const LEGACY_KEYS = ['cdk', 'cdkEncrypted', 'githubPat', 'githubPatEncrypted'];
@@ -167,6 +167,7 @@ describe('appStore credential migration', () => {
     setStatus({ cdkConfigured: true, cdkLast4: 'wxyz', credentialVersion: 4 });
 
     await useAppStore.getState().saveMirrorChyanCdk('  NEWCDK  ');
+    assert.equal(hasPendingConfigSave(), false);
 
     assert.deepEqual(h.calls, [{ op: 'set', kind: 'cdk', value: 'NEWCDK' }]);
     const mirror = useAppStore.getState().mirrorChyanSettings as Record<string, unknown>;

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
@@ -12,85 +12,74 @@ vi.mock('@/utils/paths', async () => {
   };
 });
 
-import { saveConfig } from '@/services/configService';
+import { setCredential, deleteCredential } from '@/services/credentialService';
+import { refreshConfiguration, saveConfig, configChange, needsConfigRefresh } from '@/services/configService';
 import type { MxuConfig } from '@/types/config';
 
-function makeConfig(theme: 'light' | 'dark', language: string): MxuConfig {
-  return {
-    version: '1.0',
-    instances: [
-      {
-        id: 'tab-1',
-        name: '默认',
-        controllerName: 'win32_ctrl',
-        resourceName: 'default_res',
-        tasks: [],
-      },
-    ],
-    settings: { theme, language },
-    globalOptionValues: {},
-    recentlyClosed: [],
-    interfaceTaskSnapshot: [],
-    newTaskNames: [],
-    lastActiveInstanceId: 'tab-1',
-    presetInitialized: true,
-  };
-}
+const config: MxuConfig = { version: '1.0', instances: [], settings: { theme: 'light', language: 'system' } };
 
-function deferred<T = void>() {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
+const receipt = (revision: number) => ({ revision, lockedSecrets: [] });
 
-describe('configService.saveConfig concurrency safety', () => {
-  beforeEach(() => { invoke.mockReset(); });
-
-  it('waits for an older desktop commit before submitting the next one', async () => {
-    const firstWriteGate = deferred();
-    const firstWriteStarted = deferred();
-    invoke.mockImplementationOnce(async () => {
-      firstWriteStarted.resolve();
-      await firstWriteGate.promise;
-    });
-
-    const olderSave = saveConfig('/mock/app', makeConfig('light', 'zh-CN'), 'MaaPetit');
-    await firstWriteStarted.promise;
-
-    const newerSave = saveConfig('/mock/app', makeConfig('dark', 'en-US'), 'MaaPetit');
-
-    // Allow microtasks to run; while serialized, the second write must not start yet.
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(invoke).toHaveBeenCalledTimes(1);
-
-    firstWriteGate.resolve();
-    const [ok1, ok2] = await Promise.all([olderSave, newerSave]);
-
-    expect(ok1.ok).toBe(true);
-    expect(ok2.ok).toBe(true);
-    expect(invoke).toHaveBeenNthCalledWith(2, 'save_desktop_config', {
-      config: makeConfig('dark', 'en-US'),
-    });
+describe('configuration commit queue', () => {
+  it('waits for an overlapping save and uses the committed revision', async () => {
+    let release!: (revision: ReturnType<typeof receipt>) => void;
+    invoke.mockImplementationOnce(() => new Promise<ReturnType<typeof receipt>>(resolve => { release = resolve; }))
+      .mockResolvedValueOnce(receipt(2));
+    const first = saveConfig('/data', config);
+    const next = saveConfig('/data', config);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+    release(receipt(1));
+    expect(await Promise.all([first, next])).toEqual([{ ok: true, lockedSecrets: [] }, { ok: true, lockedSecrets: [] }]);
+    expect(invoke).toHaveBeenLastCalledWith('save_config', { revision: 1, config, change: expect.any(String) });
   });
 
-  it('continues processing subsequent queued saves after an earlier write fails', async () => {
-    invoke.mockRejectedValueOnce(new Error('disk busy'));
-
-    const [firstOk, secondOk] = await Promise.all([
-      saveConfig('/mock/app', makeConfig('light', 'zh-CN'), 'MaaPetit'),
-      saveConfig('/mock/app', makeConfig('dark', 'en-US'), 'MaaPetit'),
-    ]);
-
-    expect(firstOk.ok).toBe(false);
-    expect(secondOk.ok).toBe(true);
-
-    expect(invoke).toHaveBeenNthCalledWith(2, 'save_desktop_config', {
-      config: makeConfig('dark', 'en-US'),
-    });
+  it('leaves the revision intact on failure and continues processing', async () => {
+    invoke.mockRejectedValueOnce(new Error('write failed')).mockResolvedValueOnce(receipt(3));
+    const before = invoke.mock.calls.length;
+    expect(await Promise.all([saveConfig('/data', config), saveConfig('/data', config)])).toEqual([{ ok: false }, { ok: true, lockedSecrets: [] }]);
+    expect(invoke.mock.calls[before][1].revision).toEqual(invoke.mock.calls[before + 1][1].revision);
   });
+});
+
+it('only suppresses matching commits, including out-of-order delivery', () => {
+  const own = configChange(config);
+  const other = { revision: own.revision + 1, change: 'other:1' };
+  expect(needsConfigRefresh(other)).toBe(true);
+  expect(needsConfigRefresh({ ...other, change: own.change })).toBe(false);
+  expect(needsConfigRefresh({ ...other, change: null })).toBe(true);
+});
+
+it('does not rebase unsaved edits onto a discarded remote snapshot', async () => {
+  const before = configChange(config).revision;
+  const snapshot = { revision: before + 1, config };
+  invoke.mockResolvedValueOnce(snapshot).mockResolvedValueOnce(snapshot);
+  expect(await refreshConfiguration(() => false)).toBe(false);
+  expect(configChange(config).revision).toBe(before);
+  expect(await refreshConfiguration(() => true)).toBe(true);
+  expect(configChange(config).revision).toBe(snapshot.revision);
+});
+
+it('does not adopt another writer’s revision while saving a locked form', async () => {
+  const base = configChange(config).revision + 1;
+  const lockedSecrets = [{ field: 'url' }];
+  invoke.mockResolvedValueOnce({ revision: base, config, lockedSecrets });
+  await refreshConfiguration(() => true);
+  invoke.mockResolvedValueOnce({ revision: base + 1, lockedSecrets })
+    .mockResolvedValueOnce({ revision: base + 2, config, lockedSecrets });
+  const before = invoke.mock.calls.length;
+  expect(await saveConfig('/data', config)).toMatchObject({ ok: true, lockedSecrets });
+  expect(invoke.mock.calls.length - before).toBe(1);
+  expect(configChange(config).revision).toBe(base + 1);
+  expect(needsConfigRefresh({ revision: base + 2, change: 'other' })).toBe(true);
+});
+
+it('accepts the credential write without skipping an unrelated revision', async () => {
+  const base = configChange(config).revision;
+  invoke.mockResolvedValueOnce({ revision: base + 1, cdkConfigured: true });
+  await setCredential('cdk', 'fixture');
+  expect(configChange(config).revision).toBe(base + 1);
+  invoke.mockResolvedValueOnce({ revision: base + 3, cdkConfigured: false });
+  await deleteCredential('cdk');
+  expect(configChange(config).revision).toBe(base + 1);
+  expect(needsConfigRefresh({ revision: base + 3, change: null })).toBe(true);
 });

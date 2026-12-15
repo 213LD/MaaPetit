@@ -38,7 +38,12 @@ export function useExportLogs() {
 
   const handleExportLogs = useCallback(async () => {
     if (!isTauri()) {
-      loggers.ui.warn('仅 Tauri 环境支持导出日志');
+      const { instanceLogs } = useAppStore.getState();
+      const link = document.createElement('a');
+      link.download = 'MaaPetit-logs.json';
+      link.href = URL.createObjectURL(new Blob([JSON.stringify(instanceLogs, null, 2)], {type: 'application/json'}));
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
       return;
     }
 

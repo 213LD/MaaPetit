@@ -223,6 +223,25 @@ class TestConfigAndWindowConsistency(unittest.TestCase):
         )
         self.assertEqual(snap["version"], "0.1.17-beta.1")
 
+    def test_start_game_configure_maafw_dir_falls_back_when_unpacked(self) -> None:
+        import os
+        import tempfile
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {"MAAFW_BINARY_PATH": str(root / "missing")}
+            with mock.patch.dict(os.environ, env), mock.patch.object(
+                start_game, "ROOT", root
+            ), mock.patch.object(Path, "cwd", return_value=root):
+                self.assertIsNone(start_game._configure_maafw_dir())
+                self.assertNotIn("MAAFW_BINARY_PATH", os.environ)
+
+                maafw_dir = root / "maafw"
+                maafw_dir.mkdir()
+                self.assertEqual(start_game._configure_maafw_dir(), maafw_dir)
+                self.assertEqual(os.environ.get("MAAFW_BINARY_PATH"), str(maafw_dir))
+
 
     def test_incremental_checked_path_rejects_debug_exports(self) -> None:
         with self.assertRaisesRegex(ValueError, "Invalid runtime file path"):

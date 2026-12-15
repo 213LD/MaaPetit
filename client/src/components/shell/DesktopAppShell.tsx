@@ -235,7 +235,7 @@ export function DesktopAppShell({
 
       {/*
         Single persistent desktop hosts:
-        - Toolbar keeps taskStartService, scheduleService, global hotkeys and preflight/permission modals alive across ALL pages.
+        - Toolbar keeps taskStartService, global hotkeys and preflight/permission modals alive across ALL pages.
         - ConnectionPanel keeps active-instance auto-reconnect alive even while ConnectPopover is closed.
       */}
       <Toolbar

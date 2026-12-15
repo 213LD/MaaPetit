@@ -8,7 +8,7 @@ pub use super::minimap_logic::{
     clamp_rect_to_monitors, merge_overrides_json, validate_island_id, MinimapOverridesPatch,
     MinimapSyncedSettings, MonitorRect, WindowRect,
 };
-use super::utils::{get_app_data_dir, write_atomic};
+use maapetit_storage::{get_app_data_dir, write_atomic};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
     isWorkstationLocked: vi.fn(),
     getAllStates: vi.fn(),
     createInstance: vi.fn(),
+    beginManual: vi.fn(),
     destroyInstance: vi.fn(),
     holdWindow: vi.fn(),
     connectController: vi.fn(),
@@ -170,6 +171,7 @@ beforeEach(() => {
   mocks.maa.isWorkstationLocked.mockResolvedValue(false);
   mocks.maa.getAllStates.mockResolvedValue({ instances: {} });
   mocks.maa.createInstance.mockResolvedValue(undefined);
+  mocks.maa.beginManual.mockResolvedValue('visit-run');
   mocks.maa.destroyInstance.mockResolvedValue(undefined);
   mocks.maa.holdWindow.mockResolvedValue(mocks.releaseWindowHold);
   mocks.maa.connectController.mockResolvedValue(11);
@@ -327,11 +329,14 @@ describe('startOneClickStarVisit orchestration', () => {
     expect(tasks[0].entry).toBe(STAR_VISIT_ENTRY);
     expect(tasks[0].task_name).toBe(STAR_VISIT_TASK_NAME);
     expect(tasks[0].pipeline_override).toContain('"star_code":"AB12CD34"');
+    expect(mocks.maa.connectController.mock.calls[0][2]).toBe('visit-run');
+    expect(mocks.maa.loadResource.mock.calls[0][2]).toBe('visit-run');
+    expect(mocks.maa.startTasks.mock.calls[0][8]).toBe('visit-run');
     expect(redactSecrets).toEqual(['AB12CD34']);
 
     // Cleanup ran in full
     expect(mocks.unlistenCallback).toHaveBeenCalledTimes(1);
-    expect(mocks.stopInstanceTasks).toHaveBeenCalledWith(STAR_VISIT_INSTANCE_ID);
+    expect(mocks.stopInstanceTasks).toHaveBeenCalledWith(STAR_VISIT_INSTANCE_ID, 'visit-run', 'collect');
     expect(mocks.releaseWindowHold).toHaveBeenCalledTimes(1);
     expect(mocks.maa.destroyInstance).toHaveBeenCalledWith(STAR_VISIT_INSTANCE_ID);
     expect(mocks.releaseExploration).toHaveBeenCalledTimes(1);
@@ -469,7 +474,7 @@ describe('startOneClickStarVisit orchestration', () => {
     await vi.waitFor(() => expect(mocks.maa.startTasks).toHaveBeenCalledTimes(1));
     stopStarVisit();
     expect(await runPromise).toBe(false);
-    expect(mocks.stopInstanceTasks).toHaveBeenCalledWith(STAR_VISIT_INSTANCE_ID);
+    expect(mocks.stopInstanceTasks).toHaveBeenCalledWith(STAR_VISIT_INSTANCE_ID, 'visit-run', 'stop');
     expect(mocks.maa.destroyInstance).toHaveBeenCalledWith(STAR_VISIT_INSTANCE_ID);
     expect(mocks.toastInfo).toHaveBeenCalledTimes(1);
   });

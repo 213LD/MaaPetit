@@ -364,11 +364,28 @@ class LauncherRuntime:
         return self.tasker.post_action(JActionType.Click, JClick(target=point)).wait().succeeded
 
 
+def _configure_maafw_dir() -> Path | None:
+    """Use packaged `maafw` when present; otherwise let `maa` load its wheel `bin`."""
+    env_dir = os.environ.get("MAAFW_BINARY_PATH")
+    if env_dir:
+        path = Path(env_dir)
+        if path.is_dir():
+            return path
+        # maa reads this variable at import time, even when the directory is gone.
+        del os.environ["MAAFW_BINARY_PATH"]
+    for candidate in (ROOT / "maafw", Path.cwd() / "maafw"):
+        if candidate.is_dir():
+            os.environ["MAAFW_BINARY_PATH"] = str(candidate)
+            return candidate
+    return None
+
+
 def launch_game(program, timeout, record):
-    os.environ["MAAFW_BINARY_PATH"] = str(ROOT / "maafw")
+    maafw_dir = _configure_maafw_dir()
     from maa.library import Library
     from maa.tasker import Tasker
-    Library.open(ROOT / "maafw")
+    if maafw_dir is not None:
+        Library.open(maafw_dir)
     Tasker.set_log_dir(str(ROOT / "logs/startup/framework"))
     Tasker.set_save_on_error(False)
     windows = LauncherWindows(program.parent)
@@ -429,7 +446,7 @@ def launch_game(program, timeout, record):
 
 def prepare_game(timeout, record):
     """Keep the batch disconnected until hot updates and restarts are complete."""
-    os.environ["MAAFW_BINARY_PATH"] = str(ROOT / "maafw")
+    maafw_dir = _configure_maafw_dir()
     from maa.library import Library
     from maa.controller import Win32Controller
     from maa.define import MaaWin32InputMethodEnum, MaaWin32ScreencapMethodEnum
@@ -448,7 +465,8 @@ def prepare_game(timeout, record):
         profile = DisplayProfile.WINDOWED
     reconnect_param = network_reconnect_override_from_mxu_config(config)
 
-    Library.open(ROOT / "maafw")
+    if maafw_dir is not None:
+        Library.open(maafw_dir)
     Tasker.set_log_dir(str(ROOT / "logs/startup/framework"))
     Tasker.set_save_on_error(False)
     remaining = float(record.get("remaining_seconds", timeout))

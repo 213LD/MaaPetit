@@ -4,7 +4,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { isTauri } from '@/utils/paths';
 import { hasLockedSecrets, isChannelLocked } from '@/utils/lockedSecrets';
 import { ChevronDown, ChevronUp, Plus, QrCode, Send } from 'lucide-react';
-import { invoke } from '@tauri-apps/api/core';
+import { command } from '@/services/hostClient';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import clsx from 'clsx';
 
@@ -198,7 +198,7 @@ export function NotificationSection() {
     const seq = bindSeqRef.current[config.id];
     let start: { sessionId: string; qrUrl: string; qrImage: string };
     try {
-      start = await invoke('qq_bind_start');
+      start = await command('qq_bind_start', '/notifications/qq/start');
     } catch (error) {
       if (!mountedRef.current || bindSeqRef.current[config.id] !== seq) return;
       setBindStates((prev) => ({
@@ -233,7 +233,7 @@ export function NotificationSection() {
           userOpenid?: string | null;
         };
         try {
-          result = await invoke('qq_bind_poll', { sessionId: start.sessionId });
+          result = await command('qq_bind_poll', '/notifications/qq/poll', { sessionId: start.sessionId });
         } catch {
           // 单次轮询失败不中断绑定流程，等下一轮
           return;
@@ -320,11 +320,9 @@ export function NotificationSection() {
     [delivery, sample],
   );
 
-  // 通知发送依赖桌面端命令，Web UI 下整个分区不渲染（导航项在 SettingsPage 同步门控）
-  if (!isTauri()) return null;
-
   return (
     <section id="section-notification" className="space-y-4">
+      {!isTauri() && <p className="text-xs text-text-secondary">{t('notification.hiddenFields')}</p>}
       <h2 className="text-base font-bold text-text-primary">{t('notification.title')}</h2>
 
       {/* 投递条件白卡 */}
@@ -732,7 +730,7 @@ export function NotificationSection() {
                                 {bindState.qrUrl && (
                                   <button
                                     type="button"
-                                    onClick={() => void openUrl(bindState.qrUrl)}
+                                    onClick={() => isTauri() ? void openUrl(bindState.qrUrl) : void window.open(bindState.qrUrl, '_blank', 'noopener,noreferrer')}
                                     className="mp-btn mp-btn-sm"
                                   >
                                     {t('notification.qqOpenBindPage')}

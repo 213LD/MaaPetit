@@ -1,6 +1,67 @@
 [workspace]
-members = [".", "crates/maapetit-core", "crates/maapetit-daemon"]
+members = [
+    ".",
+    "crates/maapetit-app",
+    "crates/maapetit-assets",
+    "crates/maapetit-account",
+    "crates/maapetit-aggregator",
+    "crates/maapetit-config",
+    "crates/maapetit-core",
+    "crates/maapetit-daemon",
+    "crates/maapetit-maa",
+    "crates/maapetit-notification",
+    # Leaf adapters for OS facilities and native SDKs. They do not depend on host policy.
+    "crates/system/credentials",
+    "crates/system/hdr",
+    "crates/system/platform",
+    "crates/system/storage",
+    "crates/maapetit-routes",
+    "crates/maapetit-telemetry",
+    "crates/maapetit-update",
+    "crates/maapetit-web",
+]
 resolver = "2"
+
+[workspace.dependencies]
+maapetit-app = { path = "crates/maapetit-app" }
+maapetit-assets = { path = "crates/maapetit-assets" }
+maapetit-account = { path = "crates/maapetit-account" }
+maapetit-aggregator = { path = "crates/maapetit-aggregator" }
+maapetit-config = { path = "crates/maapetit-config" }
+maapetit-core = { path = "crates/maapetit-core" }
+maapetit-credentials = { path = "crates/system/credentials" }
+maapetit-hdr = { path = "crates/system/hdr" }
+maapetit-maa = { path = "crates/maapetit-maa" }
+maapetit-notification = { path = "crates/maapetit-notification" }
+maapetit-platform = { path = "crates/system/platform" }
+maapetit-routes = { path = "crates/maapetit-routes" }
+maapetit-storage = { path = "crates/system/storage" }
+maapetit-telemetry = { path = "crates/maapetit-telemetry" }
+maapetit-update = { path = "crates/maapetit-update" }
+maapetit-web = { path = "crates/maapetit-web" }
+
+axum = "0.7"
+base64 = "0.22"
+chrono = "0.4"
+clap = { version = "4", features = ["derive"] }
+flate2 = "1"
+futures-util = "0.3"
+libc = "0.2.180"
+log = "0.4"
+maa-framework = { version = "1.22.0", features = ["dynamic"] }
+regex = "1.10"
+reqwest = "0.12"
+semver = "1.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+shell-words = "1.1.1"
+sysinfo = "0.32"
+tokio = "1"
+urlencoding = "2.1"
+windows = "0.61.3"
+winsafe = "0.0.28"
+zip = "7.2.0"
 
 [workspace.package]
 version = "2.7.1-maapetit.28"
@@ -26,7 +87,21 @@ crate-type = ["rlib"]
 tauri-build = { version = "2", features = ["codegen"] }
 
 [dependencies]
-maapetit-core = { path = "crates/maapetit-core" }
+maapetit-assets.workspace = true
+maapetit-app.workspace = true
+maapetit-account.workspace = true
+maapetit-config.workspace = true
+maapetit-maa.workspace = true
+maapetit-notification.workspace = true
+maapetit-platform.workspace = true
+maapetit-routes.workspace = true
+maapetit-storage.workspace = true
+maapetit-telemetry.workspace = true
+maapetit-update.workspace = true
+maapetit-web.workspace = true
+base64.workspace = true
+maapetit-aggregator.workspace = true
+maapetit-core.workspace = true
 tauri = { version = "2", features = ["image-png", "image-ico", "tray-icon"] }
 tauri-plugin-opener = "2"
 tauri-plugin-fs = "2"
@@ -44,19 +119,18 @@ tauri-plugin-log = "2"
 tauri-plugin-process = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-autostart = "2"
-base64 = "0.22"
-tokio = { version = "1", features = ["time"] }
-log = "0.4"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+tokio = { workspace = true, features = ["time"] }
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [profile.release]
 # 保留行号级调试信息供崩溃回溯，避免完整 DWARF/PDB 符号显著拖慢发布编译与链接
 debug = "line-tables-only"
 
 [target.'cfg(windows)'.dependencies]
-reqwest = { version = "0.12", features = ["blocking"] }
-winsafe = { version = "0.0.28", features = [
+reqwest = { workspace = true, features = ["blocking"] }
+winsafe = { workspace = true, features = [
     "advapi",
     "kernel",
     "shell",

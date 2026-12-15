@@ -36,12 +36,14 @@ class ReleaseCacheTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             exe = root / "mxu.exe"
+            exe.with_name("maapetitd.exe").write_bytes(b"MZ-daemon")
             exe.write_bytes(b"MZ-fake-desktop-client")
             licenses = self._make_fake_licenses(root / "stage")
             cache_dir = root / "client-cache"
 
             release.save_client_cache(cache_dir, exe, licenses)
             cached_exe, cached_licenses = release.validate_client_cache(cache_dir)
+            self.assertEqual(cached_exe.with_name("maapetitd.exe").read_bytes(), b"MZ-daemon")
 
             self.assertEqual(cached_exe.read_bytes(), b"MZ-fake-desktop-client")
             self.assertTrue((cached_licenses / "index.json").is_file())
@@ -51,6 +53,7 @@ class ReleaseCacheTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             exe = root / "mxu.exe"
+            exe.with_name("maapetitd.exe").write_bytes(b"MZ-daemon")
             exe.write_bytes(b"MZ-original")
             licenses = self._make_fake_licenses(root / "stage")
             cache_dir = root / "client-cache"
@@ -81,6 +84,7 @@ class ReleaseCacheTests(unittest.TestCase):
             (fake_root / "resource/data/diagnostic_images.json").write_text('{"mask":1}\n', encoding="utf-8")
 
             exe = Path(tmp) / "mxu.exe"
+            exe.with_name("maapetitd.exe").write_bytes(b"MZ-daemon")
             exe.write_bytes(b"MZ-embedded-test")
             licenses = self._make_fake_licenses(Path(tmp) / "stage")
             cache_dir = Path(tmp) / "client-cache"
@@ -180,6 +184,7 @@ class ReleaseCacheTests(unittest.TestCase):
             fake_root.mkdir(parents=True, exist_ok=True)
             (fake_root / "interface.json").write_text(json.dumps({"version": "0.1.0"}), encoding="utf-8")
             exe = fake_root / "mxu.exe"
+            exe.with_name("maapetitd.exe").write_bytes(b"MZ-daemon")
             exe.write_bytes(b"MZ")
             stages: list[Path] = []
 

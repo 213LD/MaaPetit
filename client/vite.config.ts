@@ -2,34 +2,13 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "path";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import type { Plugin } from "vite";
 import { devProjectFiles } from "./devProjectFiles";
 
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
-
-/**
- * 从 mxu 配置文件读取 allowLanAccess 设置，与 Rust 后端保持一致。
- * 读取失败时静默返回 false（不影响启动）。
- */
-function readAllowLanAccess(): boolean {
-  try {
-    const configDir = path.resolve(__dirname, "src-tauri/target/debug/config");
-    const files = readdirSync(configDir).filter(
-      (f) => f.startsWith("mxu-") && f.endsWith(".json")
-    );
-    if (files.length === 0) return false;
-    const content = readFileSync(path.join(configDir, files[0]), "utf-8");
-    const config = JSON.parse(content);
-    return config?.settings?.allowLanAccess === true;
-  } catch {
-    return false;
-  }
-}
-
-const allowLanAccess = readAllowLanAccess();
 
 const pkg = JSON.parse(
   readFileSync(new URL("./package.json", import.meta.url), "utf-8")
@@ -142,7 +121,8 @@ export default defineConfig(async () => ({
   server: {
     port: 1420,
     strictPort: true,
-    host: host || (allowLanAccess ? "0.0.0.0" : false),
+    // LAN browsers reach the Rust listener, which proxies Vite on loopback.
+    host: host || false,
     hmr: host
       ? {
           protocol: "ws",

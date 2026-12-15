@@ -14,6 +14,7 @@ vi.mock('@/stores/appStore', () => ({
   useAppStore: {
     getState: () => ({
       projectInterface: mocks.projectInterface,
+      instances: [{ id: "inst-1", activeRunId: "A" }],
       updateInstance: mocks.updateInstance,
       setInstanceTaskStatus: mocks.setInstanceTaskStatus,
       setInstanceCurrentTaskId: mocks.setInstanceCurrentTaskId,
@@ -44,8 +45,6 @@ vi.mock('@/utils/logger', () => {
 
 import { maaService } from '../src/services/maaService';
 import {
-  clearManualStopRequested,
-  consumeManualStopRequested,
   stopInstanceTasks,
 } from '@/services/taskStopService';
 
@@ -53,7 +52,6 @@ describe('taskStopService & maaService.isRunning (Issue #207)', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
-    clearManualStopRequested('inst-1');
     mocks.projectInterface = { agent: { child_exec: 'python', child_args: [] } };
     mocks.isTauri.mockReturnValue(false);
   });
@@ -74,130 +72,44 @@ describe('taskStopService & maaService.isRunning (Issue #207)', () => {
     await expect(maaService.isRunning('inst-1')).resolves.toBe(false);
   });
 
-  it('tolerates transient isRunning errors during waitForTaskStop and cleans up on stop', async () => {
-    vi.spyOn(maaService, 'stopTask').mockResolvedValueOnce('round');
-    vi.spyOn(maaService, 'isRunning')
-      .mockRejectedValueOnce(new Error('network blip'))
-      .mockResolvedValueOnce(true)
-      .mockResolvedValueOnce(false);
-    vi.spyOn(maaService, 'stopAgent').mockResolvedValueOnce(true);
-
-    const promise = stopInstanceTasks('inst-1');
-    await vi.advanceTimersByTimeAsync(500);
-    await expect(promise).resolves.toBe(true);
-
-    expect(mocks.updateInstance).toHaveBeenCalledWith('inst-1', { isRunning: false });
-    expect(consumeManualStopRequested('inst-1')).toBe(true);
+  it('sends exactly one stop and waits through transient read failures', async () => {
+    const stop = vi.spyOn(maaService, 'stopTask').mockResolvedValue('requested');
+    vi.spyOn(maaService, 'getAllStates')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({ instances: {} } as Awaited<ReturnType<typeof maaService.getAllStates>>);
+    const waiting = stopInstanceTasks('inst-1');
+    await vi.advanceTimersByTimeAsync(600);
+    expect(await waiting).toBe(true);
+    expect(stop).toHaveBeenCalledExactlyOnceWith('inst-1', 'A');
   });
 
-  it('leaves a replacement queue untouched when the old Agent cleanup is rejected', async () => {
-    vi.spyOn(maaService, 'stopTask').mockResolvedValueOnce('old');
-    vi.spyOn(maaService, 'isRunning').mockResolvedValueOnce(false);
-    const stopAgent = vi.spyOn(maaService, 'stopAgent').mockResolvedValueOnce(false);
-    await expect(stopInstanceTasks('inst-1')).resolves.toBe(false);
-    expect(stopAgent).toHaveBeenCalledWith('inst-1', 'old');
+  it('waits for collection without changing a terminal result into cancellation', async () => {
+    const stop = vi.spyOn(maaService, 'stopTask');
+    vi.spyOn(maaService, 'getAllStates')
+      .mockResolvedValueOnce({ instances: { 'inst-1': { isRunning: true, activeRun: { id: 'A' } } } } as Awaited<ReturnType<typeof maaService.getAllStates>>)
+      .mockResolvedValue({ instances: {} } as Awaited<ReturnType<typeof maaService.getAllStates>>);
+    const waiting = stopInstanceTasks('inst-1', 'A', 'collect');
+    await vi.advanceTimersByTimeAsync(250);
+    expect(await waiting).toBe(true);
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it('never stops or clears a replacement run', async () => {
+    const stop = vi.spyOn(maaService, 'stopTask').mockResolvedValue('noLongerActive');
+    vi.spyOn(maaService, 'getAllStates').mockResolvedValue({
+      instances: { 'inst-1': { isRunning: true, activeRun: { id: 'B' } } },
+    } as Awaited<ReturnType<typeof maaService.getAllStates>>);
+    expect(await stopInstanceTasks('inst-1')).toBe(false);
+    expect(stop).toHaveBeenCalledExactlyOnceWith('inst-1', 'A');
     expect(mocks.updateInstance).not.toHaveBeenCalled();
   });
 
-  it('does not fall through to the timeout disconnect after a stale retry', async () => {
-    const stop = vi.spyOn(maaService, 'stopTask').mockResolvedValueOnce('old').mockResolvedValue(null);
-    vi.spyOn(maaService, 'isRunning').mockResolvedValue(true);
-    const disconnect = vi.spyOn(maaService, 'stopAgent');
-    const pending = stopInstanceTasks('inst-1');
-    await vi.advanceTimersByTimeAsync(9000);
-    await expect(pending).resolves.toBe(false);
-    expect(stop).toHaveBeenLastCalledWith('inst-1', 'old');
-    expect(disconnect).not.toHaveBeenCalled();
-    expect(mocks.updateInstance).not.toHaveBeenCalled();
-  });
-
-  it('throttles stopTask reposts even when repost throws', async () => {
-    const callTimes: number[] = [];
-    const stopSpy = vi.spyOn(maaService, 'stopTask').mockImplementation(async () => {
-      callTimes.push(Date.now());
-      if (callTimes.length > 1) {
-        throw new Error('backend busy');
-      }
-      return 'round';
-    });
-    vi.spyOn(maaService, 'isRunning').mockResolvedValue(true);
-
-    const promise = stopInstanceTasks('inst-1');
-    await vi.advanceTimersByTimeAsync(2500);
-    // 1 initial (t=0) + 3 reposts (t=800, 1600, 2400) within 2500ms
-    expect(stopSpy).toHaveBeenCalledTimes(4);
-    for (let i = 1; i < callTimes.length; i++) {
-      expect(callTimes[i] - callTimes[i - 1]).toBeGreaterThanOrEqual(800);
-    }
-
-    await vi.advanceTimersByTimeAsync(9500);
-    await expect(promise).resolves.toBe(false);
-    expect(consumeManualStopRequested('inst-1')).toBe(false);
-  });
-
-  it('disconnects dead/stalled agent on stop timeout so Tasker unblocks and completes stop cleanly', async () => {
-    let agentDisconnected = false;
-    vi.spyOn(maaService, 'stopTask').mockResolvedValue('round');
-    vi.spyOn(maaService, 'isRunning').mockImplementation(async () => !agentDisconnected);
-    const stopAgentSpy = vi.spyOn(maaService, 'stopAgent').mockImplementation(async () => {
-      agentDisconnected = true;
-      return true;
-    });
-
-    const promise = stopInstanceTasks('inst-1');
-    await vi.advanceTimersByTimeAsync(8500);
-    await expect(promise).resolves.toBe(true);
-
-    expect(stopAgentSpy).toHaveBeenCalledTimes(1);
-    expect(mocks.updateInstance).toHaveBeenCalledWith('inst-1', { isRunning: false });
-    expect(consumeManualStopRequested('inst-1')).toBe(true);
-  });
-
-  it('keeps fail-closed semantics and clears manualStopRequests when initial stopTask and isRunning both fail', async () => {
-    vi.spyOn(maaService, 'stopTask').mockRejectedValueOnce(new Error('HTTP 500'));
-    vi.spyOn(maaService, 'isRunning').mockRejectedValueOnce(new Error('network down'));
-
-    await expect(stopInstanceTasks('inst-1')).rejects.toThrow('HTTP 500');
-    expect(consumeManualStopRequested('inst-1')).toBe(false);
-    expect(mocks.updateInstance).not.toHaveBeenCalled();
-  });
-
-  it('cleans up when the instance disappears during Agent shutdown', async () => {
-    vi.spyOn(maaService, 'stopTask').mockResolvedValueOnce('round');
-    vi.spyOn(maaService, 'isRunning')
-      .mockResolvedValueOnce(false)
-      .mockRejectedValueOnce(new Error('Instance not found'));
-    vi.spyOn(maaService, 'stopAgent').mockRejectedValueOnce(new Error('Instance not found'));
-
-    await expect(stopInstanceTasks('inst-1')).resolves.toBe(true);
-    expect(mocks.updateInstance).toHaveBeenCalledWith('inst-1', { isRunning: false });
-    expect(mocks.setInstanceTaskStatus).toHaveBeenCalledWith('inst-1', null);
-    expect(mocks.setInstanceCurrentTaskId).toHaveBeenCalledWith('inst-1', null);
-    expect(mocks.clearScheduleExecution).toHaveBeenCalledWith('inst-1');
-    expect(consumeManualStopRequested('inst-1')).toBe(true);
-  });
-
-  it('preserves state when Agent shutdown and the final status check both lose connectivity', async () => {
-    vi.spyOn(maaService, 'stopTask').mockResolvedValueOnce('round');
-    vi.spyOn(maaService, 'isRunning')
-      .mockResolvedValueOnce(false)
-      .mockRejectedValueOnce(new Error('network down'));
-    vi.spyOn(maaService, 'stopAgent').mockRejectedValueOnce(new Error('agent unavailable'));
-
-    await expect(stopInstanceTasks('inst-1')).rejects.toThrow('network down');
-    expect(mocks.updateInstance).not.toHaveBeenCalled();
-    expect(mocks.clearScheduleExecution).not.toHaveBeenCalled();
-    expect(consumeManualStopRequested('inst-1')).toBe(false);
-  });
-
-  it('still cleans up frontend state when stopAgent throws', async () => {
-    vi.spyOn(maaService, 'stopTask').mockResolvedValueOnce('round');
-    vi.spyOn(maaService, 'isRunning').mockResolvedValue(false);
-    vi.spyOn(maaService, 'stopAgent').mockRejectedValueOnce(new Error('agent already exited'));
-
-    await expect(stopInstanceTasks('inst-1')).resolves.toBe(true);
-    expect(mocks.updateInstance).toHaveBeenCalledWith('inst-1', { isRunning: false });
-    expect(mocks.setInstanceTaskStatus).toHaveBeenCalledWith('inst-1', null);
-    expect(consumeManualStopRequested('inst-1')).toBe(true);
+  it('fails closed when the host cannot confirm release', async () => {
+    vi.spyOn(maaService, 'stopTask').mockResolvedValue('alreadyStopping');
+    vi.spyOn(maaService, 'getAllStates').mockResolvedValue(null);
+    const waiting = stopInstanceTasks('inst-1');
+    await vi.advanceTimersByTimeAsync(12000);
+    expect(await waiting).toBe(false);
   });
 });

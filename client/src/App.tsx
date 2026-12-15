@@ -24,11 +24,12 @@ import type { BadPathType } from '@/components';
 import {
   autoLoadInterface,
   loadConfig,
-  consumeSelfSave,
-  markSelfSave,
+  needsConfigRefresh,
+  refreshConfiguration,
+  configChange,
+  type ConfigEvent,
   resolveI18nText,
   maaService,
-  stopInstanceTasksAndExitApp,
 } from '@/services';
 import type { ConfigRecoveryNotice } from '@/services';
 import { clearIconDataUrlCache, loadIconAsDataUrl } from '@/services/contentResolver';
@@ -46,7 +47,6 @@ import {
   checkForSilentUpdate,
   MANDATORY_AUTO_UPDATE_INTERVAL_MINUTES,
   scheduleAutoUpdateChecks,
-  setAutoTaskLaunchPending,
   tryAutoInstallUpdate,
 } from '@/services/silentUpdater';
 import { initTelemetry, isTelemetryBlockedByBuild } from '@/services/telemetryService';
@@ -54,9 +54,9 @@ import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { useShallow } from 'zustand/react/shallow';
 import { bindGlobalHotkeys, isGlobalHotkeyActive } from '@/services/globalHotkeys';
-import { flushFileLogs, logClientDiagnosticContext, loggers } from '@/utils/logger';
+import { logClientDiagnosticContext, loggers } from '@/utils/logger';
 import { collectRuntimeDiagnosticContext } from '@/utils/diagnosticContext';
-import { setBackendPort, getApiBase } from '@/utils/backendApi';
+import { getApiBase } from '@/utils/backendApi';
 import { getAllLogsFromBackend, type LogEntryDto } from '@/utils/logStdout';
 import { cleanupExpiredLogs, cleanupOrphanCache, trimLogBudgets } from '@/utils/logRetention';
 import { useMaaCallbackLogger, useMaaAgentLogger } from '@/utils/useMaaCallbackLogger';
@@ -87,8 +87,6 @@ import {
 } from '@/utils/windowUtils';
 import { resolveRestoredWindowBounds } from '@/utils/windowBounds';
 import { LoadingScreen } from './components/app';
-import { useRunResultNotifier } from '@/utils/useRunResultNotifier';
-import { useRadiantCatchNotifier } from '@/utils/useRadiantCatchNotifier';
 import { useAggregatorItemSubscriptionNotifier } from '@/utils/useAggregatorItemSubscriptionNotifier';
 import { useAggregatorVegetablePriceSubscriptionNotifier } from '@/utils/useAggregatorVegetablePriceSubscriptionNotifier';
 import { DebugOverlaySyncBridge } from '@/components/DebugOverlaySyncBridge';
@@ -168,6 +166,11 @@ function App() {
   useEffect(() => monitorExploration(), []);
   useEffect(() => monitorIdleRelease(), []);
   const [loadingState, setLoadingState] = useState<LoadingState>('loading');
+  useEffect(() => {
+    if (isTauri() || loadingState !== 'success') return;
+    wsService.connect();
+    return wsService.disconnect;
+  }, [loadingState]);
   useFishingOverlaySync(loadingState === 'success');
   useWindowPinSync(loadingState === 'success');
   useEffect(() => {
@@ -206,8 +209,6 @@ function App() {
 
   // 启用 MAA 回调日志监听
   useMaaCallbackLogger();
-  useRunResultNotifier();
-  useRadiantCatchNotifier();
   useAggregatorItemSubscriptionNotifier();
   useAggregatorVegetablePriceSubscriptionNotifier();
   useMaaAgentLogger();
@@ -317,10 +318,13 @@ function App() {
 
         if (isTauri()) {
           const { readFile } = await import('@tauri-apps/plugin-fs');
-          fileData = await readFile(backgroundImage);
+          fileData = /^[a-f0-9]{64}\.\w+$/i.test(backgroundImage)
+            ? new Uint8Array(await invoke<ArrayBuffer>('read_background', { name: backgroundImage }))
+            : await readFile(backgroundImage);
           ext = backgroundImage.split('.').pop()?.toLowerCase() || 'png';
         } else {
-          const resp = await fetch(`${getApiBase()}/background-image`);
+          const suffix = /^[a-f0-9]{64}\.\w+$/i.test(backgroundImage) ? `?name=${backgroundImage}` : '';
+          const resp = await fetch(`${getApiBase()}/background-image${suffix}`);
           if (!resp.ok) {
             setBackgroundImageDataUrl(undefined);
             return;
@@ -783,7 +787,9 @@ function App() {
           }));
         }
 
-        if (store.autoClearLogsOnLaunch) {
+        // A browser reload attaches to an existing host. Only a desktop launch
+        // may clear the shared buffer, which other clients can still be reading.
+        if (store.autoClearLogsOnLaunch && isTauri()) {
           for (const instanceId of new Set([
             ...Object.keys(backendLogs || {}), ...Object.keys(store.instanceLogs),
           ])) {
@@ -792,7 +798,10 @@ function App() {
           clearPersistedRuntimeLogs();
           log.info('已清空前端日志展示');
         } else {
-          const restoredPersistentLogs = loadPersistedRuntimeLogs(store.maxLogsPerInstance);
+          if (store.autoClearLogsOnLaunch) clearPersistedRuntimeLogs();
+          const restoredPersistentLogs = store.autoClearLogsOnLaunch
+            ? {}
+            : loadPersistedRuntimeLogs(store.maxLogsPerInstance);
           const mergedLogs = mergeRuntimeLogs(
             store.maxLogsPerInstance,
             store.instanceLogs,
@@ -916,15 +925,6 @@ function App() {
         initializeExploration(useAppStore.getState().explorationEnabled);
       }
 
-      // 浏览器环境：设置后端直连端口并建立 WebSocket 连接
-      if (!isTauri() && result.webServerPort) {
-        setBackendPort(result.webServerPort);
-        wsService.setServerPort(result.webServerPort);
-        wsService.connect();
-      } else if (!isTauri()) {
-        wsService.connect();
-      }
-
       // 检查是否缺少 VC++ 运行库
       checkVCRedistMissing();
 
@@ -963,93 +963,14 @@ function App() {
         }
       }, 0);
 
-      // 检查是否为开机自启动，若配置了自动执行的实例则激活并启动任务
-      // 或者手动启动时，如果勾选了"手动启动时也自动执行"，也自动执行
-      // 更新检查与下载不会阻塞本次自动任务启动。
-      let autoStartTasksPending = false;
+      // The native host owns launch and scheduling. Reloads only restore selection.
       if (isTauri()) {
-        try {
-          // 复用启动早期已检测的自启动结果，避免重复调用 is_autostart
-          if (isAutoStart) {
-            useAppStore.getState().setIsAutoStartMode(true);
-          }
-
-          // 检查 -i/--instance 命令行参数指定的实例（仅 autostart 模式生效）
-          let cliInstanceId: string | undefined;
-          if (isAutoStart) {
-            const startInstance = await invoke<string | null>('get_start_instance');
-            if (startInstance) {
-              const matched = useAppStore
-                .getState()
-                .instances.find((i) => i.name === startInstance);
-              if (matched) {
-                log.info('命令行 --instance 参数：匹配实例:', startInstance);
-                cliInstanceId = matched.id;
-              } else {
-                log.warn('命令行 --instance 参数：未找到名为', startInstance, '的实例');
-              }
-            }
-          }
-
-          const { autoStartInstanceId, autoRunOnLaunch } = useAppStore.getState();
-          // 命令行指定的实例优先，否则使用配置中的自动执行实例
-          const targetInstanceId = cliInstanceId || autoStartInstanceId;
-          // 开机自启动 或 手动启动且勾选了"手动启动时也自动执行"
-          const shouldAutoRun = isAutoStart || autoRunOnLaunch;
-          if (shouldAutoRun && targetInstanceId) {
-            const targetInstance = useAppStore
-              .getState()
-              .instances.find((i) => i.id === targetInstanceId);
-            if (targetInstance) {
-              const source = isAutoStart ? '开机自启动' : '手动启动';
-              log.info(`${source}：激活配置并启动任务:`, targetInstance.name);
-              useAppStore.getState().setActiveInstance(targetInstanceId);
-
-              // 检查 -q/--quit-after-run 参数：任务完成后关闭自身
-              const shouldQuit = await invoke<boolean>('has_quit_after_run_flag');
-              if (shouldQuit) {
-                log.info('命令行 --quit-after-run 参数：任务完成后将关闭自身');
-                const unsub = useAppStore.subscribe(
-                  (state) => state.instances.find((i) => i.id === targetInstanceId)?.isRunning,
-                  (isRunning, prevIsRunning) => {
-                    if (prevIsRunning && !isRunning) {
-                      log.info('自动执行任务完成，关闭自身');
-                      unsub();
-                      void flushFileLogs(1500).then(() =>
-                        import('@tauri-apps/plugin-process').then(({ exit }) => exit(0)),
-                      );
-                    }
-                  },
-                );
-              }
-
-              autoStartTasksPending = true;
-            } else {
-              log.warn('自动执行：目标实例不存在，跳过自动执行');
-            }
-          }
-        } catch (err) {
-          log.warn('检查开机自启动状态失败:', err);
+        const target = await invoke<string | null>('get_start_instance');
+        const store = useAppStore.getState();
+        if (target && store.instances.some(item => item.id === target)) {
+          store.setActiveInstance(target);
         }
       }
-
-      const dispatchPendingAutoStartTasks = () => {
-        if (!autoStartTasksPending) return;
-        autoStartTasksPending = false;
-        setAutoTaskLaunchPending(true);
-        setTimeout(() => {
-          document.dispatchEvent(
-            new CustomEvent('mxu-start-tasks', {
-              detail: {
-                source: 'autostart',
-                onSettled: () => {
-                  setAutoTaskLaunchPending(false);
-                },
-              },
-            }),
-          );
-        }, 500);
-      };
 
       // Interactive startup alone consumes update notes. Unattended startup preserves them.
       const autoStart = useAppStore.getState().isAutoStartMode;
@@ -1117,7 +1038,6 @@ function App() {
         }
       }
 
-      dispatchPendingAutoStartTasks();
       setUpdateStartupReady(true);
     } catch (err) {
       log.error('加载 interface.json 失败:', err);
@@ -1216,10 +1136,9 @@ function App() {
         // 避免单纯刷新或关闭网页用旧内存快照覆盖桌面端配置并触发全局广播
         const config = flushPendingConfig();
         if (!config) return;
-        const payload = JSON.stringify(config);
+        const payload = JSON.stringify(configChange(config));
         const url = `${getApiBase()}/config`;
         const blob = new Blob([payload], { type: 'application/json' });
-        markSelfSave();
         const sent = navigator.sendBeacon?.(url, blob) ?? false;
         if (!sent) {
           void fetch(url, {
@@ -1240,55 +1159,23 @@ function App() {
   // 监听 config-changed 事件（其他客户端修改配置后重新拉取）
   // Tauri 桌面端通过 Tauri 事件接收，浏览器 WebUI 通过 WebSocket 接收
   useEffect(() => {
-    const handleConfigChanged = async () => {
-      if (consumeSelfSave()) {
-        log.debug('跳过本客户端自身触发的 config-changed');
-        return;
-      }
+    let request = 0;
+    const handleConfigChanged = async (event?: ConfigEvent) => {
+      if (!needsConfigRefresh(event)) return;
+      const generation = ++request;
       if (hasPendingConfigSave()) {
         log.debug('本端存在防抖窗口内尚未落盘的修改，跳过在途旧配置快照');
         return;
       }
       log.info('收到 config-changed（来自其他客户端），重新拉取配置...');
       try {
-        // 外部变更重新同步时必须走后端权威快照：禁止回退到静态文件或默认配置，
-        // 否则后端短暂不可用会用空实例列表覆盖当前界面。
-        const loaded = await loadConfig(
-          useAppStore.getState().dataPath,
-          useAppStore.getState().projectInterface?.name,
-          { allowFallback: false },
-        );
-        if (hasPendingConfigSave()) {
-          log.debug('拉取配置期间本端产生新的未落盘修改，跳过旧快照导入');
-          return;
-        }
-        if (loaded?.config) {
-          const storeState = useAppStore.getState();
-          const hadLocked = storeState.lockedSecrets.length > 0;
-          storeState.setLockedSecretStatus({
-            lockedSecrets: loaded.lockedSecrets,
-            storeError: loaded.storeError,
-          });
-          if (!hadLocked && loaded.lockedSecrets.length > 0) {
-            toast.warning(
-              i18n.t('config.lockedSecretsBanner', { count: loaded.lockedSecrets.length }),
-              isTauri()
-                ? {
-                    duration: 10000,
-                    action: {
-                      label: i18n.t('config.resetLockedSecretsButton'),
-                      onClick: () => {
-                        useAppStore.getState().setSettingsTargetSection('notification');
-                        useAppStore.getState().setCurrentPage('settings');
-                      },
-                    },
-                  }
-                : undefined,
-            );
-          }
-          storeState.importConfig(loaded.config, { preserveLocalState: true });
-          log.info(isTauri() ? '配置已从磁盘重新同步' : '配置已从后端重新同步');
-        }
+        const applied = await refreshConfiguration((config, status) => {
+          if (generation !== request || hasPendingConfigSave()) return false;
+          useAppStore.getState().setLockedSecretStatus(status);
+          useAppStore.getState().importConfig(config, { preserveLocalState: true });
+          return true;
+        });
+        if (!applied) return;
         // importConfig 后立即从后端刷新真实运行时状态
         await refreshBackendStates(true);
       } catch (err) {
@@ -1296,13 +1183,23 @@ function App() {
       }
     };
 
-    return subscribeBackendEvent(
+    const conflict = () => {
+      toast.warning(t('transfer.conflict'));
+      void handleConfigChanged();
+    };
+    window.addEventListener('config-conflict', conflict);
+    const unsubscribe = subscribeBackendEvent<ConfigEvent>(
       'config-changed-external',
-      () => void handleConfigChanged(),
+      (event) => void handleConfigChanged(event),
       () => wsService.onConfigChanged(handleConfigChanged),
       (err) => log.warn('注册 config-changed 监听失败:', err),
     );
-  }, []);
+    return () => {
+      ++request;
+      window.removeEventListener('config-conflict', conflict);
+      unsubscribe();
+    };
+  }, [refreshBackendStates, t]);
 
   // 监听 state-changed 事件（后端状态变更后通知刷新，包含任务进度更新）
   // Tauri 桌面端通过 Tauri 事件接收，浏览器 WebUI 通过 WebSocket 接收
@@ -1313,8 +1210,10 @@ function App() {
     let pendingTaskKind = false;
 
     const isTaskKind = (kind: string) =>
+      kind === 'run-finished' ||
       kind === 'task-started' ||
-      kind === 'task-stopped' ||
+      kind === 'preparing' ||
+      kind === 'stopping' ||
       kind === 'task-progress' ||
       kind === 'tasks-completed';
 
@@ -1837,36 +1736,6 @@ function App() {
     return () => {
       if (unlistenStart) unlistenStart();
       if (unlistenStop) unlistenStop();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!isTauri()) return;
-
-    let unlisten: (() => void) | null = null;
-
-    const setupSelfStopListener = async () => {
-      try {
-        unlisten = await maaService.onSelfStopRequested(async ({ instanceId }) => {
-          log.info(`[self-stop#${instanceId}] 收到停止自身请求`);
-          try {
-            const stopped = await stopInstanceTasksAndExitApp(instanceId);
-            if (!stopped) {
-              log.warn(`[self-stop#${instanceId}] 停止超时，取消退出应用`);
-            }
-          } catch (error) {
-            log.error(`[self-stop#${instanceId}] 停止自身流程失败:`, error);
-          }
-        });
-      } catch (error) {
-        log.warn('注册停止自身事件监听失败:', error);
-      }
-    };
-
-    void setupSelfStopListener();
-
-    return () => {
-      if (unlisten) unlisten();
     };
   }, []);
 

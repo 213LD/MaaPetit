@@ -16,6 +16,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { getAccentInfoList, type AccentColor, type CustomAccent } from '@/themes';
 import { SortableAccentTile } from './SortableAccentTile';
 import { isTauri } from '@/utils/windowUtils';
+import { getApiBase } from '@/utils/backendApi';
 
 interface AppearanceSectionProps {
   onOpenCreateAccentModal: () => void;
@@ -239,23 +240,39 @@ export function AppearanceSection({
             <button
               type="button"
               onClick={async () => {
-                if (!isTauri()) return;
+                if (!isTauri()) {
+                  const picker = document.createElement('input');
+                  picker.type = 'file';
+                  picker.accept = 'image/png,image/jpeg,image/webp';
+                  picker.onchange = async () => {
+                    const file = picker.files?.[0];
+                    if (!file) return;
+                    try {
+                      const response = await fetch(`${getApiBase()}/background-image`, { method: 'POST', body: file });
+                      if (!response.ok) throw new Error(String(response.status));
+                      setBackgroundImage(await response.json());
+                    } catch (error) {
+                      window.alert(t('settings.backgroundImage') + ' · ' + String(error));
+                    }
+                  };
+                  picker.click();
+                  return;
+                }
                 try {
                   const { open } = await import('@tauri-apps/plugin-dialog');
                   const file = await open({
                     multiple: false,
                     filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
                   });
-                  if (Array.isArray(file)) {
-                    if (file[0]) setBackgroundImage(file[0]);
-                  } else if (file) {
-                    setBackgroundImage(file);
+                  const path = Array.isArray(file) ? file[0] : file;
+                  if (path) {
+                    const { invoke } = await import('@tauri-apps/api/core');
+                    setBackgroundImage(await invoke<string>('import_background', { path }));
                   }
                 } catch (err) {
                   console.error('Failed to select background image:', err);
                 }
               }}
-              disabled={!isTauri()}
               className="mp-btn mp-btn-sm disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {t('settings.selectBackgroundImage')}

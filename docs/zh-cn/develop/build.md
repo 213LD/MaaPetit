@@ -21,6 +21,12 @@ pnpm run dev:app
 - Windows 下若《星布谷地》以管理员权限运行，请从管理员终端（或 `sudo pnpm run dev:app`）启动以获取截屏与输入权限。
 - 离线验证：Python `uv run --frozen ty check` 与 `uv run --frozen pytest` · 前端 `cd client && pnpm test` · Rust `cargo test --manifest-path client/src-tauri/Cargo.toml --lib` · 清单校验 `uv run --no-project python scripts/release.py check`。
 
+### 无头模式
+
+在 `client/` 下运行 `pnpm run dev:daemon`，会一并启动 Vite 和 Rust 守护进程。打开终端打印的 MaaPetit Web 地址，输入一次性配对码。可信局域网内可使用 `pnpm run dev:daemon --allow-lan`。修改 Rust 后需要重新启动命令。
+
+桌面端和守护进程默认共用仓库根目录下的数据。切换前先退出当前宿主。若桌面开发版已经启动了 Vite，可在 `client/src-tauri/` 下运行 `cargo run -p maapetit-daemon -- --port 12702 --data-dir <独立数据目录>` 复用同一个 Vite 服务。
+
 ## 构建环境要求
 
 - **操作系统**：Windows 10 / 11 x64。

@@ -11,9 +11,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::maa_library;
-use super::types::MaaState;
-use super::utils::get_app_data_dir;
+use maapetit_maa::MaaState;
+use maapetit_storage::get_app_data_dir;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const DEBUG_DIR: &str = "debug";
@@ -484,7 +483,7 @@ pub fn rotate_active_maafw_log_if_oversized(
     debug_dir: &Path,
     min_bytes: u64,
 ) -> bool {
-    if maa_library::ensure_loaded(state).is_err() {
+    if state.library.ensure_loaded().is_err() {
         return false;
     }
     let lock = ACTIVE_LOG_ROTATE_LOCK.get_or_init(|| Mutex::new(()));
@@ -492,12 +491,7 @@ pub fn rotate_active_maafw_log_if_oversized(
         return false;
     };
 
-    match rotate_maafw_log_in_dir(debug_dir, min_bytes, |dir| {
-        let dir_str = dir.to_string_lossy().to_string();
-        std::panic::catch_unwind(|| maa_framework::configure_logging(&dir_str))
-            .map_err(|_| "MaaGlobalSetOption(LogDir) panic".to_string())?
-            .map_err(|e| e.to_string())
-    }) {
+    match rotate_maafw_log_in_dir(debug_dir, min_bytes, maapetit_maa::configure_logging) {
         Ok(rotated) => {
             if rotated {
                 log::info!("已自动轮转超大的活跃 MaaFramework 日志 [{}]", debug_dir.display());
@@ -968,7 +962,8 @@ fn enforce_log_size_budgets_unlocked(
 ///
 /// - `retention_days == 0`：跳过按天删除，仅执行分区容量上限兜底；
 /// - `retention_days` 为 `7 | 14 | 30 | 90`：先删超期文件，再执行分区容量上限兜底。
-pub fn cleanup_logs_with_policy_at(
+#[cfg(test)]
+fn cleanup_logs_with_policy_at(
     data_dir: &Path,
     retention_days: u32,
     exclude_file_name: Option<&str>,
@@ -1344,7 +1339,7 @@ pub fn compute_storage_usage(
 }
 
 /// 仅按分区容量上限裁剪超标日志与调试产物（无 Tauri 依赖，不受按天保留策略影响）。
-pub async fn trim_log_budgets_impl(
+pub async fn trim_log_budgets(
     state: Arc<MaaState>,
     exclude_file_name: Option<String>,
 ) -> Result<CleanupStats, String> {
@@ -1368,7 +1363,7 @@ pub async fn trim_log_budgets_impl(
 }
 
 /// 查询当前本地日志与缓存空间占用统计（无 Tauri 依赖）。
-pub async fn get_storage_usage_impl(
+pub async fn get_storage_usage(
     pending_update_path: Option<String>,
 ) -> Result<StorageUsageReport, String> {
     let data_dir = get_app_data_dir()?;
@@ -1384,7 +1379,7 @@ pub async fn get_storage_usage_impl(
 }
 
 /// 清理 `cache/` 目录中的孤立下载文件与可重建缓存（无 Tauri 依赖）。
-pub async fn cleanup_cache_artifacts_impl(
+pub async fn cleanup_cache_artifacts(
     pending_update_path: Option<String>,
     force_manual: Option<bool>,
     pearpal_window_open: bool,
@@ -1410,7 +1405,7 @@ pub async fn cleanup_cache_artifacts_impl(
 }
 
 /// 手动删除当前未使用的独立 WebView2 运行时目录（无 Tauri 依赖）。
-pub async fn clear_unused_webview2_runtime_impl(confirmed: bool) -> Result<CleanupStats, String> {
+pub async fn clear_unused_webview2_runtime(confirmed: bool) -> Result<CleanupStats, String> {
     if !confirmed {
         return Err("请在设置中确认删除未使用的 WebView2 运行时".to_string());
     }

@@ -1,0 +1,449 @@
+//! 类型定义
+//!
+//! 包含 Tauri 命令使用的数据结构和枚举
+
+use super::maa_library::Library;
+use super::window_hold::WindowHolds;
+use crate::agent::Agent;
+use crate::stream::Stream;
+use maapetit_telemetry::ControllerInfo;
+use tokio::sync::oneshot::Sender;
+use tokio_util::task::TaskTracker;
+
+use crate::StopSignal;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
+
+use maa_framework::resource::Resource;
+use maapetit_hdr::{BoundTasker, ManagedController};
+
+use super::discovery::{AdbDevice, Devices, GamescopeInstance, Win32Window};
+
+/// 控制器类型
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(tag = "type")]
+pub enum ControllerConfig {
+    Adb {
+        adb_path: String,
+        address: String,
+        screencap_methods: String, // u64 作为字符串传递，避免 JS 精度丢失
+        input_methods: String,     // u64 作为字符串传递
+        config: String,
+        #[serde(default)]
+        display_short_side: Option<i32>,
+    },
+    Win32 {
+        handle: u64,
+        screencap_method: u64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        screencap_fallbacks: Vec<u64>,
+        mouse_method: u64,
+        keyboard_method: u64,
+        #[serde(default)]
+        display_short_side: Option<i32>,
+        /// 前端可选透传的 HDR 模式（入池前会同步至全局原子配置并归约为 `hdr_proxy`）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hdr_mode: Option<String>,
+        /// 前端可选透传的 HDR 亮度补偿 50..=150（不参与池键区分，拖动滑块不重建控制器）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hdr_brightness: Option<u16>,
+        /// 标准化后的池键标志：仅区分 `Off` (`false`) 与 `Auto|Force` (`true`)。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hdr_proxy: Option<bool>,
+    },
+    MacOS {
+        handle: u64,
+        screencap_method: u64,
+        input_method: u64,
+        #[serde(default)]
+        display_short_side: Option<i32>,
+    },
+    WlRoots {
+        wlr_socket_path: String,
+        #[serde(default)]
+        use_win32_vk_code: bool,
+        #[serde(default)]
+        display_short_side: Option<i32>,
+    },
+    Gamepad {
+        handle: u64,
+        #[serde(default)]
+        gamepad_type: Option<String>,
+        #[serde(default)]
+        screencap_method: Option<u64>,
+        #[serde(default)]
+        display_short_side: Option<i32>,
+    },
+    PlayCover {
+        address: String,
+        #[serde(default)]
+        uuid: Option<String>,
+        #[serde(default)]
+        display_short_side: Option<i32>,
+    },
+    /// Linux 原生控制器（截图：Wlr/PipeWire，输入：Wlr/UInput/Libei）
+    Linux {
+        screencap_method: u64,
+        input_method: u64,
+        #[serde(default)]
+        pipewire_source: Option<String>,
+        #[serde(default)]
+        wlr_socket_path: Option<String>,
+        #[serde(default)]
+        pw_socket_fd: Option<i32>,
+        #[serde(default)]
+        pw_node_id: Option<u32>,
+        #[serde(default)]
+        uinput_path: Option<String>,
+        #[serde(default)]
+        uinput_screen_width: Option<i32>,
+        #[serde(default)]
+        uinput_screen_height: Option<i32>,
+        #[serde(default)]
+        eis_socket_path: Option<String>,
+        #[serde(default)]
+        use_win32_vk_code: Option<bool>,
+        #[serde(default)]
+        display_short_side: Option<i32>,
+    },
+}
+
+/// 连接状态
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ConnectionStatus {
+    Disconnected,
+    Connecting,
+    Connected,
+    Failed(String),
+}
+
+/// 任务状态
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum TaskStatus {
+    Pending,
+    Running,
+    Succeeded,
+    Failed,
+}
+
+impl TaskStatus {
+    /// Query a native task without looking up an instance that may have been replaced.
+    pub(super) fn query(tasker: &BoundTasker, task_id: i64) -> Result<TaskStatus, String> {
+        use maa_framework::MaaStatus;
+        use TaskStatus::{Failed, Pending, Running, Succeeded};
+        let status = tasker
+            .get_task_detail(task_id)
+            .map_err(|e| e.to_string())?
+            .map(|d| d.status)
+            .unwrap_or(MaaStatus::INVALID);
+
+        let result = match status {
+            MaaStatus::PENDING => Pending,
+            MaaStatus::RUNNING => Running,
+            MaaStatus::SUCCEEDED => Succeeded,
+            _ => Failed,
+        };
+
+        Ok(result)
+    }
+}
+
+/// 任务运行状态（后端管理，作为单一真相来源）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TaskRunState {
+    /// selectedTaskId → status ("idle"/"pending"/"running"/"succeeded"/"failed")
+    pub statuses: HashMap<String, String>,
+    /// maaTaskId → selectedTaskId
+    pub mappings: HashMap<i64, String>,
+    /// 任务队列（maaTaskId 列表，执行顺序）
+    pub pending_task_ids: Vec<i64>,
+    /// 当前执行到的任务索引
+    pub current_task_index: usize,
+    /// 实例级整体状态（None/"Running"/"Succeeded"/"Failed"）
+    pub overall_status: Option<String>,
+}
+
+impl TaskRunState {
+    pub(super) fn register(&mut self, id: i64, selected: Option<&str>) {
+        self.pending_task_ids.push(id);
+        if let Some(key) = selected {
+            self.mappings.insert(id, key.into());
+            self.statuses.insert(key.into(), "pending".into());
+        }
+        self.overall_status = Some("Running".into());
+    }
+}
+
+/// Host dispatch source, persisted with the same spelling as the live state.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RunTrigger {
+    Manual,
+    Schedule,
+    Startup,
+}
+
+/// Stable metadata visible from preparation until the native group settles.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveRun {
+    pub id: String,
+    pub trigger: RunTrigger,
+    pub started_at: i64,
+    pub policy: Option<Box<str>>,
+}
+
+/// The native tasker may still be idle during launch and connection.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RunPhase {
+    Idle,
+    Preparing,
+    Running,
+    Stopping,
+}
+
+/// 实例运行时状态（用于前端查询）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstanceState {
+    pub active_run: Option<ActiveRun>,
+    pub phase: RunPhase,
+    /// 控制器是否已连接（通过 MaaControllerConnected API 查询）
+    pub connected: bool,
+    /// 资源是否已加载（通过 MaaResourceLoaded API 查询）
+    pub resource_loaded: bool,
+    /// Tasker 是否已初始化
+    pub tasker_inited: bool,
+    /// 是否有任务正在运行（通过 MaaTaskerRunning API 查询）
+    pub is_running: bool,
+    /// 任务运行状态（后端管理，包含逐任务状态、映射、队列）
+    pub task_run_state: TaskRunState,
+}
+
+/// 所有实例状态的快照
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AllInstanceStates {
+    pub instances: HashMap<String, InstanceState>,
+    pub cached_adb_devices: Vec<AdbDevice>,
+    pub cached_win32_windows: Vec<Win32Window>,
+    pub cached_wlroots_sockets: Vec<String>,
+    pub cached_gamescope_instances: Vec<GamescopeInstance>,
+}
+
+/// 实例运行时状态（持有 MaaFramework 对象句柄）
+#[derive(Default)]
+pub struct InstanceRuntime {
+    pub(crate) stream: Option<Stream>,
+    pub(super) active_run: Option<ActiveRun>,
+    pub(super) preparing: bool,
+    /// Replaced whenever a connection or reservation supersedes an in-flight attempt.
+    pub(super) connection: Option<Arc<()>>,
+    pub resource: Option<Resource>,
+    /// Ordered native bundle submissions for this resource, including controller overlays.
+    pub(super) bundles: Vec<(PathBuf, i64)>,
+    pub controller: Option<ManagedController>,
+    /// 当前控制器的配置（用于 ControllerPool 引用管理）
+    pub controller_config: Option<ControllerConfig>,
+    pub tasker: Option<BoundTasker>,
+    pub(super) agents: Vec<Agent>,
+    /// 启动批次代数（用于识别 Agent 启动期间穿插的 stop/重启请求）
+    pub start_generation: u64,
+    /// Present only until the client hands its prepared task list to the host.
+    pub(super) pending: Option<Sender<Prepared>>,
+    /// New allocation per run, shared with preparation and the native group.
+    pub(super) stop: StopSignal,
+    /// 任务运行状态（后端管理，单一真相来源）
+    pub task_run_state: TaskRunState,
+}
+
+impl InstanceRuntime {
+    /// Preparation and result collection still own the instance when the native queue is idle.
+    pub(super) fn busy(&self) -> bool {
+        self.active_run.is_some() || self.tasker.as_ref().is_some_and(|t| t.running())
+    }
+    pub(super) fn check_setup(&self, run: Option<&str>) -> Result<(), String> {
+        match (&self.active_run, run) {
+            (None, None) if !self.tasker.as_ref().is_some_and(|t| t.running()) => Ok(()),
+            (Some(active), Some(id))
+                if self.preparing && active.id == id && !self.stop.requested() =>
+            {
+                Ok(())
+            }
+            _ => Err("MXU_PRE_ACTION_CANCELLED".into()),
+        }
+    }
+    pub(super) fn begin_connection(&mut self, run: Option<&str>) -> Result<Arc<()>, String> {
+        self.check_setup(run)?;
+        let ticket = Arc::new(());
+        self.connection = Some(Arc::clone(&ticket));
+        Ok(ticket)
+    }
+    pub(super) fn finish_connection(&mut self, ticket: &Arc<()>) -> Result<(), String> {
+        if !self
+            .connection
+            .as_ref()
+            .is_some_and(|pending| Arc::ptr_eq(pending, ticket))
+        {
+            return Err("MXU_PRE_ACTION_CANCELLED".into());
+        }
+        self.connection = None;
+        Ok(())
+    }
+}
+
+impl Drop for InstanceRuntime {
+    fn drop(&mut self) {
+        self.agents.clear();
+
+        if let Some(tasker) = self.tasker.take() {
+            drop(tasker);
+        }
+        if let Some(controller) = self.controller.take() {
+            drop(controller);
+        }
+        if let Some(resource) = self.resource.take() {
+            drop(resource);
+        }
+    }
+}
+
+/// 前端运行日志条目（用于跨页面刷新持久化）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogEntryDto {
+    pub id: String,
+    pub timestamp: String,
+    #[serde(rename = "type")]
+    pub log_type: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub html: Option<String>,
+}
+
+/// 每个实例的日志缓冲区默认上限
+const DEFAULT_MAX_LOGS: usize = 2000;
+
+/// 运行日志缓冲区（按实例隔离，支持容量限制）
+pub struct LogBuffer {
+    logs: HashMap<String, VecDeque<LogEntryDto>>,
+    max_per_instance: usize,
+}
+
+impl Default for LogBuffer {
+    fn default() -> Self {
+        Self {
+            logs: HashMap::new(),
+            max_per_instance: DEFAULT_MAX_LOGS,
+        }
+    }
+}
+
+impl LogBuffer {
+    pub fn push(&mut self, instance_id: &str, entry: LogEntryDto) {
+        let entries = self.logs.entry(instance_id.to_string()).or_default();
+        entries.push_back(entry);
+        while entries.len() > self.max_per_instance {
+            entries.pop_front();
+        }
+    }
+
+    pub fn get_all(&self) -> &HashMap<String, VecDeque<LogEntryDto>> {
+        &self.logs
+    }
+
+    pub fn clear_instance(&mut self, instance_id: &str) {
+        self.logs.remove(instance_id);
+    }
+}
+
+/// MaaFramework 运行时状态
+#[derive(Default)]
+pub struct MaaState {
+    /// All accepted runs, including reporting after the requesting client disconnects.
+    pub runs: TaskTracker,
+    pub library: Library,
+    pub resource_dir: Mutex<Option<PathBuf>>,
+    pub(crate) instances: Mutex<HashMap<String, InstanceRuntime>>,
+    /// 协调更新安装/重启与任务启动，避免在任务运行或启动窗口期触发自动重启
+    pub(super) installing: Mutex<bool>,
+    /// Controller 连接池：相同配置的 Controller 复用同一个 MaaControllerHandle
+    pub controller_pool: Mutex<HashMap<ControllerConfig, ManagedController>>,
+    pub(super) devices: Devices,
+    /// Portal ScreenCast 会话的 restore token（仅存内存，不落盘）
+    pub portal_restore_token: Mutex<Option<String>>,
+    /// 运行日志缓冲区（前端推送，页面刷新后恢复）
+    pub log_buffer: Mutex<LogBuffer>,
+    /// 开始任务期间对游戏窗口的占用（桌面端与 WebUI 共用），空闲断开时跳过被占用的实例
+    pub window_holds: Mutex<WindowHolds>,
+}
+
+impl MaaState {
+    /// 清理所有实例的 agent 子进程
+    pub fn cleanup_all_agent_children(&self) {
+        let agents: Vec<_> = {
+            let mut instances = self.instances.lock().unwrap_or_else(|e| e.into_inner());
+            instances
+                .values_mut()
+                .flat_map(|runtime| runtime.agents.drain(..))
+                .collect()
+        };
+        drop(agents);
+    }
+}
+
+/// Agent 配置
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentConfig {
+    pub child_exec: String,
+    pub child_args: Option<Vec<String>>,
+    pub identifier: Option<String>,
+    /// 连接超时时间（毫秒），-1 表示无限等待
+    pub timeout: Option<i64>,
+}
+
+/// 任务配置
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskConfig {
+    pub entry: String,
+    pub pipeline_override: String,
+    /// 对应的前端选中任务 ID（用于后端跟踪 per-task 状态）
+    #[serde(default)]
+    pub selected_task_id: Option<String>,
+    /// interface 任务名（如 `SwitchTeam`），仅用于遥测埋点
+    #[serde(default)]
+    pub task_name: Option<String>,
+    /// 任务选项摘要（已由前端脱敏），仅用于遥测埋点
+    #[serde(default)]
+    pub options: Option<BTreeMap<String, String>>,
+}
+
+/// 版本检查结果
+#[derive(Serialize)]
+pub struct VersionCheckResult {
+    /// 当前 MaaFramework 版本
+    pub current: String,
+    /// 最小支持版本
+    pub minimum: String,
+    /// 是否满足最小版本要求
+    pub is_compatible: bool,
+}
+
+/// Validated launch inputs shared by the desktop and HTTP entry points.
+pub struct TaskStart {
+    pub instance_id: String,
+    pub tasks: Vec<TaskConfig>,
+    pub agent_configs: Option<Vec<AgentConfig>>,
+    pub cwd: String,
+    pub tcp_compat_mode: bool,
+    pub pi_envs: Option<HashMap<String, String>>,
+    pub reset_state: bool,
+    pub controller_info: Option<ControllerInfo>,
+}
+
+/// A single handoff from a prepared client to the host-owned run.
+pub struct Prepared {
+    pub request: TaskStart,
+    pub reply: Sender<Result<Vec<i64>, String>>,
+}

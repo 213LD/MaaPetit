@@ -12,7 +12,11 @@ fn main() {
     println!("cargo:rerun-if-changed=icons/icon.png");
     println!("cargo:rerun-if-changed=../package.json");
 
-    // maapetit-core also initializes the placeholder. Never truncate an existing frontend.
+    // Cargo 会并行执行 `mxu/build.rs` 与 `maapetit-web/build.rs`：
+    // - `tauri_build::build()` 仅在 `../dist` 已存在时才会发出 `cargo:rerun-if-changed=../dist`；
+    // - release 构建下 `tauri::tauri_build_context!()` 也要求 `frontendDist` 目录存在。
+    // 使用 `create_dir_all` + `create_new(true)` 保证并行初始化时既不产生 Windows 文件竞争，
+    // 也不会覆盖已经由 `pnpm build` 构建好的真实前端页面。
     let dist_dir = Path::new("../dist");
     let _ = fs::create_dir_all(dist_dir);
     if let Ok(mut file) = OpenOptions::new()

@@ -455,6 +455,9 @@ export interface Instance {
   savedDevice?: SavedDeviceInfo;
   selectedTasks: SelectedTask[];
   isRunning: boolean;
+  /** Runtime only. Never persisted with the task configuration. */
+  activeRunId?: string;
+  activeRunStartedAt?: number;
   // 定时执行策略列表
   schedulePolicies?: SchedulePolicy[];
   preActions?: ActionConfig[];

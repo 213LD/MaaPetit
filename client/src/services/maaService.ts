@@ -1,3 +1,4 @@
+import { query, command } from './hostClient';
 // MaaFramework 服务层
 // 封装 Tauri 命令调用，提供前端友好的 API
 
@@ -17,13 +18,10 @@ import type {
 import { loggers } from '@/utils/logger';
 import { redactSecretsInText } from '@/utils/passwordOptionValues';
 import { isTauri } from '@/utils/paths';
-import { randomUUID } from '@/utils/randomUUID';
 import i18n from '@/i18n';
 import { apiDelete, apiGet, apiPost, apiPut, getApiBase } from '@/utils/backendApi';
 import * as wsService from '@/services/wsService';
 import { useAppStore } from '@/stores/appStore';
-import { isDeveloperTask, ROUTE_TEST_ENTRY } from '@/utils/developerTasks';
-import { isTelemetryBlockedByBuild } from '@/services/telemetryService';
 
 const log = loggers.maa;
 
@@ -56,7 +54,7 @@ function localizeControllerError(error: unknown): unknown {
  * 后端截图循环（ScreenshotService）负责驱动 post_screencap，此处仅读取缓存。
  */
 async function fetchScreenshotDataUrl(instanceId: string): Promise<string> {
-  const resp = await fetch(`${getApiBase()}/maa/instances/${instanceId}/screenshot`);
+  const resp = await fetch(`${getApiBase()}/maa/instances/${instanceId}/screenshot`, { method: 'POST' });
   if (!resp.ok) return '';
   const ct = resp.headers.get('content-type') ?? '';
   if (ct.includes('image/')) {
@@ -108,11 +106,16 @@ export interface MaaCallbackDetails {
   name?: string;
 }
 
-export interface SelfStopRequestedEvent {
-  instanceId: string;
-}
-
 /** MaaFramework 服务 */
+type StopOutcome = 'requested' | 'alreadyStopping' | 'noLongerActive';
+
+export type ActiveRun = {
+  id: string;
+  startedAt: number;
+  trigger: 'manual' | 'startup' | 'schedule';
+  policy: string | null;
+};
+
 export const maaService = {
   /**
    * 初始化 MaaFramework
@@ -371,7 +374,7 @@ export const maaService = {
    * @param config 控制器配置
    * @returns 连接请求 ID，通过监听 maa-callback 事件获取完成状态
    */
-  async connectController(instanceId: string, config: ControllerConfig): Promise<number> {
+  async connectController(instanceId: string, config: ControllerConfig, runId?: string): Promise<number> {
     log.info('连接控制器, 实例:', instanceId, '类型:', config.type);
     log.debug('控制器配置:', config);
 
@@ -379,13 +382,14 @@ export const maaService = {
       if (!isTauri()) {
         log.info('浏览器环境，调用 HTTP API 连接控制器');
         const result = await apiPost<{ connId: number }>(
-          `/maa/instances/${instanceId}/connect`,
+          `/maa/instances/${instanceId}/connect` + (runId ? '?run_id=' + encodeURIComponent(runId) : ''),
           config,
         );
         return result.connId;
       }
 
       const ctrlId = await invoke<number>('maa_connect_controller', {
+        runId,
         instanceId,
         config,
       });
@@ -403,7 +407,7 @@ export const maaService = {
    * @param paths 资源路径列表
    * @returns 资源加载请求 ID 列表，通过监听 maa-callback 事件获取完成状态
    */
-  async loadResource(instanceId: string, paths: string[]): Promise<number[]> {
+  async loadResource(instanceId: string, paths: string[], runId?: string): Promise<number[]> {
     log.info('加载资源, 实例:', instanceId, ', 路径数:', paths.length);
     paths.forEach((path, i) => {
       log.debug(`  路径[${i}]: ${path}`);
@@ -411,13 +415,13 @@ export const maaService = {
     if (!isTauri()) {
       const result = await apiPost<{ resIds: number[] }>(
         `/maa/instances/${instanceId}/resource/load`,
-        { paths },
+        { paths, run_id: runId },
       );
       const resIds = result.resIds ?? [];
       log.info('资源加载请求已发送 (HTTP), resIds:', resIds);
       return resIds;
     }
-    const resIds = await invoke<number[]>('maa_load_resource', { instanceId, paths });
+    const resIds = await invoke<number[]>('maa_load_resource', { instanceId, paths, runId });
     log.info('资源加载请求已发送, resIds:', resIds);
     return resIds;
   },
@@ -426,10 +430,13 @@ export const maaService = {
    * 销毁资源（用于切换资源时重新创建）
    * @param instanceId 实例 ID
    */
-  async destroyResource(instanceId: string): Promise<void> {
-    if (!isTauri()) return;
+  async destroyResource(instanceId: string, runId?: string): Promise<void> {
+    if (!isTauri()) {
+      await apiDelete(`/maa/instances/${encodeURIComponent(instanceId)}/resource` + (runId ? '?run_id=' + encodeURIComponent(runId) : ''));
+      return;
+    }
     log.info('销毁资源, 实例:', instanceId);
-    await invoke('maa_destroy_resource', { instanceId });
+    await invoke('maa_destroy_resource', { instanceId, runId });
     log.info('销毁资源成功:', instanceId);
   },
 
@@ -443,14 +450,11 @@ export const maaService = {
    */
   async runTask(
     instanceId: string,
+    runId: string,
     entry: string,
     pipelineOverride: string = '{}',
     selectedTaskId?: string,
   ): Promise<number> {
-    const { projectInterface } = useAppStore.getState();
-    if (entry === ROUTE_TEST_ENTRY || isDeveloperTask(projectInterface?.task.find((def) => def.entry === entry))) {
-      throw new Error('开发者任务请在停止当前任务后，通过任务列表启动。');
-    }
     log.info(
       '运行任务, 实例:',
       instanceId,
@@ -459,51 +463,55 @@ export const maaService = {
       ', override length:',
       pipelineOverride.length,
     );
+    const task = { entry, pipeline_override: pipelineOverride, selected_task_id: selectedTaskId };
     if (!isTauri()) {
       const result = await apiPost<{ taskIds: number[] }>(
         `/maa/instances/${instanceId}/tasks/run`,
-        [{ entry, pipeline_override: pipelineOverride, selected_task_id: selectedTaskId }],
+        { run_id: runId, tasks: [task] },
       );
       const taskId = result.taskIds[0] ?? 0;
       log.info('任务已提交 (HTTP), taskId:', taskId);
       return taskId;
     }
     const taskId = await invoke<number>('maa_run_task', {
+      runId,
       instanceId,
-      entry,
-      pipelineOverride,
-      selectedTaskId: selectedTaskId ?? null,
+      task,
     });
     log.info('任务已提交, taskId:', taskId);
     return taskId;
   },
 
-  /**
-   * 停止任务
-   * @param instanceId 实例 ID
-   */
-  async stopTask(instanceId: string, stopToken?: string): Promise<string | null> {
-    if (isTauri()) return invoke<string | null>('maa_stop_task', { instanceId, stopToken });
-    const query = stopToken ? '?stop_token=' + encodeURIComponent(stopToken) : '';
-    const result = await apiPost<{ ok: boolean; stopToken?: string }>(
-      '/maa/instances/' + instanceId + '/tasks/stop' + query,
-    );
-    return result.ok ? result.stopToken ?? null : null;
+  /** Only the browser which began preparation renews its reservation. */
+  keepPreparationAlive(instanceId: string, runId: string) {
+    if (isTauri()) return;
+    const timer = window.setInterval(() => {
+      void apiPost('/maa/instances/' + encodeURIComponent(instanceId) + '/tasks/renew', { run_id: runId })
+        .catch(error => log.warn('续期任务准备失败', error));
+    }, 20_000);
+    return () => window.clearInterval(timer);
   },
 
-  /**
-   * 取走「用户主动停止」标记。
-   * 标记由后端在 stop_task_impl 里统一记录，桌面端与 Web UI 的停止都会留下它，
-   * 通知结算据此判断本轮是否被用户取消。
-   */
-  async takeStopRequest(instanceId: string): Promise<boolean> {
-    if (!isTauri()) return false;
-    try {
-      return await invoke<boolean>('maa_take_stop_request', { instanceId });
-    } catch (error) {
-      log.warn('读取停止标记失败:', error);
-      return false;
+  async prepareSaved(instanceId: string, runId: string, revision: number, selected: string[]): Promise<void> {
+    if (isTauri()) {
+      return invoke('maa_prepare_saved', { instanceId, runId, revision, selected });
     }
+    await apiPost<number>(`/maa/instances/${encodeURIComponent(instanceId)}/prepare`,
+      { kind: 'saved', run: runId, revision, selected });
+  },
+
+  async beginManual(instanceId: string): Promise<string> {
+    if (isTauri()) return invoke<string>('maa_begin_manual', { instanceId });
+    return apiPost<string>(`/maa/instances/${encodeURIComponent(instanceId)}/tasks/begin`, {});
+  },
+
+  async stopTask(
+    instanceId: string,
+    runId: string,
+    reason?: 'preparationFailed' | 'preparationCancelled',
+  ): Promise<StopOutcome> {
+    if (isTauri()) return invoke<StopOutcome>('maa_stop_task', { instanceId, runId, reason });
+    return apiPost<StopOutcome>(`/maa/instances/${encodeURIComponent(instanceId)}/tasks/stop`, { run_id: runId, reason });
   },
 
   /**
@@ -582,7 +590,7 @@ export const maaService = {
         return { width, height };
       }
       // 浏览器模式：后端截图循环已维护缓存，直接读取 PNG 头。
-      const resp = await fetch(`${getApiBase()}/maa/instances/${instanceId}/screenshot`);
+      const resp = await fetch(`${getApiBase()}/maa/instances/${instanceId}/screenshot`, { method: 'POST' });
       if (!resp.ok) return null;
       const buffer = await resp.arrayBuffer();
       const bytes = new Uint8Array(buffer);
@@ -617,18 +625,9 @@ export const maaService = {
     piEnvs?: Record<string, string>,
     controllerInfo?: ControllerTelemetryInfo,
     logRedactSecrets?: string[],
+    runId?: string,
+    savedRevision?: number,
   ): Promise<number[]> {
-    const {
-      devMode,
-      projectInterface,
-      helpImproveUsageTelemetry,
-      helpImproveCoastalSamples,
-    } = useAppStore.getState();
-    const hasDeveloperTask = tasks.some((task) => task.entry === ROUTE_TEST_ENTRY ||
-      isDeveloperTask(projectInterface?.task.find((def) => def.entry === task.entry)));
-    if (hasDeveloperTask && !devMode) {
-      throw new Error('路线测试需要开启设置中的开发模式。');
-    }
     if (document.documentElement.dataset.maapetitStarting === 'yes')
       throw new Error('已有任务正在启动，请稍候。');
     document.documentElement.dataset.maapetitStarting = 'yes';
@@ -637,28 +636,8 @@ export const maaService = {
       if (!state) throw new Error('无法确认任务运行状态，请稍后重试。');
       // pendingTaskIds 保留整轮执行历史，结束/停止后仍可能非空。
       // 是否还在执行以 MaaTaskerRunning 的实时结果为准。
-      if (Object.values(state.instances).some(item => item.isRunning))
+      if (Object.values(state.instances).some(item => item.isRunning && (!runId || item.activeRun?.id !== runId)))
         throw new Error('请先停止正在运行的任务组，再启动日常或辅助功能。');
-    const telemetryAllowed = !isTelemetryBlockedByBuild(projectInterface);
-    const usageTelemetryEnabled = telemetryAllowed && helpImproveUsageTelemetry;
-    const coastalSamplesEnabled = telemetryAllowed && helpImproveCoastalSamples;
-    piEnvs = {
-      ...piEnvs,
-      PI_MAAPETIT_DEV_MODE: devMode ? '1' : '0',
-      PI_MAAPETIT_USAGE_TELEMETRY: usageTelemetryEnabled ? '1' : '0',
-      PI_MAAPETIT_COASTAL_SAMPLES: coastalSamplesEnabled ? '1' : '0',
-      PI_MAAPETIT_COASTAL_UPLOAD_URL:
-        projectInterface?.telemetry?.sentry?.coastal_sample_endpoint ?? '',
-      PI_MAAPETIT_APP_VERSION: projectInterface?.version ?? '',
-      PI_MAAPETIT_RUN_PLAN: JSON.stringify({
-        schema_version: 1,
-        id: randomUUID(),
-        instance: instanceId,
-        entries: tasks.map(task => task.entry),
-      }),
-    };
-    const powerOption = useAppStore.getState().globalOptionValues?.TaskKeepAwake;
-    const keepAwake = powerOption?.type === 'select' ? powerOption.caseName : 'System';
     log.info('启动任务, 实例:', instanceId, ', 任务数:', tasks.length, ', cwd:', cwd || '.');
     tasks.forEach((task, i) => {
       if (task.entry === 'MXU_LAUNCH' || task.entry === 'MXU_WEBHOOK') {
@@ -686,12 +665,13 @@ export const maaService = {
         `/maa/instances/${instanceId}/tasks/start`,
         {
           tasks,
+          run_id: runId,
+          saved_revision: savedRevision,
           agent_configs: agentConfigs && agentConfigs.length > 0 ? agentConfigs : null,
           cwd: cwd || null,
           tcp_compat_mode: tcpCompatMode || false,
           pi_envs: agentConfigs && agentConfigs.length > 0 && piEnvs ? piEnvs : null,
           controller_info: controllerInfo ?? null,
-          keep_awake: keepAwake,
         },
       );
       log.info('任务已提交 (HTTP), taskIds:', result.taskIds);
@@ -701,29 +681,17 @@ export const maaService = {
     const taskIds = await invoke<number[]>('maa_start_tasks', {
       instanceId,
       tasks,
+      runId,
+      savedRevision,
       agentConfigs: hasAgent ? agentConfigs : null,
       cwd: cwd || '.',
       tcpCompatMode: tcpCompatMode || false,
       piEnvs: hasAgent && piEnvs ? piEnvs : null,
       controllerInfo: controllerInfo ?? null,
-      keepAwake,
     });
     log.info('任务已提交, taskIds:', taskIds);
     return taskIds;
     } finally { delete document.documentElement.dataset.maapetitStarting; }
-  },
-
-  /**
-   * 停止 Agent 并断开连接
-   * @param instanceId 实例 ID
-   */
-  async stopAgent(instanceId: string, stopToken: string): Promise<boolean> {
-    if (isTauri()) return invoke<boolean>('maa_stop_agent', { instanceId, stopToken });
-    const result = await apiPost<{ ok: boolean }>(
-      '/maa/instances/' + instanceId + '/agent/stop?stop_token=' + encodeURIComponent(stopToken),
-      {},
-    );
-    return result.ok;
   },
 
   /**
@@ -764,18 +732,6 @@ export const maaService = {
         log.warn('Failed to parse callback details:', details);
         callback(message, {}, instanceId);
       }
-    });
-  },
-
-  async onSelfStopRequested(
-    callback: (payload: SelfStopRequestedEvent) => void | Promise<void>,
-  ): Promise<UnlistenFn> {
-    if (!isTauri()) {
-      return () => {};
-    }
-
-    return await listen<SelfStopRequestedEvent>('mxu-self-stop-requested', (event) => {
-      void callback(event.payload);
     });
   },
 
@@ -829,6 +785,7 @@ export const maaService = {
         resourceLoaded: boolean;
         taskerInited: boolean;
         isRunning: boolean;
+        activeRun?: ActiveRun;
         taskRunState: {
           statuses: Record<string, string>;
           mappings: Record<string, string>;
@@ -856,6 +813,7 @@ export const maaService = {
         resource_loaded: boolean;
         tasker_inited: boolean;
         is_running: boolean;
+        active_run?: ActiveRun | null;
         task_run_state: RawTaskRunState;
       };
       type RawAllStates = {
@@ -879,6 +837,7 @@ export const maaService = {
           resourceLoaded: boolean;
           taskerInited: boolean;
           isRunning: boolean;
+        activeRun?: ActiveRun;
           taskRunState: {
             statuses: Record<string, string>;
             mappings: Record<string, string>;
@@ -896,6 +855,7 @@ export const maaService = {
           resourceLoaded: state.resource_loaded,
           taskerInited: state.tasker_inited,
           isRunning: state.is_running,
+          activeRun: state.active_run ?? undefined,
           taskRunState: {
             statuses: trs.statuses ?? {},
             mappings: trs.mappings ?? {},
@@ -935,15 +895,11 @@ export const maaService = {
   },
 
   /**
-   * 检查当前电脑是否处于锁屏状态（仅 Tauri + Windows 生效）
-   * 检测异常或非 Tauri 环境按未锁屏处理，避免误拦截任务启动
+   * 检查宿主是否处于锁屏状态。
    */
   async isWorkstationLocked(): Promise<boolean> {
     try {
-      if (isTauri()) {
-        return await invoke<boolean>('is_workstation_locked');
-      }
-      return false;
+      return await query<boolean>('is_workstation_locked', '/system/locked');
     } catch (err) {
       log.warn('检测锁屏状态失败，按未锁屏处理:', err);
       return false;
@@ -956,8 +912,7 @@ export const maaService = {
    */
   async restartAsAdmin(): Promise<void> {
     if (!isTauri()) {
-      await apiPost('/system/restart-as-admin');
-      return;
+      throw new Error('请在运行 MaaPetit 的电脑上以管理员权限重启');
     }
     await invoke('restart_as_admin');
   },
@@ -967,10 +922,9 @@ export const maaService = {
    * @param enabled 是否启用
    */
   async setSaveDraw(enabled: boolean): Promise<boolean> {
-    if (!isTauri()) return false;
     log.info('设置保存调试图像:', enabled);
     try {
-      const result = await invoke<boolean>('maa_set_save_draw', { enabled });
+      const result = await command<boolean>('maa_set_save_draw', '/maa/save-draw', { enabled });
       log.info('设置保存调试图像成功:', enabled);
       return result;
     } catch (err) {
@@ -990,6 +944,7 @@ export const maaService = {
    */
   async runAction(
     instanceId: string,
+    runId: string,
     program: string,
     args: string,
     cwd?: string,
@@ -997,12 +952,14 @@ export const maaService = {
     useCmd: boolean = false,
   ): Promise<number> {
     if (!isTauri()) {
-      throw new Error('此功能仅在 Tauri 环境中可用');
+      if (!program.startsWith('registered:')) throw new Error('前置程序需在宿主登记');
+      return apiPost<number>(`/maa/instances/${encodeURIComponent(instanceId)}/prepare`,
+        { run: runId, kind: 'action', id: program.slice('registered:'.length) });
     }
     log.info('执行动作:', program, '等待:', waitForExit, '使用cmd:', useCmd);
     try {
       const exitCode = await invoke<number>('run_action', {
-        instanceId,
+        instanceId, runId,
         program,
         args,
         cwd: cwd || null,
@@ -1017,28 +974,27 @@ export const maaService = {
     }
   },
 
-  async setPreActionStop(instanceId: string, stop: boolean): Promise<void> {
-    if (!isTauri()) return;
-    await invoke('set_pre_action_stop', { instanceId, stop });
-  },
-
   /**
    * 执行 PI v2.7.0 pretask 外部程序（连接 Controller 前调用）。
    * args 以数组形式直传后端，保留 option 序列化生成的 JSON 参数。
    */
   async runPretask(
     instanceId: string,
+    runId: string,
     program: string,
     args: string[],
     cwd?: string,
     cancelOnStop = false,
   ): Promise<number> {
     if (!isTauri()) {
-      throw new Error('此功能仅在 Tauri 环境中可用');
+      if (!args.includes('maapetit.agent.start_game')) throw new Error('未知预任务');
+      const options = JSON.parse(args[args.length - 1]);
+      return apiPost<number>(`/maa/instances/${encodeURIComponent(instanceId)}/prepare`,
+        { run: runId, kind: 'startGame', timeout: Number(options.StartGameTimeout?.seconds ?? 900) });
     }
-    log.info('执行预任务:', program, args);
+    log.info('执行预任务:', program);
     const exitCode = await invoke<number>('run_pretask', {
-      instanceId,
+      instanceId, runId,
       program,
       args,
       cwd: cwd || null,

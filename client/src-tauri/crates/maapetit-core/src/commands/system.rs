@@ -2,21 +2,20 @@
 //!
 //! 提供权限检查、系统信息查询、全局选项设置等功能
 
-use super::types::MaaState;
 use super::types::SystemInfo;
 use super::types::WebView2DirInfo;
-use crate::events::EventBus;
 use clap::Parser;
-use log::info;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use log::warn;
+use maapetit_maa::EventBus;
+use maapetit_maa::MaaState;
+#[cfg(windows)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::Duration;
-use tokio::time::sleep;
 
 /// 拒绝盘符根、UNC 根、相对路径与含 `.`/`..` 的路径，避免维护 CLI 把整盘 MXU* 项当成“当前安装”。
 fn is_unsafe_install_dir(path: &Path) -> bool {
@@ -50,14 +49,6 @@ macro_rules! maintenance_note {
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// 标记是否检测到可能缺少 VC++ 运行库
-static VCREDIST_MISSING: AtomicBool = AtomicBool::new(false);
-
-/// 设置 VC++ 运行库缺失标记 (供内部调用)
-pub fn set_vcredist_missing(missing: bool) {
-    VCREDIST_MISSING.store(missing, Ordering::SeqCst);
-}
-
 static CLI: OnceLock<Cli> = OnceLock::new();
 
 #[derive(Parser)]
@@ -70,6 +61,8 @@ static CLI: OnceLock<Cli> = OnceLock::new();
 pub struct Cli {
     #[arg(long)]
     pub autostart: bool,
+    #[arg(long, hide = true)]
+    pub wait_for_host: bool,
     #[arg(short = 'h', long)]
     pub help: bool,
     #[arg(short = 'i', long = "instance")]
@@ -229,7 +222,7 @@ fn maybe_run_maintenance_cli_from_args(args: &[OsString]) -> Option<i32> {
 }
 
 fn resolve_uninstall_project_name(install_dir: &Path, cli_project: Option<&str>) -> Option<String> {
-    if let Some(name) = super::app_config::read_interface_project_name(install_dir) {
+    if let Some(name) = maapetit_config::read_interface_project_name(install_dir) {
         return Some(name);
     }
     cli_project
@@ -323,7 +316,7 @@ fn execute_maintenance_cli(cli: &MaintenanceCli) -> i32 {
 }
 
 fn run_clear_credentials(project: Option<&str>) -> i32 {
-    match super::credential::clear_os_credentials(project) {
+    match maapetit_config::clear_os_credentials(project) {
         Ok(report) => {
             maintenance_note!(
                 "Cleared {} enumerated and {} fallback credential entries",
@@ -382,7 +375,7 @@ fn run_uninstall_cleanup(
     if clear_credentials {
         match resolve_uninstall_project_name(install_dir, cli_project) {
             Some(project) => {
-                if let Err(err) = super::credential::clear_os_credentials(Some(&project)) {
+                if let Err(err) = maapetit_config::clear_os_credentials(Some(&project)) {
                     maintenance_note!("Failed to clear credentials for project '{project}': {err}");
                     exit_code = EXIT_RUNTIME_ERROR;
                 }
@@ -1123,486 +1116,16 @@ pub fn is_workstation_locked() -> bool {
     }
 }
 
-/// 核心退出收尾（无 Tauri 依赖）：清理 Agent 子进程、释放 Web 服务器监听端口、关闭鼠标守护并刷新遥测。
+/// 核心退出收尾（无 Tauri 依赖）：清理 Agent 子进程、关闭鼠标守护并刷新遥测。
 ///
 /// 各子步骤均幂等，可安全在无头守护进程退出或桌面壳退出/重启中重复调用。
 pub fn cleanup_core_before_exit(maa_state: Option<&MaaState>) {
     if let Some(state) = maa_state {
         state.cleanup_all_agent_children();
     }
-    crate::web_server::shutdown_web_server();
-    crate::mouse_guard::shutdown_server();
-    super::telemetry::on_app_exit();
-}
-
-/// 设置全局选项 - 保存调试图像（无 Tauri 依赖）
-pub fn maa_set_save_draw_impl(state: &MaaState, enabled: bool) -> Result<bool, String> {
-    super::maa_library::ensure_loaded(state)?;
-    maa_framework::set_save_draw(enabled)
-        .map(|_| {
-            info!("保存调试图像: {}", if enabled { "启用" } else { "禁用" });
-            true
-        })
-        .map_err(|e| format!("设置保存调试图像失败: {}", e))
-}
-
-/// 运行程序并等待其退出
-pub async fn run_and_wait(file_path: String) -> Result<i32, String> {
-    info!("run_and_wait: {}", file_path);
-
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        use std::process::Command;
-        let status = Command::new(&file_path)
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .map_err(|e| format!("Failed to run file: {}", e))?;
-
-        let exit_code = status.code().unwrap_or(-1);
-        info!("run_and_wait finished with exit code: {}", exit_code);
-        Ok(exit_code)
-    }
-
-    #[cfg(not(windows))]
-    {
-        let _ = file_path;
-        Err("run_and_wait is only supported on Windows".to_string())
-    }
-}
-
-/// 检查指定程序是否正在运行（通过完整路径比较，避免同名程序误判）
-/// 公共工具函数，可被其他模块调用
-pub fn check_process_running(program: &str) -> bool {
-    use std::path::PathBuf;
-
-    let resolved_path = PathBuf::from(program);
-
-    // 尝试规范化路径用于精确比较
-    let canonical_target = resolved_path
-        .canonicalize()
-        .unwrap_or_else(|_| resolved_path.clone());
-
-    // 提取文件名用于 Windows 下的初步筛选
-    #[cfg(windows)]
-    let file_name = match resolved_path.file_name() {
-        Some(name) => name.to_string_lossy().to_string(),
-        None => {
-            warn!(
-                "check_process_running: cannot extract filename from '{}'",
-                program
-            );
-            return false;
-        }
-    };
-
-    #[cfg(windows)]
-    {
-        use winsafe::co::{PROCESS, PROCESS_NAME, TH32CS};
-        use winsafe::{HPROCESS, HPROCESSLIST};
-
-        let file_name_lower = file_name.to_lowercase();
-        let target_lower = canonical_target.to_string_lossy().to_lowercase();
-
-        let mut snapshot = match HPROCESSLIST::CreateToolhelp32Snapshot(TH32CS::SNAPPROCESS, None) {
-            Ok(h) => h,
-            Err(e) => {
-                log::error!(
-                    "check_process_running: CreateToolhelp32Snapshot failed: {}",
-                    e
-                );
-                return false;
-            }
-        };
-        for process_result in snapshot.iter_processes() {
-            if let Ok(entry) = process_result {
-                if entry.szExeFile().to_lowercase() == file_name_lower {
-                    if let Ok(process) = HPROCESS::OpenProcess(
-                        PROCESS::QUERY_LIMITED_INFORMATION,
-                        false,
-                        entry.th32ProcessID,
-                    ) {
-                        if let Ok(running_path) =
-                            process.QueryFullProcessImageName(PROCESS_NAME::WIN32)
-                        {
-                            let running_canonical = PathBuf::from(&running_path)
-                                .canonicalize()
-                                .map(|p| p.to_string_lossy().to_lowercase())
-                                .unwrap_or_else(|_| running_path.to_lowercase());
-
-                            if running_canonical == target_lower {
-                                info!(
-                                    "check_process_running: '{}' -> true (matched: {})",
-                                    program, running_path
-                                );
-                                return true;
-                            }
-                        }
-                    }
-                }
-            } else {
-                break;
-            }
-        }
-
-        info!("check_process_running: '{}' -> false", program);
-        false
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        // 遍历 /proc/<pid>/exe 读取真实可执行路径进行比较
-        if let Ok(proc_dir) = std::fs::read_dir("/proc") {
-            for entry in proc_dir.flatten() {
-                let name = entry.file_name();
-                let name_str = name.to_string_lossy();
-                if !name_str.chars().all(|c| c.is_ascii_digit()) {
-                    continue;
-                }
-
-                let exe_link = entry.path().join("exe");
-                if let Ok(resolved) = std::fs::read_link(&exe_link) {
-                    let canonical = resolved.canonicalize().unwrap_or(resolved);
-                    if canonical == canonical_target {
-                        info!(
-                            "check_process_running: '{}' -> true (pid: {})",
-                            program, name_str
-                        );
-                        return true;
-                    }
-                }
-            }
-        }
-
-        info!("check_process_running: '{}' -> false", program);
-        false
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        // macOS 没有 /proc，通过 libproc API 获取每个进程的可执行路径进行比较
-        extern "C" {
-            fn proc_listallpids(buffer: *mut i32, buffersize: i32) -> i32;
-            fn proc_pidpath(pid: i32, buffer: *mut u8, buffersize: u32) -> i32;
-        }
-
-        unsafe {
-            // proc_listallpids 返回填入的 PID 数量。
-            // 从合理初始容量开始，若缓冲区不足则扩容重试，避免多余的探测调用。
-            let mut capacity = 1024usize;
-            let num_pids;
-            let mut pids;
-            loop {
-                pids = vec![0i32; capacity];
-                let buf_size = (capacity * std::mem::size_of::<i32>()) as i32;
-                let actual = proc_listallpids(pids.as_mut_ptr(), buf_size);
-                if actual <= 0 {
-                    info!(
-                        "check_process_running: '{}' -> false (list failed)",
-                        program
-                    );
-                    return false;
-                }
-                if actual as usize >= capacity {
-                    // 缓冲区已满，可能被截断，扩容后重试
-                    capacity *= 2;
-                    continue;
-                }
-                num_pids = actual as usize;
-                break;
-            }
-
-            // PROC_PIDPATHINFO_MAXSIZE = 4096
-            let mut path_buf = [0u8; 4096];
-
-            for &pid in &pids[..num_pids] {
-                if pid == 0 {
-                    continue;
-                }
-
-                let ret = proc_pidpath(pid, path_buf.as_mut_ptr(), path_buf.len() as u32);
-                if ret <= 0 {
-                    continue;
-                }
-
-                if let Ok(path_str) = std::str::from_utf8(&path_buf[..ret as usize]) {
-                    let pid_path = PathBuf::from(path_str);
-                    let canonical = pid_path.canonicalize().unwrap_or(pid_path);
-                    if canonical == canonical_target {
-                        info!(
-                            "check_process_running: '{}' -> true (pid: {})",
-                            program, pid
-                        );
-                        return true;
-                    }
-                }
-            }
-        }
-
-        info!("check_process_running: '{}' -> false", program);
-        false
-    }
-}
-
-/// Tauri 命令：检查指定程序是否正在运行
-/// program: 程序的绝对路径
-pub fn is_process_running(program: String) -> bool {
-    check_process_running(&program)
-}
-
-/// 根据窗口句柄获取对应进程的可执行文件路径
-pub fn get_process_path_from_hwnd(hwnd: u64) -> Result<String, String> {
-    #[cfg(windows)]
-    {
-        use winsafe::co::{PROCESS, PROCESS_NAME};
-        use winsafe::{HPROCESS, HWND};
-
-        if hwnd == 0 {
-            return Err("Invalid window handle (null)".to_string());
-        }
-
-        let hwnd = unsafe { HWND::from_ptr(hwnd as *mut _) };
-        let (_, pid) = hwnd.GetWindowThreadProcessId();
-
-        if pid == 0 {
-            return Err("PID is 0".to_string());
-        }
-
-        let process = HPROCESS::OpenProcess(PROCESS::QUERY_LIMITED_INFORMATION, false, pid)
-            .map_err(|e| format!("OpenProcess failed: {}", e))?;
-
-        let path = process
-            .QueryFullProcessImageName(PROCESS_NAME::WIN32)
-            .map_err(|e| format!("QueryFullProcessImageName failed: {}", e))?;
-
-        info!(
-            "get_process_path_from_hwnd: hwnd={} pid={} path={}",
-            hwnd, pid, path
-        );
-        Ok(path)
-    }
-
-    #[cfg(not(windows))]
-    {
-        let _ = hwnd;
-        Err("This command is only available on Windows".to_string())
-    }
-}
-
-/// 设置前置动作停止标志（无 Tauri 依赖）
-pub fn set_pre_action_stop_impl(
-    state: &MaaState,
-    instance_id: String,
-    stop: bool,
-) -> Result<(), String> {
-    let mut requests = state
-        .pre_action_stop_requests
-        .lock()
-        .map_err(|e| e.to_string())?;
-    if stop {
-        requests.insert(instance_id);
-    } else {
-        requests.remove(&instance_id);
-    }
-    Ok(())
-}
-
-/// 执行前置动作（无 Tauri 依赖）
-pub async fn run_action_impl(
-    state: &MaaState,
-    instance_id: String,
-    program: String,
-    args: String,
-    cwd: Option<String>,
-    wait_for_exit: bool,
-    use_cmd: Option<bool>,
-) -> Result<i32, String> {
-    let use_cmd = use_cmd.unwrap_or(false);
-
-    super::config_secrets::reject_sealed_payload(&program)?;
-    super::config_secrets::reject_sealed_payload(&args)?;
-
-    info!(
-        "run_action: instance_id={}, program={}, wait={}, use_cmd={}",
-        instance_id, program, wait_for_exit, use_cmd
-    );
-
-    // 使用 shell 语义解析参数至数组（支持引号）
-    let args_vec: Vec<String> = if args.trim().is_empty() {
-        vec![]
-    } else {
-        shell_words::split(&args).map_err(|e| format!("Failed to parse args: {}", e))?
-    };
-
-    let mut cmd = super::utils::build_launch_command(&program, &args_vec, use_cmd);
-
-    // 设置工作目录
-    if let Some(ref dir) = cwd {
-        cmd.current_dir(dir);
-    } else {
-        // 默认使用程序所在目录作为工作目录
-        if let Some(parent) = std::path::Path::new(&program).parent() {
-            if parent.exists() {
-                cmd.current_dir(parent);
-            }
-        }
-    }
-
-    if wait_for_exit {
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to run action: {} - {}", program, e))?;
-
-        loop {
-            if let Some(status) = child
-                .try_wait()
-                .map_err(|e| format!("Failed to wait action: {} - {}", program, e))?
-            {
-                let exit_code = status.code().unwrap_or(-1);
-                info!("run_action finished with exit code: {}", exit_code);
-                return Ok(exit_code);
-            }
-
-            let stop_requested = {
-                let requests = state
-                    .pre_action_stop_requests
-                    .lock()
-                    .map_err(|e| e.to_string())?;
-                requests.contains(&instance_id)
-            };
-
-            if stop_requested {
-                info!("run_action wait cancelled by stop request: {}", instance_id);
-                // 停止只中断等待，不强制终止前置程序；交给后台线程 wait 以避免子进程泄漏。
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                return Err("MXU_PRE_ACTION_CANCELLED".to_string());
-            }
-
-            sleep(Duration::from_millis(100)).await;
-        }
-    } else {
-        // 不等待，启动后立即返回
-        cmd.spawn()
-            .map_err(|e| format!("Failed to spawn action: {} - {}", program, e))?;
-
-        info!("run_action spawned (not waiting)");
-        Ok(0) // 不等待时返回 0
-    }
-}
-
-/// 执行 PI v2.7.0 pretask（预任务）外部程序核心实现（无 Tauri 依赖），在连接 Controller 前调用。
-///
-/// 与 `run_action` 不同：`args` 直接以数组形式传入，不做 shell 分词，从而完整保留
-/// 由 option 序列化得到的单行紧凑 JSON 参数（含引号、花括号）。始终等待进程退出，
-/// 并复用 `pre_action_stop_requests` 支持前置阶段的取消。
-pub async fn run_pretask_impl(
-    state: &MaaState,
-    instance_id: String,
-    program: String,
-    args: Vec<String>,
-    cwd: Option<String>,
-    cancel_on_stop: Option<bool>,
-) -> Result<i32, String> {
-    info!(
-        "run_pretask: instance_id={}, program={}, args_count={}, cwd={:?}",
-        instance_id, program, args.len(), cwd
-    );
-    super::config_secrets::reject_sealed_payload(&program)?;
-    for arg in &args {
-        super::config_secrets::reject_sealed_payload(arg)?;
-    }
-
-    // Windows 下相对可执行路径会相对“父进程当前目录”解析，而非下方设置的 `current_dir`，
-    // 因此必须先基于 cwd 把相对 exec（如 `agent/go-service`）拼成绝对路径，复用 Agent
-    // 启动时相同的解析逻辑，避免出现“系统找不到指定的路径 (os error 3)”。
-    let resolved_program = match cwd {
-        Some(ref dir) => super::maa_agent::resolve_child_exec_path(&program, dir)
-            .to_string_lossy()
-            .into_owned(),
-        None => program.clone(),
-    };
-
-    let mut cmd = super::utils::build_launch_command(&resolved_program, &args, false);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: hide the helper console.
-    }
-
-    // 设置工作目录
-    if let Some(ref dir) = cwd {
-        cmd.current_dir(dir);
-    } else if let Some(parent) = std::path::Path::new(&program).parent() {
-        if parent.exists() {
-            cmd.current_dir(parent);
-        }
-    }
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to run pretask: {} - {}", program, e))?;
-
-    loop {
-        if let Some(status) = child
-            .try_wait()
-            .map_err(|e| format!("Failed to wait pretask: {} - {}", program, e))?
-        {
-            let exit_code = status.code().unwrap_or(-1);
-            info!("run_pretask finished with exit code: {}", exit_code);
-            return Ok(exit_code);
-        }
-
-        let stop_requested = {
-            let requests = state
-                .pre_action_stop_requests
-                .lock()
-                .map_err(|e| e.to_string())?;
-            requests.contains(&instance_id)
-        };
-
-        if stop_requested {
-            info!(
-                "run_pretask wait cancelled by stop request: {}",
-                instance_id
-            );
-            if cancel_on_stop.unwrap_or(false) {
-                // Only stop the helper owned by this prerequisite, not the game it opened.
-                let _ = child.kill();
-                let _ = child.wait();
-            } else {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-            }
-            return Err("MXU_PRE_ACTION_CANCELLED".to_string());
-        }
-
-        sleep(Duration::from_millis(100)).await;
-    }
-}
-
-/// 重新尝试加载 MaaFramework 库（无 Tauri 依赖）
-pub fn retry_load_maa_library_impl(state: &MaaState) -> Result<String, String> {
-    info!("retry_load_maa_library");
-    super::maa_library::load(state, None)
-}
-
-/// 获取 MaaFramework 动态库加载失败诊断信息（无 Tauri 依赖）
-pub fn get_maa_library_failure_impl(
-    state: &MaaState,
-) -> Result<Option<super::library_diagnostics::FailureNotice>, String> {
-    super::maa_library::failure_notice(state)
-}
-
-/// 检查是否检测到 VC++ 运行库缺失（检查后自动清除标记）
-pub fn check_vcredist_missing() -> bool {
-    let missing = VCREDIST_MISSING.swap(false, Ordering::SeqCst);
-    if missing {
-        info!("VC++ runtime missing detected, notifying frontend");
-    }
-    missing
+    maapetit_platform::shutdown_mouse_guard();
+    maapetit_telemetry::on_app_exit();
 }
 
 /// 检查本次启动是否来自开机自启动（通过 --autostart 参数判断）
@@ -1950,35 +1473,7 @@ pub fn get_system_info_with_runtime(tauri_version: String) -> SystemInfo {
 
 /// 获取系统信息（无 Tauri 依赖，使用 `utils::runtime_version()` 作为运行时版本标识）
 pub fn get_system_info_core() -> SystemInfo {
-    get_system_info_with_runtime(super::utils::runtime_version())
-}
-
-/// 获取 Web 服务器实际监听端口
-///
-/// 若服务器尚未完成绑定，最多等待 5 秒后返回（0 表示超时未启动或用户手动禁用）。
-pub async fn get_web_server_port() -> u16 {
-    if !crate::web_server::is_web_server_enabled() {
-        return 0;
-    }
-    let port = crate::web_server::get_actual_port();
-    if port != 0 {
-        return port;
-    }
-    for _ in 0..50 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let port = crate::web_server::get_actual_port();
-        if port != 0 {
-            return port;
-        }
-    }
-    0
-}
-
-/// 查询实际监听状态和当前网卡，避免在主线程枚举网卡。
-pub async fn get_web_server_info() -> Result<crate::web_server::WebServerInfo, String> {
-    tokio::task::spawn_blocking(crate::web_server::web_server_info)
-        .await
-        .map_err(|err| err.to_string())
+    get_system_info_with_runtime(maapetit_platform::runtime_version())
 }
 
 /// 获取当前使用的 WebView2 目录
@@ -2014,13 +1509,13 @@ unsafe extern "system" {
 }
 
 /// 注册全局鼠标按键快捷键核心实现（无 Tauri 依赖，仅支持中键 0x04 与侧键 0x05/0x06）。
-pub fn set_mouse_hotkeys_impl(
+pub fn set_mouse_hotkeys(
     #[allow(unused_variables)] events: Arc<EventBus>,
     #[allow(unused_variables)] bindings: Vec<MouseHotkeyBinding>,
 ) {
     #[cfg(windows)]
     {
-        use crate::events::CoreEvent;
+        use maapetit_maa::CoreEvent;
         let allowed: Vec<(String, i32)> = bindings
             .into_iter()
             .filter(|b| matches!(b.vk, 0x04..=0x06))

@@ -4,7 +4,6 @@ import { AlertCircle } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
 import { useShallow } from 'zustand/react/shallow';
 import { SwitchButton, buildHotkeyCombo } from '@/components/FormControls';
-import { DesktopOnlyWrapper } from '@/components/ui/DesktopOnlyWrapper';
 import { isWaylandSession, isWindowsOS } from '@/utils/paths';
 import { HelpTip } from '@/components/ui/HelpTip';
 import { KeycapButton } from '@/components/ui/KeycapButton';
@@ -173,7 +172,6 @@ export function HotkeySection() {
     <section id="section-hotkeys" className="space-y-4">
       <h2 className="text-base font-bold text-text-primary">{t('settings.hotkeys')}</h2>
 
-      <DesktopOnlyWrapper>
         <div className="space-y-4">
           {/* 按键映射白卡 */}
           <div className="mp-card">
@@ -264,7 +262,6 @@ export function HotkeySection() {
             </div>
           )}
         </div>
-      </DesktopOnlyWrapper>
     </section>
   );
 }

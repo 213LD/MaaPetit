@@ -4,6 +4,10 @@ import { buildNotificationPreview } from '@/utils/notificationReport';
 import { dispatchExternalNotification, testExternalNotification, testWeixinNotification } from '@/utils/sendExternalNotification';
 
 const invoke = vi.hoisted(() => vi.fn());
+vi.mock('@/utils/paths', async (original) => ({
+  ...await original<typeof import('@/utils/paths')>(),
+  isTauri: () => true,
+}));
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 vi.mock('@/stores/appStore', () => {
   const pendingTests = new Map();

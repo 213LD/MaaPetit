@@ -1,5 +1,5 @@
 import { useAccountStateStore, periodCompleted, periodTaskLabel, crownTargetStars, crownProgress } from '@/stores/accountStateStore';
-import { summarizeRedeemCodes, useRedeemCodesStore } from '@/stores/redeemCodesStore';
+import { useRedeemCodesStore } from '@/stores/redeemCodesStore';
 import { FailureFeedbackButton } from './FailureFeedbackButton';
 import { RedeemCodesPanel } from './RedeemCodesPanel';
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
@@ -561,10 +561,7 @@ export function TaskItem({
       void fetchRedeemState({ silent: true });
     }
   }, [isRedeemTask, redeemInitialized, fetchRedeemState]);
-  const redeemSummary = useMemo(
-    () => (isRedeemTask ? summarizeRedeemCodes(redeemData) : null),
-    [isRedeemTask, redeemData],
-  );
+  const redeemSummary = isRedeemTask ? redeemData?.summary : null;
   const redeemCustomCodesText = useMemo(() => {
     if (!isRedeemTask) return '';
     const opt = task.optionValues?.Redeem_Codes;

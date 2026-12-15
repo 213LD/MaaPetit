@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { listen } from '@tauri-apps/api/event';
+import { watchJournal } from '@/services/hostClient';
 import clsx from 'clsx';
 import { SelectDropdown } from './ui/SelectDropdown';
 import { toast } from 'sonner';
@@ -20,12 +20,9 @@ import {
 import {
   formatRedeemAccountOption,
   parseCustomCodesInput,
-  sortRedeemCodesForDisplay,
-  summarizeRedeemCodes,
   useRedeemCodesStore,
   type RedeemCodeItem,
 } from '@/stores/redeemCodesStore';
-import { isTauri } from '@/utils/paths';
 import { useShallow } from 'zustand/react/shallow';
 
 type FilterTab = 'all' | 'available' | 'redeemed' | 'expired';
@@ -87,40 +84,18 @@ export function RedeemCodesPanel({
   }, [initialized, fetchState]);
 
   useEffect(() => {
-    if (!isTauri()) return;
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void listen('redeem-codes-changed', () => {
-      if (!disposed) {
-        void fetchState({ silent: true });
-      }
-    }).then((fn) => {
-      if (disposed) {
-        fn();
-      } else {
-        unlisten = fn;
-      }
-    });
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
+    return watchJournal('redeem-codes-changed', () => void fetchState({ silent: true }));
   }, [fetchState]);
 
-  const summary = useMemo(() => summarizeRedeemCodes(data), [data]);
-  const sortedCodes = useMemo(
-    () => (data ? sortRedeemCodesForDisplay(data.codes) : []),
-    [data],
-  );
-
   const filteredCodes = useMemo(() => {
-    if (filter === 'all') return sortedCodes;
-    if (filter === 'available') return sortedCodes.filter((c) => c.status === 'available');
+    if (!data) return [];
+    if (filter === 'all') return data.codes;
+    if (filter === 'available') return data.codes.filter((c) => c.status === 'available');
     if (filter === 'redeemed') {
-      return sortedCodes.filter((c) => c.status === 'redeemed' || c.status === 'invalid');
+      return data.codes.filter((c) => c.status === 'redeemed' || c.status === 'invalid');
     }
-    return sortedCodes.filter((c) => c.status === 'expired');
-  }, [sortedCodes, filter]);
+    return data.codes.filter((c) => c.status === 'expired');
+  }, [data, filter]);
 
   const customTypedCodes = useMemo(() => parseCustomCodesInput(customCodesText), [customCodesText]);
   const recordedCodeSet = useMemo(() => {
@@ -223,17 +198,17 @@ export function RedeemCodesPanel({
           </h3>
           {data && (
             <div className="flex items-center gap-1.5 shrink-0">
-              {summary.available > 0 ? (
+              {data.summary.available > 0 ? (
                 <span className="mp-pill mp-pill-accent">
-                  {t('redeemCodes.pendingBadge', { count: summary.available })}
+                  {t('redeemCodes.pendingBadge', { count: data.summary.available })}
                 </span>
-              ) : summary.activeTotal > 0 ? (
+              ) : data.summary.activeTotal > 0 ? (
                 <span className="mp-pill mp-pill-ok">{t('redeemCodes.allDoneBadge')}</span>
               ) : null}
               <span className="text-xs text-text-muted tabular-nums">
                 {t('redeemCodes.progressCount', {
-                  done: summary.redeemed + summary.invalid,
-                  total: summary.activeTotal,
+                  done: data.summary.redeemed + data.summary.invalid,
+                  total: data.summary.activeTotal,
                 })}
               </span>
             </div>
@@ -311,14 +286,14 @@ export function RedeemCodesPanel({
           <div className="flex items-center gap-1 shrink-0">
             {(
               [
-                ['all', t('redeemCodes.filterAll', { count: summary.total })],
-                ['available', t('redeemCodes.filterAvailable', { count: summary.available })],
+                ['all', t('redeemCodes.filterAll', { count: data.summary.total })],
+                ['available', t('redeemCodes.filterAvailable', { count: data.summary.available })],
                 [
                   'redeemed',
-                  t('redeemCodes.filterRedeemed', { count: summary.redeemed + summary.invalid }),
+                  t('redeemCodes.filterRedeemed', { count: data.summary.redeemed + data.summary.invalid }),
                 ],
-                ...(summary.expired > 0
-                  ? ([['expired', t('redeemCodes.filterExpired', { count: summary.expired })]] as const)
+                ...(data.summary.expired > 0
+                  ? ([['expired', t('redeemCodes.filterExpired', { count: data.summary.expired })]] as const)
                   : []),
               ] as const
             ).map(([tab, label]) => (

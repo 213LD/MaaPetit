@@ -127,8 +127,8 @@ fn resolve_tray_icon_path(exe_dir: &Path, icon_path: &str) -> Result<PathBuf, St
     }
 
     let normalized_exe_dir =
-        maapetit_core::commands::utils::normalize_path(&exe_dir.to_string_lossy());
-    let normalized_path = maapetit_core::commands::utils::normalize_path(
+        maapetit_storage::normalize_path(&exe_dir.to_string_lossy());
+    let normalized_path = maapetit_storage::normalize_path(
         &normalized_exe_dir.join(icon_path).to_string_lossy(),
     );
 
@@ -142,7 +142,7 @@ fn resolve_tray_icon_path(exe_dir: &Path, icon_path: &str) -> Result<PathBuf, St
 /// 更新托盘图标
 /// icon_path: 图标文件的相对或绝对路径（必须在程序目录内）
 pub fn update_tray_icon(icon_path: &str) -> Result<(), String> {
-    let exe_dir = maapetit_core::commands::utils::get_exe_directory()?;
+    let exe_dir = maapetit_storage::get_exe_directory()?;
     let resolved_path = resolve_tray_icon_path(&exe_dir, icon_path)?;
 
     // 读取图标文件

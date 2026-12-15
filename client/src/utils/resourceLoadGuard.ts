@@ -160,7 +160,6 @@ export interface ResourceLoadVerifyParams {
   requestedPathCount: number;
   resIds: number[];
   waitForResult: (resId: number) => Promise<'succeeded' | 'failed'>;
-  isDesktopRuntime: boolean;
   destroyResource: (instanceId: string) => Promise<void>;
 }
 
@@ -173,7 +172,7 @@ export interface ResourceLoadVerifyResult {
  * Shared resource load verification & cleanup across ConnectionPanel, SettingsPage, and Toolbar:
  * - Succeeds ONLY when requestedPathCount > 0, resIds.length === requestedPathCount,
  *   and every submitted path callback resolves to 'succeeded'.
- * - On partial submission or callback failure, attempts backend release on desktop and marks
+ * - On partial submission or callback failure, attempts backend release and marks
  *   the instance dirty whenever backend release cannot be confirmed.
  */
 export async function verifyAndFinalizeResourceLoad({
@@ -181,7 +180,6 @@ export async function verifyAndFinalizeResourceLoad({
   requestedPathCount,
   resIds,
   waitForResult,
-  isDesktopRuntime,
   destroyResource,
 }: ResourceLoadVerifyParams): Promise<ResourceLoadVerifyResult> {
   const submittedAll = requestedPathCount > 0 && resIds.length === requestedPathCount;
@@ -196,12 +194,6 @@ export async function verifyAndFinalizeResourceLoad({
   // Failure path: if any path was submitted, backend may retain partial resource state.
   if (resIds.length === 0) {
     return { ok: false, dirty: isResourceDirty(instanceId) };
-  }
-
-  if (!isDesktopRuntime) {
-    // WebUI destroyResource is a no-op, so backend retains the partial resource.
-    markResourceDirty(instanceId);
-    return { ok: false, dirty: true };
   }
 
   try {

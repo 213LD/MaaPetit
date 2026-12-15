@@ -1,10 +1,13 @@
 import { useTranslation } from 'react-i18next';
-import { Check, Copy, ExternalLink } from 'lucide-react';
+import { ExternalLink, RotateCw, TriangleAlert } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { isTauri, loggers } from '@/utils';
 import { useAppStore } from '@/stores/appStore.ts';
 import { useShallow } from 'zustand/react/shallow';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { SwitchButton } from '@/components/FormControls.tsx';
+import { CopyValue, WebDevices } from './WebDevices';
+import { Tooltip } from '@/components/ui/Tooltip';
 import { HelpTip } from '@/components/ui/HelpTip';
 import { SelectDropdown } from '@/components/ui/SelectDropdown';
 
@@ -101,23 +104,24 @@ export function WebServerSection({ compact = false }: { compact?: boolean }) {
 
   const options = getAddressOptions(info);
   const selected = options.find(({ value }) => value === selectedIp) ?? options[0];
-  const listeningAddress = isTauri() ? selected?.label : window.location.origin;
+  const listeningAddress = selected?.label;
 
-  const handleLanAccessToggle = useCallback(
-    (v: boolean) => {
-      setAllowLanAccess(v);
-      if (isTauri()) setShowRestartPrompt(true);
-    },
-    [setAllowLanAccess],
-  );
+  const [pendingLan, setPendingLan] = useState<'lan' | 'server' | null>(null);
 
-  const handleWebServerToggle = useCallback(
-    (v: boolean) => {
-      setWebServerEnabled(v);
-      if (isTauri()) setShowRestartPrompt(true);
-    },
-    [setWebServerEnabled],
-  );
+  function changeAccess(target: 'lan' | 'server', enabled: boolean) {
+    if (enabled && (target === 'lan' || allowLanAccess)) {
+      setPendingLan(target);
+      return;
+    }
+    applyAccess(target, enabled);
+  }
+
+  function applyAccess(target: 'lan' | 'server', enabled: boolean) {
+    if (target === 'lan') setAllowLanAccess(enabled);
+    else setWebServerEnabled(enabled);
+    setPendingLan(null);
+    setShowRestartPrompt(true);
+  }
 
   const handlePortBlur = useCallback(() => {
     const parsed = parseInt(portInput, 10);
@@ -140,180 +144,119 @@ export function WebServerSection({ compact = false }: { compact?: boolean }) {
     }
   }, []);
 
-  const [copiedAddress, setCopiedAddress] = useState<string>();
-  const copiedAddr = !!listeningAddress && copiedAddress === listeningAddress;
-
-  useEffect(() => {
-    if (!copiedAddress) return;
-    const timer = window.setTimeout(() => setCopiedAddress(undefined), 1500);
-    return () => window.clearTimeout(timer);
-  }, [copiedAddress]);
-
-  const handleOpenWebServer = useCallback(async () => {
+  const handleOpenWebServer = async () => {
     if (!listeningAddress) return;
-    if (isTauri()) {
-      const { openUrl } = await import('@tauri-apps/plugin-opener');
-      await openUrl(listeningAddress);
-    } else {
-      window.open(listeningAddress, '_blank');
-    }
-  }, [listeningAddress]);
+    const { openUrl } = await import('@tauri-apps/plugin-opener');
+    await openUrl(listeningAddress);
+  };
 
-  const handleCopyAddress = useCallback(() => {
-    if (!listeningAddress) return;
-    void navigator.clipboard.writeText(listeningAddress).then(() => {
-      setCopiedAddress(listeningAddress);
-    });
-  }, [listeningAddress]);
+  if (!isTauri()) {
+    return <section id="section-webserver"><WebDevices desktop={false} /></section>;
+  }
 
   return (
-    <section id="section-webserver" className="space-y-4">
-      {!compact && (
-        <h2 className="text-base font-bold text-text-primary">{t('webserver.title')}</h2>
-      )}
-
+    <section id="section-webserver" className="@container space-y-5">
+      {!compact && <h2 className="text-base font-bold text-text-primary">{t('webserver.title')}</h2>}
       <div className="mp-card">
         <div className="mp-set-row">
-          <div className="mp-set-row-left">
-            <div className="flex items-center gap-2">
-              <div className="mp-set-row-label">
-                <span>{t('webserver.enabled')}</span>
-                <HelpTip
-                  alwaysVisible
-                  content={t('webserver.enabledHint')}
-                />
-              </div>
-              {listeningAddress && <span className="mp-pill mp-pill-ok">{t('webserver.running')}</span>}
-            </div>
-          </div>
-          <div className="mp-set-row-right">
-            <SwitchButton value={webServerEnabled} onChange={handleWebServerToggle} />
-          </div>
-        </div>
-
-        <div className="mp-set-row !items-start !gap-2">
-          <div className="mp-set-row-left pt-1.5">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="mp-set-row-label">
-              <span>{t('webserver.address')}</span>
-              <HelpTip
-                alwaysVisible
-                content={t('webserver.addressHint')}
-              />
+              {t('webserver.enabled')}
+              <HelpTip alwaysVisible content={t('webserver.enabledHint')} />
             </div>
+            {info && <span className={info.running ? 'mp-pill mp-pill-ok' : 'mp-pill mp-pill-neutral'}>
+              {t(info.running ? 'webserver.running' : 'webserver.notListening')}
+            </span>}
           </div>
-          <div className="flex min-w-0 max-w-[calc(100%-128px)] flex-col items-end gap-2">
-            {options.length > 1 ? (
-              <SelectDropdown
-                ariaLabel={t('webserver.address')}
-                value={selected.value}
-                options={options}
-                className="w-[260px] max-w-full"
-                triggerClassName="!h-8 !px-1.5 text-xs font-mono"
-                minMenuWidth={280}
-                onChange={(ip) => {
-                  preferredIp = ip;
-                  setSelectedIp(ip);
-                }}
-              />
-            ) : (
-              <span
-                title={listeningAddress}
-                className="min-h-8 max-w-full break-all rounded-[8px] border border-border bg-bg-canvas px-2 py-1.5 font-mono text-xs leading-[18px] text-text-primary"
-              >
-                {listeningAddress ?? t('webserver.notListening')}
-              </span>
-            )}
-            <div className="flex flex-wrap justify-end gap-2">
-              <button
-                type="button"
-                disabled={!listeningAddress}
-                onClick={handleCopyAddress}
-                className="mp-btn mp-btn-sm disabled:opacity-45"
-              >
-                {copiedAddr ? (
-                  <Check className="w-3.5 h-3.5 text-success" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" />
-                )}
-                <span>{copiedAddr ? t('webserver.copied') : t('webserver.copy')}</span>
+          <SwitchButton ariaLabel={t('webserver.enabled')} value={webServerEnabled} onChange={value => changeAccess('server', value)} />
+        </div>
+        <div className="mp-set-row">
+          <div className="mp-set-row-label">
+            {t('webserver.port')}
+            <HelpTip alwaysVisible content={t('webserver.portHint')} />
+          </div>
+          <input
+            type="number"
+            min={1}
+            max={65535}
+            value={portInput}
+            aria-label={t('webserver.port')}
+            onChange={e => setPortInput(e.target.value)}
+            onBlur={handlePortBlur}
+            onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+            className="mp-input !h-8 w-24 no-spinner font-mono text-center tabular-nums"
+          />
+        </div>
+        <div className="mp-set-row">
+          <div className="mp-set-row-label">
+            {t('webserver.allowLanAccess')}
+            <Tooltip content={t('webserver.allowLanAccessHint')}>
+              <button type="button" aria-label={t('webserver.allowLanAccessHint')}
+                className="inline-flex cursor-help items-center justify-center rounded p-1 text-warning focus-visible:ring-2 focus-visible:ring-accent">
+                <TriangleAlert size={16} aria-hidden />
               </button>
-              <button
-                type="button"
-                disabled={!listeningAddress}
-                onClick={handleOpenWebServer}
-                className="mp-btn mp-btn-sm disabled:opacity-45"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>{t('webserver.open')}</span>
+            </Tooltip>
+          </div>
+          <SwitchButton ariaLabel={t('webserver.allowLanAccess')} value={allowLanAccess} onChange={value => changeAccess('lan', value)} />
+        </div>
+        {showRestartPrompt && (
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-accent/5 px-4 py-2 text-[13px]">
+            <span className="inline-flex items-center gap-2 text-text-secondary">
+              <RotateCw size={15} aria-hidden />{t('webserver.restartMessage')}
+            </span>
+            <div className="ml-auto flex items-center gap-1">
+              <button type="button" onClick={() => setShowRestartPrompt(false)} className="mp-btn mp-btn-sm mp-btn-ghost">
+                {t('webserver.restartLater')}
+              </button>
+              <button type="button" onClick={handleRestart} className="mp-btn mp-btn-sm text-accent">
+                {t('webserver.restartNow')}
               </button>
             </div>
           </div>
-        </div>
-
-        <div className="mp-set-row">
-          <div className="mp-set-row-left">
-            <div className="mp-set-row-label">
-              <span>{t('webserver.port')}</span>
-              <HelpTip
-                alwaysVisible
-                content={t('webserver.portHint')}
-              />
-            </div>
-          </div>
-          <div className="mp-set-row-right">
-            <input
-              type="number"
-              min={1}
-              max={65535}
-              value={portInput}
-              aria-label={t('webserver.port')}
-              onChange={(e) => setPortInput(e.target.value)}
-              onBlur={handlePortBlur}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') e.currentTarget.blur();
-              }}
-              className="mp-input !h-8 w-24 no-spinner font-mono text-center tabular-nums"
-            />
-          </div>
-        </div>
-
-        <div className="mp-set-row">
-          <div className="mp-set-row-left">
-            <div className="mp-set-row-label">
-              <span>{t('webserver.allowLanAccess', '允许局域网访问')}</span>
-              <HelpTip
-                alwaysVisible
-                content={t('webserver.allowLanAccessHint')}
-              />
-            </div>
-          </div>
-          <div className="mp-set-row-right">
-            <SwitchButton value={allowLanAccess} onChange={handleLanAccessToggle} />
-          </div>
-        </div>
+        )}
       </div>
-
-      {showRestartPrompt && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-accent/30 bg-accent/6 px-4 py-3 text-[13px]">
-          <span className="text-text-primary">{t('webserver.restartMessage')}</span>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowRestartPrompt(false)}
-              className="mp-btn mp-btn-sm mp-btn-ghost"
-            >
-              {t('webserver.restartLater')}
-            </button>
-            <button
-              type="button"
-              onClick={handleRestart}
-              className="mp-btn mp-btn-sm mp-btn-primary"
-            >
-              {t('webserver.restartNow')}
-            </button>
+      {listeningAddress && (
+        <WebDevices desktop>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <div className="mp-set-row-label">
+              {t('webserver.address')}
+              <HelpTip alwaysVisible content={t('webserver.addressHint')} />
+            </div>
+            <div className="flex min-w-0 grow flex-wrap items-center gap-2 @lg:justify-end">
+              {options.length > 1 ? (
+                <SelectDropdown
+                  ariaLabel={t('webserver.address')}
+                  value={selected.value}
+                  options={options}
+                  className="w-64 max-w-full"
+                  triggerClassName="!h-8 text-[13px] font-mono"
+                  minMenuWidth={260}
+                  onChange={ip => { preferredIp = ip; setSelectedIp(ip); }}
+                />
+              ) : (
+                <code className="select-all break-all font-mono text-[13px] text-text-primary">{listeningAddress}</code>
+              )}
+              <div className="flex items-center gap-2">
+                <CopyValue key={listeningAddress} value={listeningAddress} />
+                <button type="button" onClick={handleOpenWebServer} className="mp-btn mp-btn-sm">
+                  <ExternalLink size={15} aria-hidden />{t('webserver.open')}
+                </button>
+              </div>
+            </div>
           </div>
-        </div>
+        </WebDevices>
       )}
+      <ConfirmDialog
+        open={pendingLan !== null}
+        title={t('webserver.lanWarningTitle')}
+        message={t('webserver.lanWarning')}
+        confirmText={t('webserver.enableLanHttp')}
+        cancelText={t('common.cancel')}
+        destructive
+        confirmOnEnter={false}
+        onCancel={() => setPendingLan(null)}
+        onConfirm={() => pendingLan && applyAccess(pendingLan, true)}
+      />
     </section>
   );
 }

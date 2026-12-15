@@ -2968,46 +2968,113 @@ dependencies = [
 ]
 
 [[package]]
-name = "maapetit-core"
+name = "maapetit-account"
+version = "2.7.1-maapetit.28"
+dependencies = [
+ "chrono",
+ "log",
+ "maapetit-storage",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "maapetit-aggregator"
+version = "2.7.1-maapetit.28"
+dependencies = [
+ "axum",
+ "chrono",
+ "flate2",
+ "futures-util",
+ "log",
+ "regex",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "maapetit-app"
+version = "2.7.1-maapetit.28"
+dependencies = [
+ "axum",
+ "chrono",
+ "log",
+ "maapetit-account",
+ "maapetit-config",
+ "maapetit-core",
+ "maapetit-maa",
+ "maapetit-notification",
+ "maapetit-platform",
+ "maapetit-storage",
+ "serde",
+ "serde_json",
+ "sys-locale",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "maapetit-assets"
+version = "2.7.1-maapetit.28"
+dependencies = [
+ "image",
+ "sha2",
+]
+
+[[package]]
+name = "maapetit-config"
 version = "2.7.1-maapetit.28"
 dependencies = [
  "aes-gcm",
- "axum",
  "base64 0.22.1",
- "bytes",
+ "chrono",
+ "getrandom 0.2.17",
+ "log",
+ "maapetit-credentials",
+ "maapetit-storage",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "maapetit-core"
+version = "2.7.1-maapetit.28"
+dependencies = [
+ "base64 0.22.1",
  "chrono",
  "clap",
  "flate2",
- "futures-util",
- "getrandom 0.2.17",
- "image",
  "libc",
- "libloading 0.8.9",
  "log",
- "maa-framework",
- "machine-uid",
- "notify-rust",
+ "maapetit-config",
+ "maapetit-maa",
+ "maapetit-platform",
+ "maapetit-storage",
+ "maapetit-telemetry",
  "os_info",
- "qrcode",
  "regex",
- "reqwest 0.12.28",
- "rust-embed",
- "security-framework 3.5.1",
- "semver",
- "sentry",
  "serde",
  "serde_json",
  "sha2",
  "shell-words",
- "sysinfo",
- "tar",
  "tokio",
- "tower-http 0.5.2",
- "urlencoding",
  "windows 0.61.3",
  "winsafe",
- "zbus",
  "zip",
+]
+
+[[package]]
+name = "maapetit-credentials"
+version = "2.7.1-maapetit.28"
+dependencies = [
+ "security-framework 3.5.1",
+ "windows 0.61.3",
+ "zbus",
 ]
 
 [[package]]
@@ -3017,9 +3084,182 @@ dependencies = [
  "chrono",
  "clap",
  "log",
+ "maapetit-aggregator",
+ "maapetit-app",
+ "maapetit-config",
  "maapetit-core",
+ "maapetit-maa",
+ "maapetit-platform",
+ "maapetit-storage",
+ "maapetit-telemetry",
+ "maapetit-web",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "maapetit-hdr"
+version = "2.7.1-maapetit.28"
+dependencies = [
+ "libloading 0.8.9",
+ "log",
+ "maa-framework",
+ "serde",
+ "serde_json",
+ "windows 0.61.3",
+]
+
+[[package]]
+name = "maapetit-maa"
+version = "2.7.1-maapetit.28"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "libc",
+ "libloading 0.8.9",
+ "log",
+ "maa-framework",
+ "maapetit-config",
+ "maapetit-hdr",
+ "maapetit-platform",
+ "maapetit-storage",
+ "maapetit-telemetry",
+ "notify-rust",
+ "regex",
+ "reqwest 0.12.28",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "shell-words",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "windows 0.61.3",
+ "winsafe",
+]
+
+[[package]]
+name = "maapetit-notification"
+version = "2.7.1-maapetit.28"
+dependencies = [
+ "aes-gcm",
+ "base64 0.22.1",
+ "chrono",
+ "getrandom 0.2.17",
+ "log",
+ "maapetit-config",
+ "maapetit-credentials",
+ "maapetit-storage",
+ "qrcode",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "urlencoding",
+]
+
+[[package]]
+name = "maapetit-platform"
+version = "2.7.1-maapetit.28"
+dependencies = [
+ "log",
+ "winsafe",
+]
+
+[[package]]
+name = "maapetit-routes"
+version = "2.7.1-maapetit.28"
+dependencies = [
+ "maapetit-storage",
+ "serde_json",
+]
+
+[[package]]
+name = "maapetit-storage"
+version = "2.7.1-maapetit.28"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "maapetit-telemetry"
+version = "2.7.1-maapetit.28"
+dependencies = [
+ "image",
+ "log",
+ "maapetit-config",
+ "maapetit-storage",
+ "machine-uid",
+ "reqwest 0.12.28",
+ "semver",
+ "sentry",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sysinfo",
+ "tokio",
+ "winsafe",
+ "zip",
+]
+
+[[package]]
+name = "maapetit-update"
+version = "2.7.1-maapetit.28"
+dependencies = [
+ "bytes",
+ "flate2",
+ "futures-util",
+ "log",
+ "maapetit-config",
+ "maapetit-platform",
+ "maapetit-storage",
+ "reqwest 0.12.28",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "tokio",
+ "urlencoding",
+ "winsafe",
+ "zip",
+]
+
+[[package]]
+name = "maapetit-web"
+version = "2.7.1-maapetit.28"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "log",
+ "maapetit-account",
+ "maapetit-aggregator",
+ "maapetit-app",
+ "maapetit-assets",
+ "maapetit-config",
+ "maapetit-core",
+ "maapetit-maa",
+ "maapetit-notification",
+ "maapetit-platform",
+ "maapetit-storage",
+ "maapetit-telemetry",
+ "maapetit-update",
+ "rand 0.8.5",
+ "reqwest 0.12.28",
+ "rust-embed",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "sysinfo",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tower-http 0.5.2",
+ "windows 0.61.3",
 ]
 
 [[package]]
@@ -3178,7 +3418,20 @@ version = "2.7.1-maapetit.28"
 dependencies = [
  "base64 0.22.1",
  "log",
+ "maapetit-account",
+ "maapetit-aggregator",
+ "maapetit-app",
+ "maapetit-assets",
+ "maapetit-config",
  "maapetit-core",
+ "maapetit-maa",
+ "maapetit-notification",
+ "maapetit-platform",
+ "maapetit-routes",
+ "maapetit-storage",
+ "maapetit-telemetry",
+ "maapetit-update",
+ "maapetit-web",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -4139,9 +4392,6 @@ name = "qrcode"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
-dependencies = [
- "image",
-]
 
 [[package]]
 name = "quick-xml"
@@ -5499,6 +5749,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sys-locale"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8eab9a99a024a169fe8a903cf9d4a3b3601109bcc13bd9e3c6fff259138626c4"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "sysinfo"
 version = "0.32.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6203,6 +6462,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "pin-project-lite",
  "tokio",
 ]
