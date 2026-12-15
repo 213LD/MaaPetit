@@ -89,6 +89,7 @@ import { LoadingScreen } from './components/app';
 import { useRunResultNotifier } from '@/utils/useRunResultNotifier';
 import { useRadiantCatchNotifier } from '@/utils/useRadiantCatchNotifier';
 import { useAggregatorItemSubscriptionNotifier } from '@/utils/useAggregatorItemSubscriptionNotifier';
+import { useAggregatorVegetablePriceSubscriptionNotifier } from '@/utils/useAggregatorVegetablePriceSubscriptionNotifier';
 import { DebugOverlaySyncBridge } from '@/components/DebugOverlaySyncBridge';
 import { RadiantCatchAurora } from '@/components/RadiantCatchAurora';
 
@@ -207,6 +208,7 @@ function App() {
   useRunResultNotifier();
   useRadiantCatchNotifier();
   useAggregatorItemSubscriptionNotifier();
+  useAggregatorVegetablePriceSubscriptionNotifier();
   useMaaAgentLogger();
 
   useEffect(() => {
