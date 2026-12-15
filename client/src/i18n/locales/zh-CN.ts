@@ -3362,7 +3362,7 @@ export default {
           filteredSpecies: '本月「{{name}}」',
           noSpecies: '暂无识别',
           identifiedSpecies: '已累计识别 {{n}} 种鱼类',
-          filterHint: '点击下方鱼种标签可随时切换或取消筛选',
+          filterHint: '单击鱼种标签查看生物手册详情（未收录鱼种单击筛选），双击切换或取消筛选',
         },
         empty: {
           title: '暂无钓鱼统计记录',
@@ -3417,6 +3417,8 @@ export default {
           clearFishFilter: '清除鱼种筛选',
           daySpecies: '当日钓获鱼种汇总',
           chipTitle: '{{name}} · 加权单价约 {{unit}} 碎钱（1★{{p1}} / 2★{{p2}} / 3★{{p3}}）· ×{{qty}} 约 {{total}} 碎钱',
+          chipHintMapped: '单击查看生物手册详情，双击按该鱼种筛选',
+          chipHintUnmapped: '单击按该鱼种筛选',
           unidentifiedName: '未识别名称',
         },
         sessions: {

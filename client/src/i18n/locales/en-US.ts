@@ -3433,7 +3433,7 @@ export default {
           filteredSpecies: '“{{name}}” this month',
           noSpecies: 'None identified yet',
           identifiedSpecies: '{{n}} species identified so far',
-          filterHint: 'Click a species tag below to switch or clear the filter',
+          filterHint: 'Click a species tag to view its Creature Handbook details (unlisted species filter on single click); double-click to toggle or clear the filter',
         },
         empty: {
           title: 'No fishing stats yet',
@@ -3488,6 +3488,8 @@ export default {
           clearFishFilter: 'Clear species filter',
           daySpecies: 'Species caught today',
           chipTitle: '{{name}} · weighted unit price ≈ {{unit}} coins (1★{{p1}} / 2★{{p2}} / 3★{{p3}}) · ×{{qty}} ≈ {{total}} coins',
+          chipHintMapped: 'Click to view Creature Handbook details, double-click to filter by this species',
+          chipHintUnmapped: 'Click to filter by this species',
           unidentifiedName: 'Unrecognized name',
         },
         sessions: {

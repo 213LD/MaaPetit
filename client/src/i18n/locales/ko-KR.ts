@@ -3381,7 +3381,7 @@ export default {
           filteredSpecies: '이번 달 「{{name}}」',
           noSpecies: '식별된 어종 없음',
           identifiedSpecies: '누적 {{n}}종 식별',
-          filterHint: '아래 어종 태그를 클릭해 언제든 필터를 바꾸거나 해제할 수 있습니다',
+          filterHint: '어종 태그를 클릭하면 생물 도감 상세를 엽니다(미수록 어종은 클릭으로 필터링). 더블클릭으로 필터를 전환하거나 해제합니다',
         },
         empty: {
           title: '낚시 통계 기록이 없습니다',
@@ -3436,6 +3436,8 @@ export default {
           clearFishFilter: '어종 필터 해제',
           daySpecies: '당일 어획 어종 요약',
           chipTitle: '{{name}} · 가중 단가 약 {{unit}}코인 (1★{{p1}} / 2★{{p2}} / 3★{{p3}}) · ×{{qty}} 약 {{total}}코인',
+          chipHintMapped: '클릭하여 생물 도감 상세 보기, 더블클릭하여 이 어종으로 필터링',
+          chipHintUnmapped: '클릭하여 이 어종으로 필터링',
           unidentifiedName: '이름 미인식',
         },
         sessions: {

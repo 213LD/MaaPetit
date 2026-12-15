@@ -3347,7 +3347,7 @@ export default {
           filteredSpecies: '本月「{{name}}」',
           noSpecies: '暫無識別',
           identifiedSpecies: '已累計識別 {{n}} 種魚類',
-          filterHint: '點擊下方魚種標籤可隨時切換或取消篩選',
+          filterHint: '點擊魚種標籤查看生物手冊詳情（未收錄魚種點擊篩選），雙擊切換或取消篩選',
         },
         empty: {
           title: '暫無釣魚統計紀錄',
@@ -3402,6 +3402,8 @@ export default {
           clearFishFilter: '清除魚種篩選',
           daySpecies: '當日釣獲魚種彙總',
           chipTitle: '{{name}} · 加權單價約 {{unit}} 碎錢（1★{{p1}} / 2★{{p2}} / 3★{{p3}}）· ×{{qty}} 約 {{total}} 碎錢',
+          chipHintMapped: '點擊查看生物手冊詳情，雙擊按該魚種篩選',
+          chipHintUnmapped: '點擊按該魚種篩選',
           unidentifiedName: '未識別名稱',
         },
         sessions: {

@@ -3393,7 +3393,7 @@ export default {
           filteredSpecies: '今月の「{{name}}」',
           noSpecies: '識別なし',
           identifiedSpecies: '累計 {{n}} 種の魚を識別済み',
-          filterHint: '下の魚種タグをクリックすると、いつでも切り替え・解除できます',
+          filterHint: '魚種タグをクリックすると生物図鑑の詳細を表示します（未収録の魚種はクリックで絞り込み）。ダブルクリックで絞り込みの切替・解除を行います',
         },
         empty: {
           title: '釣り統計の記録はまだありません',
@@ -3448,6 +3448,8 @@ export default {
           clearFishFilter: '魚種の絞り込みを解除',
           daySpecies: '当日の釣果魚種まとめ',
           chipTitle: '{{name}} · 加重単価 約 {{unit}} コイン（1★{{p1}} / 2★{{p2}} / 3★{{p3}}）· ×{{qty}} 約 {{total}} コイン',
+          chipHintMapped: 'クリックで生物図鑑の詳細を表示、ダブルクリックでこの魚種に絞り込み',
+          chipHintUnmapped: 'クリックでこの魚種に絞り込み',
           unidentifiedName: '名前未識別',
         },
         sessions: {

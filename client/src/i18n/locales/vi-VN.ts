@@ -3365,7 +3365,7 @@ export default {
           filteredSpecies: '“{{name}}” tháng này',
           noSpecies: 'Chưa nhận dạng',
           identifiedSpecies: 'Đã nhận dạng tổng {{n}} loài cá',
-          filterHint: 'Bấm thẻ loài cá bên dưới để đổi hoặc bỏ lọc bất cứ lúc nào',
+          filterHint: 'Bấm thẻ loài cá để xem chi tiết Sổ sinh vật (loài chưa có trong sổ sẽ lọc khi bấm một lần); nhấp đúp để bật/tắt hoặc bỏ lọc',
         },
         empty: {
           title: 'Chưa có thống kê câu cá',
@@ -3420,6 +3420,8 @@ export default {
           clearFishFilter: 'Bỏ lọc loài cá',
           daySpecies: 'Tổng hợp loài cá câu được trong ngày',
           chipTitle: '{{name}} · đơn giá bình quân ≈ {{unit}} xu (1★{{p1}} / 2★{{p2}} / 3★{{p3}}) · ×{{qty}} ≈ {{total}} xu',
+          chipHintMapped: 'Bấm để xem chi tiết Sổ sinh vật, nhấp đúp để lọc theo loài cá này',
+          chipHintUnmapped: 'Bấm để lọc theo loài cá này',
           unidentifiedName: 'Chưa nhận dạng tên',
         },
         sessions: {
