@@ -206,6 +206,143 @@ class FetchAndCliTests(unittest.TestCase):
             self.assertIn("FAIL", summary)
             self.assertIn("client/src/components/Toolbar.tsx", summary)
 
+    def test_format_status_description_truncates_to_140_chars(self) -> None:
+        long_result = mod.CheckResult(
+            passed=True,
+            status="exempt_directive",
+            summary="Exempted via PR description:\n" + ("x" * 200),
+        )
+        desc = mod.format_status_description(long_result)
+        self.assertLessEqual(len(desc), 140)
+        self.assertNotIn("\n", desc)
+        self.assertTrue(desc.endswith("..."))
+
+    def test_publish_commit_status_posts_expected_payload(self) -> None:
+        captured: dict[str, object] = {}
+
+        class _FakeResp:
+            def __enter__(self) -> _FakeResp:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def read(self) -> bytes:
+                return b"{}"
+
+        def _fake_urlopen(req: object, timeout: int = 30) -> _FakeResp:
+            captured["url"] = getattr(req, "full_url")
+            captured["method"] = getattr(req, "get_method")()
+            captured["body"] = json.loads(getattr(req, "data").decode("utf-8"))
+            captured["timeout"] = timeout
+            return _FakeResp()
+
+        result = mod.CheckResult(
+            passed=True,
+            status="has_screenshots",
+            summary="Detected 2 screenshot(s) in PR description.",
+        )
+        with mock.patch.object(mod.urllib.request, "urlopen", side_effect=_fake_urlopen):
+            mod.publish_commit_status(
+                "architect9331",
+                "MaaPetit",
+                "abcdef1234567890",
+                "tok",
+                result=result,
+                target_url="https://github.com/architect9331/MaaPetit/actions/runs/42",
+            )
+
+        self.assertEqual(
+            captured["url"],
+            "https://api.github.com/repos/architect9331/MaaPetit/statuses/abcdef1234567890",
+        )
+        self.assertEqual(captured["method"], "POST")
+        self.assertEqual(
+            captured["body"],
+            {
+                "state": "success",
+                "context": "Frontend Screenshot Check",
+                "description": "Detected 2 screenshot(s) in PR description.",
+                "target_url": "https://github.com/architect9331/MaaPetit/actions/runs/42",
+            },
+        )
+
+    def test_main_publishes_commit_status_on_pull_request_target(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            event_path = Path(tmp) / "event.json"
+            summary_path = Path(tmp) / "summary.md"
+            event_path.write_text(
+                json.dumps(
+                    {
+                        "pull_request": {
+                            "number": 601,
+                            "draft": False,
+                            "head": {"sha": "f1aa416c39123fc6f763596c454d69de7b5d3e32"},
+                            "body": "no-ui-change: state persistence only",
+                            "labels": [],
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env = {
+                "GITHUB_EVENT_PATH": str(event_path),
+                "GITHUB_EVENT_NAME": "pull_request_target",
+                "GITHUB_REPOSITORY": "architect9331/MaaPetit",
+                "GITHUB_TOKEN": "fake-token",
+                "GITHUB_SERVER_URL": "https://github.com",
+                "GITHUB_RUN_ID": "998877",
+                "GITHUB_STEP_SUMMARY": str(summary_path),
+            }
+            with (
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch.object(mod, "fetch_pr_files", return_value=["client/src/App.tsx"]),
+                mock.patch.object(mod, "publish_commit_status") as publish_mock,
+            ):
+                rc = mod.main()
+
+            self.assertEqual(rc, 0)
+            publish_mock.assert_called_once()
+            args, kwargs = publish_mock.call_args
+            self.assertEqual(args[:3], ("architect9331", "MaaPetit", "f1aa416c39123fc6f763596c454d69de7b5d3e32"))
+            self.assertTrue(kwargs["result"].passed)
+            self.assertEqual(
+                kwargs["target_url"],
+                "https://github.com/architect9331/MaaPetit/actions/runs/998877",
+            )
+
+    def test_main_does_not_publish_commit_status_on_pull_request_event(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            event_path = Path(tmp) / "event.json"
+            event_path.write_text(
+                json.dumps(
+                    {
+                        "pull_request": {
+                            "number": 601,
+                            "draft": True,
+                            "head": {"sha": "f1aa416c39123fc6f763596c454d69de7b5d3e32"},
+                            "body": "",
+                            "labels": [],
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env = {
+                "GITHUB_EVENT_PATH": str(event_path),
+                "GITHUB_EVENT_NAME": "pull_request",
+                "GITHUB_REPOSITORY": "architect9331/MaaPetit",
+                "GITHUB_TOKEN": "fake-token",
+            }
+            with (
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch.object(mod, "publish_commit_status") as publish_mock,
+            ):
+                rc = mod.main()
+
+            self.assertEqual(rc, 0)
+            publish_mock.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

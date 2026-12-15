@@ -1,7 +1,8 @@
 """Verify that pull requests touching frontend UI include screenshots in the PR body.
 
 Uses only the Python standard library so it runs directly inside GitHub Actions
-with read-only permissions (safe for fork pull requests).
+with minimal permissions (safe for fork pull requests under pull_request_target:
+only checks out trusted base-branch scripts and reports a commit status on head.sha).
 """
 from __future__ import annotations
 
@@ -31,6 +32,8 @@ NON_UI_SUFFIXES = (
 )
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif")
 BADGE_HOSTS = frozenset({"img.shields.io", "shields.io", "badgen.net"})
+STATUS_CONTEXT = "Frontend Screenshot Check"
+MAX_STATUS_DESCRIPTION_LEN = 140
 
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _FENCED_CODE_RE = re.compile(r"(?m)^[ \t]*(```|~~~).*?^[ \t]*\1[ \t]*$", re.DOTALL)
@@ -271,6 +274,58 @@ def format_markdown_report(result: CheckResult) -> str:
     return "\n".join(lines)
 
 
+def format_status_description(result: CheckResult) -> str:
+    """Format a single-line commit status description within GitHub's 140-char limit."""
+    text = " ".join(result.summary.split())
+    if len(text) <= MAX_STATUS_DESCRIPTION_LEN:
+        return text
+    return text[: MAX_STATUS_DESCRIPTION_LEN - 3].rstrip() + "..."
+
+
+def publish_commit_status(
+    owner: str,
+    repo: str,
+    head_sha: str,
+    token: str,
+    *,
+    result: CheckResult,
+    api_url: str = "https://api.github.com",
+    target_url: str | None = None,
+    context: str = STATUS_CONTEXT,
+) -> None:
+    """Report check outcome as a GitHub commit status on the PR head SHA."""
+    base_url = api_url.rstrip("/")
+    url = f"{base_url}/repos/{owner}/{repo}/statuses/{urllib.parse.quote(head_sha, safe='')}"
+    payload: dict[str, str] = {
+        "state": "success" if result.passed else "failure",
+        "context": context,
+        "description": format_status_description(result),
+    }
+    if target_url:
+        payload["target_url"] = target_url
+
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json; charset=utf-8",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "MaaPetit-PR-Frontend-Screenshot-Check",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            resp.read()
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(
+            f"GitHub API HTTP {exc.code} while posting commit status for {head_sha[:12]}: {detail}"
+        ) from exc
+
+
 def write_step_summary(markdown: str, summary_path: str | None = None) -> None:
     target = summary_path if summary_path is not None else os.environ.get("GITHUB_STEP_SUMMARY")
     if not target:
@@ -281,9 +336,12 @@ def write_step_summary(markdown: str, summary_path: str | None = None) -> None:
 
 def main() -> int:
     event_path_str = os.environ.get("GITHUB_EVENT_PATH")
+    event_name = os.environ.get("GITHUB_EVENT_NAME", "")
     repository = os.environ.get("GITHUB_REPOSITORY", "")
     token = os.environ.get("GITHUB_TOKEN", "")
     api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+    server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+    run_id = os.environ.get("GITHUB_RUN_ID", "").strip()
 
     if not event_path_str:
         print("::error::GITHUB_EVENT_PATH is not set.", file=sys.stderr)
@@ -303,6 +361,8 @@ def main() -> int:
         for item in raw_labels
         if isinstance(item, dict) and isinstance(item.get("name"), str)
     ]
+    raw_head = pr.get("head")
+    head_sha = raw_head.get("sha", "").strip() if isinstance(raw_head, dict) and isinstance(raw_head.get("sha"), str) else ""
 
     if is_draft:
         result = evaluate_pr(changed_files=[], body=body, labels=labels, is_draft=True)
@@ -326,6 +386,20 @@ def main() -> int:
     report = format_markdown_report(result)
     print(report)
     write_step_summary(report)
+
+    if event_name == "pull_request_target" and head_sha and "/" in repository and token:
+        owner, repo = repository.split("/", 1)
+        target_url = f"{server_url}/{repository}/actions/runs/{run_id}" if run_id else None
+        publish_commit_status(
+            owner,
+            repo,
+            head_sha,
+            token,
+            result=result,
+            api_url=api_url,
+            target_url=target_url,
+        )
+
     if not result.passed:
         print(
             "::error::Frontend files changed without UI screenshots in the PR description. "
