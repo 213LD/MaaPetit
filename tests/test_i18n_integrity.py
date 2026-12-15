@@ -9,9 +9,11 @@ ROOT = Path(__file__).resolve().parents[1]
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 TRANSLATABLE_FIELDS = {"welcome", "description", "contact", "label", "pattern_msg", "min_filled_msg"}
 LOCALE_ENTRY_RE = re.compile(
-    r"""^[ \t]*(?:(?P<key>[\w$]+|"[\w$]+"|'[\w$]+'):\s*"""
+    # A locale may define several sibling fields on one line. Consume quoted
+    # values whole so braces and commas in translations stay inside the value.
+    r"""(?:^|(?<=[{,]))[ \t]*(?:(?P<key>[\w$]+|"[\w$]+"|'[\w$]+'):\s*"""
     r"""(?:(?P<object>\{)|(?P<value>'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"))"""
-    r"""|(?P<end>\}),?[ \t]*$)""",
+    r""")|(?P<end>\})(?=,|[ \t]*$)""",
     re.MULTILINE,
 )
 INTERPOLATION_RE = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
@@ -23,6 +25,15 @@ def _client_locale_placeholders(locale: str) -> dict[str, list[str]]:
 
 def _client_locale_values(locale: str) -> dict[str, str]:
     source = (ROOT / f"client/src/i18n/locales/{locale}.ts").read_text(encoding="utf-8")
+    # Include the notification namespace spread into the main locale object.
+    if "...notifications," in source:
+        module = ROOT / f"client/src/i18n/locales/notifications/{locale}.ts"
+        fields = module.read_text(encoding="utf-8").strip().removeprefix("export default {").removesuffix("};")
+        source = source.replace("...notifications,", fields)
+    return _locale_fields(source)
+
+
+def _locale_fields(source: str) -> dict[str, str]:
     path: list[str] = []
     translations: dict[str, str] = {}
     # The locale modules contain nested objects with string leaves.
@@ -60,6 +71,19 @@ def _collect_dollar_keys(node, found: set[str], raw_cjk: list[tuple[str, str]], 
 
 
 class I18nIntegrityTests(unittest.TestCase):
+    def test_inline_fields_do_not_capture_following_siblings(self):
+        fields = _locale_fields(
+            'notification: { status: { ok: "OK, {{count}}", failed: "Failed" }, title: "Title" },'
+        )
+        self.assertEqual(
+            fields,
+            {
+                "notification.status.ok": '"OK, {{count}}"',
+                "notification.status.failed": '"Failed"',
+                "notification.title": '"Title"',
+            },
+        )
+
     def test_client_locales_match_keys_and_interpolations(self):
         reference = _client_locale_placeholders("zh-CN")
         self.assertIn("logs.messages.scheduleStarted", reference)

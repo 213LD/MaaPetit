@@ -68,6 +68,29 @@ describe('external notification config migration and normalization', () => {
     expect(optedOut.delivery.sendOnRadiantCatch).toBe(false);
   });
 
+  it.each([undefined, true, false])('round trips radiant preference %s without changing a locked channel', initial => {
+    const locked = [{
+      field: 'headers', reason: 'keyMissing',
+      scope: { kind: 'externalNotification', channelId: 'stable', index: 0 },
+    }] as const;
+    const configs = [{
+      id: 'stable', type: 'customWebhook' as const, url: 'https://example.invalid',
+      headers: 'enc:v2:fixture', body: '{}', enabled: false,
+    }];
+    const delivery = { ...defaultExternalNotificationSettings.delivery };
+    if (initial === undefined) delete delivery.sendOnRadiantCatch;
+    else delivery.sendOnRadiantCatch = initial;
+    const loaded = loadExternalNotificationSettings({ externalNotification: { delivery, configs } }, undefined, locked);
+    expect(loaded.delivery.sendOnRadiantCatch).toBe(initial !== false);
+    for (const value of [initial !== false, initial === false]) {
+      loaded.delivery.sendOnRadiantCatch = value;
+      const saved = serializeExternalNotificationSettings(loaded, locked);
+      const restored = loadExternalNotificationSettings({ externalNotification: saved }, undefined, locked);
+      expect(restored.configs).toEqual(configs);
+      expect(restored.delivery).toEqual({ ...delivery, sendOnRadiantCatch: value });
+    }
+  });
+
   it('preserves the order and delivery preferences of remaining channels', () => {
     const mixed = {
       externalNotification: {

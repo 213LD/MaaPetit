@@ -10,7 +10,7 @@ type Props = {
 
 export function ChannelAutomatic({ channel, ...props }: Props) {
   const { t } = useTranslation();
-  const label = t('notification.channelAutomatic', '是否启用');
+  const label = t('notification.channelAutomatic', '自动发送');
   return (
     <div className="flex items-center gap-2">
       <span className="text-xs text-text-secondary">{label}</span>

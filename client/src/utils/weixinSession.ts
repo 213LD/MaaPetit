@@ -3,21 +3,19 @@ import { useSyncExternalStore } from 'react';
 
 // The masked recipient is display-only. Delivery uses the opaque process handle.
 type Session = { id: string; automatic: boolean; recipient: string };
-const revoked = '微信会话已失效，请解除本地绑定后重新扫码。';
-const changed = '微信绑定已变更，请重新读取。';
-const directoryLocked = '其他进程正在使用此目录的微信绑定，请退出另一实例后重试。';
-const recoveryMessages = new Set([
-  revoked,
-  '微信绑定状态无法读写，请检查数据目录权限。',
-  directoryLocked,
-  '系统凭据库不可用或保存失败，已暂停微信通知。请解锁凭据库后重试。',
-  '微信凭据缺失或版本不兼容，已暂停发送。请检查系统凭据库或清除后重新绑定。',
-  '上次微信凭据操作未完成，已暂停发送。请清理后重新绑定。',
-  changed,
+// Convert only known host errors to UI keys. Never display raw IPC failures.
+const recoveryMessages = new Map([
+  ['微信会话已失效，请解除本地绑定后重新扫码。', 'revoked'],
+  ['微信绑定状态无法读写，请检查数据目录权限。', 'recover'],
+  ['其他进程正在使用此目录的微信绑定，请退出另一实例后重试。', 'occupied'],
+  ['系统凭据库不可用或保存失败，已暂停微信通知。请解锁凭据库后重试。', 'storage'],
+  ['微信凭据缺失或版本不兼容，已暂停发送。请检查系统凭据库或清除后重新绑定。', 'repair'],
+  ['上次微信凭据操作未完成，已暂停发送。请清理后重新绑定。', 'repair'],
+  ['微信绑定已变更，请重新读取。', 'changed'],
 ]);
-// Only display local recovery messages. Other IPC failures may contain private details.
+
 function recoveryMessage(error: unknown) {
-  return typeof error === 'string' && recoveryMessages.has(error) ? error : undefined;
+  return typeof error === 'string' ? recoveryMessages.get(error) : undefined;
 }
 
 const empty = { recipient: '', id: '', automatic: false, error: '', busy: false };
@@ -37,7 +35,11 @@ export function subscribeWeixin(listener: () => void) {
 const snapshot = () => state;
 export function useWeixinSession() {
   const session = useSyncExternalStore(subscribeWeixin, snapshot, snapshot);
-  return { ...session, locked: session.error === directoryLocked || session.error === changed };
+  const locked = session.error === 'occupied' || session.error === 'changed';
+  const problem = session.error === 'revoked' ? 'expired'
+    : locked ? 'sessionLocked'
+    : session.busy || session.error ? 'unavailable' : null;
+  return { ...session, locked, problem, canReceiveAutomatically: recipientFor(session, true) !== null };
 }
 export function setWeixinSession(id: string, automatic = false, recipient = '') {
   publish({ ...empty, id, automatic, recipient });
@@ -45,18 +47,22 @@ export function setWeixinSession(id: string, automatic = false, recipient = '') 
 export function isWeixinLab() {
   return import.meta.env.VITE_CLAWBOT_LAB === '1';
 }
+function recipientFor(session: typeof state, automatic: boolean) {
+  if (isWeixinLab() || !session.id) return null;
+  if (automatic && (session.busy || !session.automatic)) return null;
+  return { type: 'clawbotLive', id: session.id };
+}
 export function currentWeixin() {
-  return !isWeixinLab() && state.id
-    ? { type: 'clawbotLive', id: state.id } : null;
+  return recipientFor(state, false);
 }
 export function automaticWeixin() {
-  return !state.busy && state.automatic ? currentWeixin() : null;
+  return recipientFor(state, true);
 }
 
 export function handleWeixinResult(result: { id: string; type: string; safeErrorCode: string | null }) {
   if (result.type !== 'clawbotLive' || result.id !== state.id) return;
-  const error = result.safeErrorCode === 'weixin_revoked' ? revoked
-    : result.safeErrorCode === 'weixin_changed' ? changed : undefined;
+  const error = result.safeErrorCode === 'weixin_revoked' ? 'revoked'
+    : result.safeErrorCode === 'weixin_changed' ? 'changed' : undefined;
   if (!error) return;
   // A completed write can reach the UI after the old channel's last delivery result.
   if (inFlight?.snapshot === state) inFlight.invalidation = error;
@@ -92,7 +98,7 @@ async function update(operation: () => Promise<Session | ExpiredCandidate | null
     return true;
   } catch (error) {
     if (state !== pending.snapshot) return false;
-    publish({ ...empty, error: recoveryMessage(error) ?? '无法确认本机绑定状态，微信通知已暂停。请检查系统凭据库和目录权限，退出其他实例后重新读取。上次修改可能未保存。' });
+    publish({ ...empty, error: recoveryMessage(error) ?? 'recover' });
     return false;
   } finally {
     if (inFlight === pending) inFlight = undefined;

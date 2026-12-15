@@ -1,3 +1,4 @@
+import { useOptionalShell } from './shell/ShellContext';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
@@ -82,7 +83,8 @@ export default function AggregatorPage() {
   const [serverSearchFallback, setServerSearchFallback] = useState(false);
   const [page, setPage] = useState(1), [limit, setLimit] = useState(24), [crop, setCrop] = useState(''), [flower, setFlower] = useState(''), [habitat, setHabitat] = useState(false), [order, setOrder] = useState<'asc' | 'desc'>('desc');
   const [view, setView] = useState<AggregatorViewMode>(loadSavedViewMode), [hiddenIds, setHiddenIds] = useState(getHiddenConsignmentIds), [offerIds, setOfferIds] = useState(getMyWantedOfferIds);
-  const [favorites, setFavorites] = useState(loadAggregatorFavorites), [activePanel, setActivePanel] = useState<AggregatorPanel>('channel');
+  const initialPanel = useOptionalShell()?.aggregatorInitialPanel;
+  const [favorites, setFavorites] = useState(loadAggregatorFavorites), [activePanel, setActivePanel] = useState<AggregatorPanel>(isDesktopRuntime && initialPanel ? initialPanel : 'channel');
   const [subscriptionInitialItemName, setSubscriptionInitialItemName] = useState('');
   const [subscriptions, setSubscriptions] = useState(loadAggregatorItemSubscriptions);
   const [priceSubscriptions, setPriceSubscriptions] = useState(loadAggregatorVegetablePriceSubscriptions);

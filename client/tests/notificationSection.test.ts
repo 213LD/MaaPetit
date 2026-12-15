@@ -1,28 +1,62 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
+import { inspectChannel } from '@/notifications/channel';
+import { reportPreview, catchPreviewLanguage } from '@/notifications/reportPreview';
 import { NotificationSection } from '@/components/settings/NotificationSection';
 import { defaultExternalNotificationSettings } from '@/types/config';
 
 const settings = vi.hoisted(() => ({
+  desktop: true,
+  body: '{}',
+  tasks: false,
   webhook: false,
+  locked: false,
+  special: undefined as boolean | undefined,
   markdown: false,
   detailLevel: 'detailed' as 'detailed' | 'compact',
 }));
 
+function patrol(id: string, minutes: string) {
+  return {
+    taskName: 'fishing_coastal', id,
+    optionValues: {
+      CoastalFishing_IntervalNotify: { type: 'switch', value: true },
+      CoastalFishing_IntervalMinutes: { type: 'input', values: { minutes } },
+    },
+  };
+}
+
 vi.mock('@/utils/paths', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/utils/paths')>(),
-  isTauri: () => true,
+  isTauri: () => settings.desktop,
 }));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t(key: string, options?: { name?: string; minutes?: number }) {
+      if (key === 'notification.addChannel') return '添加' + options?.name;
+      return options?.minutes ? key + ' ' + options.minutes : key;
+    },
+  }),
 }));
 
 vi.mock('@/stores/appStore', async () => {
   const { defaultExternalNotificationSettings } = await import('@/types/config');
   return {
     useAppStore: (select: (state: unknown) => unknown) => select({
+      activeInstanceId: 'current',
+      instances: settings.tasks ? [
+        { id: 'other', selectedTasks: [patrol('other', '90')] },
+        { id: 'current', selectedTasks: [
+          patrol('first', '30'), patrol('second', '60'), patrol('invalid', '0'),
+          { taskName: 'fishing_inland_lake', id: 'pond', optionValues: {} },
+        ] },
+      ] : [],
+      lockedSecrets: settings.locked ? [{
+        field: 'headers', reason: 'keyMissing',
+        scope: { kind: 'externalNotification', channelId: 'second', index: 1 },
+      }] : [],
       notificationDeliveryHistory: {
         generation: 0, pendingTests: new Map(), channels: {},
         latest: settings.webhook ? { at: 0, source: 'test', results: [] } : null,
@@ -32,9 +66,9 @@ vi.mock('@/stores/appStore', async () => {
           { id: 'sample', type: 'qqBot', appId: '', appSecret: '', userOpenid: '', format: 'markdown' },
         ] : settings.webhook ? ['first', 'second'].map((id) => ({
           id, type: 'customWebhook', enabled: id === 'second',
-          url: `https://user:private@example.org/private/${id}?token=private`, headers: '', body: '',
+          url: settings.desktop ? `https://user:private@example.org/private/${id}?token=private` : '', headers: '', body: settings.body,
         })) : [],
-        delivery: { ...defaultExternalNotificationSettings.delivery, detailLevel: settings.detailLevel },
+        delivery: { ...defaultExternalNotificationSettings.delivery, enable: !settings.desktop, sendOnRadiantCatch: settings.special, detailLevel: settings.detailLevel },
       },
     }),
   };
@@ -78,11 +112,15 @@ it('keeps fishing statistics enabled in both detail modes', () => {
   expect(compactToggle).toContain('aria-checked="true"');
   expect(compactToggle).not.toContain('disabled=""');
   expect(activeDetailLabel(compact)).toBe('notificationReport.detailCompact');
+  expect(compact).not.toContain('失败任务序号');
+  expect(compact).toContain('抛竿 12 · 渔获 8');
   expect(compact).not.toContain('<select');
   expect(compact).not.toContain('type="checkbox"');
 
   settings.detailLevel = 'detailed';
   const detailed = renderToStaticMarkup(createElement(NotificationSection));
+  expect(detailed).toContain('MaaPetit · 定时 · 任务失败\n用时 612s · 成功 1/2\n失败任务序号 [2]');
+  expect(detailed).toContain('aggregator.priceSubscriptions.title');
   const detailedToggle = fishingToggle(detailed);
   expect(detailedToggle).toBeDefined();
   expect(detailedToggle).toContain('aria-checked="true"');
@@ -96,7 +134,9 @@ it('marks the chosen QQ format and shows its experimental preview', () => {
     const markup = renderToStaticMarkup(createElement(NotificationSection));
     expect(markup).toMatch(/aria-pressed="true"[^>]*>Markdown [(]β[)]/);
     expect(markup).toContain('notification.qqExperiment');
-    expect(markup).toContain('🎣');
+    expect(markup).toContain('QQ Markdown');
+    expect(markup).toContain('Webhook JSON');
+    expect(markup.match(/<pre /g)).toHaveLength(1);
   } finally {
     settings.markdown = false;
   }
@@ -107,7 +147,7 @@ it('exposes the offline lab only in explicit validation builds', () => {
     for (const flag of [undefined, '0', '1']) {
       vi.stubEnv('VITE_CLAWBOT_LAB', flag);
       const markup = renderToStaticMarkup(createElement(NotificationSection));
-      expect(markup.includes('添加微信 ClawBot（实验性功能）')).toBe(flag !== '1');
+      expect(markup.includes('添加notification.wxName')).toBe(flag !== '1');
       expect(markup.includes('微信 ClawBot · 离线验证')).toBe(flag === '1');
       expect(markup).not.toContain('模拟测试发送');
     }
@@ -115,3 +155,108 @@ it('exposes the offline lab only in explicit validation builds', () => {
     vi.unstubAllEnvs();
   }
 });
+
+it.each([undefined, true, false])('shows the legacy special catch preference %s independently of the master switch', value => {
+  settings.special = value;
+  try {
+    const markup = renderToStaticMarkup(createElement(NotificationSection));
+    const toggle = markup.match(/<button[^>]*aria-label="notification.special"[^>]*>/)?.[0];
+    expect(toggle).toContain(`aria-checked="${value !== false}"`);
+    expect(toggle).not.toContain('disabled');
+    expect(markup).toContain('notification.noTasks');
+    expect(markup).toContain('notification.addWarning');
+    expect(markup).toContain('notification.compatibility');
+  } finally {
+    settings.special = undefined;
+  }
+});
+
+it('hides all fields and disables testing when only the headers are locked', () => {
+  settings.webhook = settings.locked = true;
+  try {
+    const markup = renderToStaticMarkup(createElement(NotificationSection));
+    const [first, locked] = markup.match(/<article.*?<\/article>/gs)!;
+    expect(first).toContain('https://example.org');
+    expect(locked).toContain('notification.lockedChannelSummary');
+    expect(locked).not.toMatch(/example.org|private|<input|<textarea/);
+    expect(locked.match(/<button[^>]+>/g)?.every(button => button.includes('disabled'))).toBe(true);
+    expect(markup).not.toContain('notification.addWarning');
+  } finally {
+    settings.webhook = settings.locked = false;
+  }
+});
+
+it('lists each interval in the current profile, including disabled and invalid values', () => {
+  settings.tasks = true;
+  try {
+    const markup = renderToStaticMarkup(createElement(NotificationSection));
+    expect(markup).toMatch(/coastal #1.*every 30.*coastal #2.*every 60.*coastal #3.*notification.invalid.*inland_lake #1.*notification.off/s);
+    expect(markup).not.toContain('every 90');
+  } finally {
+    settings.tasks = false;
+  }
+});
+
+it('does not infer missing credentials or expose desktop-only links on the web', () => {
+  settings.desktop = false;
+  settings.webhook = true;
+  try {
+    const markup = renderToStaticMarkup(createElement(NotificationSection));
+    expect(markup).toContain('notification.channelsTitle');
+    expect(markup).toContain('notification.desktopStatus');
+    expect(markup).toContain('notification.channelAutomatic');
+    expect(markup).not.toMatch(/notification\.(missing|noTargets|receivers|manage|sendTest|setup)/);
+  } finally {
+    settings.desktop = true;
+    settings.webhook = false;
+  }
+});
+
+it('matches the host language fallback and omits disabled statistics', () => {
+  expect(reportPreview('ja-JP', 'detailed', false)).toEqual({
+    title: 'MaaPetit · Scheduled · Failed',
+    content: 'Duration 612s · Succeeded 1/2\nFailed jobs [2]',
+  });
+  expect(reportPreview('system', 'compact', false).content).toBe('用时 612s · 成功 1/2');
+});
+
+const hook = { type: 'customWebhook' as const, url: 'https://example.org/private', headers: '', body: '{"text":"{title} {content} {time}"}' };
+it.each([
+  [{ url: 'file:///private' }, 'badUrl'],
+  [{ url: 'https://' }, 'badUrl'],
+  [{ url: 'https:example.org' }, 'badUrl'],
+  [{ headers: 'broken' }, 'badHeaders'],
+  [{ headers: 'X-Test: one\nx-test: two' }, 'badHeaders'],
+  [{ headers: 'bad key: data' }, 'badHeaders'],
+  [{ headers: 'X: a\u0000b' }, 'badHeaders'],
+  [{ headers: 'X: 中文' }, 'badHeaders'],
+  [{ body: '' }, 'badBody'],
+  [{ body: '{"text":{content}}' }, 'badBody'],
+  [{ body: '[{"{title}":1}]' }, 'badBody'],
+] as const)('rejects an invalid webhook field without echoing it (%j)', (fields, issue) => {
+  expect(inspectChannel({ ...hook, ...fields })).toEqual({ issue });
+});
+
+it('accepts nested templates, CRLF and colons in header values', () => {
+  expect(inspectChannel({ ...hook, headers: 'X-Test: a:b\r\nAccept: application/json' }))
+    .toEqual({ summary: 'https://example.org' });
+});
+
+it('keeps invalid templates folded and out of manual and automatic delivery', () => {
+  settings.webhook = true;
+  settings.body = 'private-template';
+  try {
+    const html = renderToStaticMarkup(createElement(NotificationSection));
+    expect(html).toContain('notification.badBody');
+    expect(html).not.toMatch(/private|notification\.(sendTest|active)/);
+  } finally {
+    settings.webhook = false;
+    settings.body = '{}';
+  }
+});
+
+it.each(['system', 'zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR'])(
+  'uses the host catch language for %s', language => {
+    expect(catchPreviewLanguage(language)).toBe(language === 'system' ? 'zh-CN' : language);
+  },
+);

@@ -101,7 +101,8 @@ export interface ShellContextValue {
   pushBackEntry: (entry: WorkbenchBackEntry) => void;
   popBackEntry: () => void;
   clearBackStack: () => void;
-  navigateRootPage: (page: PageView) => void;
+  aggregatorInitialPanel: 'channel' | SubscriptionPanel;
+  navigateRootPage: (page: PageView, panel?: SubscriptionPanel) => void;
 
   /** Persistent portal slots for unique Toolbar & ConnectionPanel hosts. */
   toolbarSlotEl: HTMLDivElement | null;
@@ -213,8 +214,10 @@ export function ShellProvider({
     }
   }, [setCurrentPage]);
 
+  const [aggregatorInitialPanel, setAggregatorInitialPanel] = useState<'channel' | SubscriptionPanel>('channel');
   const navigateRootPage = useCallback(
-    (page: PageView) => {
+    (page: PageView, panel?: SubscriptionPanel) => {
+      setAggregatorInitialPanel(panel ?? 'channel');
       backStackRef.current = [];
       setBackStack([]);
       setFlowerJumpTarget(null);
@@ -344,6 +347,7 @@ export function ShellProvider({
       pushBackEntry,
       popBackEntry,
       clearBackStack,
+      aggregatorInitialPanel,
       navigateRootPage,
       toolbarSlotEl,
       setToolbarSlotEl,
@@ -394,6 +398,7 @@ export function ShellProvider({
       pushBackEntry,
       popBackEntry,
       clearBackStack,
+      aggregatorInitialPanel,
       navigateRootPage,
       toolbarSlotEl,
       connectionSlotEl,
@@ -414,3 +419,5 @@ export function useShell(): ShellContextValue {
 export function useOptionalShell(): ShellContextValue | null {
   return useContext(ShellContext);
 }
+
+type SubscriptionPanel = 'subscriptions' | 'priceSubscriptions';

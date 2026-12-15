@@ -1,13 +1,20 @@
+import { createInstance } from 'i18next';
+import { initReactI18next } from 'react-i18next';
+import zhCN from '@/i18n/locales/zh-CN';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
-import { VerificationCode, WeixinLive } from '@/components/settings/notification/weixin/WeixinLive';
+import { bindingPollMessage, VerificationCode, WeixinLive } from '@/components/settings/notification/weixin/WeixinLive';
 import { invoke } from '@tauri-apps/api/core';
 import { handleWeixinStartError, handleWeixinResult, restoreWeixinSession, saveWeixinAutomatic, unlinkWeixin, confirmWeixin, automaticWeixin, currentWeixin, setWeixinSession } from '@/utils/weixinSession';
 
-const history = vi.hoisted(() => ({ pendingTests: new Map<string, number>(), channels: {} as Record<string, unknown> }));
+await createInstance().use(initReactI18next).init({
+  lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } },
+});
+
+const history = vi.hoisted(() => ({ enabled: true, pendingTests: new Map<string, number>(), channels: {} as Record<string, unknown> }));
 vi.mock('@/stores/appStore', () => ({
-  useAppStore: (select: (state: unknown) => unknown) => select({ notificationDeliveryHistory: history }),
+  useAppStore: (select: (state: unknown) => unknown) => select({ notificationDeliveryHistory: history, externalNotification: { delivery: { enable: history.enabled } } }),
 }));
 
 vi.mock('@tauri-apps/api/core', async importOriginal => ({
@@ -15,6 +22,7 @@ vi.mock('@tauri-apps/api/core', async importOriginal => ({
 }));
 
 afterEach(() => {
+  history.enabled = true;
   history.channels = {};
   history.pendingTests.clear();
   vi.resetAllMocks();
@@ -26,11 +34,13 @@ it('does not start binding or expose a recipient on mount', () => {
   vi.stubEnv('VITE_CLAWBOT_LAB', '0');
   const markup = renderPanel();
   expect(markup).toContain('未绑定');
+  expect(markup).toMatch(/微信扫码.*发送校验码.*确认单聊/);
   expect(markup).toContain('微信 ClawBot（实验性功能）');
   expect(markup).toMatch(/<aside[^>]*text-left[^>]*>.*使用提醒.*隐私说明.*<\/aside>/);
   expect(markup).toContain('仅支持向微信ClawBot发送通知。');
   expect(markup).toContain('不读取微信通讯录');
-  expect(markup).toContain('配置名、定时策略名、任务结果和钓鱼统计');
+  expect(markup).toContain('任务结果、用时、钓鱼统计和鱼名');
+  expect(markup).not.toContain('定时策略名');
   expect(markup).toContain('不保存消息正文');
   expect(markup).not.toContain('>删除<');
   expect(markup).not.toMatch(/App ID|申请讨论|联系插件维护者|type="text"/);
@@ -74,7 +84,7 @@ it('keeps one channel switch before manual testing and collapses binding details
   const manual = renderPanel();
   expect(manual).toContain('微信单聊 · 本机直连');
   expect(manual.match(/role="switch"/g)).toHaveLength(1);
-  expect(manual).toContain('是否启用');
+  expect(manual).toContain('自动发送');
   expect(manual).toMatch(/aria-checked="false".*发送测试.*展开编辑/);
   expect(manual).not.toMatch(/自动发送任务报告|通知条件|钓鱼统计|解除本地绑定|>删除<|隐私说明/);
   setWeixinSession('fixture', true);
@@ -154,9 +164,9 @@ it('replaces the delivery handle only after confirmation and resets automatic de
 it('restores pending tests and shows only the current binding’s delivery feedback', () => {
   setWeixinSession('current');
   history.pendingTests.set('current', 1);
-  expect(renderPanel()).toContain('发送中…');
+  expect(renderPanel()).toContain('正在发送…');
   history.pendingTests.clear();
-  history.channels.current = { source: 'run', result: { safeErrorCode: 'weixin_candidate' } };
+  history.channels.current = { source: 'run', result: { status: 'unknown', totalSegments: null, safeErrorCode: 'weixin_candidate' } };
   expect(renderPanel()).toMatch(/role="status"[^>]*border-t[^>]*>.*请在手机上确认是否收到任务报告.*<\/div><\/article>$/);
   setWeixinSession('next');
   expect(renderPanel()).not.toContain('请在手机上确认');
@@ -194,7 +204,7 @@ it('publishes the confirmed replacement even if the old delivery is revoked duri
   finish();
   expect(await saving).toBe(true);
   expect(currentWeixin()?.id).toBe('new');
-  expect(renderPanel()).toContain('预览报告');
+  expect(renderPanel()).toContain('通知示意预览');
   expect(renderPanel()).toContain('启用后向已绑定的微信发送任务报告');
 });
 
@@ -210,3 +220,35 @@ it('keeps the previous session only when confirmation expired before writing', a
   expect(currentWeixin()).toBeNull();
   expect(retry).toHaveBeenCalledOnce();
 });
+
+it.each([[false, false], [false, true], [true, false], [true, true]])(
+  'separates binding and delivery when master=%s and WeChat=%s', (master, automatic) => {
+    history.enabled = master;
+    setWeixinSession('fixture', automatic);
+    const html = renderPanel();
+    expect(html).toContain('已绑定');
+    expect(html).toContain('发送测试');
+    expect(html.includes('mp-pill-ok')).toBe(master && automatic);
+    expect(html).toContain(master && automatic ? '自动接收' : '未开启');
+    expect(invoke).not.toHaveBeenCalled();
+  },
+);
+
+it('keeps waiting and retry notes out of wrongChat during WeChat context polling', () => {
+  expect(bindingPollMessage('context')).toBe('');
+  expect(bindingPollMessage('context', '仍在等待微信消息，无需重新扫码。')).toBe('retry');
+  expect(bindingPollMessage('context', '网络暂时中断，正在重试接收。')).toBe('retry');
+  expect(bindingPollMessage('context', '已忽略群消息，请在本人单聊中发送。')).toBe('wrongChat');
+  expect(bindingPollMessage('wait', '本次状态查询超时，正在继续等待微信确认，请勿重复扫码。')).toBe('retry');
+});
+
+it.each(['zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR'])(
+  'provides the binding and notification controls without language fallback in %s', async language => {
+    const locale = (await import(`../src/i18n/locales/${language}.ts`)).default;
+    const fields = locale.notification;
+    expect(Object.keys(fields.binding).sort()).toEqual(Object.keys(zhCN.notification.binding).sort());
+    for (const name of Object.keys(zhCN.notification)) expect(fields[name]).toBeTruthy();
+    expect(locale.aggregator.priceSubscriptions.title).toBeTruthy();
+    expect(fields.binding.details).not.toContain('定时策略名');
+  },
+);

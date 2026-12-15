@@ -1,3 +1,4 @@
+import { isChannelConfigured } from '@/notifications/channel';
 import type {
   AppSettings,
   ExternalNotificationConfig,
@@ -82,13 +83,7 @@ export function getConfiguredExternalNotificationConfigs(
   settings: ExternalNotificationSettings,
 ): ExternalNotificationConfig[] {
   if (!settings.delivery.enable) return [];
-  return settings.configs.filter((config) => {
-    if (config.enabled === false) return false;
-    if (config.type === 'qqBot') {
-      return Boolean(config.appId.trim() && config.appSecret.trim() && config.userOpenid.trim());
-    }
-    return Boolean(config.url.trim());
-  });
+  return settings.configs.filter(config => config.enabled !== false && isChannelConfigured(config));
 }
 
 function normalizeSettings(
