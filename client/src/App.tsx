@@ -86,6 +86,7 @@ import {
   showWindow,
 } from '@/utils/windowUtils';
 import { resolveRestoredWindowBounds } from '@/utils/windowBounds';
+import { loadLastPage } from '@/utils/pageMemory';
 import { LoadingScreen } from './components/app';
 import { useAggregatorItemSubscriptionNotifier } from '@/utils/useAggregatorItemSubscriptionNotifier';
 import { useAggregatorVegetablePriceSubscriptionNotifier } from '@/utils/useAggregatorVegetablePriceSubscriptionNotifier';
@@ -923,6 +924,12 @@ function App() {
       }
       log.info('加载完成, 项目:', result.interface.name);
       setLoadingState('success');
+      // 浏览器 Web 端刷新后恢复当前标签页页面；必须等 interface / 配置加载完成，
+      // 避免初始化或报错阶段被 settings / statistics 页面绕过 LoadingScreen。
+      if (!isTauri()) {
+        const lastPage = loadLastPage();
+        if (lastPage) setCurrentPage(lastPage);
+      }
       // 完成配置加载后，允许后续状态变更自动保存
       setConfigPersistenceReady(true);
       if (migratedFlows.length > 0) {
