@@ -67,14 +67,22 @@ pub async fn check_mirrorchyan_update_impl(
     let cdk = credential::get_credential_if_configured(state, CredentialKind::Cdk)?
         .filter(|value| !value.trim().is_empty());
 
-    let proxy_url = configured_proxy_url(state);
-    let client = super::download::build_http_client(
-        proxy_url.as_deref(),
-        Duration::from_secs(6),
-        Duration::from_secs(10),
-        None,
-    )
-    .map_err(|error| format!("创建 HTTP 客户端失败：{error}"))?;
+    // 优先级：用户手动配置代理最高，直接使用。
+    // 未配置手动代理时，参考 download.rs 的 Non-GitHub 下载模式：
+    // 先直连（mirrorchyan.com 是国内域名，直连更快），
+    // 直连全部失败且检测到系统代理（注册表/环境变量）时，再回退到系统代理。
+    let configured_proxy = configured_proxy_url(state);
+    let sys_proxy = if configured_proxy.is_none() {
+        super::download::detect_system_proxy_for_url(API_BASES[0])
+    } else {
+        None
+    };
+
+    let attempts: Vec<Option<&str>> = match (configured_proxy.as_deref(), sys_proxy.as_deref()) {
+        (Some(manual), _) => vec![Some(manual)],
+        (None, Some(sys)) => vec![None, Some(sys)], // 先直连，失败再用系统代理
+        (None, None) => vec![None],
+    };
 
     let normalized_version = format!("v{}", current_version.trim_start_matches(['v', 'V']));
     let channel = channel.unwrap_or_else(|| "stable".to_string());
@@ -83,57 +91,81 @@ pub async fn check_mirrorchyan_update_impl(
     let mut last_api_response: Option<Value> = None;
     let mut last_error: Option<String> = None;
 
-    for api_base in API_BASES {
-        let url = format!("{api_base}/{resource_id}/latest");
-        let mut query: Vec<(&str, String)> = vec![
-            ("current_version", normalized_version.clone()),
-            ("user_agent", user_agent.clone()),
-            ("channel", channel.clone()),
-            ("os", os_param().to_string()),
-            ("arch", arch_param().to_string()),
-        ];
-        if let Some(cdk) = cdk.as_deref() {
-            query.push(("cdk", cdk.trim().to_string()));
-        }
+    for proxy_url in attempts {
+        let client = super::download::build_http_client(
+            proxy_url,
+            Duration::from_secs(6),
+            Duration::from_secs(10),
+            None,
+        )
+        .map_err(|error| format!("创建 HTTP 客户端失败：{error}"))?;
 
-        let response = match client.get(&url).query(&query).send().await {
-            Ok(response) => response,
-            Err(error) => {
-                // 绝不把 URL 写进错误/日志：URL 里带有 CDK。
-                last_error = Some(format!(
-                    "Mirror酱连接失败：{}",
-                    error.without_url()
-                ));
-                log::warn!(
-                    "MirrorChyan API 请求失败（{}）",
-                    if url.contains("mirrorchyan.net") {
-                        "备用站"
-                    } else {
-                        "主站"
-                    }
-                );
+        let label = match proxy_url {
+            Some(p) => format!("带代理 {}", super::download::describe_proxy(p)),
+            None => "直连".to_string(),
+        };
+        log::info!("[MirrorChyan] 使用 {label} 尝试更新检查");
+
+        let mut all_failed_this_round = true;
+
+        for api_base in API_BASES {
+            let url = format!("{api_base}/{resource_id}/latest");
+            let mut query: Vec<(&str, String)> = vec![
+                ("current_version", normalized_version.clone()),
+                ("user_agent", user_agent.clone()),
+                ("channel", channel.clone()),
+                ("os", os_param().to_string()),
+                ("arch", arch_param().to_string()),
+            ];
+            if let Some(cdk) = cdk.as_deref() {
+                query.push(("cdk", cdk.trim().to_string()));
+            }
+
+            let response = match client.get(&url).query(&query).send().await {
+                Ok(response) => response,
+                Err(error) => {
+                    // 绝不把 URL 写进错误/日志：URL 里带有 CDK。
+                    last_error = Some(format!(
+                        "Mirror酱连接失败：{}",
+                        error.without_url()
+                    ));
+                    log::warn!(
+                        "[MirrorChyan] API 请求失败（{}）",
+                        if url.contains("mirrorchyan.net") {
+                            "备用站"
+                        } else {
+                            "主站"
+                        }
+                    );
+                    continue;
+                }
+            };
+
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            if !status.is_success() {
+                last_error = Some(format!("Mirror酱返回 HTTP {}", status.as_u16()));
                 continue;
             }
-        };
 
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        if !status.is_success() {
-            last_error = Some(format!("Mirror酱返回 HTTP {}", status.as_u16()));
-            continue;
+            match serde_json::from_str::<Value>(&body) {
+                Ok(value) => {
+                    if value.get("code").and_then(|code| code.as_i64()) == Some(0) {
+                        return Ok(value);
+                    }
+                    // 业务错误仍保留响应体：前端需要 code/msg/data 展示 7001-7005。
+                    last_api_response = Some(value);
+                    all_failed_this_round = false;
+                }
+                Err(_) => {
+                    last_error = Some("Mirror酱返回了无法解析的响应".to_string());
+                }
+            }
         }
 
-        match serde_json::from_str::<Value>(&body) {
-            Ok(value) => {
-                if value.get("code").and_then(|code| code.as_i64()) == Some(0) {
-                    return Ok(value);
-                }
-                // 业务错误仍保留响应体：前端需要 code/msg/data 展示 7001-7005。
-                last_api_response = Some(value);
-            }
-            Err(_) => {
-                last_error = Some("Mirror酱返回了无法解析的响应".to_string());
-            }
+        // 这一轮至少有一个站返回了有效业务响应（非全部连接失败），不再回退。
+        if !all_failed_this_round {
+            break;
         }
     }
 

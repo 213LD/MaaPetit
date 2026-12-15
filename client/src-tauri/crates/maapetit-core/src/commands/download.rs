@@ -143,10 +143,18 @@ static DOWNLOAD_CANCELLED: AtomicBool = AtomicBool::new(false);
 static CURRENT_DOWNLOAD_SESSION: AtomicU64 = AtomicU64::new(0);
 
 /// 检测当前 URL 对应的系统代理（优先读取 Windows Internet Settings，其次环境变量）。
-fn detect_system_proxy_for_url(target_url: &str) -> Option<String> {
+///
+/// 对 localhost / 127.0.0.1 等本地地址提前返回 `None`，
+/// 避免本地服务请求被注册表或环境变量劫持。
+pub(crate) fn detect_system_proxy_for_url(target_url: &str) -> Option<String> {
     let parsed = reqwest::Url::parse(target_url).ok()?;
     let scheme = parsed.scheme();
     let host = parsed.host_str()?.to_ascii_lowercase();
+
+    // 本地地址不走任何代理，避免请求被注册表或环境变量劫持。
+    if is_local_host(&host) {
+        return None;
+    }
 
     #[cfg(windows)]
     if let Some(proxy) = detect_windows_registry_proxy(scheme, &host) {
@@ -372,7 +380,7 @@ fn host_matches_no_proxy(host: &str, no_proxy: &str) -> bool {
     host_matches_proxy_override(host, no_proxy)
 }
 
-fn describe_proxy(proxy: &str) -> String {
+pub(crate) fn describe_proxy(proxy: &str) -> String {
     match reqwest::Url::parse(proxy) {
         Ok(parsed) => {
             let host = parsed.host_str().unwrap_or("");
@@ -1796,6 +1804,13 @@ mod tests {
         assert!(host_matches_no_proxy("api.github.com", ".github.com"));
         assert!(host_matches_no_proxy("api.github.com", "*"));
         assert!(!host_matches_no_proxy("mygithub.com", "github.com"));
+    }
+
+    #[test]
+    fn local_targets_skip_all_proxy_sources() {
+        for url in ["http://localhost:8080", "http://127.0.0.1:8080"] {
+            assert_eq!(detect_system_proxy_for_url(url), None, "{url}");
+        }
     }
 
     #[test]
