@@ -1,0 +1,1 @@
+- (模型与包体) 将 6 个内置视觉与 OCR 模型的权重改为 FP16 存储（图内 Cast 回 FP32 计算），并把 coastal_seg、fish_det 升级到 Opset 13；模型总体积减少约 49.6%（59.2 MB → 29.8 MB），识别精度与推理兼容保持不变。 @yayoinoyume

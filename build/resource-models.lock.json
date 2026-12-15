@@ -13,8 +13,8 @@
   "files": [
     {
       "path": "resource/model/ocr/det.onnx",
-      "sha256": "66c0f34caaf432553710fd9973a7134d8cf924db7109310c3d2562dcc39b209d",
-      "size": 9893172
+      "sha256": "d5608df1f49e7bce2373266127c0171cfb55bcd97d2937ef46db17eeabf5c2f6",
+      "size": 5000578
     },
     {
       "path": "resource/model/ocr/keys.txt",
@@ -23,8 +23,8 @@
     },
     {
       "path": "resource/model/ocr/rec.onnx",
-      "sha256": "7dcf6298d77d2a6eb44c1ebeed990826ca895a9c68d955a3eace00763d052949",
-      "size": 21146753
+      "sha256": "3095a0b67a50723faaa977eda5694e1c560fa472d3f4972787dff6943986fdd9",
+      "size": 10627354
     }
   ]
 }

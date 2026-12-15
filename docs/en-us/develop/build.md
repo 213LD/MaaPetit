@@ -158,6 +158,18 @@ Optional parameters on `scripts/build.ps1`:
 
 OCR assets in `resource/model/ocr/` (`det.onnx`, `rec.onnx`, `keys.txt`, PP-OCRv6 small from `MaaCommonAssets`) are checked against byte sizes and SHA-256 digests in `build/resource-models.lock.json`. If you update any OCR file, update `build/resource-models.lock.json` and `THIRD_PARTY_NOTICES.md` together.
 
+### Bundled Model Conversion & Validation (`scripts/optimize_onnx_models.py`)
+
+All six ONNX models under `resource/model/` use Opset >= 13 with FP16-B weight storage (FP16 weights plus in-graph `Cast(to=FLOAT)`, while compute and I/O stay FP32). After replacing or re-exporting a model, run from the repository root:
+
+```bash
+uv sync
+uv run python scripts/optimize_onnx_models.py --in-place --update-lock
+uv run python scripts/optimize_onnx_models.py --check
+```
+
+`--check` verifies the Opset floor, FP32 I/O, `Conv.kernel_shape`, Cast coverage for FP16-B, and conversion idempotency; commit the models and `build/resource-models.lock.json` only after every model reports `PASS`. `--validate-runtime` requires a usable ONNX Runtime or `cv2.dnn` backend and fails when neither can produce reference evidence.
+
 ## Build Caches, Licenses & Clean-Machine Prerequisites
 
 - **Ignored build workspaces**: `.build/` (including `.build/downloads/` and `.build/runtime/`) and `artifacts/` are excluded by `.gitignore`. Packaging staging directories are removed automatically on completion.

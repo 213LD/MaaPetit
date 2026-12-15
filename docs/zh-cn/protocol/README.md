@@ -7,7 +7,7 @@
 | 文档 | 覆盖范围 | 对应源码与资源位置 |
 | --- | --- | --- |
 | [Interface 与任务配置](interface-schema.md) | MaaFramework ProjectInterface v2 主清单、分片导入、多语言 `$key` 解析、全量任务/预设/选项表与开发隐藏组规则 | `interface.json`、`tasks/*.json`、`options/*.json`、`resource/i18n/*.json` |
-| [Pipeline 与模型约定](pipeline-schema.md) | `resource/pipeline/*.json` 节点约定、`pipeline_override` 参数注入、自定义 Action / Recognition 注册表与 6 个模型文件清单 | `resource/pipeline/`、`resource/model/`、`build/resource-models.lock.json`、`agent/registration.py` |
+| [Pipeline 与模型约定](pipeline-schema.md) | `resource/pipeline/*.json` 节点约定、`pipeline_override` 参数注入、自定义 Action / Recognition 注册表与 7 个模型文件清单 | `resource/pipeline/`、`resource/model/`、`build/resource-models.lock.json`、`agent/registration.py` |
 | [MCP 工具协议](mcp-protocol.md) | 本地 stdio JSON-RPC 2.0 传输、只读与 `--allow-write` 权限边界、8 个 MCP 工具的入参与返回结构、原子写入与备份机制 | `ai/mcp_server.py`、`ai/skills/maapetit-setup/`、`config/mxu-MaaPetit.json` |
 
 ## 三层契约协作关系
