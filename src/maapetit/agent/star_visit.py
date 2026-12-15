@@ -99,11 +99,7 @@ def filled_cells(frame: Frame, paste: Point, visit: Point) -> int:
 def _local_ocr():
     folder = RESOURCE / "model/ocr"
     keys = [""] + (folder / "keys.txt").read_text(encoding="utf8").splitlines() + [" "]
-    return create_ort_session(
-        (folder / "rec.onnx").read_bytes(),
-        intra_op_threads=2,
-        model_id="ocr/rec",
-    ), keys
+    return create_ort_session((folder / "rec.onnx").read_bytes(), intra_op_threads=2), keys
 
 
 def _matches_target(cells: list[Frame], code: str) -> bool:
