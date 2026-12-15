@@ -8,7 +8,10 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('@/utils/logger', () => {
   const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-  return { loggers: new Proxy({}, { get: () => logger }) };
+  return {
+    createLogger: () => logger,
+    loggers: new Proxy({}, { get: () => logger }),
+  };
 });
 
 vi.mock('@/utils/paths', async (importOriginal) => ({
