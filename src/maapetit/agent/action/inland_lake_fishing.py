@@ -117,6 +117,7 @@ from maapetit.agent.inland_fishing_vision import (
     SKIP_ZONE_TTL_S,
     SkipZone,
     detect_inland_bobber,
+    detect_inland_bobber_ripple,
     detect_inland_fish_shadows,
     filter_castable_inland_fishes,
     infer_cancel_hint,
@@ -166,6 +167,7 @@ PATROL_TICK_S: float = 0.12
 STEP_UNIT_S: float = 0.24
 FISH_CONFIRM_SETTLE_S: float = 0.12
 FISH_CONFIRM_MATCH_PX: float = 95.0
+RIPPLE_CHECK_AFTER_S: float = 1.0  # Skip the initial splash as the cast lands.
 ESCAPE_CHECK_AFTER_S: float = 2.6
 ESCAPE_EMPTY_CHECK_AFTER_S: float = 11.5
 ESCAPE_STALE_CHECK_AFTER_S: float = 7.5
@@ -918,13 +920,16 @@ def _make_inland_escape_checker(
     `water_mask` whenever available (falling back to `drop_xy`), so even a false-positive reticle
     hit with a drifted `drop_xy` retracts quickly (~3.4–3.8 s) instead of waiting out the full
     bite timeout. Tightens the required proximity radius after `ESCAPE_STALE_CHECK_AFTER_S` so
-    unalerted fish lingering ~80–105 px away also retract cleanly.
+    unalerted fish lingering ~80–105 px away also retract cleanly. Once a ripple is seen at
+    the confirmed bobber, leave this cast to the normal bite detector and timeout.
     """
     no_fish_streak = 0
     last_check_at: float | None = None
     prev_nearest_dist: float | None = None
     anchored_bobber_xy: tuple[int, int] | None = None
     pending_bobber_xy: tuple[int, int] | None = None
+    ripple_seen = False
+    next_ripple_at = RIPPLE_CHECK_AFTER_S
 
     def _reset() -> None:
         nonlocal no_fish_streak, prev_nearest_dist
@@ -933,14 +938,20 @@ def _make_inland_escape_checker(
 
     def _check(frame: Frame, now_b: float, bite_start: float) -> bool:
         nonlocal no_fish_streak, last_check_at, prev_nearest_dist, anchored_bobber_xy, pending_bobber_xy
-        if drop_xy is None and anchored_bobber_xy is None and segment_frame is None:
+        nonlocal ripple_seen, next_ripple_at
+        if ripple_seen or (drop_xy is None and segment_frame is None):
             return False
         elapsed = now_b - bite_start
+        # Sample before the first fish check, then reuse each fish check's segmentation.
+        # Do not delay a scheduled escape check or skip its final frame.
         if elapsed < ESCAPE_CHECK_AFTER_S:
+            if segment_frame is None or elapsed < next_ripple_at:
+                return False
+            next_ripple_at = elapsed + 0.25
+        elif last_check_at is not None and (now_b - last_check_at) < ESCAPE_CHECK_INTERVAL_S:
             return False
-        if last_check_at is not None and (now_b - last_check_at) < ESCAPE_CHECK_INTERVAL_S:
-            return False
-        last_check_at = now_b
+        else:
+            last_check_at = now_b
 
         water_mask: Frame | None = None
         water_px = 0
@@ -968,6 +979,14 @@ def _make_inland_escape_checker(
                         else:
                             pending_bobber_xy = cand
 
+                if anchored_bobber_xy is not None and detect_inland_bobber_ripple(frame, water_mask, anchored_bobber_xy):
+                    ripple_seen = True
+                    if runtime is not None:
+                        runtime.log(f"浮漂周围检测到水波纹（{elapsed:.1f}s），本竿不再按鱼影游走提前收竿，继续等咬钩。", detail=True)
+                    return False
+
+        if elapsed < ESCAPE_CHECK_AFTER_S:
+            return False
         ref_xy = anchored_bobber_xy if anchored_bobber_xy is not None else drop_xy
         if ref_xy is None:
             return False

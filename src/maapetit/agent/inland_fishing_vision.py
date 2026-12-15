@@ -54,6 +54,13 @@ SKIP_ZONE_OUT_OF_RANGE_TTL_S: float = 8.0
 AHEAD_CANCEL_HALF_W_PX: float = 90.0
 AHEAD_CANCEL_MAX_Y_PX: float = 380.0
 
+# 浮漂周围水波纹：亮白色环带（低饱和、高亮度）落在浮漂外侧的窄环内。
+_RIPPLE_INNER_RADIUS_PX: float = 14.0
+_RIPPLE_OUTER_RADIUS_PX: float = 45.0
+_RIPPLE_WHITE_S_MAX: int = 120
+_RIPPLE_WHITE_V_MIN: int = 140
+_RIPPLE_MIN_RATIO: float = 0.11
+
 SkipZone = tuple[float, float, float]  # (cx, cy, expire_at_monotonic)
 
 
@@ -460,6 +467,56 @@ def detect_inland_bobber(
             best_xy = (int(round(cx)), int(round(cy)))
     return best_xy
 
+
+def detect_inland_bobber_ripple(
+    bgr: Frame,
+    water_mask: Frame | None,
+    bobber_xy: tuple[int, int],
+) -> bool:
+    """Detect bright water-ripple rings around the floating bobber.
+
+    The bobber itself is excluded by the inner radius; only bright, low-saturation
+    pixels on water inside the surrounding annulus count toward the ripple score.
+    """
+    if (
+        bgr.ndim != 3
+        or bgr.size == 0
+        or water_mask is None
+        or water_mask.ndim != 2
+        or water_mask.size == 0
+    ):
+        return False
+    h, w = bgr.shape[:2]
+    wm = (
+        water_mask
+        if water_mask.shape[:2] == (h, w)
+        else cv2.resize(water_mask, (w, h), interpolation=cv2.INTER_NEAREST)
+    )
+    scale = float(h) / 720.0
+    rin = _RIPPLE_INNER_RADIUS_PX * scale
+    rout = _RIPPLE_OUTER_RADIUS_PX * scale
+    cx, cy = bobber_xy
+    x0 = max(0, int(math.floor(cx - rout)))
+    x1 = min(w, int(math.ceil(cx + rout)) + 1)
+    y0 = max(0, int(math.floor(cy - rout)))
+    y1 = min(h, int(math.ceil(cy + rout)) + 1)
+    if x1 <= x0 or y1 <= y0:
+        return False
+    roi = bgr[y0:y1, x0:x1]
+    wm_roi = wm[y0:y1, x0:x1] > 0
+    yy, xx = np.ogrid[y0:y1, x0:x1]
+    dist2 = (xx - cx) ** 2 + (yy - cy) ** 2
+    annulus = (dist2 >= rin * rin) & (dist2 <= rout * rout) & wm_roi
+    total = int(np.count_nonzero(annulus))
+    # A sliver of water or uniform glare is not evidence of a ripple.
+    if total < max(64, 0.4 * math.pi * (rout * rout - rin * rin)):
+        return False
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    s = hsv[:, :, 1]
+    v = hsv[:, :, 2]
+    white = (s <= _RIPPLE_WHITE_S_MAX) & (v >= _RIPPLE_WHITE_V_MIN) & annulus
+    count = int(np.count_nonzero(white))
+    return _RIPPLE_MIN_RATIO <= count / total < 0.75
 
 def shift_skip_zones(
     zones: list[SkipZone],

@@ -42,6 +42,7 @@ from maapetit.agent.inland_ai import (
 )
 from maapetit.agent.inland_fishing_vision import (
     detect_inland_bobber,
+    detect_inland_bobber_ripple,
     detect_inland_fish_shadows,
     filter_castable_inland_fishes,
     infer_cancel_hint,
@@ -1149,6 +1150,46 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
         self.assertTrue(res3.hit_airwall)
         self.assertEqual(res3.moved_pulses, 1)
         self.assertGreaterEqual(abs(res3.cum_dx), 50.0)
+
+    def test_bobber_ripple_requires_visible_water_not_cap_or_glare(self) -> None:
+        import cv2
+
+        for scale in (1, 2):
+            center = (160 * scale, 180 * scale)
+            frame = np.zeros((720 * scale, 320 * scale, 3), dtype=np.uint8)
+            water = np.full((720, 320), 255, dtype=np.uint8)
+            cv2.circle(frame, center, 12 * scale, (255, 255, 255), -1)
+            self.assertFalse(detect_inland_bobber_ripple(frame, water, center))
+            cv2.circle(frame, center, 30 * scale, (210, 220, 225), 5 * scale)
+            self.assertTrue(detect_inland_bobber_ripple(frame, water, center))
+            self.assertFalse(detect_inland_bobber_ripple(frame, water * 0, center))
+            self.assertFalse(detect_inland_bobber_ripple(frame, None, center))
+            frame.fill(220)
+            self.assertFalse(detect_inland_bobber_ripple(frame, water, center))
+
+    def test_bobber_ripple_preempts_escape_only_for_current_cast(self) -> None:
+        import cv2
+
+        center = (850, 350)
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        water = np.full(frame.shape[:2], 255, dtype=np.uint8)
+        seg = InlandSegResult(white_line_mask=water * 0, water_mask=water, white_line_px=0, water_px=water.size)
+        cv2.circle(frame, center, 10, (225, 225, 225), 2)
+        cv2.circle(frame, center, 7, (50, 75, 195), -1)
+        ripple = frame.copy()
+        cv2.circle(ripple, center, 30, (220, 220, 220), 5)
+        far = FishShadow(cx=1060.0, cy=350.0, area_px=900, peak_contrast=75.0, box=(1020, 325, 80, 50),
+                         dist_to_player=420.0, is_gold=False, source="ai_fish")
+        for at in (1.5, 3.5, None):
+            with self.subTest(ripple_at=at):
+                check, reset = ilf._make_inland_escape_checker(lambda _: [far], center, segment_frame=lambda _: seg)
+                self.assertFalse(check(ripple, 0.25, 0.0))  # initial splash
+                for t in (1.5, 2.7, 3.1, 3.5):
+                    self.assertEqual(check(ripple if t == at else frame, t, 0.0), at is None and t == 3.5)
+                if at is not None:
+                    reset()  # clearing a popup does not start a new cast
+                    for t in (7.6, 8.0, 8.4, 12.0, 13.0, 14.0):
+                        self.assertFalse(check(frame, t, 0.0))
 
     def test_grazed_cast_escape_checker_triggers_fast_and_recasts_once(self) -> None:
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
