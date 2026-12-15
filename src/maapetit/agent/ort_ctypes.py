@@ -25,6 +25,7 @@ import threading
 
 import numpy as np
 from maapetit.agent.img_types import F32Array, Frame
+from maapetit.agent.model_metrics import ColdOnce, run_with_metrics
 
 
 _LOG = logging.getLogger(__name__)
@@ -374,9 +375,12 @@ class OrtCtypesSession:
         inter_op_threads: int = 1,
         allow_spinning: bool = False,
         warmup_shape: tuple[int, ...] | None = None,
+        model_id: str = "unattributed",
     ) -> None:
         if not model_bytes:
             raise ValueError("model_bytes must be non-empty")
+        self.model_id = model_id
+        self._cold = ColdOnce()
         self._rt = runtime
         self._lock = threading.Lock()
         self._session = ctypes.c_void_p(0)
@@ -479,7 +483,7 @@ class OrtCtypesSession:
             try:
                 import numpy as _np
 
-                self.run(_np.zeros(tuple(int(v) for v in warmup_shape), dtype=_np.float32))
+                self.run(_np.zeros(tuple(int(v) for v in warmup_shape), dtype=_np.float32), record=False)
             except Exception as exc:
                 _LOG.warning("DirectML 首次推理失败，释放会话并回退 CPU: %s", exc)
                 try:
@@ -489,6 +493,7 @@ class OrtCtypesSession:
                 self._session = ctypes.c_void_p(0)
                 self._closed = False
                 self.backend_device = "cpu"
+                self._cold.reset()
                 opts = ctypes.c_void_p(0)
                 try:
                     runtime.check_status(runtime.CreateSessionOptions(ctypes.byref(opts)))
@@ -545,7 +550,15 @@ class OrtCtypesSession:
             if name_ptr.value:
                 self._rt.check_status(self._rt.AllocatorFree(self._rt.allocator, name_ptr))
 
-    def run(self, blob: Frame) -> F32Array:
+    def run(self, blob: Frame, *, record: bool = True) -> F32Array:
+        """Run inference, optionally recording one bounded timing attempt."""
+        cold = self._cold.consume()
+        if not record:
+            return self._run_impl(blob)
+        backend = f"ort:{self.backend_device}"
+        return run_with_metrics(self.model_id, backend, lambda: self._run_impl(blob), cold=cold)
+
+    def _run_impl(self, blob: Frame) -> F32Array:
         """Execute float32 inference on a contiguous NCHW blob and return a float32 ndarray."""
         arr = np.ascontiguousarray(blob, dtype=np.float32)
         dims = (ctypes.c_int64 * arr.ndim)(*arr.shape)
@@ -693,6 +706,7 @@ def create_ort_session(
     inter_op_threads: int = 1,
     allow_spinning: bool = False,
     warmup_shape: tuple[int, ...] | None = None,
+    model_id: str = "unattributed",
 ) -> OrtCtypesSession | None:
     """Create an `OrtCtypesSession` from in-memory ONNX bytes, returning `None` on any failure."""
     rt = get_ort_runtime(dll_path=dll_path)
@@ -706,6 +720,7 @@ def create_ort_session(
             inter_op_threads=inter_op_threads,
             allow_spinning=allow_spinning,
             warmup_shape=warmup_shape,
+            model_id=model_id,
         )
     except Exception as exc:
         _LOG.debug("Failed to create ONNX Runtime session (falling back to cv2.dnn): %s", exc)

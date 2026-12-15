@@ -21,6 +21,7 @@ from maapetit.agent.game_view import (
     parse_game_frame,
 )
 from maapetit.agent.message_log import write_message
+from maapetit.agent.model_metrics import run_with_metrics
 from maapetit.agent.navigation.controller import ForegroundInput, scroll_controller, swipe_controller
 from maapetit.agent.task_control import active_session, task_time
 from maapetit.agent.telemetry import record_perf_sample
@@ -643,7 +644,11 @@ class Runtime:
             }
         }
         t0 = _wall_time.perf_counter()
-        detail = self.context.run_recognition("MaaPetit_Daily_OCR", image, override)
+        detail = run_with_metrics(
+            "ocr_runtime",
+            "maa:ocr",
+            lambda: self.context.run_recognition("MaaPetit_Daily_OCR", image, override),
+        )
         record_perf_sample("ocr", (_wall_time.perf_counter() - t0) * 1000.0)
         hits = _extract_ocr_hits(detail)
         if scale_back != 1.0:

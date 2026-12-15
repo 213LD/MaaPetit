@@ -33,6 +33,7 @@ ENDPOINT_FILENAME = "debug_hud_endpoint.json"
 _ENDPOINT_RECHECK_S = 1.0
 _DEFAULT_MIN_INTERVAL_S = 0.07
 _MAX_UDP_BYTES = 7500
+MAX_LOG_MESSAGE_CHARS = 1200
 
 _LOCK = Lock()
 _SOCK: socket.socket | None = None
@@ -412,7 +413,7 @@ def emit_log(
             "action": str(action or (session.action if session is not None else "") or ""),
             "level": str(level or ("detail" if detail else "agent")),
             "detail": bool(detail),
-            "message": clean[:600],
+            "message": clean[:MAX_LOG_MESSAGE_CHARS],
         }
         return _send_packet(payload, root=eff_root)
     except Exception:
