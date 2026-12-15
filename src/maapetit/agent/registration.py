@@ -11,7 +11,12 @@ import traceback
 from typing import TYPE_CHECKING, Any, TypeVar
 from maapetit.agent.debug_hud import debug_hud_scope, finish_scope as finish_debug_hud
 from maapetit.agent.performance import action_profile
-from maapetit.agent.message_log import message_scope
+from maapetit.agent.message_log import message_scope, write_message
+from maapetit.agent.model_metrics import (
+    current_model_metrics_scope,
+    format_model_metrics,
+    model_metrics_scope,
+)
 from maapetit.agent.navigation.models import GameWindowClosed, NavigationError
 from maapetit.agent.task_control import TaskStopped, task_session
 from maapetit.agent.telemetry import emit_env_profile_once, emit_event, telemetry_scope
@@ -98,7 +103,11 @@ def agent_action(
             succeeded = False
             outcome = "failed"
             started_at = time.monotonic()
-            with action_profile(argv.node_name) as profile, message_scope(argv.node_name), debug_hud_scope(name, argv.node_name), telemetry_scope() as t_metrics:
+            current_metrics_scope = current_model_metrics_scope()
+            model_metrics_top = (
+                current_metrics_scope is None or current_metrics_scope.closed
+            )
+            with action_profile(argv.node_name) as profile, message_scope(argv.node_name), debug_hud_scope(name, argv.node_name), telemetry_scope() as t_metrics, model_metrics_scope() as model_scope:
                 try:
                     with task_session(context, task_id) as session:
                         saved = session.evidence.saved if session else 0
@@ -154,6 +163,17 @@ def agent_action(
                     return False
                 finally:
                     finish_debug_hud(outcome)
+                    if model_metrics_top:
+                        try:
+                            model_scope.close()
+                            text = format_model_metrics(
+                                model_scope.snapshot(),
+                                action=str(argv.node_name or name),
+                            )
+                            if text:
+                                write_message(text, None)
+                        except Exception:
+                            pass
                     if name not in _TELEMETRY_SILENT_ACTIONS:
                         try:
                             duration_s = round(max(0.0, time.monotonic() - started_at), 1)

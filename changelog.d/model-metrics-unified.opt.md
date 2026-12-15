@@ -1,0 +1,1 @@
+- (性能/诊断) 新增统一模型推理统计：自动记录 ORT、cv2 fallback 与 OCR 的调用次数、失败/取消次数、CPU 首次推理 cold 标记及有界 p50/p95 样本；统计按 action 汇总并只写入 detail 日志，不改变推理结果与调用顺序；可用 `MAAPETIT_MODEL_METRICS=0` 关闭模型统计。
