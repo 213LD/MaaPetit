@@ -18,7 +18,7 @@ import numpy as np
 
 from . import diagnostics
 from .img_types import Frame
-from .orchard import OrchardError, Point, Tree, aligned, locate, mask_map_ui, nameplates, project, register
+from .orchard import OrchardError, Point, Tree, aligned, mask_map_ui, nameplates, project, register
 
 # 第一张地图的原点映射到画布中部。仅拷贝可见地形，留黑区域不可走。
 OX, OY = 1024, 800
@@ -236,38 +236,6 @@ class Selection:
         """只用边缘目标确定搜索范围。树位本身不能充当人物坐标。"""
         return [p for p in self.trees if not (100 <= p.x < 1160 and 90 <= p.y < 540)
                 or (p.x < 470 and p.y >= 475)]
-
-    def position(self, base: Frame, frame: Frame, canvas: Frame, goal: Point | None = None) -> Point:
-        try:
-            return locate(base, frame, goal, local_canopy_fit)
-        except OrchardError:
-            hints = [goal] if goal is not None else self.edge_hints
-            if not hints:
-                raise
-
-        # 同一区域的目标共用一次配准。不同视野都能匹配却给出不同落点时拒绝起步。
-        windows: list[tuple[int, int]] = []
-        matched: Point | None = None
-        for hint in hints:
-            x = max(0, min(canvas.shape[1] - 1280, round(hint.x + OX) - 640))
-            y = max(0, min(canvas.shape[0] - 720, round(hint.y + OY) - 360))
-            if any(abs(x - u) <= 280 and abs(y - v) <= 110 for u, v in windows):
-                continue
-            windows.append((x, y))
-            patch = canvas[y:y+720, x:x+1280]
-            try:
-                local = locate(patch, frame, None, local_canopy_fit)
-            except OrchardError:
-                continue
-            at = Point(local.x + x - OX, local.y + y - OY)
-            if not any(at.distance(p) <= 85 for p in hints):
-                continue
-            if matched is not None and matched.distance(at) > 5:
-                raise OrchardError("地图边缘定位不唯一")
-            matched = at
-        if matched is None:
-            raise OrchardError("人物偏离规划路径或地图边缘无法定位")
-        return matched
 
     @classmethod
     def parse(cls, code: str) -> Selection:

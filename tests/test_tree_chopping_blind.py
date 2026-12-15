@@ -240,7 +240,7 @@ def test_blind_task_defaults_match_runtime():
     assert not {'TreeChopping_BlindEntry', 'TreeChopping_BlindTaps'}.intersection(options)
     for case in options['TreeChopping_Route']['cases']:
         children = set(case['option'])
-        assert {'TreeChopping_ChopHold', 'TreeChopping_AutoEat'}.issubset(children) == (case['name'] != 'blind')
+        assert {'TreeChopping_ChopHold', 'TreeChopping_AutoEat'}.issubset(children) == (case['name'] in ('line', 'tiles'))
         assert {'TreeChopping_BlindChopHold', 'TreeChopping_BlindAutoEat'}.issubset(children) == (case['name'] == 'blind')
     assert options['TreeChopping_BlindChopHold']['inputs'][0]['default'] == '1.5'
     assert options['TreeChopping_BlindChopHold']['pipeline_override']['MaaPetit_TreeChopping']['custom_action_param'] == {'blind_chop_hold_s': '{seconds}'}

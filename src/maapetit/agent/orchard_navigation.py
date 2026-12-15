@@ -259,7 +259,8 @@ class Route:
         if back_of is None:
             tree, path = self._successor(self.grid, at)
         else:
-            tree, path = next_stop(self.grid, at, targets, trees=self.trees, required_side=required_side)
+            tree, path = next_stop(self.grid, at, targets, trees=self.trees,
+                                   required_side=required_side, can_face=check_face)
         stalls = 0
         approaching = False
         backed_out = False
@@ -317,6 +318,50 @@ class Route:
                                        trees=self.trees, preferred=tree, required_side=required_side,
                                        can_face=check_face)
         raise OrchardError("未能确认正对树干的站位")
+
+    def realign(self, visit: Approach, travel: Travel) -> Approach:
+        """遮挡时先复测，只允许从当前树干同侧退回通道一次。"""
+        tree = visit.tree
+        if tree != self.last or visit.at != self.last_stand or tree.name in self.remaining:
+            raise OrchardError("树位已切换，停止调整")
+        at = travel((), tree.foot())
+        gap = tree.side * (tree.center.x - at.x)
+        stand = Point(tree.center.x - tree.side * 14, tree.foot().y + self.heading)
+        if (not 2 <= gap <= 12 or at.distance(stand) > 15
+                or not self._near_tree(tree, at, stand) or not self._can_face(tree, stand)
+                or not walkable(self.grid, stand) or not clear_of_neighbours(tree, stand, self.trees)):
+            raise RouteBlocked("树旁没有安全的后退空间，未挥斧")
+        new = travel(tuple(movement(at, stand, self.heading, self.interval)), stand)
+        # 原图能确认地面和其它树干的间距时，不因当前树的占位格取整而拒绝对齐。
+        if (tree.side * (at.x - new.x) < 1 or abs(tree.foot().y - new.y) > 4
+                or tree.side * (tree.center.x - new.x) < 8
+                or not self._near_tree(tree, at, new) or not self._can_face(tree, new)
+                or not clear_of_neighbours(tree, new, self.trees)):
+            raise RouteBlocked("未确认退回通道并正对树干，未挥斧")
+        self.last_stand = new
+        return Approach(tree, new, facing_steps(tree, new, self.heading, self.interval))
+
+    def front_pickup(self, tree: Tree, at: Point, travel: Travel) -> Point | None:
+        """背面没有提示时，只试一次向地图南侧树脚靠近。折返不生成转身或挥斧动作。"""
+        if (self.last != tree or tree.name in self.remaining or not self._can_recheck(tree, at)
+                or not walkable(self.grid, at)):
+            return None
+        foot = tree.foot()
+        for reach in (8., 10., 11.):
+            goal = Point(foot.x - tree.side * reach, foot.y + 10)
+            if (not 3 <= at.distance(goal) <= 19 or not clear_segment(self.grid, at, goal)
+                    or not clear_of_neighbours(tree, goal, self.trees)
+                    or not self.near_target(tree, goal)):
+                continue
+            steps = tuple(movement(at, goal, self.heading, self.interval))
+            measured = travel(steps, goal)
+            if (measured.distance(goal) > 5 or not clear_segment(self.grid, at, measured)
+                    or not clear_of_neighbours(tree, measured, self.trees)
+                    or not self.near_target(tree, measured)):
+                raise RouteBlocked("树前复查偏离站位，保留待捡记录")
+            self.last_stand = measured
+            return measured
+        return None
 
     def near_target(self, tree: Tree, at: Point) -> bool:
         if self.last != tree or at.distance(tree.foot()) > 15:

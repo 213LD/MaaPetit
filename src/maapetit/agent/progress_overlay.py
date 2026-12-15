@@ -5,7 +5,7 @@ import sys
 
 
 @contextmanager
-def progress_overlay(runtime) -> Generator[Callable[[str], None], None, None]:
+def progress_overlay(runtime, *, on_focus_loss: Callable[[], None] | None = None) -> Generator[Callable[[str], None], None, None]:
     info = runtime.controller.info
     hwnd = info.get("hwnd") if isinstance(info, dict) else None
     if sys.platform != "win32" or not hwnd:
@@ -24,6 +24,8 @@ def progress_overlay(runtime) -> Generator[Callable[[str], None], None, None]:
                 if game_is_foreground(hwnd):
                     overlay.display(hwnd, text)
                 else:
+                    if on_focus_loss is not None:
+                        on_focus_loss()
                     overlay.hide()
 
             yield show

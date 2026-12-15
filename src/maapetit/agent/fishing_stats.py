@@ -99,16 +99,21 @@ def extract_uid_from_texts(
     texts: Iterable[str],
     *,
     known_uids: Iterable[str] = (),
+    require_full_label: bool = False,
 ) -> str | None:
     """Extract a player UID string from bottom-right HUD OCR texts.
 
     Accepts both `UID:` and `ID:` (when the leading `U` is clipped by the
     bottom-right HUD icon). If the label prefix itself is clipped away, falls
     back only to an exact match against an already-known local UID (`>= 9` digits).
+    For input authorization, require the entire ordered strip to be one labelled UID.
     """
     lines = [t.strip() for t in texts if t.strip()]
     if not lines:
         return None
+    if require_full_label:
+        match = _UID_LABEL_RE.fullmatch("".join("".join(lines).split()))
+        return str(match[1]) if match else None
     for line in lines:
         match = _UID_LABEL_RE.search(line)
         if match:

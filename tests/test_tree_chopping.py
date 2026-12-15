@@ -23,6 +23,7 @@ from maapetit.agent.action.tree_chopping import (
     run_tree_chopping_loop,
 )
 from maapetit.agent.game_keys import Binding, GameKeys
+from maapetit.agent.navigation.controller import ForegroundInput
 from maapetit.agent.navigation.models import NavigationError
 from maapetit.agent.task_control import TaskStopped
 from maapetit.agent.tree_chopping_vision import (
@@ -31,7 +32,6 @@ from maapetit.agent.tree_chopping_vision import (
     PLAYER_TILE_CENTER_XY,
     ROD_ACTION_ROI,
     ForwardChopTile,
-    WHEEL_SEARCH_ROI,
     TreeChoppingVision,
     analyze_tile_grid,
     build_tile_preset,
@@ -106,6 +106,8 @@ _LUNGE_DIR = {ord("W"): (0.0, -1.0), ord("S"): (0.0, 1.0), ord("A"): (-1.0, 0.0)
 
 class _VirtualTileWorld:
     """2D continuous top-down world simulator for closed-loop `run_tree_chopping_loop` tests."""
+
+    pressed = ForegroundInput.pressed
 
     def __init__(
         self,
@@ -207,6 +209,7 @@ class _VirtualTileWorld:
         self.camera_moves: list[tuple[int, int]] = []
         self.toasts_queue: list[str] = []
         self._active_key_codes: set[int] = set()
+        self.buttons = self._active_key_codes
         self.controller = self
 
     # --- Runtime & Controller methods ---
@@ -329,8 +332,6 @@ class _VirtualTileWorld:
         dur = float(seconds)
         # Speed: ~2.1 grid tiles per second in calm walking mode -> 0.22s moves ~0.46 tiles.
         speed = self.speed_cells_s
-        rad = math.radians(self.camera_yaw_deg) if self.enable_camera_yaw else 0.0
-        cos_g, sin_g = math.cos(rad), math.sin(rad)
         if self._attack_held_s is not None and 0 in self._active_key_codes:
             prev, self._attack_held_s = self._attack_held_s, self._attack_held_s + dur
             # Swings at `k * SIM_SWING_S` (k >= 1) falling in `[prev, held)`; the one at 0 came with the press.
@@ -1328,7 +1329,7 @@ class TreeChoppingLoopTests(unittest.TestCase):
 
         with (
             patch("maapetit.agent.action.tree_chopping.relative_camera", return_value=True),
-            patch("maapetit.agent.action.tree_chopping.perform_safe_eat", side_effect=_fake_safe_eat) as mock_eat,
+            patch("maapetit.agent.action.tree_chopping_controls.perform_safe_eat", side_effect=_fake_safe_eat) as mock_eat,
         ):
             res = run_tree_chopping_loop(
                 world,
@@ -1970,12 +1971,15 @@ class _FakeBindings:
 class _StopDuringHoldAdapter:
     """Mimics `ForegroundInput`: once stopped, `check()` (and so `_down`/`_up`) raises."""
 
+    pressed = ForegroundInput.pressed
+
     def __init__(self, bindings: _FakeBindings, *, stop_during_wait: bool) -> None:
         self.bindings = bindings
         self.stopped = False
         self.stop_during_wait = stop_during_wait
         self.waits: list[float] = []
         self.held: list[tuple[str, int]] = []
+        self.buttons: set[int] = set()
         self.released: list[tuple[str, int]] = []
 
     def check(self) -> None:

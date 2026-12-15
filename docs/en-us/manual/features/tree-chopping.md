@@ -1,5 +1,27 @@
 # Auto Tree Chopping
 
+## Map selection (experimental)
+
+Use this route for mature trees at uneven intervals on level ground without guide tiles. The task visits only the trees you select. Existing white-line and blind routes retain their settings.
+
+**Before starting**　Use a foreground Windows game window with the game set to Simplified Chinese. The task accepts 16:9 and 16:10. Only offline tests cover 16:10. Ultrawide play is unavailable. Equip the axe and face due north or south. Check which way W moves you on the map. Put food on the hotbar if you want automatic eating.
+
+1. Under **Auto Tree Chopping → Route Layout**, choose **Map selection (experimental)**. Start with the **selection code blank** to scan only. The task opens the M map, pans and stitches views, and saves candidate trees. Black areas have no reliable map data.
+2. Open `orchard/picker.html` in the configuration directory. Select mature trees on the same level. Add missed crowns and mark banks, houses and cliffs as exclusions. Check tree maturity, elevation and any trees harvested manually today. Try one or two trees first. The map may omit plants such as cacti. Check their locations in the game and skip uncertain spots.
+3. Copy the selection code, paste it into the same task, confirm **Camera direction** and start again. The task orders reachable standing positions and faces each trunk after approaching. Switching away ends the current run. Restart the task after returning to the game so it can locate the player again. Clear the code to rescan, then select again.
+
+Keep the UID in the bottom-right corner visible. The task requires two consecutive matching readings before starting a harvest. It checks the account at each tree and retries on up to two fresh frames if the UID is unreadable. A different account or three unreadable frames pause the task before it reserves any swings for that tree. You can still scan with a blank code. Reservations made without an account in an earlier version prevent repeat swings for the day and carry no wood credit.
+
+### Reading results
+
+- The overlay lists credited trees and those still awaiting verification separately. A tree needs both a credible stamina decrease and a new wood notification to receive credit. A smaller drop than three points with wood received is marked as partial. Old drops and wood picked up after switching trees count only towards the total.
+- If both side views are obstructed, the task checks that the camera has returned and the path is clear before adjusting the stance once. On a return visit without a wood receipt, it may take one short step towards the south side of the trunk if the terrain, spacing and distance allow it. A missed landing or a persistent pickup prompt keeps the check pending across restarts, even after wood has been credited. A checked location may still have drops.
+- The task reserves up to three swings per tree per game day before sending input. Interruptions preserve the reservation. Reuse the selection code to check for pending drops. Previously attempted trees without receipts remain unconfirmed and are skipped for further swings. Three consecutive trees without a confirmed hit pause the task.
+- Refresh the picker after the run. Numbers show credited wood and a question mark indicates missing evidence. In `last_run.json`, match the tree identifiers under `unconfirmed` to their positions and status in `attempts`. Cactus fruits and fibres do not count as wood. Nearby coordinates after a rescan can retain an attempt marker, but wood credits stay with their original map version. Changes in the scan origin, zoom or terrain can shift positions. Manually exclude trees already harvested today after rescanning.
+- The default folder `config/orchard/` holds map images, the picker, a daily record per account and the latest `last_run.json`. The images mask the UID and detected nameplates but may still contain in-game text. Keep them private. If saving fails, check write permissions.
+
+## White-line route
+
 Walks forward along a soil road printed with a white line, chops the trees on both sides one by one and picks up the logs, then stops at the end of the line. The line is read the same way by day and at night, with no color settings. Lay out the road and trees as described below and the task will run cleanly.
 
 > [!IMPORTANT]
@@ -137,7 +159,7 @@ The task stops when it reaches the end of the line, when the game reports multip
 
 | Option | Default | Description |
 | --- | --- | --- |
-| **Route Layout** | `Tilled Soil Road + Green Field Line (Recommended)` | The layout described on this page. The other choice, **Colored Tiles (Old)**, will be removed later. |
+| **Route Layout** | `Tilled Soil Road + Green Field Line (Recommended)` | The default follows a white line. Use the blind route for regular rows or map selection for level orchards without guide tiles. Colored tiles are a legacy option. |
 | **White-Line Detector** | `Classic Vision (Default)` | Defaults to the classic OpenCV pipeline for tilled soil and white-line detection; can optionally switch to **AI Semantic Segmentation (Experimental)** to evaluate the 4-class model across dusk, shade, night, and corners (auto-falls back to classic vision if unavailable). |
 | **In-game Daylight (Sunrise / Sunset)** | `07:00` / `16:00` | The sunrise and sunset set in the game's Weather Clock → Daylight, in server time. Keep the default if you never changed it; see [Setting the Daylight Hours](#setting-the-daylight-hours). |
 | **Swing Hold Time (s)** | `3.5` | Seconds the attack button is held at each tree, about one swing per 0.95 s, so 3.5 s gives 4 swings. Raise it if pickup starts before the tree falls; lower it if the axe keeps swinging after the tree is down. Accepts 1 to 15. |

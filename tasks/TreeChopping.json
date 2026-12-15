@@ -58,6 +58,22 @@
               }
             }
           }
+        },
+        {
+          "name": "orchard_select",
+          "label": "$option.TreeChopping_Orchard.orchard_select",
+          "option": [
+            "TreeChopping_OrchardCode",
+            "TreeChopping_OrchardHeading",
+            "TreeChopping_AutoEat"
+          ],
+          "pipeline_override": {
+            "MaaPetit_TreeChopping": {
+              "custom_action_param": {
+                "route_style": "orchard_select"
+              }
+            }
+          }
         }
       ]
     },
@@ -531,6 +547,58 @@
             "MaaPetit_TreeChopping": {
               "custom_action_param": {
                 "blind_auto_eat": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "TreeChopping_OrchardCode": {
+      "type": "input",
+      "label": "$option.TreeChopping_Orchard.selection",
+      "description": "$option.TreeChopping_Orchard.hint",
+      "inputs": [
+        {
+          "name": "code",
+          "label": "$option.TreeChopping_Orchard.code",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^([0-9a-f]{12}\\|-?[0-9]{1,4},-?[0-9]{1,4}(;-?[0-9]{1,4},-?[0-9]{1,4}){0,63}\\|(-?[0-9]{1,4},-?[0-9]{1,4}(;-?[0-9]{1,4},-?[0-9]{1,4}){0,99})?)?$",
+          "pattern_msg": "$option.TreeChopping_Orchard.code_error"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_TreeChopping": {
+          "custom_action_param": {
+            "orchard_code": "{code}"
+          }
+        }
+      }
+    },
+    "TreeChopping_OrchardHeading": {
+      "type": "select",
+      "label": "$option.TreeChopping_Orchard.heading",
+      "description": "$option.TreeChopping_Orchard.heading_hint",
+      "default_case": "north",
+      "cases": [
+        {
+          "name": "north",
+          "label": "$option.TreeChopping_Orchard.north",
+          "pipeline_override": {
+            "MaaPetit_TreeChopping": {
+              "custom_action_param": {
+                "orchard_heading": "north"
+              }
+            }
+          }
+        },
+        {
+          "name": "south",
+          "label": "$option.TreeChopping_Orchard.south",
+          "pipeline_override": {
+            "MaaPetit_TreeChopping": {
+              "custom_action_param": {
+                "orchard_heading": "south"
               }
             }
           }

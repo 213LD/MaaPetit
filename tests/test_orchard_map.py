@@ -5,7 +5,8 @@ import cv2
 import numpy as np
 import pytest
 
-from maapetit.agent.orchard import MotionHistory, OrchardError, Point, Pulse, Tree, aligned, locate, movement, player
+from maapetit.agent.navigation.orchard_view import OrchardLocator, locate, player
+from maapetit.agent.orchard import MotionHistory, OrchardError, Point, Pulse, Tree, aligned, movement
 from maapetit.agent.orchard_map import Atlas, OX, OY, Selection, candidates, cell, next_stop, publish, terrain
 
 
@@ -23,7 +24,7 @@ def scene():
 @pytest.mark.parametrize("size", [(2560, 1440), (1920, 1200), (3440, 1440)])
 def test_map_landmarks_and_drag_use_the_same_viewport_but_controls_stay_at_the_edges(size):
     from maapetit.agent.game_view import GameViewport
-    from maapetit.agent.orchard import map_open, map_point, reference_view
+    from maapetit.agent.navigation.orchard_view import map_open, map_point, reference_view
 
     view = GameViewport(size, 0, size[1])
     raw = np.zeros_like(scene())
@@ -69,11 +70,12 @@ def test_resume_near_lower_edge_requires_a_local_match_in_reach():
     canvas[OY+240:OY+960, OX+360:OX+1640] = patch
     live = patch.copy()
     live[333:345, 602:654] = 245
-    assert selection.position(base, live, canvas).distance(Point(988, 616)) < 1
+    locator = OrchardLocator(base, canvas, selection.edge_hints)
+    assert locator.position(live).distance(Point(988, 616)) < 1
     live = patch.copy()
     live[333:345, 447:499] = 245
     with pytest.raises(OrchardError, match="偏离"):
-        selection.position(base, live, canvas)
+        locator.position(live)
 
 
 def test_click_picker_round_trip_and_stale_map(tmp_path):
@@ -260,7 +262,7 @@ def test_axis_calibration_does_not_apply_vertical_speed_to_a_side_step():
 
 def test_reference_view_rejects_raw_frames_before_cropping():
     from maapetit.agent.game_view import GameViewport
-    from maapetit.agent.orchard import reference_view
+    from maapetit.agent.navigation.orchard_view import reference_view
     for w, h in ((2560, 1440), (1920, 1200)):
         with pytest.raises(OrchardError, match="1280"):
             reference_view(np.zeros((h, w, 3), np.uint8), GameViewport((w, h), 0, h))
@@ -292,7 +294,7 @@ def test_edge_registration_finds_the_selected_patch_not_just_the_first_tree(edge
     canvas[OY+y-360:OY+y+360, OX+x-640:OX+x+640] = view
     view[316:328, 613:667] = 240
     sel = Selection("demo", [Point(1490, 800), Point(x, y)], [])
-    assert sel.position(base, view, canvas).distance(Point(x, y)) < 3
+    assert OrchardLocator(base, canvas, sel.edge_hints).position(view).distance(Point(x, y)) < 3
 
 
 def test_picker_progress_is_optional_and_bad_local_data_is_left_alone(tmp_path):

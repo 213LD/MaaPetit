@@ -32,6 +32,13 @@ class TaskStopped(NavigationError):
     pass
 
 
+class FocusLost(NavigationError):
+    """A position-dependent task cannot resume its previous actions."""
+
+    def __init__(self) -> None:
+        super().__init__("游戏失去焦点或会话已变化，请切回游戏并重新定位后再启动。")
+
+
 _ACTIVE: ContextVar[ForegroundSession | None] = ContextVar("foreground_task", default=None)
 REFOCUS_INTERVAL = 3
 DEFAULT_STOP_POLL_INTERVAL = 0.1
@@ -170,6 +177,7 @@ class ForegroundSession:
         self._lifecycle: _SessionLifecycle = _SessionIdle()
         self._paused_seconds: float = 0.0
         self._generation: int = 0
+        self._required_generation: int | None = None
         self._stop_poll_interval: float = DEFAULT_STOP_POLL_INTERVAL
         self._stop_cache: _StopCache | None = None
         self._bg_observation: _BackgroundObservation | None = None
@@ -494,6 +502,33 @@ class ForegroundSession:
                 self._bg_observation.observed_foreground = None
             self._generation += 1
 
+    @contextmanager
+    def continuous_foreground(self):
+        """Abort position-dependent input on focus loss, including nested Runtime calls."""
+        previous = self._required_generation
+        if previous is None:
+            self._required_generation = self.generation
+        try:
+            yield
+        finally:
+            self._required_generation = previous
+
+    def note_focus_loss(self) -> None:
+        """Latch a failed drag or camera readiness probe without interrupting key-up."""
+        if self._required_generation == self.generation:
+            self._generation += 1
+
+    def check_continuous_focus(self, active: _WindowAdapter) -> None:
+        """Revalidate after nested window probes and before physical input."""
+        if self._required_generation is None:
+            return
+        if self.stopped():
+            raise TaskStopped("任务已停止。")
+        if self.waiting or self.generation != self._required_generation or not active.foreground():
+            self.note_focus_loss()
+            self.release_inputs()
+            raise FocusLost()
+
     def wait(
         self,
         adapter: _WindowAdapter | None = None,
@@ -501,7 +536,7 @@ class ForegroundSession:
         require_foreground: bool = False,
         allow_background: bool = False,
     ) -> None:
-        if self.waiting:
+        if self.waiting and self._required_generation is None:
             return
         active: _WindowAdapter | ForegroundInput
         if adapter is None:
@@ -513,6 +548,11 @@ class ForegroundSession:
             active = adapter
         if not active.window_alive():
             self.window_closed()
+        if self._required_generation is not None:
+            self.check_continuous_focus(active)
+            if not self.started:
+                self.mark_started()
+            return
         bg_capable = bool(
             (allow_background or self._allow_background)
             and not require_foreground

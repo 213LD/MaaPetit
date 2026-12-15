@@ -116,10 +116,12 @@ Rather than shipping a separate `onnxruntime` Python wheel, `ort_ctypes.py` bind
 
 ### Orchard map and route planner
 
-- `orchard.py` uses `GameViewport` on a normalized 1280×720 capture. Near the edges or with unusually sized labels, it uses `navigation/map_player_locator.py` to confirm the orange arrow for that label. White off-screen arrows only indicate a pan direction. The task layer coordinates map controls and recovery with `navigation/map_return.py`.
+- `navigation/orchard_view.py` uses `GameViewport` on a normalized 1280×720 capture. Near the edges or with unusually sized labels, it uses `navigation/map_player_locator.py` to confirm the orange arrow for that label. White off-screen arrows only indicate a pan direction. The task layer coordinates map controls and recovery with `navigation/map_return.py`.
 - `Atlas` in `orchard_map.py` hides the UID and nameplates before stitching. Registration excludes fixed controls and mask boundaries. If the first frame fails to match, edge selections narrow the search. Matching views must agree on the measured position. The selection code includes a version digest of both images, crown coordinates and exclusions. Unknown terrain, water and exclusions remain impassable.
 - Manual tree selection and exclusions target irregular, single-level groves. Regular rows keep the existing blind and line-guided routes. The offline picker displays the map, selections and an optional legend from its caller. The caller owns task instructions and result semantics. Some plants do not appear on the map, so candidate counts cannot measure coverage.
 - `Route.approach` in `orchard_navigation.py` plans each leg using measured positions. Filtering the next goals preserves the full set of trunks and their spacing for avoidance and positioning. A return visit generates no facing input and preserves the outstanding targets. The planner has no window or input access and cannot infer elevation or maturity from the map.
+- `OrchardLocator.position` in `navigation/orchard_view.py` holds the reference image, atlas and edge hints for live positioning. Offline selections own the selection code and map data. `orchard.py` handles reference coordinates, registration and motion estimates.
+- `action/tree_chopping_controls.py` shares input release, walking and food checks across routes. Map selection runs inside `continuous_foreground()` so nested input stops on focus loss. The task supplies the verified account and game-day clock to the ledger. Reservations, wood receipts and pickup checks have independent lifetimes.
 
 ### DirectML and Humanized Mouse Motion
 

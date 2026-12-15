@@ -86,11 +86,11 @@ def _rescale_box(box: tuple[int, int, int, int], factor: float) -> tuple[int, in
     return (int(round(x * factor)), y, max(1, int(round(w * factor))), h)
 
 
-def _extract_ocr_hits(detail: RecognitionDetail | None) -> list[OCRHit]:
+def _extract_ocr_hits(detail: RecognitionDetail | None, *, unfiltered: bool = False) -> list[OCRHit]:
     if detail is None:
         return []
     hits: list[OCRHit] = []
-    candidates = detail.filtered_results or detail.all_results
+    candidates = detail.all_results if unfiltered else detail.filtered_results or detail.all_results
     if candidates:
         for item in candidates:
             if isinstance(item, OCRResult):
@@ -100,6 +100,9 @@ def _extract_ocr_hits(detail: RecognitionDetail | None) -> list[OCRHit]:
                     hits.append(OCRHit(text=text, box=box, score=float(item.score)))
         if hits:
             return hits
+    if unfiltered:
+        # A single best match cannot prove that all fragments of an identifier were read.
+        return []
     best = detail.best_result
     if isinstance(best, OCRResult):
         text = best.text.strip()
@@ -511,7 +514,7 @@ class Runtime:
                     duration_ms=max(80, int(duration_ms)),
                     end_hold_ms=max(0, int(end_hold_ms)),
                     stopped=lambda: self.stopped,
-                    ready=(adapter.foreground if adapter is not None else None),
+                    ready=(adapter.poll_input_focus if adapter is not None else None),
                     release_fallback=(lambda: adapter.force_release_mouse(contact)) if adapter is not None else None,
                 )
             )
@@ -562,7 +565,7 @@ class Runtime:
                     steps=max(1, int(steps)),
                     step_interval=float(step_interval),
                     stopped=lambda: self.stopped,
-                    ready=(adapter.foreground if adapter is not None else None),
+                    ready=(adapter.poll_input_focus if adapter is not None else None),
                 )
             )
         if succeeded and post_delay > 0:
@@ -639,6 +642,7 @@ class Runtime:
         roi: Sequence[int] = FULL_ROI,
         frame: Frame | None = None,
         anchor: str = "auto",
+        unfiltered: bool = False,
     ) -> list[OCRHit]:
         image = self.capture() if frame is None else frame
         search = self._search_roi(roi, anchor)
@@ -656,7 +660,7 @@ class Runtime:
             lambda: self.context.run_recognition("MaaPetit_Daily_OCR", image, override),
         )
         record_perf_sample("ocr", (_wall_time.perf_counter() - t0) * 1000.0)
-        hits = _extract_ocr_hits(detail)
+        hits = _extract_ocr_hits(detail, unfiltered=unfiltered)
         if scale_back != 1.0:
             hits = [OCRHit(h.text, _rescale_box(h.box, scale_back), h.score) for h in hits]
         return hits

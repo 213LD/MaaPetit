@@ -432,3 +432,36 @@ def test_exit_retries_subpixel_registration_jitter_once_on_the_same_cell():
         with pytest.raises(OrchardError):
             route._depart(start, a, stop)
         assert stop.call_count == 1
+
+
+def test_realign_near_rounded_trunk_uses_measured_ground_and_stays_on_same_side():
+    tree = Tree("C", Point(965, 229), -1, 40.)
+    grid, floor = landscape([tree.center])
+    route = Route([tree], set(), heading=1, interval=160, grid=grid, floor=floor)
+    visit = route.approach(Point(981.51, 243.38), lambda steps, goal: goal)
+    after = Point(976.98, 243.41)
+    assert not walkable(grid, after) and walkable(floor, after)
+    def travel(steps, goal):
+        return after if steps else Point(969.97, 237.39)
+
+    corrected = route.realign(visit, travel)
+    assert corrected.at == after and corrected.tree == tree
+    assert all(step.right_ms < 0 for step in corrected.facing)
+
+
+def test_initial_return_uses_the_same_stand_check_as_later_route_updates(monkeypatch):
+    t = Tree("return", Point(650, 205), 1, 40.)
+    grid, floor = landscape([t.center])
+    route = Route([t], {t.name}, heading=1, interval=160, grid=grid, floor=floor)
+    # 已到默认背面站位，但该位置不可用，相邻格仍能复查。
+    unsuitable = Point(662, 220)
+    validate = route._can_recheck
+    monkeypatch.setattr(route, "_can_recheck", lambda tree, at: at.distance(unsuitable) > 4 and validate(tree, at))
+    targets = []
+    def travel(steps, goal):
+        targets.append(goal)
+        return goal
+
+    visit = route.approach(unsuitable, travel, back_of=t)
+    assert not visit.facing and route._can_recheck(visit.tree, visit.at)
+    assert targets and unsuitable not in targets

@@ -15,12 +15,13 @@ from maapetit.agent.navigation.controller import (
     _resolve_motion_profile,
     relative_camera,
 )
+from maapetit.agent.task_control import ForegroundSession
 from tests.test_cursor_bounds import _FakeWin32User32, _Job, _make_win32_adapter
+from tests.test_focus_lost_debounce import _FakeContext
 
 
-class _FakeSession:
-    """Minimal duck-typed stand-in for `ForegroundSession`: only the subset of the interface
-    `relative_camera()`, `ForegroundInput.check()`, and `task_time.sleep()` actually touch.
+class _FakeSession(ForegroundSession):
+    """Use the real focus policy with deterministic generation changes.
 
     `bump_generation_after` counts only `require_foreground=True` calls, i.e. real
     `adapter.check()` invocations -- not the extra plain `wait()` calls `task_time.sleep()`
@@ -29,8 +30,8 @@ class _FakeSession:
     """
 
     def __init__(self, *, speed: str = "natural", bump_generation_after: int | None = None):
+        super().__init__(_FakeContext())
         self.mouse_motion_speed = speed
-        self.generation = 0
         self._bump_generation_after = bump_generation_after
         self._check_calls = 0
 
@@ -39,7 +40,7 @@ class _FakeSession:
             return
         self._check_calls += 1
         if self._bump_generation_after is not None and self._check_calls > self._bump_generation_after:
-            self.generation += 1
+            self._generation += 1
 
     def active_seconds(self) -> float:
         return wall_time.monotonic()
