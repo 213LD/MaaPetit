@@ -566,6 +566,8 @@ export const useAppStore = create<AppState>()(
     backgroundImage: undefined,
     backgroundOpacity: 50,
     confirmBeforeDelete: false,
+    interfaceMotionEnabled: true,
+    showAssistDisabledIndicator: true,
     maxLogsPerInstance: DEFAULT_MAX_LOGS_PER_INSTANCE,
     autoClearLogsOnLaunch: true,
     logRetentionDays: DEFAULT_LOG_RETENTION_DAYS,
@@ -613,6 +615,8 @@ export const useAppStore = create<AppState>()(
       if (!isTauri()) patchWebUIAppearance({ backgroundOpacity: clamped });
     },
     setConfirmBeforeDelete: (enabled) => set({ confirmBeforeDelete: enabled }),
+    setInterfaceMotionEnabled: (enabled) => set({ interfaceMotionEnabled: enabled }),
+    setShowAssistDisabledIndicator: (enabled) => set({ showAssistDisabledIndicator: enabled }),
     setMaxLogsPerInstance: (value) => {
       set({
         maxLogsPerInstance: Math.max(100, Math.min(10000, Math.floor(value))),
@@ -1774,6 +1778,8 @@ export const useAppStore = create<AppState>()(
         backgroundImage: effectiveBgImage,
         backgroundOpacity: effectiveBgOpacity,
         confirmBeforeDelete: config.settings.confirmBeforeDelete ?? false,
+        interfaceMotionEnabled: config.settings.interfaceMotionEnabled ?? true,
+        showAssistDisabledIndicator: config.settings.showAssistDisabledIndicator ?? true,
         maxLogsPerInstance: config.settings.maxLogsPerInstance ?? DEFAULT_MAX_LOGS_PER_INSTANCE,
         autoClearLogsOnLaunch: config.settings.autoClearLogsOnLaunch ?? true,
         ...resolveLogRetentionPolicy(
@@ -3040,6 +3046,8 @@ function generateConfig(): MxuConfig {
           backgroundImage: ba?.backgroundImage ?? state.backgroundImage,
           backgroundOpacity: ba?.backgroundOpacity ?? state.backgroundOpacity,
           confirmBeforeDelete: state.confirmBeforeDelete,
+          interfaceMotionEnabled: state.interfaceMotionEnabled,
+          showAssistDisabledIndicator: state.showAssistDisabledIndicator,
           maxLogsPerInstance: state.maxLogsPerInstance,
           autoClearLogsOnLaunch: state.autoClearLogsOnLaunch,
           logRetentionDays: state.logRetentionDays,
@@ -3320,6 +3328,8 @@ useAppStore.subscribe(
         connectionPanelExpanded: state.connectionPanelExpanded,
       }),
       confirmBeforeDelete: state.confirmBeforeDelete,
+      interfaceMotionEnabled: state.interfaceMotionEnabled,
+      showAssistDisabledIndicator: state.showAssistDisabledIndicator,
       maxLogsPerInstance: state.maxLogsPerInstance,
       autoClearLogsOnLaunch: state.autoClearLogsOnLaunch,
       logRetentionDays: state.logRetentionDays,

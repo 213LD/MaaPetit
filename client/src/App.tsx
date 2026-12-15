@@ -99,6 +99,18 @@ import { defaultConfig, defaultWindowSize, isValidMxuConfig } from '@/types/conf
 
 const log = loggers.app;
 
+const NON_TEXT_INPUT_TYPES = new Set([
+  'button',
+  'checkbox',
+  'color',
+  'file',
+  'image',
+  'radio',
+  'range',
+  'reset',
+  'submit',
+]);
+
 type LoadingState = 'loading' | 'success' | 'error';
 
 // 页面过渡动画时长（ms）
@@ -229,6 +241,7 @@ function App() {
     setLockedSecretStatus,
     createInstance,
     theme,
+    interfaceMotionEnabled,
     currentPage,
     setCurrentPage,
     projectInterface,
@@ -268,6 +281,7 @@ function App() {
       setLockedSecretStatus: state.setLockedSecretStatus,
       createInstance: state.createInstance,
       theme: state.theme,
+      interfaceMotionEnabled: state.interfaceMotionEnabled,
       currentPage: state.currentPage,
       setCurrentPage: state.setCurrentPage,
       projectInterface: state.projectInterface,
@@ -1271,6 +1285,14 @@ function App() {
     }
   }, []);
 
+  useEffect(() => {
+    if (interfaceMotionEnabled) {
+      delete document.documentElement.dataset.mpMotion;
+    } else {
+      document.documentElement.dataset.mpMotion = 'off';
+    }
+  }, [interfaceMotionEnabled]);
+
   // 主题变化时更新 DOM
   useEffect(() => {
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
@@ -1403,7 +1425,11 @@ function App() {
       if (!el) return false;
       // 输入场景不触发（避免在输入框/文本编辑时误触）
       const tag = el.tagName?.toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+      if (tag === 'input') {
+        const type = (el as HTMLInputElement).type?.toLowerCase() ?? '';
+        return !NON_TEXT_INPUT_TYPES.has(type);
+      }
+      if (tag === 'textarea' || tag === 'select') return true;
       if (el.isContentEditable) return true;
       const role = el.getAttribute?.('role');
       if (role === 'textbox') return true;
@@ -1501,10 +1527,9 @@ function App() {
         if (next) {
           const hasAny = explorationFeatures.some(({ key }) => !!store.explorationSettings[key]);
           if (!hasAny) {
-            toast.warning(t('residentAssist.toastNoneSelected'), {
-              id: 'dialogue-hotkey-toggle',
-            });
-            return;
+            for (const feature of explorationFeatures) {
+              store.setExplorationFeature(feature.key, feature.defaultValue);
+            }
           }
           setExplorationEnabled(true);
         } else {
@@ -1592,10 +1617,9 @@ function App() {
         if (next) {
           const hasAny = explorationFeatures.some(({ key }) => !!store.explorationSettings[key]);
           if (!hasAny) {
-            toast.warning(t('residentAssist.toastNoneSelected'), {
-              id: 'dialogue-hotkey-toggle',
-            });
-            return;
+            for (const feature of explorationFeatures) {
+              store.setExplorationFeature(feature.key, feature.defaultValue);
+            }
           }
           setExplorationEnabled(true);
         } else {

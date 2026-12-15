@@ -1,6 +1,7 @@
-import type { ReactNode } from 'react';
+import { useRef, type ReactNode } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import clsx from 'clsx';
+import { SelectionIndicator } from './SelectionIndicator';
 
 type IconType = React.ComponentType<{ className?: string }>;
 
@@ -76,9 +77,11 @@ export function Segmented<T extends string>({ value, options, onChange, label, c
   label: string;
   className?: string;
 }) {
-  return <div role="group" aria-label={label} className={clsx('mp-segmented shrink-0', className)}>
-    {options.map(([id, text]) => <button key={id} type="button" onClick={() => onChange(id)} aria-pressed={value === id}
-      className={clsx('mp-seg-item', value === id && 'active')}>{text}</button>)}
+  const containerRef = useRef<HTMLDivElement>(null);
+  return <div ref={containerRef} role="group" aria-label={label} className={clsx('mp-segmented mp-has-selection-indicator shrink-0', className)}>
+    <SelectionIndicator containerRef={containerRef} activeKey={value} variant="segmented" />
+    {options.map(([id, text]) => <button key={id} type="button" data-selection-key={id} onClick={() => onChange(id)} aria-pressed={value === id}
+      className={clsx('mp-seg-item relative z-[1]', value === id && 'active')}>{text}</button>)}
   </div>;
 }
 

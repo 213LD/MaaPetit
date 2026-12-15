@@ -13,11 +13,13 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 import { GAME_ICONS } from '@/assets/gameIcons';
 import { useAppStore } from '@/stores/appStore';
+import { useExplorationStore } from '@/services/explorationService';
 import { nextDailyResetCountdown } from '@/stores/accountStateStore';
 import type { PageView } from '@/stores/types';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { isTauri } from '@/utils/paths';
 import { useModalFocusTrap } from '@/components/ui/Modal';
+import { SelectionIndicator } from '@/components/ui/SelectionIndicator';
 import { useShell } from './ShellContext';
 
 interface SidebarNavItem {
@@ -91,12 +93,14 @@ export function DesktopSidebar() {
   const [now, setNow] = useState(() => Date.now());
   const closeDrawer = useCallback(() => setMobileDrawerOpen(false), [setMobileDrawerOpen]);
 
-  const { currentPage, instances } = useAppStore(
+  const { currentPage, instances, showAssistDisabledIndicator } = useAppStore(
     useShallow((state) => ({
       currentPage: state.currentPage,
       instances: state.instances,
+      showAssistDisabledIndicator: state.showAssistDisabledIndicator,
     })),
   );
+  const assistEnabled = useExplorationStore((state) => state.enabled);
 
   useEffect(() => {
     if (!isMobile && mobileDrawerOpen) {
@@ -140,13 +144,14 @@ export function DesktopSidebar() {
         type="button"
         onClick={() => navigateRootPage(item.page)}
         aria-current={active ? 'page' : undefined}
+        data-selection-key={item.page}
         title={collapsed ? label : undefined}
         className={clsx(
           'w-full rounded-[8px] flex items-center text-[13px] transition-colors select-none text-left focus-visible:outline-2 focus-visible:outline-accent',
           mobileRow ? 'h-10' : 'h-8',
           collapsed ? 'justify-center px-0' : 'gap-2 px-2',
           active
-            ? 'bg-[var(--mp-selected-bg)] text-accent font-semibold'
+            ? 'text-accent font-semibold'
             : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary font-medium',
         )}
       >
@@ -168,12 +173,21 @@ export function DesktopSidebar() {
           />
         ) : null}
         <span className={collapsed ? 'sr-only' : 'flex-1 min-w-0 truncate'}>{label}</span>
+        {item.page === 'assist' && !assistEnabled && showAssistDisabledIndicator && (
+          <span
+            data-testid="assist-disabled-dot"
+            className="mp-assist-disabled-dot shrink-0"
+            role="img"
+            aria-label={t('residentAssist.status.off')}
+            title={t('residentAssist.status.off')}
+          />
+        )}
       </button>
     );
   };
 
   const navContent = (mobileRow: boolean, collapsed = false) => (
-    <nav className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-4">
+    <nav className="relative z-[1] flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-4">
       {/* Pinned primary entry: 自动流 */}
       <div>
         <button
@@ -181,13 +195,14 @@ export function DesktopSidebar() {
           type="button"
           onClick={() => navigateRootPage('main')}
           aria-current={currentPage === 'main' ? 'page' : undefined}
+          data-selection-key="main"
           title={collapsed ? t('redesign.nav.instances', '自动流') : undefined}
           className={clsx(
             'w-full rounded-[8px] flex items-center text-[14px] transition-colors text-left focus-visible:outline-2 focus-visible:outline-accent',
             mobileRow ? 'h-10' : 'h-9',
             collapsed ? 'relative justify-center px-0' : 'gap-2 px-2',
             currentPage === 'main'
-              ? 'bg-[var(--mp-selected-bg)] text-accent font-semibold'
+              ? 'text-accent font-semibold'
               : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary font-medium',
           )}
         >
@@ -292,18 +307,20 @@ export function DesktopSidebar() {
             </button>
           </div>
 
+          <SelectionIndicator containerRef={drawerRef} activeKey={currentPage} variant="nav" />
           {navContent(true)}
 
           {/* Drawer footer: Settings + Daily Reset moved out of mobile StatusBar */}
-          <div className="shrink-0 border-t border-border-chrome px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex flex-col gap-2">
+          <div className="relative z-[1] shrink-0 border-t border-border-chrome px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex flex-col gap-2">
             <button
               type="button"
               onClick={() => navigateRootPage('settings')}
               aria-current={currentPage === 'settings' ? 'page' : undefined}
+              data-selection-key="settings"
               className={clsx(
                 'w-full h-10 px-2 rounded-[8px] flex items-center gap-2 text-[13px] transition-colors text-left focus-visible:outline-2 focus-visible:outline-accent',
                 currentPage === 'settings'
-                  ? 'bg-[var(--mp-selected-bg)] text-accent font-semibold'
+                  ? 'text-accent font-semibold'
                   : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary font-medium',
               )}
             >
@@ -330,6 +347,7 @@ export function DesktopSidebar() {
     <aside
       id="desktop-sidebar"
       data-collapsed={sidebarCollapsed ? 'true' : 'false'}
+      ref={drawerRef}
       aria-label={t('redesign.nav.sidebarLabel', 'Navigation')}
       className={clsx(
         'relative shrink-0 bg-bg-chrome border-r border-border-chrome flex flex-col min-h-0 select-none',
@@ -338,21 +356,23 @@ export function DesktopSidebar() {
           : 'w-[var(--mp-sidebar-width)]',
       )}
     >
+      <SelectionIndicator containerRef={drawerRef} activeKey={currentPage} variant="nav" />
       {/* Top pinned flow entry + 3 semantic groups (expanded 180px / collapsed icon rail) */}
       {navContent(false, sidebarCollapsed)}
 
       {/* Bottom 40px flush footer: 设置 (aligned with bottom 40px Logs bar; monochrome gear only) */}
-      <div className="h-10 shrink-0 border-t border-border-chrome px-3 flex items-center">
+      <div className="relative z-[1] h-10 shrink-0 border-t border-border-chrome px-3 flex items-center">
         <button
           type="button"
           onClick={() => navigateRootPage('settings')}
           aria-current={currentPage === 'settings' ? 'page' : undefined}
+          data-selection-key="settings"
           title={sidebarCollapsed ? t('settings.title', '设置') : undefined}
           className={clsx(
             'w-full h-8 rounded-[8px] flex items-center text-[13px] transition-colors text-left focus-visible:outline-2 focus-visible:outline-accent',
             sidebarCollapsed ? 'justify-center px-0' : 'gap-2 px-2',
             currentPage === 'settings'
-              ? 'bg-[var(--mp-selected-bg)] text-accent font-semibold'
+              ? 'text-accent font-semibold'
               : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary font-medium',
           )}
         >

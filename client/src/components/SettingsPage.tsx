@@ -16,7 +16,9 @@ import { getInterfaceLangKey } from '@/i18n';
 import type { CustomAccent } from '@/themes';
 import type { InterfaceSettingSection, ProjectInterface } from '@/types/interface';
 import { isTauri, isWindowsOS } from '@/utils/paths';
+import { playInterfaceEntry } from '@/utils/interfaceMotion';
 import { HelpTip } from '@/components/ui/HelpTip';
+import { SelectionIndicator } from '@/components/ui/SelectionIndicator';
 import { ConfirmDialog } from './ConfirmDialog';
 import { OptionEditor } from './OptionEditor';
 import {
@@ -128,6 +130,7 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
     confirmBeforeDelete,
     interfaceTranslations,
     language,
+    interfaceMotionEnabled,
     settingsTargetSection,
     setSettingsTargetSection,
   } = useAppStore(
@@ -141,6 +144,7 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
       confirmBeforeDelete: state.confirmBeforeDelete,
       interfaceTranslations: state.interfaceTranslations,
       language: state.language,
+      interfaceMotionEnabled: state.interfaceMotionEnabled,
       settingsTargetSection: state.settingsTargetSection,
       setSettingsTargetSection: state.setSettingsTargetSection,
     })),
@@ -275,12 +279,21 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
   const [failure, setFailure] = useState<FailureFeedback>();
   const [activeSection, setActiveSection] = useState('appearance');
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const settingsNavRef = useRef<HTMLElement>(null);
   const isMobile = useIsMobile();
 
   const effectiveSection = useMemo(() => {
     if (tocItems.some((item) => item.id === activeSection)) return activeSection;
     return tocItems[0]?.id ?? 'appearance';
   }, [tocItems, activeSection]);
+  const previousSectionRef = useRef(effectiveSection);
+
+  useEffect(() => {
+    if (previousSectionRef.current === effectiveSection) return;
+    previousSectionRef.current = effectiveSection;
+    const animation = playInterfaceEntry(scrollContainerRef.current, interfaceMotionEnabled);
+    return () => animation?.cancel();
+  }, [effectiveSection, interfaceMotionEnabled]);
 
   const selectSection = useCallback((sectionId: string) => {
     if (sectionId !== 'feedback') setFailure(undefined);
@@ -308,7 +321,7 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
   }, [projectInterface, settingsTargetSection, setSettingsTargetSection, tocItems]);
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col bg-bg-canvas">
+    <div className="mp-motion-scope flex-1 min-h-0 flex flex-col bg-bg-canvas">
       {/* 顶部导航 */}
       <header className="mp-page-header">
         <div className="mp-page-header-left">
@@ -363,9 +376,11 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
         {/* 桌面端：左侧固定目录索引 */}
         {!isMobile && (
           <nav
+            ref={settingsNavRef}
             aria-label={t('settings.title')}
-            className="w-[184px] flex-shrink-0 bg-bg-canvas border-r border-border p-3 space-y-0.5 overflow-y-auto"
+            className="relative w-[184px] flex-shrink-0 bg-bg-canvas border-r border-border p-3 space-y-0.5 overflow-y-auto"
           >
+            <SelectionIndicator containerRef={settingsNavRef} activeKey={effectiveSection} variant="nav" />
             {tocItems.map((item) => {
               const isActive = effectiveSection === item.id;
               return (
@@ -373,10 +388,11 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
                   key={item.id}
                   type="button"
                   onClick={() => selectSection(item.id)}
+                  data-selection-key={item.id}
                   className={clsx(
-                    'w-full h-8 flex items-center px-3 rounded-[8px] text-[13px] transition-colors text-left',
+                    'relative z-[1] w-full h-8 flex items-center px-3 rounded-[8px] text-[13px] transition-colors text-left',
                     isActive
-                      ? 'bg-[var(--mp-selected-bg)] text-accent font-semibold'
+                      ? 'text-accent font-semibold'
                       : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
                   )}
                 >

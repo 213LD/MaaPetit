@@ -738,6 +738,12 @@ export default {
     themeSystem: '시스템 설정',
     showOptionPreview: '옵션 미리보기 표시',
     showOptionPreviewHint: '작업 목록에 옵션의 빠른 미리보기를 표시합니다',
+    interfaceMotionEnabled: '인터페이스 마이크로 모션',
+    interfaceMotionEnabledHint:
+      '버튼 누름, 페이지 전환과 스위치 위치 복귀 같은 가벼운 전환을 사용합니다. 시스템의 동작 줄이기 설정이 항상 우선합니다.',
+    showAssistDisabledIndicator: '상주 어시스트 빨간 점 알림',
+    showAssistDisabledIndicatorHint:
+      '상주 어시스트가 꺼져 있을 때 왼쪽 탐색 메뉴 항목 옆에 빨간 점을 표시합니다.',
     openLogDir: '로그 폴더 열기',
     // 사용자 지정 강조 색상
     customAccents: '사용자 지정 강조 색상',
@@ -2068,7 +2074,7 @@ export default {
     configure: '설정',
     collapse: '접기',
     clickToConfigure: '클릭하여 상시 기능 선택',
-    masterTooltip: '선택한 모든 상시 어시스트 기능을 한 번에 켜고 끕니다. 아래 \'설정\'을 눌러 세부 항목을 선택하세요',
+    masterTooltip: '선택한 모든 상시 어시스트 기능을 한 번에 켜고 끕니다.',
     selectedSummary: '{{selected}}/{{total}}개 선택됨 · 통합 스위치',
     selectedCountShort: '{{selected}}/{{total}}개 활성',
     noneSelectedHint: '선택된 항목이 없습니다. 아래에서 먼저 설정하세요',

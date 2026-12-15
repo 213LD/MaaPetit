@@ -61,7 +61,7 @@ describe('closable desktop flow tab layout and scoping contract', () => {
   });
 
   it('wires scoped rail class, canCloseFlowTab, closing-tab interaction guards, mobile reset, and 14px close icon in DesktopMainWorkspace', () => {
-    expect(workspace).toContain('className="mp-rail-scroll mp-flow-rail-scroll"');
+    expect(workspace).toContain('className="relative mp-rail-scroll mp-flow-rail-scroll mp-has-selection-indicator"');
     expect(workspace).toContain('if (isMobile) return new Set<string>();');
     expect(workspace).toContain('const isClosing = closingTabSet.has(inst.id);');
     expect(workspace).toContain('const canClose = canCloseFlowTab({');

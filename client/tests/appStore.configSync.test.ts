@@ -233,6 +233,29 @@ describe('multi-client config sync stability (WebUI + Desktop)', () => {
     }
   });
 
+  it('persists interface motion preferences and keeps legacy defaults enabled', async () => {
+    setTauriEnv(true);
+    useAppStore.getState().importConfig(makeConfig());
+    expect(useAppStore.getState().interfaceMotionEnabled).toBe(true);
+    expect(useAppStore.getState().showAssistDisabledIndicator).toBe(true);
+
+    useAppStore.getState().setInterfaceMotionEnabled(false);
+    useAppStore.getState().setShowAssistDisabledIndicator(false);
+    useAppStore.getState().setConfigPersistenceReady(true);
+    await flushSaveConfigAsync();
+
+    expect(h.saved).toHaveLength(1);
+    const saved = h.saved[0].config as unknown as MxuConfig;
+    expect(saved.settings.interfaceMotionEnabled).toBe(false);
+    expect(saved.settings.showAssistDisabledIndicator).toBe(false);
+
+    useAppStore.getState().setInterfaceMotionEnabled(true);
+    useAppStore.getState().setShowAssistDisabledIndicator(true);
+    useAppStore.getState().importConfig(saved);
+    expect(useAppStore.getState().interfaceMotionEnabled).toBe(false);
+    expect(useAppStore.getState().showAssistDisabledIndicator).toBe(false);
+  });
+
   it('removes retired spot fishing without changing other tasks or switching fishing modes', () => {
     const config = makeConfig();
     config.instances[1].tasks.unshift({

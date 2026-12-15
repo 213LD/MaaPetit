@@ -738,6 +738,12 @@ export default {
     themeSystem: 'システムに従う',
     showOptionPreview: 'オプションプレビューを表示',
     showOptionPreviewHint: 'タスクリストにオプションのクイックプレビューを表示します',
+    interfaceMotionEnabled: 'インターフェースのマイクロモーション',
+    interfaceMotionEnabledHint:
+      'ボタンの押下、ページ切り替え、スイッチの移動などの軽量なトランジションを有効にします。OSの「視覚効果を減らす」設定が常に優先されます。',
+    showAssistDisabledIndicator: '常駐アシストの赤点表示',
+    showAssistDisabledIndicatorHint:
+      '常駐アシストがオフのとき、左側ナビゲーションの項目の横に赤いドットを表示します。',
     openLogDir: 'ログフォルダを開く',
     // カスタムアクセント
     customAccents: 'カスタムアクセント',
@@ -2080,7 +2086,7 @@ export default {
     configure: '設定',
     collapse: '閉じる',
     clickToConfigure: 'クリックして常駐機能を選択',
-    masterTooltip: '選択したすべての常駐アシスト機能を一括で開始／停止します。下の「設定」をクリックして項目を選択してください',
+    masterTooltip: '選択したすべての常駐アシスト機能を一括で開始／停止します。',
     selectedSummary: '{{selected}}/{{total}} 件選択中 · 一括スイッチで開始／停止',
     selectedCountShort: '{{selected}}/{{total}} 件有効',
     noneSelectedHint: '機能が未選択です。下の設定から選択してください',

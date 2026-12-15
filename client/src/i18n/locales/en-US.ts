@@ -738,6 +738,12 @@ export default {
     themeSystem: 'System',
     showOptionPreview: 'Show Option Preview',
     showOptionPreviewHint: 'Display quick preview of options in the task list',
+    interfaceMotionEnabled: 'Interface micro-motion',
+    interfaceMotionEnabledHint:
+      'Enable subtle button, page-switch, and switch-relocation transitions. Your system Reduce motion setting always takes precedence.',
+    showAssistDisabledIndicator: 'Resident Assist red-dot indicator',
+    showAssistDisabledIndicatorHint:
+      'Show a red dot beside Resident Assist in the left navigation while it is off.',
     openLogDir: 'Open Log Directory',
     // Custom accents
     customAccents: 'Custom Accents',
@@ -2082,8 +2088,7 @@ export default {
     configure: 'Configure',
     collapse: 'Hide',
     clickToConfigure: 'Click to pick resident features',
-    masterTooltip:
-      'Toggle all selected Resident Assist features at once; click Configure below to pick items',
+    masterTooltip: 'Toggle all selected Resident Assist features at once.',
     selectedSummary: '{{selected}}/{{total}} selected · Master toggle',
     selectedCountShort: '{{selected}}/{{total}} enabled',
     noneSelectedHint: 'No features selected — configure below first',
