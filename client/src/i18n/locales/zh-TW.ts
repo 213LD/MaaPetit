@@ -741,9 +741,7 @@ export default {
     showOptionPreview: '顯示選項預覽',
     showOptionPreviewHint: '在任務列表中顯示選項的快捷預覽資訊',
     interfaceMotionEnabled: '介面輕動效',
-    interfaceMotionEnabledHint: '啟用按鈕按壓、頁面切換和開關歸位等輕量過場；系統開啟「減少動態效果」時始終停用',
-    showAssistDisabledIndicator: '常駐輔助紅點提醒',
-    showAssistDisabledIndicatorHint: '常駐輔助關閉時，在左側導覽項目旁顯示紅點',
+    interfaceMotionEnabledHint: '啟用按鈕按壓、頁面切換和選中框歸位等輕量過場；系統開啟「減少動態效果」時始終停用',
     openLogDir: '開啟日誌目錄',
     // 自訂強調色
     customAccents: '自訂強調色',

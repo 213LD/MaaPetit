@@ -742,10 +742,7 @@ export default {
     showOptionPreviewHint: 'タスクリストにオプションのクイックプレビューを表示します',
     interfaceMotionEnabled: 'インターフェースのマイクロモーション',
     interfaceMotionEnabledHint:
-      'ボタンの押下、ページ切り替え、スイッチの移動などの軽量なトランジションを有効にします。OSの「視覚効果を減らす」設定が常に優先されます。',
-    showAssistDisabledIndicator: '常駐アシストの赤点表示',
-    showAssistDisabledIndicatorHint:
-      '常駐アシストがオフのとき、左側ナビゲーションの項目の横に赤いドットを表示します。',
+      'ボタンの押下、ページ切り替え、選択枠の移動などの軽量なトランジションを有効にします。OSの「視覚効果を減らす」設定が常に優先されます。',
     openLogDir: 'ログフォルダを開く',
     // カスタムアクセント
     customAccents: 'カスタムアクセント',

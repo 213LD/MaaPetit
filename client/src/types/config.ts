@@ -415,8 +415,6 @@ export interface AppSettings {
   showOptionPreview?: boolean; // 是否在任务列表显示选项预览
   /** 是否启用界面轻动效（默认 true；系统减少动态效果优先） */
   interfaceMotionEnabled?: boolean;
-  /** 常驻辅助关闭时是否在左侧导航显示红点（默认 true） */
-  showAssistDisabledIndicator?: boolean;
   sidePanelExpanded?: boolean; // 右侧面板是否展开（连接+截图）
   connectionPanelExpanded?: boolean; // 连接设置卡片是否展开
   screenshotPanelExpanded?: boolean; // 实时截图卡片是否展开
@@ -539,7 +537,6 @@ export const defaultConfig: MxuConfig = {
     language: 'system',
     confirmBeforeDelete: false,
     interfaceMotionEnabled: true,
-    showAssistDisabledIndicator: true,
     maxLogsPerInstance: DEFAULT_MAX_LOGS_PER_INSTANCE,
     autoClearLogsOnLaunch: true,
     logRetentionDays: 7,

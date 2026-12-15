@@ -741,9 +741,7 @@ export default {
     showOptionPreview: '显示选项预览',
     showOptionPreviewHint: '在任务列表中显示选项的快捷预览信息',
     interfaceMotionEnabled: '界面轻动效',
-    interfaceMotionEnabledHint: '启用按钮按压、页面切换和开关归位等轻量过渡；系统开启“减少动态效果”时始终停用',
-    showAssistDisabledIndicator: '常驻辅助红点提醒',
-    showAssistDisabledIndicatorHint: '常驻辅助关闭时，在左侧导航项旁显示红点',
+    interfaceMotionEnabledHint: '启用按钮按压、页面切换和选中框归位等轻量过渡；系统开启“减少动态效果”时始终停用',
     openLogDir: '打开日志目录',
     // 自定义强调色
     customAccents: '自定义强调色',

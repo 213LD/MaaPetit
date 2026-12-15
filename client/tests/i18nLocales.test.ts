@@ -34,8 +34,6 @@ it.each(Object.entries({ 'zh-CN': zhCN, 'en-US': enUS, 'zh-TW': zhTW, 'ja-JP': j
         'autoSaveHint',
         'interfaceMotionEnabled',
         'interfaceMotionEnabledHint',
-        'showAssistDisabledIndicator',
-        'showAssistDisabledIndicatorHint',
       ],
       flowerWorkbench: ['capacityReferenceTitle', 'capacityReferenceLoad', 'capacityReferenceFlowers', 'capacityReferenceExceeded'],
       cropWorkbench: ['recommendationSafetyNote', 'cellGiant', 'cellAlien', 'cellEmpty', 'cellPending', 'cellKingShort', 'cellGiantShort', 'cellAlienShort'],

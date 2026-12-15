@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
@@ -45,33 +45,6 @@ export interface AssistItemMeta {
 
 export type PickupMode = 'tap' | 'hold' | 'step_forward';
 const PICKUP_MODES: readonly PickupMode[] = ['tap', 'hold', 'step_forward'];
-
-export function getResidentAssistMasterPose({
-  containerWidth,
-  containerHeight,
-  anchorX,
-  anchorY,
-  controlWidth,
-  controlHeight,
-  enabled,
-}: {
-  containerWidth: number;
-  containerHeight: number;
-  anchorX: number;
-  anchorY: number;
-  controlWidth: number;
-  controlHeight: number;
-  enabled: boolean;
-}) {
-  const scale = enabled ? 1 : 1.35;
-  const x = enabled ? anchorX : (containerWidth - controlWidth * scale) / 2;
-  const y = enabled ? anchorY : (containerHeight - controlHeight * scale) / 2;
-  return {
-    x: Math.round(x * 1000) / 1000,
-    y: Math.round(y * 1000) / 1000,
-    scale,
-  };
-}
 
 export const ASSIST_ITEMS: readonly AssistItemMeta[] = [
   { key: 'AssistDialogue', category: 'explore', icon: MessageSquareMore },
@@ -134,7 +107,6 @@ export function ResidentAssistModal({
 }: ResidentAssistModalProps) {
   const { t } = useTranslation();
   const explorationSettings = useAppStore((state) => state.explorationSettings);
-  const showAssistDisabledIndicator = useAppStore((state) => state.showAssistDisabledIndicator);
   const pickupModeOption = useAppStore((state) => state.globalOptionValues.AssistPickupMode);
   const pickupMode: PickupMode =
     pickupModeOption?.type === 'select' &&
@@ -144,41 +116,6 @@ export function ResidentAssistModal({
   const { enabled: assistEnabled, status: assistStatus, error: assistError } =
     useExplorationStore();
   const isPage = variant === 'page';
-  const pageRef = useRef<HTMLDivElement>(null);
-  const masterSlotRef = useRef<HTMLSpanElement>(null);
-  const masterControlRef = useRef<HTMLDivElement>(null);
-  const [masterPose, setMasterPose] = useState<ReturnType<
-    typeof getResidentAssistMasterPose
-  > | null>(null);
-
-  useLayoutEffect(() => {
-    if (!open || !isPage) return;
-    const updatePose = () => {
-      const page = pageRef.current;
-      const slot = masterSlotRef.current;
-      const control = masterControlRef.current;
-      if (!page || !slot || !control) return;
-      const pageRect = page.getBoundingClientRect();
-      const slotRect = slot.getBoundingClientRect();
-      setMasterPose(
-        getResidentAssistMasterPose({
-          containerWidth: pageRect.width,
-          containerHeight: pageRect.height,
-          anchorX: slotRect.left - pageRect.left,
-          anchorY: slotRect.top - pageRect.top,
-          controlWidth: control.offsetWidth,
-          controlHeight: control.offsetHeight,
-          enabled: assistEnabled,
-        }),
-      );
-    };
-    updatePose();
-    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updatePose) : null;
-    if (pageRef.current) observer?.observe(pageRef.current);
-    if (masterSlotRef.current) observer?.observe(masterSlotRef.current);
-    if (masterControlRef.current) observer?.observe(masterControlRef.current);
-    return () => observer?.disconnect();
-  }, [open, isPage, assistEnabled]);
 
   useEffect(() => {
     if (!open || isPage) return;
@@ -319,14 +256,21 @@ export function ResidentAssistModal({
         <span className="hidden md:inline-flex h-8 items-center gap-1.5 text-xs text-text-secondary">
           <kbd className="mp-kbd">{hotkeyLabel}</kbd>
         </span>
-        <span
-          ref={masterSlotRef}
-          aria-hidden="true"
-          className="invisible flex items-center gap-4 text-[13px] font-medium whitespace-nowrap"
+        <label
+          className="relative flex cursor-pointer items-center gap-2 text-[13px] font-medium text-text-primary whitespace-nowrap"
+          title={t('residentAssist.masterTooltip')}
         >
           <span>{t('residentAssist.masterSwitchLabel')}</span>
+          <input
+            type="checkbox"
+            role="switch"
+            data-testid="resident-assist-master-input"
+            className="peer sr-only"
+            checked={assistEnabled}
+            onChange={(event) => handleToggleMaster(event.target.checked)}
+          />
           <SwitchTrack checked={assistEnabled} />
-        </span>
+        </label>
       </div>
     </header>
   ) : (
@@ -682,67 +626,8 @@ export function ResidentAssistModal({
 
   if (isPage) {
     return (
-      <div
-        ref={pageRef}
-        className="mp-assist-page relative flex h-full min-h-0 flex-col bg-bg-canvas"
-        data-assist-enabled={assistEnabled}
-      >
-        <div
-          className="mp-assist-page-content relative flex flex-1 min-h-0 flex-col"
-          inert={!assistEnabled}
-        >
-          {bodyContent}
-        </div>
-        <div className="mp-assist-disabled-scrim" aria-hidden="true" />
-        <div
-          ref={masterControlRef}
-          data-testid="resident-assist-master-switch"
-          data-master-placement={assistEnabled ? 'header' : 'center'}
-          className="mp-assist-master-switch"
-          style={{
-            visibility: masterPose ? 'visible' : 'hidden',
-            transform: masterPose
-              ? `translate3d(${masterPose.x}px, ${masterPose.y}px, 0) scale(${masterPose.scale})`
-              : undefined,
-          }}
-        >
-          <label
-            className="flex w-full cursor-pointer items-center justify-between gap-4 text-[13px] font-medium text-text-primary whitespace-nowrap"
-            title={t('residentAssist.masterTooltip')}
-          >
-            <span>{t('residentAssist.masterSwitchLabel')}</span>
-            <input
-              type="checkbox"
-              role="switch"
-              data-testid="resident-assist-master-input"
-              className="peer sr-only"
-              checked={assistEnabled}
-              onChange={(event) => handleToggleMaster(event.target.checked)}
-            />
-            <SwitchTrack checked={assistEnabled} />
-          </label>
-          {!assistEnabled && (
-            <label
-              className="mp-assist-disabled-indicator-option"
-              title={t('settings.showAssistDisabledIndicatorHint')}
-            >
-              <span>{t('settings.showAssistDisabledIndicator')}</span>
-              <input
-                type="checkbox"
-                role="switch"
-                data-testid="assist-disabled-indicator-switch"
-                aria-checked={showAssistDisabledIndicator}
-                aria-label={t('settings.showAssistDisabledIndicator')}
-                className="peer sr-only"
-                checked={showAssistDisabledIndicator}
-                onChange={(event) =>
-                  useAppStore.getState().setShowAssistDisabledIndicator(event.target.checked)
-                }
-              />
-              <SwitchTrack checked={showAssistDisabledIndicator} compact />
-            </label>
-          )}
-        </div>
+      <div className="flex h-full min-h-0 flex-col bg-bg-canvas">
+        {bodyContent}
       </div>
     );
   }

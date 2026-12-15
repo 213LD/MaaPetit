@@ -215,9 +215,6 @@ export interface AppState {
   /** 界面轻动效；系统的减少动态效果设置始终优先 */
   interfaceMotionEnabled: boolean;
   setInterfaceMotionEnabled: (enabled: boolean) => void;
-  /** 常驻辅助关闭时在左侧导航显示红点 */
-  showAssistDisabledIndicator: boolean;
-  setShowAssistDisabledIndicator: (enabled: boolean) => void;
   /** 每个实例最多保留的日志条数（超出自动丢弃最旧的） */
   maxLogsPerInstance: number;
   autoClearLogsOnLaunch: boolean;

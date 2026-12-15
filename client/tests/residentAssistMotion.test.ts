@@ -27,22 +27,6 @@ vi.mock('@/stores/appStore', async (importOriginal) => {
   return { ...actual, useAppStore: useStore };
 });
 
-vi.mock('@/hooks/useIsMobile', () => ({
-  useIsMobile: () => false,
-}));
-
-vi.mock('@/components/ui/Modal', () => ({
-  useModalFocusTrap: () => {},
-}));
-
-vi.mock('@/components/shell/ShellContext', () => ({
-  useShell: () => ({
-    navigateRootPage: vi.fn(),
-    mobileDrawerOpen: false,
-    setMobileDrawerOpen: vi.fn(),
-  }),
-}));
-
 vi.mock('@/services/explorationService', async () => {
   const { create } = await import('zustand');
   const store = create<{ enabled: boolean; status: string; error: string }>(() => ({
@@ -61,7 +45,6 @@ vi.mock('@/services/explorationService', async () => {
 });
 
 import * as ResidentAssistModule from '@/components/ResidentAssistModal';
-import { DesktopSidebar } from '@/components/shell/DesktopSidebar';
 import { useAppStore } from '@/stores/appStore';
 import { useExplorationStore } from '@/services/explorationService';
 import {
@@ -72,67 +55,14 @@ import {
 
 const initialAppState = useAppStore.getState();
 
-type MasterPoseInput = {
-  containerWidth: number;
-  containerHeight: number;
-  anchorX: number;
-  anchorY: number;
-  controlWidth: number;
-  controlHeight: number;
-  enabled: boolean;
-};
-
 afterEach(() => {
   useAppStore.setState(initialAppState, true);
   useExplorationStore.setState({ enabled: false, status: 'off', error: '' });
   vi.unstubAllGlobals();
 });
 
-describe('resident assist lightweight motion', () => {
-  it('computes a centered enlarged off pose and the original header on pose', () => {
-    const compute = (
-      ResidentAssistModule as unknown as {
-        getResidentAssistMasterPose?: (
-          input: MasterPoseInput,
-        ) => { x: number; y: number; scale: number };
-      }
-    ).getResidentAssistMasterPose;
-
-    expect(typeof compute).toBe('function');
-    const input: MasterPoseInput = {
-      containerWidth: 800,
-      containerHeight: 600,
-      anchorX: 650,
-      anchorY: 20,
-      controlWidth: 100,
-      controlHeight: 28,
-      enabled: false,
-    };
-    expect(compute?.(input)).toEqual({ x: 332.5, y: 281.1, scale: 1.35 });
-    expect(compute?.({ ...input, enabled: true })).toEqual({ x: 650, y: 20, scale: 1 });
-  });
-
-  it('makes the blurred options inert without trapping a zero-selection state', () => {
-    const explorationSettings = Object.fromEntries(
-      Object.keys(useAppStore.getState().explorationSettings).map((key) => [key, false]),
-    );
-    useAppStore.setState({ explorationSettings } as Parameters<typeof useAppStore.setState>[0]);
-    const html = renderToStaticMarkup(
-      createElement(ResidentAssistModule.ResidentAssistModal, {
-        open: true,
-        onClose: vi.fn(),
-        hotkeyLabel: 'F9',
-        variant: 'page',
-      }),
-    );
-
-    expect(html).toContain('inert=""');
-    const masterInput = html.match(/<input[^>]*data-testid="resident-assist-master-input"[^>]*>/)?.[0];
-    expect(masterInput).toBeDefined();
-    expect(masterInput).not.toContain('disabled=""');
-  });
-
-  it('keeps the indicator preference in the off-state card and removes it when enabled', () => {
+describe('resident assist master switch layout', () => {
+  it('keeps the master switch in the page header without an off-state overlay', () => {
     const renderPage = () => renderToStaticMarkup(
       createElement(ResidentAssistModule.ResidentAssistModal, {
         open: true,
@@ -142,58 +72,38 @@ describe('resident assist lightweight motion', () => {
       }),
     );
 
-    const html = renderPage();
-    expect(html).toContain('data-assist-enabled="false"');
-    expect(html).toContain('data-master-placement="center"');
-    expect(html).toContain('mp-assist-disabled-scrim');
-    expect(html.match(/data-testid="resident-assist-master-switch"/g)).toHaveLength(1);
-    expect(html).toMatch(/data-testid="assist-disabled-indicator-switch"[^>]*aria-checked="true"/);
+    const explorationSettings = Object.fromEntries(
+      Object.keys(useAppStore.getState().explorationSettings).map((key) => [key, false]),
+    );
+    useAppStore.setState({ explorationSettings } as Parameters<typeof useAppStore.setState>[0]);
 
-    useAppStore.setState({ showAssistDisabledIndicator: false } as Parameters<
-      typeof useAppStore.setState
-    >[0]);
-    expect(renderPage()).toMatch(/data-testid="assist-disabled-indicator-switch"[^>]*aria-checked="false"/);
+    const offHtml = renderPage();
+    expect(offHtml).toContain('data-testid="resident-assist-master-input"');
+    expect(offHtml).toMatch(
+      /mp-page-header-right[\s\S]*mp-kbd[\s\S]*resident-assist-master-input/,
+    );
+    expect(offHtml).not.toContain('inert=""');
+    expect(offHtml).not.toContain('mp-assist-disabled-scrim');
+    expect(offHtml).not.toContain('data-master-placement');
+
+    const masterInput = offHtml.match(/<input[^>]*data-testid="resident-assist-master-input"[^>]*>/)?.[0];
+    expect(masterInput).toBeDefined();
+    expect(masterInput).not.toContain('disabled=""');
 
     useExplorationStore.setState({ enabled: true, status: 'running', error: '' });
-    const enabledHtml = renderPage();
-    expect(enabledHtml).toContain('data-master-placement="header"');
-    expect(enabledHtml).not.toContain('data-testid="assist-disabled-indicator-switch"');
-  });
-});
-
-describe('resident assist disabled navigation indicator', () => {
-  it('shows only while assist is off and the preference is enabled', () => {
-    useAppStore.setState({ showAssistDisabledIndicator: true } as Parameters<
-      typeof useAppStore.setState
-    >[0]);
-    const offHtml = renderToStaticMarkup(createElement(DesktopSidebar));
-    expect(offHtml).toContain('data-testid="assist-disabled-dot"');
-
-    useExplorationStore.setState({ enabled: true, status: 'running', error: '' });
-    expect(renderToStaticMarkup(createElement(DesktopSidebar))).not.toContain(
-      'data-testid="assist-disabled-dot"',
-    );
-
-    useExplorationStore.setState({ enabled: false, status: 'off', error: '' });
-    useAppStore.setState({ showAssistDisabledIndicator: false } as Parameters<
-      typeof useAppStore.setState
-    >[0]);
-    expect(renderToStaticMarkup(createElement(DesktopSidebar))).not.toContain(
-      'data-testid="assist-disabled-dot"',
-    );
+    const onHtml = renderPage();
+    expect(onHtml).toContain('data-testid="resident-assist-master-input"');
+    expect(onHtml).not.toContain('data-master-placement');
   });
 });
 
 describe('interface motion preferences', () => {
-  it('defaults both preferences on and updates them through store actions', () => {
+  it('defaults interface motion on and updates it through the store action', () => {
     const state = useAppStore.getState();
     expect(state.interfaceMotionEnabled).toBe(true);
-    expect(state.showAssistDisabledIndicator).toBe(true);
 
     state.setInterfaceMotionEnabled(false);
-    state.setShowAssistDisabledIndicator(false);
     expect(useAppStore.getState().interfaceMotionEnabled).toBe(false);
-    expect(useAppStore.getState().showAssistDisabledIndicator).toBe(false);
   });
 });
 

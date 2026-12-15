@@ -742,10 +742,7 @@ export default {
     showOptionPreviewHint: 'Display quick preview of options in the task list',
     interfaceMotionEnabled: 'Interface micro-motion',
     interfaceMotionEnabledHint:
-      'Enable subtle button, page-switch, and switch-relocation transitions. Your system Reduce motion setting always takes precedence.',
-    showAssistDisabledIndicator: 'Resident Assist red-dot indicator',
-    showAssistDisabledIndicatorHint:
-      'Show a red dot beside Resident Assist in the left navigation while it is off.',
+      'Enable subtle button, page-switch, and selection-indicator transitions. Your system Reduce motion setting always takes precedence.',
     openLogDir: 'Open Log Directory',
     // Custom accents
     customAccents: 'Custom Accents',

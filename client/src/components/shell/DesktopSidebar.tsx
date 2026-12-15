@@ -13,7 +13,6 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 import { GAME_ICONS } from '@/assets/gameIcons';
 import { useAppStore } from '@/stores/appStore';
-import { useExplorationStore } from '@/services/explorationService';
 import { nextDailyResetCountdown } from '@/stores/accountStateStore';
 import type { PageView } from '@/stores/types';
 import { useIsMobile } from '@/hooks/useIsMobile';
@@ -93,14 +92,12 @@ export function DesktopSidebar() {
   const [now, setNow] = useState(() => Date.now());
   const closeDrawer = useCallback(() => setMobileDrawerOpen(false), [setMobileDrawerOpen]);
 
-  const { currentPage, instances, showAssistDisabledIndicator } = useAppStore(
+  const { currentPage, instances } = useAppStore(
     useShallow((state) => ({
       currentPage: state.currentPage,
       instances: state.instances,
-      showAssistDisabledIndicator: state.showAssistDisabledIndicator,
     })),
   );
-  const assistEnabled = useExplorationStore((state) => state.enabled);
 
   useEffect(() => {
     if (!isMobile && mobileDrawerOpen) {
@@ -173,15 +170,6 @@ export function DesktopSidebar() {
           />
         ) : null}
         <span className={collapsed ? 'sr-only' : 'flex-1 min-w-0 truncate'}>{label}</span>
-        {item.page === 'assist' && !assistEnabled && showAssistDisabledIndicator && (
-          <span
-            data-testid="assist-disabled-dot"
-            className="mp-assist-disabled-dot shrink-0"
-            role="img"
-            aria-label={t('residentAssist.status.off')}
-            title={t('residentAssist.status.off')}
-          />
-        )}
       </button>
     );
   };
