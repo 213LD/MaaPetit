@@ -1386,10 +1386,8 @@ class TestMonthlyCardAndBlockingPopupRecovery(unittest.TestCase):
         cleared, latest = dismiss_fishing_blocking_popup(rt, _labeled_frame("monthly_card"))
         self.assertTrue(cleared)
         self.assertEqual(str(latest), "hud_rod")
-        # Step 1: plain click at default bottom point (640, 675);
-        # Step 2: still on monthly_card -> escalate with hold_alt=True at matched prompt center (640, 596);
-        # Step 3: transitioned to reward_overlay -> resets attempt counter and clicks (640, 675) cleanly.
-        self.assertEqual(calls, [(640, 675, False), (640, 596, True), (640, 675, False)])
+        # Escalate only the modifier; never retry on a reward icon or prompt.
+        self.assertEqual(calls, [(160, 540, False), (160, 540, True), (160, 540, False)])
 
     def test_dismiss_blocking_popup_rejects_recharge_body_even_when_prompt_matches(self) -> None:
         from maapetit.agent import fishing_vision as fv_mod

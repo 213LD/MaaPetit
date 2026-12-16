@@ -19,6 +19,13 @@ def run_vip_card(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     actions = 0
     frame = runtime.capture()
     hits = runtime.ocr(frame=frame)
+    from maapetit.agent.fishing_vision import try_dismiss_daily_reward_popup
+
+    reward_status = try_dismiss_daily_reward_popup(runtime, frame, hits)
+    if reward_status == "cleared":
+        return ModuleResult("种星月卡", "done", "已处理月卡/季卡及物品奖励弹窗")
+    if reward_status == "blocked":
+        return ModuleResult("种星月卡", "not_found", "未确认月卡/季卡奖励弹窗关闭，已停止点击")
     vip_visible = any(
         any(kw in hit.text for kw in ("种星月卡", "月卡", "露芽", "每日福利"))
         for hit in hits

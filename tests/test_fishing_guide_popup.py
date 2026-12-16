@@ -234,7 +234,7 @@ class UnknownFishingOverlayTests(unittest.TestCase):
                 ]
                 self.runtime.capture.return_value = self.idle
                 self.assertTrue(self.recover())
-                self.runtime.click.assert_called_once_with(630, 635, post_delay=0.45, hold_alt=True)
+                self.runtime.click.assert_called_once_with(160, 540, post_delay=0.45, hold_alt=True)
 
     def test_daily_card_rechecks_before_dismissing_item_reward(self) -> None:
         reward = np.full_like(self.blocked, 20)
@@ -247,8 +247,152 @@ class UnknownFishingOverlayTests(unittest.TestCase):
                 ]
                 self.runtime.capture.side_effect = [reward, self.idle]
                 self.assertTrue(self.recover())
-                self.assertEqual([c.args for c in self.runtime.click.call_args_list], [(640, 675), (640, 656)])
+                self.assertEqual([c.args for c in self.runtime.click.call_args_list], [(160, 540), (160, 540)])
                 self.assertIs(self.runtime.ocr.call_args.kwargs["frame"], reward)
+
+    def test_reward_detail_then_item_grid_are_closed_on_separate_frames(self) -> None:
+        self.runtime.log = Mock()
+        card = [OCRHit("季卡每日赠礼", (500, 180, 200, 30))]
+        owned = OCRHit("持有 7", (845, 275, 58, 24))
+        reward = [OCRHit("获得物品", (560, 160, 160, 30))]
+        detail_frame = np.full_like(self.blocked, 10)
+        grid_frame = np.full_like(self.blocked, 20)
+        for detail in ([owned], [*reward, owned]):
+            with self.subTest(detail=detail):
+                self.runtime.click.reset_mock()
+                self.runtime.ocr.side_effect = [card, detail, reward]
+                self.runtime.capture.side_effect = [detail_frame, grid_frame, self.idle]
+                self.assertTrue(self.recover())
+                self.assertEqual([c.args for c in self.runtime.click.call_args_list], [(160, 540)] * 3)
+                self.assertEqual(self.runtime.capture.call_count, 3)
+                self.runtime.capture.reset_mock()
+
+    def test_owned_is_not_a_global_trigger_or_permission_to_click_unsafe_screens(self) -> None:
+        self.runtime.log = Mock()
+        owned = OCRHit("持有", (836, 276, 60, 25))
+        self.runtime.ocr.return_value = [owned]
+        self.assertFalse(self.recover())
+        self.runtime.click.assert_not_called()
+        card = [OCRHit("种星月卡每日福利", (500, 180, 220, 30))]
+        for hits in ([OCRHit("持有7", (350, 276, 60, 25))], [OCRHit("持有", owned.box, 0.4)],
+                     [OCRHit("持有物品", owned.box)], [owned, OCRHit("立即购买", self.box)],
+                     [owned, OCRHit("支付", self.box)], [owned, OCRHit("跳过", self.box)]):
+            with self.subTest(hits=hits):
+                self.runtime.click.reset_mock()
+                self.runtime.ocr.side_effect = [card, hits]
+                self.assertFalse(self.recover())
+                self.runtime.click.assert_called_once_with(160, 540, post_delay=0.45, hold_alt=True)
+
+    def test_detail_retry_is_bounded_and_never_reports_a_stuck_detail_as_closed(self) -> None:
+        self.runtime.log = Mock()
+        item = [OCRHit("持有7", (845, 275, 58, 24))]
+        self.runtime.ocr.side_effect = [[OCRHit("获得物品", (560, 160, 160, 30))], item, item, item]
+        self.assertFalse(self.recover())
+        self.assertEqual([c.args for c in self.runtime.click.call_args_list], [(160, 540)] * 3)
+
+    def test_daily_module_closes_item_details_and_reward_after_card(self) -> None:
+        from maapetit.agent.daily.modules import run_vip_card
+
+        self.runtime.log = Mock()
+        self.runtime.ocr.side_effect = [
+            [OCRHit("季卡每日赠礼", (500, 180, 200, 30))],
+            [OCRHit("持有7", (845, 275, 58, 24))],
+            [OCRHit("获得物品", (560, 160, 160, 30))], [],
+        ]
+        res = run_vip_card(self.runtime, {})
+        self.assertEqual(res.status, "done")
+        self.assertEqual([c.args for c in self.runtime.click.call_args_list], [(160, 540)] * 3)
+        self.assertEqual(self.runtime.capture.call_count, 4)
+
+    def test_daily_module_falls_back_on_unclicked_vip_screen_and_stops_on_risk_or_stuck(self) -> None:
+        from maapetit.agent.daily.modules import run_vip_card
+
+        self.runtime.log = Mock()
+        self.runtime.ui = SimpleNamespace(
+            claim_visible_rewards=Mock(return_value=1),
+            dismiss_popups=Mock(return_value=0),
+        )
+        # Loose VIP card screen without strict daily-card banner falls back to button claim.
+        self.runtime.ocr.return_value = [
+            OCRHit("种星月卡", (500, 180, 140, 30)),
+            OCRHit("立即领取", (560, 520, 140, 34)),
+        ]
+        res = run_vip_card(self.runtime, {})
+        self.assertEqual(res.status, "done")
+        self.runtime.click.assert_not_called()
+        self.runtime.ui.claim_visible_rewards.assert_called_once()
+
+        # Risky screen must stop immediately without falling back to button claim.
+        self.runtime.ui.claim_visible_rewards.reset_mock()
+        self.runtime.ocr.return_value = [
+            OCRHit("种星月卡每日福利", (480, 180, 220, 30)),
+            OCRHit("立即续费", self.box),
+        ]
+        res_risk = run_vip_card(self.runtime, {})
+        self.assertEqual(res_risk.status, "not_found")
+        self.runtime.click.assert_not_called()
+        self.runtime.ui.claim_visible_rewards.assert_not_called()
+
+        # Stuck card after blank clicks must report not_found without falling back.
+        self.runtime.ocr.return_value = [OCRHit("季卡每日赠礼", (500, 180, 200, 30))]
+        res_stuck = run_vip_card(self.runtime, {})
+        self.assertEqual(res_stuck.status, "not_found")
+        self.assertEqual([c.args for c in self.runtime.click.call_args_list], [(160, 540), (160, 540)])
+        self.runtime.ui.claim_visible_rewards.assert_not_called()
+
+    def test_reward_recovery_waits_out_transition_frame_and_hands_off_underlying_guide(self) -> None:
+        card = [OCRHit("季卡每日赠礼", (500, 180, 200, 30))]
+        reward = [OCRHit("获得物品", (560, 160, 160, 30))]
+        transition = np.full_like(self.blocked, 12)
+        reward_frame = np.full_like(self.blocked, 24)
+
+        self.runtime.ocr.side_effect = [card, [], reward]
+        self.runtime.capture.side_effect = [transition, reward_frame, self.idle]
+        self.assertTrue(self.recover())
+        self.assertEqual([c.args for c in self.runtime.click.call_args_list], [(160, 540), (160, 540)])
+        self.runtime.sleep.assert_called_once_with(0.45)
+
+        self.runtime.click.reset_mock()
+        self.runtime.sleep.reset_mock()
+        guide_frame = np.full_like(self.blocked, 30)
+        self.runtime.ocr.side_effect = [card, [OCRHit("Skip", self.box)]]
+        self.runtime.capture.side_effect = [guide_frame, self.idle]
+        self.assertTrue(self.recover())
+        self.assertEqual([c.args for c in self.runtime.click.call_args_list], [(160, 540), (1134, 654)])
+
+    def test_blocking_popup_continues_to_guide_confirm_after_reward_layers(self) -> None:
+        self.runtime.log = Mock()
+        card = [OCRHit("季卡每日赠礼", (500, 180, 200, 30))]
+        guide = [OCRHit("知道了", (560, 575, 160, 32))]
+        guide_frame = np.full_like(self.blocked, 18)
+
+        def ocr(*, roi, frame):
+            if frame is self.idle:
+                return []
+            if frame is guide_frame:
+                return guide if roi in (BLOCKING_PROMPT_ROI, FULL_ROI) else []
+            return card if roi in (BLOCKING_MODAL_ROI, FULL_ROI) else []
+
+        self.runtime.ocr.side_effect = ocr
+        self.runtime.capture.side_effect = [guide_frame, self.idle]
+        cleared, latest = dismiss_fishing_blocking_popup(self.runtime, self.blocked)
+        self.assertTrue(cleared)
+        self.assertIs(latest, self.idle)
+        self.assertEqual([c.args for c in self.runtime.click.call_args_list], [(160, 540), (640, 591)])
+
+    def test_reward_item_detail_roi_scales_for_ultrawide_panels(self) -> None:
+        self.runtime.log = Mock()
+        self.runtime.capture_horizontal_scale = 0.744
+        card = [OCRHit("季卡每日赠礼", (500, 180, 200, 30))]
+        # On 21:9, centred panel x=755 compresses toward 640 -> ~726, left of the 16:9 ROI (740).
+        owned_uw = [OCRHit("持有 7", (700, 275, 52, 24))]
+        reward = [OCRHit("获得物品", (560, 160, 160, 30))]
+        detail_frame = np.full_like(self.blocked, 10)
+        grid_frame = np.full_like(self.blocked, 20)
+        self.runtime.ocr.side_effect = [card, owned_uw, reward]
+        self.runtime.capture.side_effect = [detail_frame, grid_frame, self.idle]
+        self.assertTrue(self.recover())
+        self.assertEqual([c.args for c in self.runtime.click.call_args_list], [(160, 540)] * 3)
 
     def test_coastal_card_variants_recheck_the_last_click(self) -> None:
         self.runtime.log = Mock()
@@ -280,7 +424,7 @@ class UnknownFishingOverlayTests(unittest.TestCase):
                 self.assertTrue(cleared)
                 self.assertIs(latest, self.idle)
                 self.runtime.click.assert_called_once()
-                self.assertEqual(self.runtime.click.call_args.args, (630, 635) if prompt else (640, 675))
+                self.assertEqual(self.runtime.click.call_args.args, (160, 540))
                 self.assertIs(self.runtime.ocr.call_args.kwargs["frame"], self.idle)
 
     def test_last_click_does_not_clear_a_stuck_card(self) -> None:
@@ -298,7 +442,7 @@ class UnknownFishingOverlayTests(unittest.TestCase):
         self.runtime.ocr.side_effect = [[*card, OCRHit("Skip", self.box)], card]
         self.runtime.capture.side_effect = [self.blocked, self.idle]
         self.assertTrue(self.recover())
-        self.assertEqual([c.args for c in self.runtime.click.call_args_list], [(1134, 654), (640, 675)])
+        self.assertEqual([c.args for c in self.runtime.click.call_args_list], [(1134, 654), (160, 540)])
 
     def test_renewal_reminder_requires_title_and_prompt_and_never_overrides_risk(self) -> None:
         title = OCRHit("种星月卡每日福利", (480, 220, 210, 30))
@@ -315,17 +459,17 @@ class UnknownFishingOverlayTests(unittest.TestCase):
         self.runtime.ocr.return_value = [title, reminder, prompt]
         self.runtime.capture.return_value = self.idle
         self.assertTrue(self.recover())
-        self.runtime.click.assert_called_once_with(630, 635, post_delay=0.45, hold_alt=True)
+        self.runtime.click.assert_called_once_with(160, 540, post_delay=0.45, hold_alt=True)
 
     def test_daily_card_retry_is_bounded_and_requires_fresh_safe_evidence(self) -> None:
         claim = OCRHit("点击空白处领取奖励", (540, 637, 200, 28))
         self.runtime.ocr.return_value = [claim]
         self.assertFalse(self.recover())
-        self.assertEqual([c.args for c in self.runtime.click.call_args_list], [(640, 651), (640, 675)])
+        self.assertEqual([c.args for c in self.runtime.click.call_args_list], [(160, 540), (160, 540)])
         self.runtime.click.reset_mock()
         self.runtime.ocr.side_effect = [[claim]] + [[claim, OCRHit("立即购买", self.box)]] * 4
         self.assertFalse(self.recover())
-        self.runtime.click.assert_called_once_with(640, 651, post_delay=0.45, hold_alt=True)
+        self.runtime.click.assert_called_once_with(160, 540, post_delay=0.45, hold_alt=True)
 
     def test_daily_card_rejects_ambiguous_unrelated_and_unsafe_text(self) -> None:
         box = (540, 640, 200, 28)
@@ -346,7 +490,7 @@ class UnknownFishingOverlayTests(unittest.TestCase):
                 self.assertFalse(self.recover())
                 self.runtime.click.assert_not_called()
 
-    def test_coastal_daily_card_prefers_prompt_and_rejects_full_screen_risks(self) -> None:
+    def test_coastal_daily_card_clicks_blank_and_rejects_full_screen_risks(self) -> None:
         claim = OCRHit("点击任意处领取奖励", (510, 628, 200, 30))
         title = OCRHit("季卡每日赠礼", (430, 240, 200, 30))
         self.runtime.log = Mock()
@@ -371,7 +515,7 @@ class UnknownFishingOverlayTests(unittest.TestCase):
             if risky:
                 self.runtime.click.assert_not_called()
             else:
-                self.runtime.click.assert_called_once_with(610, 643, post_delay=0.75, hold_alt=False)
+                self.runtime.click.assert_called_once_with(160, 540, post_delay=0.75, hold_alt=False)
 
     def test_coastal_card_that_stays_visible_is_not_reported_as_cleared(self) -> None:
         self.runtime.log = Mock()
@@ -381,7 +525,7 @@ class UnknownFishingOverlayTests(unittest.TestCase):
         )
         self.assertFalse(cleared)
         self.assertIs(latest, self.blocked)
-        self.assertEqual([c.args for c in self.runtime.click.call_args_list], [(620, 635), (640, 675)])
+        self.assertEqual([c.args for c in self.runtime.click.call_args_list], [(160, 540), (160, 540)])
         self.assertEqual(self.runtime.capture.call_count, 2)
 
     def test_title_does_not_override_an_ambiguous_claim_prompt(self) -> None:
@@ -428,7 +572,7 @@ class UnknownFishingOverlayTests(unittest.TestCase):
         self.runtime.ocr.side_effect = [[*card, skip], card]
         self.runtime.capture.side_effect = [np.full_like(self.blocked, 20), self.idle]
         self.assertTrue(self.recover())
-        self.assertEqual([c.args for c in self.runtime.click.call_args_list], [(1134, 654), (620, 635)])
+        self.assertEqual([c.args for c in self.runtime.click.call_args_list], [(1134, 654), (160, 540)])
 
     def test_risk_after_claim_is_not_a_success_even_outside_modal(self) -> None:
         self.runtime.log = Mock()
@@ -451,7 +595,7 @@ class UnknownFishingOverlayTests(unittest.TestCase):
                     )
                     self.assertFalse(cleared)
                     self.assertIs(latest, after)
-                    self.runtime.click.assert_called_once_with(620, 635, post_delay=0.75, hold_alt=False)
+                    self.runtime.click.assert_called_once_with(160, 540, post_delay=0.75, hold_alt=False)
 
     def test_stacked_guide_is_skipped_before_claiming_monthly_card(self) -> None:
         monthly = np.full_like(self.blocked, 20)
@@ -479,7 +623,7 @@ class UnknownFishingOverlayTests(unittest.TestCase):
         self.assertTrue(self.recover())
         self.assertEqual(
             [call.args for call in self.runtime.click.call_args_list],
-            [(1134, 654), (640, 675)],
+            [(1134, 654), (160, 540)],
         )
 
     def test_monthly_card_is_never_clicked_while_skip_remains_visible(self) -> None:

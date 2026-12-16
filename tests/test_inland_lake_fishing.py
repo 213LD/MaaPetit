@@ -2029,9 +2029,8 @@ class InlandLakeBlockingPopupTests(unittest.TestCase):
         self.assertFalse(patrol.walking)
         self.assertEqual(patrol.missing_ticks, 0)
         self.assertEqual(len(pitch_calls), 1)
-        # First click targets the verified claim prompt center (630, 635), second clears the reward screen.
-        self.assertEqual(rt.clicks[0], (630, 635, False))
-        self.assertEqual(len(rt.clicks), 2)
+        # Both the card and the item reward must stay outside the item grid.
+        self.assertEqual(rt.clicks, [(160, 540, False), (160, 540, False)])
 
     def test_patrol_guard_recovers_stacked_guide_over_monthly_card_via_unknown_overlay(self) -> None:
         stacked_frame = np.full((720, 1280, 3), 24, dtype=np.uint8)
@@ -2124,7 +2123,7 @@ class InlandLakeBlockingPopupTests(unittest.TestCase):
         self.assertIs(out_frame, idle_frame)
         self.assertEqual(force_ocr_calls, [True])
         self.assertEqual(rt.diagnostics, [("inland_hidden_hud_stuck", "主界面工具栏持续被未知界面遮挡")])
-        self.assertEqual(rt.clicks, [(1134, 654, True), (640, 675, True)])
+        self.assertEqual(rt.clicks, [(1134, 654, True), (160, 540, True)])
         self.assertEqual(popup_state.hidden_hud_miss_streak, 0)
         self.assertEqual(patrol.missing_ticks, 0)
         self.assertEqual(len(pitch_calls), 1)
@@ -2192,7 +2191,7 @@ class InlandLakeBlockingPopupTests(unittest.TestCase):
         )
         self.assertEqual(st, "continue")
         self.assertIs(out, idle_frame)
-        self.assertEqual(rt_a.clicks, [(630, 635, False)])
+        self.assertEqual(rt_a.clicks, [(160, 540, False)])
         self.assertEqual(state_a.blurred_rod_occluded_streak, 0)
         self.assertEqual(len(pitch_a), 1)
 
@@ -2248,7 +2247,7 @@ class InlandLakeBlockingPopupTests(unittest.TestCase):
         )
         self.assertEqual(st_b, "continue")
         self.assertIs(out_b, idle_frame)
-        self.assertEqual(rt_b.clicks, [(1134, 654, True), (640, 675, True)])
+        self.assertEqual(rt_b.clicks, [(1134, 654, True), (160, 540, True)])
 
         # Case C: No modal text (e.g. player simply unequipped rod) never clicks and never aborts.
         rt_c = _PopupReplayRuntime(lambda: blur_card, lambda **_: [])
@@ -2339,7 +2338,7 @@ class InlandLakeBlockingPopupTests(unittest.TestCase):
         self.assertEqual(st, "continue")
         self.assertIs(out, idle_frame)
         self.assertEqual(len(rt.keys), 2)
-        self.assertEqual(rt.clicks, [(630, 635, False)])
+        self.assertEqual(rt.clicks, [(160, 540, False)])
         self.assertEqual(state.consecutive_skip_ticks, 0)
         self.assertEqual(len(pitch_calls), 1)
 
@@ -2507,7 +2506,7 @@ class InlandLakeBlockingPopupTests(unittest.TestCase):
         self.assertTrue(res.succeeded)
         self.assertEqual(res.stop_reason, "到达路线终点")
         self.assertEqual(equip_calls[0], 2)
-        self.assertEqual(clicks, [(630, 635, False)])
+        self.assertEqual(clicks, [(160, 540, False)])
 
     def test_startup_rod_equip_failure_on_unobstructed_hud_skips_blurred_ocr(self) -> None:
         cells = {(0, y): "path" for y in range(0, -3, -1)}
