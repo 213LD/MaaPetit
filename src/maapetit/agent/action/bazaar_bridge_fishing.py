@@ -95,6 +95,7 @@ from maapetit.agent.fishing_shared import (
     try_fallback_eat,
 )
 from maapetit.agent.fishing_stats import FishingSessionTracker
+from maapetit.agent.fishing_stop import format_stop_reason_tag
 from maapetit.agent.fishing_vision import (
     MULTIPLAYER_VITALITY_EXHAUSTED_KEYWORDS,
     CENTER_TOAST_ROI,
@@ -196,6 +197,7 @@ class SpotStop:
     catches: int
     casts: int
     eats: int
+    stop_reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -261,8 +263,8 @@ class _SpotCounters:
     def avoided(self) -> SpotAvoided:
         return SpotAvoided(self.catches, self.casts, self.eats)
 
-    def stop(self) -> SpotStop:
-        return SpotStop(self.catches, self.casts, self.eats)
+    def stop(self, reason: str = "") -> SpotStop:
+        return SpotStop(self.catches, self.casts, self.eats, reason)
 
     def stopped(self) -> SpotStopped:
         return SpotStopped(self.catches, self.casts, self.eats)
@@ -991,7 +993,9 @@ class BazaarBridgeFishingAction(CustomAction):
                 )
                 frame = stamina.frame
                 if isinstance(stamina, StaminaExhausted):
-                    return counters.stop()
+                    if runtime.stopped:
+                        return counters.stopped()
+                    return counters.stop(stamina.stop_reason)
                 counters.add_eats(stamina.eats_added)
                 stats["eats"] += stamina.eats_added
                 if stamina.eats_added > 0:
@@ -1164,11 +1168,8 @@ class BazaarBridgeFishingAction(CustomAction):
                     exhausted_recoveries = eat_res.next_recoveries
                     if isinstance(eat_res, FallbackEatStopped) or runtime.stopped:
                         return counters.stopped()
-                    if isinstance(eat_res, FallbackEatUnconfirmed):
-                        runtime.log(f"进食后未能确认体力恢复，{_BAZAAR_MODE_CONFIG.mode_label}安全停止。")
-                        return counters.stop()
-                    if isinstance(eat_res, FallbackEatBlocked):
-                        return counters.stop()
+                    if isinstance(eat_res, (FallbackEatUnconfirmed, FallbackEatBlocked)):
+                        return counters.stop(eat_res.stop_reason)
                     counters.add_eats(eat_res.eaten)
                     stats["eats"] += eat_res.eaten
                     runtime.log(f"{spot_label}体力已恢复，原地重新确认刚才的鱼影。", detail=True)
@@ -1545,6 +1546,7 @@ class BazaarBridgeFishingAction(CustomAction):
         avoided_spots = 0
         pose_lost_failure = False
         network_error_reason = ""
+        spot_stop_reason = ""
         network_guard = NetworkReconnectGuard.from_context(context, params=params)
         harvest_counts: Counter[str] = Counter()
         spot_stats: Counter[str] = Counter()
@@ -1556,6 +1558,7 @@ class BazaarBridgeFishingAction(CustomAction):
         )
 
         def _summary(ending: str) -> str:
+            reason_tag = "" if ending == "已停止" else format_stop_reason_tag(spot_stop_reason)
             eat_summary = f"，自动进食 {eats} 次" if eats > 0 else ""
             cross_summary = f"，过桥切换 {crossings} 次" if crossings > 0 else ""
             avoid_summary = f"，抢鱼回避 {avoided_spots} 次" if avoided_spots > 0 else ""
@@ -1566,7 +1569,7 @@ class BazaarBridgeFishingAction(CustomAction):
             )
             harvest_note = f"；渔获统计：{harvest_summary}" if harvest_summary else ""
             return (
-                f"星空街市绕桥钓鱼{ending}：共抛竿 {casts} 次，成功钓获 {catches} 条"
+                f"星空街市绕桥钓鱼{ending}{reason_tag}：共抛竿 {casts} 次，成功钓获 {catches} 条"
                 f"{cross_summary}{avoid_summary}{eat_summary}{harvest_note}。"
             )
 
@@ -1761,6 +1764,7 @@ class BazaarBridgeFishingAction(CustomAction):
                         stop_patrol = True
                         break
                     if isinstance(spot_res, SpotStop):
+                        spot_stop_reason = spot_res.stop_reason
                         stop_patrol = True
                         break
 
@@ -1826,17 +1830,17 @@ class BazaarBridgeFishingAction(CustomAction):
             eats = max(eats, int(spot_stats["eats"]))
             if (casts > 0 or catches > 0) and not runtime.stopped:
                 stats_tracker.try_detect_account(runtime)
+            stop_reason = (
+                "手动停止" if runtime.stopped
+                else network_error_reason or ("拱桥位姿丢失" if pose_lost_failure else spot_stop_reason)
+            )
             stats_tracker.finish(
                 status=(
                     "stopped"
                     if runtime.stopped
                     else ("interrupted" if (pose_lost_failure or network_error_reason) else "completed")
                 ),
-                stop_reason=(
-                    "手动停止"
-                    if runtime.stopped
-                    else (network_error_reason or ("拱桥位姿丢失" if pose_lost_failure else ""))
-                ),
+                stop_reason=stop_reason,
                 casts=casts,
                 catches=catches,
                 gold_catches=int(spot_stats["gold_catches"]),
@@ -1869,11 +1873,7 @@ class BazaarBridgeFishingAction(CustomAction):
                 cancel_reasons=cancel_reasons,
                 escaped=int(spot_stats["escaped"]),
                 misses=int(spot_stats["misses"]),
-                stop_reason=(
-                    "手动停止"
-                    if runtime.stopped
-                    else (network_error_reason or ("拱桥位姿丢失" if pose_lost_failure else ""))
-                ),
+                stop_reason=stop_reason,
             )
             adapter.release()
             if runtime.stopped and casts > 0:

@@ -539,6 +539,21 @@ class InlandFishingVisionTests(unittest.TestCase):
 
 
 class InlandLakeFishingLoopTests(unittest.TestCase):
+    def test_patrol_keeps_specific_food_stop_reason(self) -> None:
+        from ._fishing_fakes import FakeForegroundInput, FakeRuntime, make_blank_frame
+
+        frame = make_blank_frame()
+        counters = ilf._SessionCounters()
+        failed = ilf.StaminaExhausted(frame, "快捷栏未配置食物")
+        with patch.object(ilf, "ensure_stamina", return_value=failed):
+            status, _ = ilf._guard_patrol_frame(
+                FakeRuntime(), FakeForegroundInput(), ilf._ContinuousLinePatrol(), frame,
+                f_vision=_DummyFishingVision(), fd_vision=_DummyFoodVision(),
+                detector=_DummyDialogueDetector(), net_guard=_DummyNetworkGuard(), counters=counters,
+                skip_zones=[], auto_eat=True,
+            )
+        self.assertEqual((status, counters.stop_reason), ("stop", failed.stop_reason))
+
     def test_eat_releases_walk_and_ignores_lingering_zero_only_briefly(self) -> None:
         from ._fishing_fakes import FakeForegroundInput, FakeRuntime, make_blank_frame
 

@@ -376,6 +376,50 @@ class TestFishingFallbackEatAndWalkingReset(unittest.TestCase):
         retract.assert_not_called()
         self.assertEqual(rt.keys, [])
 
+    def test_fishing_diagnostics_do_not_retry_empty_slot_after_bag_or_rejection(self) -> None:
+        from tests._fishing_fakes import FakeFishingVision
+
+        food = _MapFoodVision({"zero": (True, True, True), "bag": (False, False, False),
+                               "empty": (True, True, False), "blocked": (True, True, False),
+                               "full": (True, False, True)})
+        for frames, keys in ((["zero", "bag", "bag", "bag", "empty"], ["food", "menu"]),
+                             (["zero", "blocked"], ["food"])):
+            rt = _ClockRuntime(frames + ["full"])
+            rt.press_key = lambda key, **kw: rt.keys.append(key) or True
+            with (
+                self.subTest(frames=frames),
+                patch.object(food_mod, "task_time", SimpleNamespace(monotonic=lambda: rt.now)),
+                patch.object(food_mod, "is_food_bag", side_effect=lambda f, scale: f == "bag"),
+                patch.object(fv_mod, "retract_if_line_still_active", return_value="zero"),
+                patch.object(fv_mod, "make_pre_eat_ready_fn", return_value=lambda f: f != "bag"),
+                patch.object(fv_mod, "make_idle_hud_ready_fn", return_value=lambda f: f != "bag"),
+            ):
+                result = fs_mod.try_fallback_eat(
+                    rt, food, "zero", auto_eat=True, exhausted_recoveries=0, reason="没有力气",
+                    mode=fs_mod.FishingModeConfig("鱼塘"), fishing_vision=FakeFishingVision(),
+                )
+                self.assertEqual(result, fs_mod.FallbackEatUnconfirmed(0, 1, "快捷栏已无食物"))
+                self.assertEqual(rt.keys, keys)
+                self.assertEqual(rt._idx, len(frames))
+
+    def test_third_food_bag_opening_sets_paused_stop_reason(self) -> None:
+        food = _MapFoodVision({"zero": (True, True, True), "bag": (False, False, False)})
+        food.bag_backoff = food_mod.FoodBagBackoff(openings=food_mod.FoodBagBackoff.LIMIT - 1)
+        rt = _ClockRuntime(["bag", "bag", "bag", "zero"])
+        rt.press_key = lambda key, **kw: rt.keys.append(key) or True
+        diag = food_mod.EatDiagnostics()
+        with (
+            patch.object(food_mod, "task_time", SimpleNamespace(monotonic=lambda: rt.now)),
+            patch.object(food_mod, "is_food_bag", side_effect=lambda f, scale: f == "bag"),
+        ):
+            result = perform_safe_eat(
+                rt, food, "zero", max_attempts=2, pre_eat_ready_fn=lambda f: f != "bag",
+                idle_hud_ready_fn=lambda f: f != "bag", diagnostics=diag,
+            )
+        self.assertEqual(result, (False, 0, "zero"))
+        self.assertEqual(diag.stop_reason, "连续误开食物背包，自动进食已暂停")
+        self.assertEqual(rt.keys, ["food", "menu"])
+
     def test_patrol_persistent_tool_block_does_not_claim_two_keypresses(self) -> None:
         from tests._fishing_fakes import FakeFishingVision, FakeForegroundInput
 
@@ -388,6 +432,7 @@ class TestFishingFallbackEatAndWalkingReset(unittest.TestCase):
             )
         self.assertIsInstance(result, fs_mod.StaminaExhausted)
         self.assertEqual(rt.keys, [])
+        self.assertEqual(result.stop_reason, "进食前等待工具空闲或界面恢复超时")
         self.assertIn("工具空闲", rt.logs[-1])
         self.assertNotIn("连续 2 次", rt.logs[-1])
 
@@ -556,6 +601,54 @@ class TestFishingFallbackEatAndWalkingReset(unittest.TestCase):
             action.run(object(), SimpleNamespace(node_name="coastal_fishing", custom_action_param=json.dumps({})))
         self.assertGreaterEqual(key_ops.count("down:W"), 2)
         self.assertIn("release", key_ops)
+
+    def test_coastal_food_stop_reason_maps_to_stamina_exhausted_telemetry(self) -> None:
+        action = cf_mod.CoastalFishingAction()
+        blank = np.zeros((720, 1280, 3), dtype=np.uint8)
+        ocean_left = np.zeros((720, 1280), dtype=np.uint8); ocean_left[:, :450] = 255
+        empty_pr = np.zeros((720, 1280), dtype=np.uint8)
+        ad = SimpleNamespace(
+            bindings={
+                "forward": Binding("key", ord("W")),
+                "backward": Binding("key", ord("S")),
+                "left": Binding("key", ord("A")),
+                "right": Binding("key", ord("D")),
+            },
+            foreground=lambda: True, check=lambda: None, release=lambda: None,
+            release_key=lambda _c: None, _down=lambda _b: None, _up=lambda _b: None,
+        )
+        rt = SimpleNamespace(
+            stopped=False, controller=object(), display_profile=DisplayProfile.WINDOWED,
+            capture_vertical_scale=1.0, capture=lambda: blank,
+            sleep=lambda _s: None, log=lambda *a, **kw: None,
+            ocr=lambda *_a, **_kw: (), find_text=lambda *a, **kw: None,
+            _foreground_input=lambda: ad,
+        )
+        fv_food = SimpleNamespace(
+            ready=True,
+            inspect=lambda _f: FoodStatus(hud_visible=True, hunger_zero=True, food_configured=False),
+            eat_rejected=lambda _f: False,
+        )
+        finish_calls: list[dict] = []
+        with (
+            patch.object(cf_mod, "Runtime", return_value=rt),
+            patch.object(cf_mod, "FishingVision", return_value=SimpleNamespace(bite_ready=True, tool_tab_ready=False, rod_action_ready=False)),
+            patch.object(cf_mod, "CoastalVision", return_value=SimpleNamespace(reticle_ready=True)),
+            patch.object(cf_mod, "FoodVision", return_value=fv_food),
+            patch.object(cf_mod, "DialogueDetector", return_value=SimpleNamespace(detect=lambda _f: None)),
+            patch.object(cf_mod, "CoastalSampleCollector", return_value=SimpleNamespace(submit=lambda *a, **kw: None, maybe_capture_lighting_shift=lambda _f: None)),
+            patch.object(cf_mod, "FishingSessionTracker", return_value=SimpleNamespace(finish=lambda **kw: finish_calls.append(kw), try_detect_account=lambda *a, **kw: "default", fish_rarity={})),
+            patch.object(cf_mod, "ensure_fishing_rod_equipped", return_value=True),
+            patch.object(cf_mod, "pitch_to_top_down"),
+            patch.object(nav_ctrl, "relative_camera"),
+            patch.object(cf_mod, "segment_open_ocean", return_value=ocean_left),
+            patch.object(cf_mod, "segment_coastal_scene", return_value=(ocean_left, empty_pr)),
+            patch.object(cf_mod, "detect_ocean_side", return_value="left"),
+            patch("maapetit.agent.telemetry.record_task_metrics") as mock_metrics,
+        ):
+            action.run(object(), SimpleNamespace(node_name="coastal_fishing", custom_action_param=json.dumps({})))
+        self.assertEqual(finish_calls[-1]["stop_reason"], "快捷栏未配置食物")
+        self.assertEqual(mock_metrics.call_args.kwargs["stop_reason"], "stamina_exhausted")
 
 
 class TestExplorationAutoEatGuard(unittest.TestCase):

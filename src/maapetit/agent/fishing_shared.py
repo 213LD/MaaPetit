@@ -108,6 +108,7 @@ class StaminaReady:
 @dataclass(frozen=True)
 class StaminaExhausted:
     frame: Frame
+    stop_reason: str
 
 
 EnsureStaminaOutcome = StaminaReady | StaminaExhausted
@@ -121,8 +122,9 @@ def _perform_fishing_eat(
     dialogue_detector: DialogueDetectorProtocol | None,
     *,
     toast_check: Callable[[Frame], bool] | None = None,
-) -> tuple[bool, int, Frame]:
-    return _food_v.perform_safe_eat(
+) -> tuple[bool, int, Frame, str]:
+    diagnostics = _food_v.EatDiagnostics()
+    ok, eaten, latest = _food_v.perform_safe_eat(
         runtime, food_vision, frame,
         max_attempts=MAX_EAT_ATTEMPTS,
         stamina_toast_active_fn=toast_check,
@@ -133,7 +135,9 @@ def _perform_fishing_eat(
         ),
         pre_eat_timeout_s=5.2,
         pre_eat_settle_s=0.35,
+        diagnostics=diagnostics,
     )
+    return ok, eaten, latest, "" if ok else diagnostics.stop_reason
 
 
 def ensure_stamina(
@@ -156,12 +160,12 @@ def ensure_stamina(
     adapter.release()
     if not auto_eat:
         runtime.log(f"检测到饥饿值为 0 且未开启自动吃食物，{mode.mode_label}安全停止。")
-        return StaminaExhausted(frame=frame)
+        return StaminaExhausted(frame=frame, stop_reason="未开启自动吃食物")
     if not food_st.food_configured:
         runtime.log(f"检测到饥饿值为 0，但快捷栏未配置食物，{mode.mode_label}安全停止。")
-        return StaminaExhausted(frame=frame)
+        return StaminaExhausted(frame=frame, stop_reason="快捷栏未配置食物")
     with timed("eat"):
-        ate_ok, eaten_now, latest = _perform_fishing_eat(
+        ate_ok, eaten_now, latest, reason = _perform_fishing_eat(
             runtime, food_vision, frame, fishing_vision, dialogue_detector,
         )
     if ate_ok:
@@ -169,17 +173,8 @@ def ensure_stamina(
             runtime.log("检测到饥饿值为 0，已自动按 Z 补充食物。", detail=True)
         return StaminaReady(frame=latest, eats_added=eaten_now, released=True)
     if not runtime.stopped:
-        final = food_vision.inspect(latest)
-        if final.hud_visible and not final.food_configured:
-            reason = "快捷栏已无食物"
-        elif (fishing_vision.tool_tab_ready or fishing_vision.rod_action_ready) and not _fv.is_idle_hud(
-            fishing_vision, latest
-        ):
-            reason = "进食时未能等到工具空闲或界面恢复"
-        else:
-            reason = "自动进食未能确认体力恢复，请检查界面遮挡和快捷食物状态"
         runtime.log(f"{reason}，{mode.mode_label}安全停止。")
-    return StaminaExhausted(frame=latest)
+    return StaminaExhausted(frame=latest, stop_reason="手动停止" if runtime.stopped else reason)
 
 
 @dataclass(frozen=True)
@@ -192,11 +187,13 @@ class FallbackEatRecovered:
 class FallbackEatUnconfirmed:
     eaten: int
     next_recoveries: int
+    stop_reason: str
 
 
 @dataclass(frozen=True)
 class FallbackEatBlocked:
     next_recoveries: int
+    stop_reason: str
 
 
 @dataclass(frozen=True)
@@ -229,12 +226,13 @@ def try_fallback_eat(
     if adapter is not None:
         adapter.release()
     if not auto_eat or exhausted_recoveries >= MAX_EAT_ATTEMPTS:
-        runtime.log(f"{reason}，{mode.mode_label}安全停止。")
-        return FallbackEatBlocked(next_recoveries=exhausted_recoveries)
+        stop_reason = "未开启自动吃食物" if not auto_eat else "体力恢复尝试次数已达上限"
+        runtime.log(f"{reason}，{stop_reason}，{mode.mode_label}安全停止。")
+        return FallbackEatBlocked(next_recoveries=exhausted_recoveries, stop_reason=stop_reason)
     st_now = food_vision.inspect(ref_frame) if food_vision.ready else None
     if st_now is not None and st_now.hud_visible and not st_now.food_configured:
         runtime.log(f"检测到角色没有力气且快捷栏未配置食物，{mode.mode_label}安全停止。")
-        return FallbackEatBlocked(next_recoveries=exhausted_recoveries)
+        return FallbackEatBlocked(next_recoveries=exhausted_recoveries, stop_reason="快捷栏未配置食物")
     ref_frame = _fv.retract_if_line_still_active(
         runtime, adapter, fishing_vision, ref_frame, retract_fn=_fv.retract_cast_and_wait,
     )
@@ -247,14 +245,15 @@ def try_fallback_eat(
         )
         is not None
     )
-    recovered, eaten, _ = _perform_fishing_eat(
+    recovered, eaten, _, stop_reason = _perform_fishing_eat(
         runtime, food_vision, ref_frame, fishing_vision, dialogue_detector, toast_check=toast_chk,
     )
     if runtime.stopped:
         return FallbackEatStopped(next_recoveries=next_recoveries)
     if recovered:
         return FallbackEatRecovered(eaten=int(eaten), next_recoveries=next_recoveries)
-    return FallbackEatUnconfirmed(eaten=int(eaten), next_recoveries=next_recoveries)
+    runtime.log(f"{stop_reason}，{mode.mode_label}安全停止。")
+    return FallbackEatUnconfirmed(eaten=int(eaten), next_recoveries=next_recoveries, stop_reason=stop_reason)
 
 
 def make_overlay_dismisser(

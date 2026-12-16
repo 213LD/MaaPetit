@@ -730,7 +730,7 @@ class _AimCancelled:
 
 @dataclass(frozen=True)
 class _CastLoopStop:
-    pass
+    stop_reason: str
 
 
 @dataclass(frozen=True)
@@ -3242,6 +3242,7 @@ class CoastalFishingAction(CustomAction):
         pier_recovery_failed = False
         coast_search_failed = False
         no_catch_stopped = False
+        stamina_stopped = False
         recovery_used_since_catch = False
         auto_recoveries = 0
         auto_recovery_ok = 0
@@ -3979,6 +3980,8 @@ class CoastalFishingAction(CustomAction):
                     )
                     frame = stamina.frame
                     if isinstance(stamina, StaminaExhausted):
+                        stop_reason = stamina.stop_reason
+                        stamina_stopped = not runtime.stopped
                         walking = False
                         break
                     # `ensure_stamina` 内部一旦调用过 `adapter.release()`（即便取消「还不是很饿」返回 eats_added==0），
@@ -4315,12 +4318,8 @@ class CoastalFishingAction(CustomAction):
                                         exhausted_recoveries = eat_res.next_recoveries
                                         if isinstance(eat_res, FallbackEatStopped) or runtime.stopped:
                                             return False
-                                        if isinstance(eat_res, FallbackEatUnconfirmed):
-                                            runtime.log(f"进食后未能确认体力恢复，{_COASTAL_MODE_CONFIG.mode_label}安全停止。")
-                                            loop_outcome = _CastLoopStop()
-                                            break
-                                        if isinstance(eat_res, FallbackEatBlocked):
-                                            loop_outcome = _CastLoopStop()
+                                        if isinstance(eat_res, (FallbackEatUnconfirmed, FallbackEatBlocked)):
+                                            loop_outcome = _CastLoopStop(eat_res.stop_reason)
                                             break
                                         if eat_res.eaten > 0:
                                             eats += 1
@@ -4414,7 +4413,8 @@ class CoastalFishingAction(CustomAction):
                                         _nav_ctrl.relative_camera(runtime.controller, -verify_yaw, 0)
                                         runtime.sleep(0.08)
                                     if isinstance(loop_outcome, _CastLoopStop):
-                                        stop_reason = "体力不足，未能恢复抛竿"
+                                        stop_reason = loop_outcome.stop_reason
+                                        stamina_stopped = not runtime.stopped
                                         break
                                     runtime.log("进食后附近未找到原鱼影，继续沿岸搜索。", detail=True)
                                     stall_grace_until = task_time.monotonic() + 2.5
@@ -5692,7 +5692,7 @@ class CoastalFishingAction(CustomAction):
                     t_stop_reason = "no_catch_timeout"
                 elif pier_recovery_failed:
                     t_stop_reason = "pier_recovery_failed"
-                elif "体力" in stop_reason or "生机" in stop_reason or "没有力气" in stop_reason:
+                elif stamina_stopped or "体力" in stop_reason or "生机" in stop_reason or "没有力气" in stop_reason:
                     t_stop_reason = "stamina_exhausted"
                 elif "鱼竿" in stop_reason or "钓竿" in stop_reason:
                     t_stop_reason = "rod_equip_failed"

@@ -1223,9 +1223,7 @@ def _fish_confirmed_target(
                 counters.stop_reason = "手动停止"
                 return _FishAttemptOutcome("stopped")
             if isinstance(eat_res, (FallbackEatBlocked, FallbackEatUnconfirmed)):
-                if isinstance(eat_res, FallbackEatUnconfirmed):
-                    runtime.log(f"进食后未能确认体力恢复，{_INLAND_MODE_CONFIG.mode_label}安全停止。")
-                counters.stop_reason = "体力耗尽"
+                counters.stop_reason = eat_res.stop_reason
                 return _FishAttemptOutcome("stop")
             counters.eats += eat_res.eaten
             counters.post_eat_grace_until = task_time.monotonic() + 5.0
@@ -1813,7 +1811,7 @@ def _guard_patrol_frame(
         if runtime.stopped:
             counters.stop_reason = "手动停止"
             return ("stopped", stam.frame)
-        counters.stop_reason = "体力耗尽"
+        counters.stop_reason = stam.stop_reason
         return ("stop", frame)
     # 即使未消耗食物（例如取消过饱确认），ensure_stamina 也已释放前进键。
     if stam.released:
