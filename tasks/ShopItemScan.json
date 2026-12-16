@@ -1,0 +1,365 @@
+{
+  "option": {
+    "ShopItemScan_PublishIdentity": {
+      "type": "input",
+      "label": "$option.ShopItemScan_PublishIdentity.label",
+      "description": "$option.ShopItemScan_PublishIdentity.description",
+      "inputs": [
+        {
+          "name": "author_name",
+          "label": "$option.ShopItemScan_PublishIdentity.input.author_name.label",
+          "description": "$option.ShopItemScan_PublishIdentity.input.author_name.description",
+          "placeholder": "$option.ShopItemScan_PublishIdentity.input.author_name.placeholder",
+          "pipeline_type": "string",
+          "verify": "^.{1,15}$",
+          "pattern_msg": "$option.ShopItemScan_PublishIdentity.input.author_name.pattern_msg"
+        },
+        {
+          "name": "star_code",
+          "label": "$option.ShopItemScan_PublishIdentity.input.star_code.label",
+          "description": "$option.ShopItemScan_PublishIdentity.input.star_code.description",
+          "pipeline_type": "string",
+          "verify": "^(?=.*[A-Za-z])[A-Za-z0-9]{8}$",
+          "pattern_msg": "$option.ShopItemScan_PublishIdentity.input.star_code.pattern_msg",
+          "password": true
+        },
+        {
+          "name": "author_uid",
+          "label": "$option.ShopItemScan_PublishIdentity.input.author_uid.label",
+          "description": "$option.ShopItemScan_PublishIdentity.input.author_uid.description",
+          "pipeline_type": "string",
+          "verify": "^\\d{9}$",
+          "pattern_msg": "$option.ShopItemScan_PublishIdentity.input.author_uid.pattern_msg"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_ShopItemScan": {
+          "custom_action_param": {
+            "publish_star_code": "{star_code}",
+            "publish_author_uid": "{author_uid}",
+            "publish_author_name": "{author_name}"
+          }
+        }
+      }
+    }
+  },
+  "task": [
+    {
+      "name": "shop_item_scan",
+      "label": "$task.shop_item_scan.label",
+      "description": "$task.shop_item_scan.description",
+      "group": [
+        "periodic"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_ShopItemScan",
+      "controller": [
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal",
+        "petit_macos"
+      ],
+      "pipeline_override": {
+        "MaaPetit_ShopItemScan": {
+          "custom_action_param": {
+            "pipeline_name": "shop_item_scan",
+            "steps": [
+              {
+                "gate": {
+                  "text": "进入格连商店",
+                  "roi": [
+                    800,
+                    300,
+                    400,
+                    300
+                  ]
+                },
+                "interval_s": 1,
+                "duration_s": 10
+              },
+              {
+                "action": "interact",
+                "post_delay": 0.9
+              },
+              {
+                "wait": 10
+              },
+              {
+                "action": "right",
+                "seconds": 5
+              },
+              {
+                "keys": [
+                  "right",
+                  "forward"
+                ],
+                "seconds": 5
+              },
+              {
+                "action": "slow_walk"
+              },
+              {
+                "start_recognize": {
+                  "mode": "shop_item"
+                },
+                "interval_s": 1
+              },
+              {
+                "keys": [
+                  "right",
+                  "backward"
+                ],
+                "seconds": 10
+              },
+              {
+                "keys": [
+                  "left",
+                  "backward"
+                ],
+                "seconds": 10
+              },
+              {
+                "keys": [
+                  "right",
+                  "forward"
+                ],
+                "seconds": 10
+              },
+              {
+                "keys": [
+                  "right"
+                ],
+                "seconds": 3
+              },
+              {
+                "keys": [
+                  "right",
+                  "forward"
+                ],
+                "seconds": 5
+              },
+              {
+                "keys": [
+                  "left",
+                  "forward"
+                ],
+                "seconds": 10
+              },
+              {
+                "action": "backward",
+                "seconds": 10
+              },
+              {
+                "action": "right",
+                "seconds": 5
+              },
+              {
+                "action": "slow_walk"
+              },
+              {
+                "keys": [
+                  "left",
+                  "forward"
+                ],
+                "seconds": 10
+              },
+              {
+                "keys": [
+                  "left",
+                  "backward"
+                ],
+                "seconds": 2
+              },
+              {
+                "keys": [
+                  "right",
+                  "forward"
+                ],
+                "seconds": 5
+              },
+              {
+                "action": "backward",
+                "seconds": 10
+              },
+              {
+                "action": "left",
+                "seconds": 5
+              },
+              {
+                "action": "slow_walk"
+              },
+              {
+                "action": "forward",
+                "seconds": 1
+              },
+              {
+                "keys": [
+                  "left",
+                  "forward"
+                ],
+                "seconds": 10
+              },
+              {
+                "action": "slow_walk"
+              },
+              {
+                "action": "right",
+                "seconds": 5
+              },
+              {
+                "keys": [
+                  "left",
+                  "forward"
+                ],
+                "seconds": 10
+              },
+              {
+                "action": "backward",
+                "seconds": 10
+              },
+              {
+                "action": "slow_walk"
+              },
+              {
+                "keys": [
+                  "right",
+                  "forward"
+                ],
+                "seconds": 10
+              },
+              {
+                "action": "slow_walk"
+              },
+              {
+                "keys": [
+                  "left",
+                  "forward"
+                ],
+                "seconds": 10
+              },
+              {
+                "keys": [
+                  "right",
+                  "forward"
+                ],
+                "seconds": 2
+              },
+              {
+                "action": "backward",
+                "seconds": 10
+              },
+              {
+                "keys": [
+                  "left",
+                  "forward"
+                ],
+                "seconds": 10
+              },
+              {
+                "action": "slow_walk"
+              },
+              {
+                "hold_until": {
+                  "keys": [
+                    "backward"
+                  ],
+                  "recognize": {
+                    "text": "打开货柜",
+                    "roi": [
+                      800,
+                      300,
+                      400,
+                      300
+                    ]
+                  },
+                  "interval_s": 0.2,
+                  "on_match": {
+                    "action": "interact",
+                    "post_delay": 0.9
+                  },
+                  "timeout_s": 15
+                }
+              },
+              {
+                "shop_probe": {
+                  "settle_s": 0.8,
+                  "hover_s": 0.5,
+                  "scan": {
+                    "杂货小物": [
+                      [
+                        0,
+                        0
+                      ],
+                      [
+                        0,
+                        1
+                      ]
+                    ],
+                    "星球建设": "all"
+                  }
+                }
+              },
+              {
+                "action": "menu",
+                "post_delay": 2
+              },
+              {
+                "action": "primary_action",
+                "post_delay": 0.9
+              },
+              {
+                "wait": 5
+              },
+              {
+                "action": "slow_walk"
+              },
+              {
+                "keys": [
+                  "left",
+                  "backward"
+                ],
+                "seconds": 5
+              },
+              {
+                "action": "interact",
+                "post_delay": 0.9
+              },
+              {
+                "wait": 10
+              },
+              {
+                "action": "slow_walk"
+              },
+              {
+                "action": "right",
+                "seconds": 2
+              },
+              {
+                "action": "forward",
+                "seconds": 1
+              },
+              {
+                "action": "interact",
+                "post_delay": 0.9
+              },
+              {
+                "wait": 3
+              },
+              {
+                "action": "menu"
+              },
+              {
+                "publish_shop_items": {
+                  "catalog_check": true
+                }
+              }
+            ]
+          }
+        }
+      },
+      "option": [
+        "ShopItemScan_PublishIdentity"
+      ]
+    }
+  ]
+}

@@ -438,6 +438,24 @@ class AutoRecoveryPhoneTests(TestCase):
                 device.post_key_up.assert_called_once_with(key)
                 self.assertFalse(adapter.held)
 
+    def test_pressed_many_releases_all_keys_when_stopped_during_hold(self):
+        device = Mock(info={"type": "Linux"}, connected=True)
+        device.post_key_down.return_value.wait.return_value.succeeded = True
+        device.post_key_up.return_value.wait.return_value.succeeded = True
+        adapter = LinuxForegroundInput(device, lambda: False)
+        forward = adapter.bindings.get("forward").code
+        right = adapter.bindings.get("right").code
+        with self.assertRaises(RuntimeError):
+            with adapter.pressed_many(("forward", "right")):
+                self.assertIn(forward, adapter.held)
+                self.assertIn(right, adapter.held)
+                adapter.stopped = lambda: True
+                raise RuntimeError("stop during hold")
+        self.assertFalse(adapter.held)
+        released = [call.args[0] for call in device.post_key_up.call_args_list]
+        self.assertCountEqual(released, [forward, right])
+
+
     def test_movement_wait_limits_remain_bounded(self):
         device = Mock(info={"type": "Linux"}, connected=True)
         adapter = LinuxForegroundInput(device, lambda: False)

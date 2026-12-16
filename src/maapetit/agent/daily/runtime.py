@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import re
 import time as _wall_time
-from typing import TYPE_CHECKING, Callable, Iterable, Sequence
+from typing import TYPE_CHECKING, Callable, Generator, Iterable, Sequence
 
 import cv2
 
@@ -650,8 +651,19 @@ class Runtime:
         try:
             adapter.wait(duration)
         finally:
-            adapter._up(binding)
+            if binding.kind == "mouse":
+                adapter.release_mouse(binding.code)
+            else:
+                adapter.release_key(binding.code)
         return True
+
+    @contextmanager
+    def pressed_keys(self, keys: Sequence[str]) -> Generator[ForegroundInput, None, None]:
+        """Hold multiple logical actions; yield the input adapter for focus-aware waits."""
+        self._sync_session_background()
+        adapter = self._foreground_input()
+        with adapter.pressed_many(keys):
+            yield adapter
 
     def ocr(
         self,

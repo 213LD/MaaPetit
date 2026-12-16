@@ -88,6 +88,19 @@
   "task.star_visit.description": "保持游戏在前台，从主界面、多人界面或「使用星空码」面板启动。自动粘贴指定星空码（覆盖已有输入）并点击「前往拜访」，不修改自己的访问权限。最多等待 90 秒确认拜访结果，识别到到达动画会自动跳过。失败或超时不重复请求，其他弹窗请手动处理。",
   "option.StarVisit_Code.label": "目标星空码",
   "option.StarVisit_Code.description": "输入 8 位字母或数字，至少包含一个字母。任务会临时使用 Windows 剪贴板并尝试恢复原文本，请勿中途复制其他内容。若剪贴板有图片或文件，请先自行保存并清空。",
+  "task.shop_item_scan.label": "格连商店物品识别",
+  "task.shop_item_scan.description": "1.（可选）填写聚合站发布所需的星空码、UID 和昵称；\n2.站在格连商店门口，确认画面出现「进入格连商店」后启动。\n任务会自动进入商店并按当前配置识别商店商品；填写星空码后会尝试自动发布到聚合站，未填写或无法发布时会在日志中输出识别结果。\n注意：运行过程中请不要手动移动角色或转动视角，否则可能导致路线偏移、识别失败造成任务暂停。",
+  "option.ShopItemScan_PublishIdentity.label": "聚合站发布身份",
+  "option.ShopItemScan_PublishIdentity.description": "自动把识别到的商品发布到聚合站的商店频道。星空码留空则不发布；名称超过 15 字或不在聚合站商品目录中的识别结果会被跳过。",
+  "option.ShopItemScan_PublishIdentity.input.star_code.label": "星空码",
+  "option.ShopItemScan_PublishIdentity.input.star_code.description": "账号的 8 位星空码（字母和数字，需包含字母）。",
+  "option.ShopItemScan_PublishIdentity.input.star_code.pattern_msg": "星空码需为 8 位字母数字，且至少包含一个字母。",
+  "option.ShopItemScan_PublishIdentity.input.author_uid.label": "UID（可选）",
+  "option.ShopItemScan_PublishIdentity.input.author_uid.description": "可选的 9 位游戏 UID。",
+  "option.ShopItemScan_PublishIdentity.input.author_uid.pattern_msg": "UID 需为 9 位数字。",
+  "option.ShopItemScan_PublishIdentity.input.author_name.label": "昵称（可选）",
+  "option.ShopItemScan_PublishIdentity.input.author_name.description": "可选的发布昵称，最多 15 字。",
+  "option.ShopItemScan_PublishIdentity.input.author_name.pattern_msg": "昵称最多 15 个字。",
   "task.redeem_codes.label": "兑换码兑换",
   "task.redeem_codes.description": "自动从在线兑换码接口获取最新有效兑换码（离线自动回退本地缓存与内置备份），进入 手机 → 设置 → 账号 → 前往兑换 批量兑换并按游戏右下角 UID 独立记录各账号的已兑换情况。",
   "task.fishing_coastal.label": "海岸巡逻自动钓鱼",
@@ -594,5 +607,6 @@
   "option.MacGacha.description": "填写 MacGacha 应用路径；游戏 ID（如 petit-planet-cn）和数据目录留空时自动识别唯一已安装的星布谷地记录。",
   "option.MacGacha.input.app.label": "MacGacha 应用路径",
   "option.MacGacha.input.game_id.label": "游戏 ID（留空自动识别）",
-  "option.MacGacha.input.data_dir.label": "MacGacha 数据目录（可选）"
+  "option.MacGacha.input.data_dir.label": "MacGacha 数据目录（可选）",
+  "option.ShopItemScan_PublishIdentity.input.author_name.placeholder": "最多 15 字"
 }

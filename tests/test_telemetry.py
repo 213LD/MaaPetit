@@ -315,6 +315,7 @@ class TestStructuredTelemetry(unittest.TestCase):
             "maapetit.game_key",
         ):
             self.assertIn(helper_action, reg_mod._TELEMETRY_SILENT_ACTIONS)
+        self.assertNotIn("maapetit.shop_item_scan", reg_mod._TELEMETRY_SILENT_ACTIONS)
         self.assertNotIn("maapetit.coastal_fishing", reg_mod._TELEMETRY_SILENT_ACTIONS)
         self.assertNotIn("maapetit.bazaar_bridge_fishing", reg_mod._TELEMETRY_SILENT_ACTIONS)
         self.assertNotIn("maapetit.fishing", reg_mod._TELEMETRY_SILENT_ACTIONS)

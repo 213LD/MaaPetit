@@ -38,9 +38,9 @@ MaaPetit 的流水线文件与推理模型存放在 `resource/` 目录下。与�
 - 动作返回失败或抛出异常时，自动通过 `session.evidence.save()` 保存现场帧与堆栈尾部，并推送 `MaaPetit_Daily_Message` 提示。
 - 统计节点耗时与业务指标，对非静默动作发送匿名 `task_summary` 事件；若装饰器声明了 `stop_on_failure=True`，失败后会立即调用 `context.tasker.post_stop()` 终止后续队列。
 
-### Custom Action 全表（17 个 `maapetit.*` 动作 + 4 个内部/调试动作）
+### Custom Action 全表（18 个 `maapetit.*` 动作 + 4 个内部/调试动作）
 
-仓库当前在 11 个模块中共注册 21 个 `@agent_action` 名称，包含 17 个 `maapetit.*` 标准命名空间动作与 4 个 `PascalCase` 内部辅助或开发占位动作：
+仓库当前在 12 个模块中共注册 22 个 `@agent_action` 名称，包含 18 个 `maapetit.*` 标准命名空间动作与 4 个 `PascalCase` 内部辅助或开发占位动作：
 
 | 注册名 | 入口文件与位置 | `stop_on_failure` | 绑定节点示例 | 职责说明 |
 | --- | --- | --- | --- | --- |
@@ -59,6 +59,7 @@ MaaPetit 的流水线文件与推理模型存放在 `resource/` 目录下。与�
 | `maapetit.exploration` | `agent/action/exploration.py:9` | `False` | `MaaPetit_Exploration` | 手操探索期间的常驻后台轮询入口，按开关调度 11 项轻量辅助 |
 | `maapetit.feature_settings` | `agent/action/daily_config.py:19` | `False` | `MaaPetit_FocusLost`, `MaaPetit_Assist_*` | 静态遥测豁免的配置载体动作，供运行时查询 `pipeline_override` 参数 |
 | `maapetit.daily_module` | `agent/action/daily_tasks.py:116` | `False` | `MaaPetit_CropMarket`, `MaaPetit_GalacticBazaar` | 单独运行 `MODULE_REGISTRY` 中的指定开发中日常子模块 |
+| `maapetit.shop_item_scan` | `agent/action/shop_item_scan.py` | `False` | `MaaPetit_ShopItemScan` | 执行格连商店识别按键流水线：标题与商品 OCR、卡片扫描和聚合站自动发布 |
 | `maapetit.game_key` | `agent/action/game_key.py:28` | `False` | 自定义按键节点 | 按逻辑动作名或键名执行单击/长按（与 `PressConfiguredKeyAction` 共用实现） |
 | `PressConfiguredKeyAction` | `agent/action/game_key.py:34` | `False` | `MaaPetit_Key_*` | `resource/pipeline/game_keys.json` 使用的按键派发注册名（静态遥测豁免） |
 | `LogMessageAction` | `agent/action/daily_config.py:10` | `False` | `MaaPetit_Daily_Message` | 将消息写入运行日志与客户端焦点提示流（静态遥测豁免） |
@@ -66,7 +67,7 @@ MaaPetit 的流水线文件与推理模型存放在 `resource/` 目录下。与�
 | `InspectUIAction` | `agent/action/daily_tasks.py:137` | `False` | `MaaPetit_InspectUI` | 开发者采图动作：导出遮黑右下角 UID 后的 `1280x720` 截图与全屏 OCR 框 JSON |
 
 > [!NOTE]
-> `agent/registration.py` 中的 `_TELEMETRY_SILENT_ACTIONS` 集合包含 `LogMessageAction`、`InspectUIAction`、`PressConfiguredKeyAction`、`maapetit.daily_config`、`maapetit.feature_settings` 与 `maapetit.game_key`，这些高频辅助动作执行完毕后不会触发 `task_summary` 遥测事件。
+> `agent/registration.py` 中的 `_TELEMETRY_SILENT_ACTIONS` 集合包含 `LogMessageAction`、`InspectUIAction`、`PressConfiguredKeyAction`、`maapetit.daily_config`、`maapetit.feature_settings` 与 `maapetit.game_key`，这些高频辅助动作执行完毕后不会触发 `task_summary` 遥测事件。`maapetit.shop_item_scan` 作为正式用户任务不在静默名单中。
 
 ### Custom Recognition（1 个）
 

@@ -88,6 +88,19 @@
   "task.star_visit.description": "Keep the game in the foreground. Start from the main screen, multiplayer menu, or Use Star Code panel. Replaces any existing input with the specified code and clicks Visit without changing your access settings. Waits up to 90 seconds for the visit result and skips the arrival animation when detected. Does not resend requests. Handle other prompts manually.",
   "option.StarVisit_Code.label": "Destination Star Code",
   "option.StarVisit_Code.description": "Enter eight letters or digits, including at least one letter. The task temporarily uses the Windows clipboard and attempts to restore previous text. Avoid copying during the task. Save and clear images or files first.",
+  "task.shop_item_scan.label": "Glenn Shop Item Recognition",
+  "task.shop_item_scan.description": "1. (Optional) Fill in the star code, UID, and nickname required for aggregator publishing;\n2. Stand at the Glenn Shop entrance and start when \"Enter Glenn Shop\" is visible.\nThe task enters the shop automatically, recognizes shop items according to the current configuration, and attempts to publish them to the aggregator when a star code is provided. If no star code is provided or publishing fails, recognition results are written to the log.\nNote: Do not manually move the character or rotate the camera while the task is running; otherwise route offsets or recognition failures may pause the task.",
+  "option.ShopItemScan_PublishIdentity.label": "Aggregator Publish Identity",
+  "option.ShopItemScan_PublishIdentity.description": "Automatically publishes recognized items to the Aggregator shop channel. Leave the star code empty to skip publishing; item names longer than 15 characters or not found in the shop catalog are skipped.",
+  "option.ShopItemScan_PublishIdentity.input.star_code.label": "Star Code",
+  "option.ShopItemScan_PublishIdentity.input.star_code.description": "8-character account star code (letters and digits, at least one letter).",
+  "option.ShopItemScan_PublishIdentity.input.star_code.pattern_msg": "Star code must be 8 alphanumeric characters and contain at least one letter.",
+  "option.ShopItemScan_PublishIdentity.input.author_uid.label": "UID (Optional)",
+  "option.ShopItemScan_PublishIdentity.input.author_uid.description": "Optional 9-digit game UID.",
+  "option.ShopItemScan_PublishIdentity.input.author_uid.pattern_msg": "UID must be 9 digits.",
+  "option.ShopItemScan_PublishIdentity.input.author_name.label": "Nickname (Optional)",
+  "option.ShopItemScan_PublishIdentity.input.author_name.description": "Optional publish nickname, at most 15 characters.",
+  "option.ShopItemScan_PublishIdentity.input.author_name.pattern_msg": "Nickname must be at most 15 characters.",
   "task.redeem_codes.label": "Redeem Gift Codes",
   "task.redeem_codes.description": "Fetches the latest active gift codes from the online API (falling back to local cache and built-in backup offline), navigates to Phone → Settings → Account → Redeem, and tracks redemption status per in-game UID.",
   "task.fishing_coastal.label": "Coastal Patrol Auto-Fishing",
@@ -594,5 +607,6 @@
   "option.MacGacha.description": "Set the MacGacha application path. Leave Game ID (e.g. petit-planet-cn) and Data Directory empty to auto-detect a single installed Petit Planet record.",
   "option.MacGacha.input.app.label": "MacGacha Application Path",
   "option.MacGacha.input.game_id.label": "Game ID (Auto-detect if empty)",
-  "option.MacGacha.input.data_dir.label": "MacGacha Data Directory (Optional)"
+  "option.MacGacha.input.data_dir.label": "MacGacha Data Directory (Optional)",
+  "option.ShopItemScan_PublishIdentity.input.author_name.placeholder": "Up to 15 characters"
 }

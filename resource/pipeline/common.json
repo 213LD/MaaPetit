@@ -213,6 +213,16 @@
     "custom_action_param": { "star_code": "" },
     "timeout": 150000
   },
+  "MaaPetit_ShopItemScan": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.shop_item_scan",
+    "custom_action_param": {
+      "pipeline_name": "default",
+      "steps": []
+    },
+    "timeout": 600000
+  },
   "MaaPetit_RedeemCodes": {
     "recognition": "DirectHit",
     "action": "Custom",
