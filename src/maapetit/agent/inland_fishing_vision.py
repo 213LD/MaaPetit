@@ -517,7 +517,35 @@ def detect_inland_bobber_ripple(
     v = hsv[:, :, 2]
     white = (s <= _RIPPLE_WHITE_S_MAX) & (v >= _RIPPLE_WHITE_V_MIN) & annulus
     count = int(np.count_nonzero(white))
-    return _RIPPLE_MIN_RATIO <= count / total < 0.75
+    ratio = count / total
+    if ratio >= 0.75:
+        return False
+    if ratio >= _RIPPLE_MIN_RATIO:
+        return True
+
+    # Contact produces narrow cyan arcs, often above the red cap. Count angular
+    # coverage rather than fill, so a bright fishing line cannot qualify alone.
+    blue = (hsv[:, :, 0] >= 86) & (hsv[:, :, 0] <= 116) & (s >= 42) & (v >= 145)
+    if np.count_nonzero(blue & wm_roi) < 12:
+        return False
+    local = cv2.blur(v, (9, 9))
+    bright = blue & wm_roi & (cv2.subtract(v, local) >= 18)
+    row, col = np.nonzero(bright)
+    if len(row) < max(14, round(30 * scale)):
+        return False
+    dx = (col + x0 - cx) / scale
+    for offset in (0, 7, 14, 21):
+        dy = (row + y0 - cy) / scale + offset
+        # Foreshortened rings project as ellipses on the water plane.
+        radius = np.hypot(dx, dy * 1.35)
+        sectors = np.floor(np.arctan2(dy * 1.35, dx) * (6 / math.pi)).astype(int) % 12
+        for inner in (7, 12, 17, 22, 27, 32):
+            band = (radius >= inner) & (radius < inner + 10)
+            bins = np.bincount(sectors[band], minlength=12)
+            if np.count_nonzero(bins >= max(2, round(3 * scale))) >= 7:
+                return True
+    return False
+
 
 def shift_skip_zones(
     zones: list[SkipZone],
