@@ -61,7 +61,7 @@
   "pretask.start_game.label": "启动游戏",
   "pretask.start_game.description": "通过官方启动器启动游戏，处理更新和重启后进入主页。此任务优先执行，切出窗口时暂停，切回后继续。",
   "task.auto_recovery.label": "自动复位",
-  "task.auto_recovery.description": "默认通过友呼拜访好友，明确被拒后尝试下一位可见好友。也可指定星空码拜访。到达后自动回家，等待主界面稳定后执行配置的移动步骤。",
+  "task.auto_recovery.description": "默认从友呼好友列表顶部开始拜访，明确被拒后自动下滑查找后续好友，最多尝试 30 位。也可指定星空码拜访。到达后自动回家，等待主界面稳定后执行配置的移动步骤。",
   "option.AutoRecovery_UseStarCode.label": "使用指定星空码复位",
   "option.AutoRecovery_UseStarCode.description": "仅限 Windows，请保持游戏在前台。开启后只拜访指定星空码，失败或超时即停止，不改访好友。",
   "option.AutoRecovery_CustomMovement.label": "回家后自定义移动",

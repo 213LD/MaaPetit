@@ -61,7 +61,7 @@
   "pretask.start_game.label": "Launch Game",
   "pretask.start_game.description": "Starts the game via the official launcher, handles updates/restarts, and enters the main screen. Runs first; pauses if unfocused and resumes when focused.",
   "task.auto_recovery.label": "Auto-Recovery",
-  "task.auto_recovery.description": "Visit a friend by default and try the next visible friend after an explicit rejection. Alternatively, visit a specified Star Code. Return home after arrival and follow the configured steps once the main HUD is stable.",
+  "task.auto_recovery.description": "By default, start at the top of the friends list and scroll after explicit rejections, trying up to 30 friends. Alternatively, visit a specified Star Code. Return home after arrival and follow the configured steps once the main HUD is stable.",
   "option.AutoRecovery_UseStarCode.label": "Use a Star Code for Auto-Recovery",
   "option.AutoRecovery_UseStarCode.description": "Windows only. Keep the game in the foreground. Visit only the specified Star Code. Stop on failure or timeout without trying friends.",
   "option.AutoRecovery_CustomMovement.label": "Custom Movement After Returning Home",

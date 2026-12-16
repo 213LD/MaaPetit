@@ -33,7 +33,9 @@ Each task row offers inline controls on the right and additional actions in its 
 
 ## Auto-Recovery
 
-The task visits friends by default. On Windows, enable **Use a Star Code for Auto-Recovery**, enter eight letters or digits including at least one letter, and keep the game in the foreground. The task temporarily uses the clipboard and returns home after confirming arrival. Invalid codes, failed visits and timeouts stop the task without trying friends. This setting does not affect coastal patrol recovery.
+By default, the task scrolls to the top of the friends list and verifies each selection before requesting a visit. After an explicit rejection, it waits for the message to clear and moves to the next friend, scrolling as needed. Each recovery attempts up to 30 friends. Unconfirmed selections, uncertain scroll positions and visit timeouts stop the task without resending the request.
+
+On Windows, enable **Use a Star Code for Auto-Recovery**, enter eight letters or digits including at least one letter, and keep the game in the foreground. The task temporarily uses the clipboard and returns home after confirming arrival. Invalid codes, failed visits and timeouts stop the task without trying friends. This setting does not affect coastal patrol recovery.
 
 Select **Add Task → Experimental Tasks → Auto-Recovery** and expand the task to configure a movement list. Click **Add step** to append a row. Drag the left handle to reorder steps, edit durations in place, or use the buttons to duplicate or remove a step. Each step can move forward, backward, left or right, or wait in place for 0.01 to 30 seconds with up to two decimal places. Turn off Custom Movement After Returning Home to stay at the landing point while keeping the steps.
 

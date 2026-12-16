@@ -61,7 +61,7 @@
   "pretask.start_game.label": "Khởi động game",
   "pretask.start_game.description": "Khởi động game qua trình khởi chạy chính thức, xử lý cập nhật/khởi động lại và vào màn hình chính. Chạy đầu tiên; tạm dừng khi mất tiêu điểm và tiếp tục khi được focus lại.",
   "task.auto_recovery.label": "Tự động khôi phục",
-  "task.auto_recovery.description": "Mặc định ghé thăm bạn bè và thử người bạn tiếp theo nếu bị từ chối. Bạn cũng có thể dùng mã sao. Sau khi đến nơi, tự động về nhà và thực hiện các bước đã đặt khi giao diện ổn định.",
+  "task.auto_recovery.description": "Mặc định bắt đầu từ đầu danh sách bạn bè và cuộn xuống sau khi bị từ chối, thử tối đa 30 người. Bạn cũng có thể dùng mã sao. Sau khi đến nơi, tự động về nhà và thực hiện các bước đã đặt khi giao diện ổn định.",
   "option.AutoRecovery_UseStarCode.label": "Dùng mã sao để tự động khôi phục",
   "option.AutoRecovery_UseStarCode.description": "Chỉ dành cho Windows. Giữ trò chơi ở tiền cảnh. Chỉ ghé thăm mã sao đã chỉ định. Nếu thất bại hoặc hết thời gian, tác vụ sẽ dừng mà không thử ghé thăm bạn bè.",
   "option.AutoRecovery_CustomMovement.label": "Di chuyển tùy chỉnh sau khi về nhà",

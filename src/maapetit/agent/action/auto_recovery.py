@@ -1,16 +1,21 @@
 """Position recovery: visit a friend or a specified Star Code, return home, and move off the arrival point."""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 import json
 import re
 import sys
+from statistics import median
 from typing import Literal
 
+import cv2
+import numpy as np
 from maa.custom_action import CustomAction
 
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.daily.runtime import FULL_ROI, OCRHit, Runtime
+from maapetit.agent.img_types import Frame
 from maapetit.agent.navigation.controller import relative_camera
 from maapetit.agent.registration import agent_action
 from maapetit.agent.star_visit import normalize_code, visit_by_star_code
@@ -52,6 +57,10 @@ _FRIEND_CARD_CLICK_X = 200
 _FRIEND_CARD_TEXT_X = 115
 _FRIEND_CARD_TEXT_WIDTH = 246
 _FRIEND_CARD_HALF_HEIGHT = 39
+_FRIEND_PITCH = _FRIEND_CARD_CENTERS_Y[1] - _FRIEND_CARD_CENTERS_Y[0]
+_FRIEND_LIST_ROI = (_FRIEND_CARD_TEXT_X, 96, _FRIEND_CARD_TEXT_WIDTH, 548)
+_MAX_FRIEND_SCROLLS = 120
+_MAX_VISIT_ATTEMPTS = 30
 
 
 def _no_deadline() -> bool:
@@ -192,19 +201,161 @@ def _wait_for_visit_rejection_to_clear(runtime: Runtime, *, expired: Callable[[]
     return False
 
 
-def _select_visible_friend(runtime: Runtime, center_y: int, *, expired: Callable[[], bool] = _no_deadline) -> bool:
-    """Click a lower friend card only after checking that the list and row exist."""
+def _friend_page(runtime: Runtime, expired: Callable[[], bool]) -> list[tuple[str, int]]:
+    """Read the tab and card text from one frame. Never include the requests footer."""
+    if expired() or runtime.stopped:
+        return []
+    frame = runtime.capture()
+    tabs = _read_labels(runtime, _FRIENDS_TAB_ROI, frame=frame)
+    if expired() or runtime.stopped or sum(label == "星空好友" for label, _ in tabs) != 1:
+        return []
+    labels = _read_labels(runtime, _FRIEND_LIST_ROI, frame=frame)
+    if expired() or runtime.stopped:
+        return []
+    return [(label, hit.center[1]) for label, hit in labels if label and "好友申请" not in label]
+
+
+def _page_shift(before: list[tuple[str, int]], after: list[tuple[str, int]]) -> int | None:
+    # Only unique labels can anchor an overlap. Status labels like “在线” may
+    # repeat in many rows. Don't infer movement from the requested swipe length.
+    def unique(page: list[tuple[str, int]]) -> dict[str, int]:
+        counts = Counter(label for label, _ in page)
+        return {label: y for label, y in page if counts[label] == 1}
+
+    old, new = unique(before), unique(after)
+    deltas = [old[key] - new[key] for key in old.keys() & new.keys()]
+    if not deltas:
+        return None
+    shift = round(median(deltas))
+    if not -6 <= shift <= 4 * _FRIEND_PITCH + 10:
+        return None
+    if sum(abs(delta - shift) <= 6 for delta in deltas) * 2 <= len(deltas):
+        return None
+    return 0 if abs(shift) <= 6 else shift
+
+
+def _scroll_friends(
+    runtime: Runtime, before: list[tuple[str, int]], expired: Callable[[], bool], *, rewind: bool = False,
+) -> tuple[list[tuple[str, int]], int] | None:
+    # Keep half a page of overlap; end hold reduces inertial overscroll.
+    if not before or expired() or runtime.stopped:
+        return None
+    start = 220 if rewind else 550
+    end = start + (3 if rewind else -3) * _FRIEND_PITCH
+    if not runtime.swipe(
+        _FRIEND_CARD_CLICK_X, start, _FRIEND_CARD_CLICK_X, end,
+        duration_ms=480, end_hold_ms=320, post_delay=0.35,
+    ):
+        return None
+    previous = None
+    for attempt in range(4):
+        if expired() or runtime.stopped:
+            return None
+        if attempt:
+            runtime.sleep(0.18)
+        after = _friend_page(runtime, expired)
+        if expired() or runtime.stopped:
+            return None
+        shift = _page_shift(after, before) if rewind else _page_shift(before, after)
+        if shift is not None and previous is not None and abs(shift - previous) <= 4:
+            return after, shift
+        previous = shift
+    return None
+
+
+def _rewind_friends(runtime: Runtime, expired: Callable[[], bool]) -> bool:
+    """The game remembers its scroll position. Require two stationary drags at the top."""
+    runtime.log("自动复位：正在将好友列表滚回顶部。")
+    still = 0
+    for _ in range(_MAX_FRIEND_SCROLLS):
+        before = _friend_page(runtime, expired)
+        result = _scroll_friends(runtime, before, expired, rewind=True)
+        if expired() or runtime.stopped:
+            return False
+        if result is None:
+            runtime.log("自动复位：无法确认好友列表回顶，未发送拜访请求。")
+            return False
+        _, shift = result
+        still = still + 1 if shift == 0 else 0
+        if still == 2:
+            return True
+    runtime.log("自动复位：达到回顶滚动上限，未发送拜访请求。")
+    return False
+
+
+def _click_friend_card(
+    runtime: Runtime, center_y: int, *, expired: Callable[[], bool] = _no_deadline,
+    page: list[tuple[str, int]] | None = None,
+) -> bool:
+    """Confirm the tab, row and (after scrolling) its expected text before clicking."""
     if expired() or runtime.stopped:
         return False
-    tabs = [label for label, _ in _read_labels(runtime, _FRIENDS_TAB_ROI)]
+    frame = runtime.capture()
+    tabs = [label for label, _ in _read_labels(runtime, _FRIENDS_TAB_ROI, frame=frame)]
     if expired() or runtime.stopped or tabs.count("星空好友") != 1:
         return False
     roi = (_FRIEND_CARD_TEXT_X, center_y - _FRIEND_CARD_HALF_HEIGHT,
            _FRIEND_CARD_TEXT_WIDTH, _FRIEND_CARD_HALF_HEIGHT * 2)
-    texts = [label for label, _ in _read_labels(runtime, roi)]
-    if expired() or runtime.stopped or not any(label and label != "好友申请" for label in texts):
+    texts = {label for label, _ in _read_labels(runtime, roi, frame=frame) if label}
+    if expired() or runtime.stopped or not texts or any("好友申请" in label for label in texts):
         return False
+    if page is not None and not any(label in texts and abs(y - center_y) < _FRIEND_CARD_HALF_HEIGHT
+                                    for label, y in page):
+        # Re-read the entire list rather than comparing two different OCR crop sizes.
+        fresh = _friend_page(runtime, expired)
+        if expired() or runtime.stopped or _page_shift(page, fresh) != 0:
+            return False
+        if not any(abs(y - center_y) <= 33 for _, y in fresh):
+            return False
+
     return runtime.click(_FRIEND_CARD_CLICK_X, center_y, post_delay=0.65) and not runtime.stopped
+
+
+def _selected_y(frame: Frame) -> int | None:
+    """Find the light selected-card background, ignoring icons, text and the footer."""
+    # Runtime.capture normalizes the game viewport to 1280x720.
+    # Both white and cyan selection styles have a small yellow marker left of the portrait.
+    marker = cv2.cvtColor(frame[96:644, 12:40, :3], cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(marker, np.array([12, 90, 140], np.uint8), np.array([40, 255, 255], np.uint8))
+    blobs = cv2.connectedComponentsWithStats(mask)[2][1:]
+    rows = [96 + int(y) + int(h) // 2 for x, y, w, h, n in blobs
+            if 6 <= w <= 24 and 11 <= h <= 30 and 55 <= n <= 480]
+    if len(rows) == 1:
+        return rows[0]
+    if rows:
+        return None
+    area = frame[96:644, 130:325, :3]
+    cream = (area.min(axis=2) > 135) & (area.mean(axis=2) > 170)
+    cyan = (area[:, :, 0] > 145) & (area[:, :, 1] > 140) & (area[:, :, 2] > 72)
+    light = (cream | cyan).mean(axis=1) > 0.48
+    # Close small holes where dark lettering covers a scanline.
+    mask = cv2.morphologyEx(light.astype(np.uint8).reshape(-1, 1), cv2.MORPH_CLOSE, np.ones((9, 1), np.uint8))
+    edges = np.flatnonzero(np.diff(np.pad(mask[:, 0].astype(int), 1)))
+    rows = [(int(a) + int(b)) // 2 + 96 for a, b in zip(edges[::2], edges[1::2]) if 46 <= b - a <= 102]
+    return rows[0] if len(rows) == 1 else None
+
+
+def _select_visible_friend(
+    runtime: Runtime, center_y: int, page: list[tuple[str, int]] | None, expired: Callable[[], bool],
+) -> int | None:
+    # A successful controller click need not change the game selection. Retry
+    # the card only, never the interaction or the actual visit request.
+    if not 112 <= center_y <= _FRIEND_CARD_CENTERS_Y[-1] + 6:
+        return None
+    for _ in range(2):
+        if not _click_friend_card(runtime, center_y, expired=expired, page=page):
+            return None
+        for poll in range(3):
+            if poll:
+                runtime.sleep(0.15)
+            if expired() or runtime.stopped:
+                return None
+            selected = _selected_y(runtime.capture())
+            if expired() or runtime.stopped:
+                return None
+            if selected is not None and abs(selected - center_y) <= _FRIEND_CARD_HALF_HEIGHT:
+                return selected
+    return None
 
 
 def request_recovery_planet_visit(runtime: Runtime, *, expired: Callable[[], bool] = _no_deadline) -> bool:
@@ -212,13 +363,52 @@ def request_recovery_planet_visit(runtime: Runtime, *, expired: Callable[[], boo
         return False
     if not _click_friend_ui_label(runtime, "星空好友", _FRIENDS_TAB_ROI, expired=expired):
         return False
-    for index, center_y in enumerate(_FRIEND_CARD_CENTERS_Y):
-        if index > 0:
-            if not _select_visible_friend(runtime, center_y, expired=expired):
-                if not expired() and not runtime.stopped:
-                    runtime.log("自动复位：无法确认下一个可见好友，停止本次操作。")
+    if not _rewind_friends(runtime, expired):
+        return False
+    page = None
+    scrolls = 0
+    # Keep the next unvisited card's center in viewport coordinates. A partial
+    # last page need not move by an integral number of rows.
+    next_y = _FRIEND_CARD_CENTERS_Y[0]
+    for index in range(_MAX_VISIT_ATTEMPTS):
+        while next_y > _FRIEND_CARD_CENTERS_Y[-1] + 6:
+            if expired() or runtime.stopped:
                 return False
-            runtime.log(f"自动复位：尝试拜访第 {index + 1} 位好友。")
+            if scrolls >= _MAX_FRIEND_SCROLLS:
+                runtime.log("自动复位：已达到好友列表滚动上限，停止拜访。")
+                return False
+            before = _friend_page(runtime, expired)
+            if page is not None and _page_shift(page, before) != 0:
+                runtime.log("自动复位：好友列表位置已变化，停止拜访。")
+                return False
+            result_page = _scroll_friends(runtime, before, expired)
+            if expired() or runtime.stopped:
+                return False
+            if result_page is None:
+                runtime.log("自动复位：滚动失败或无法确认好友列表位置，停止拜访。")
+                return False
+            page, shift = result_page
+            if not shift:
+                runtime.log("自动复位：已尝试所有可见好友，列表已到底或未滚动。")
+                return False
+            scrolls += 1
+            next_y -= shift
+            # A visible previous selection is a second, independent anchor.
+            previous = _selected_y(runtime.capture())
+            if expired() or runtime.stopped:
+                return False
+            if previous is not None:
+                if abs(previous + _FRIEND_PITCH - next_y) > 32:
+                    runtime.log("自动复位：选中位置与滚动距离不符，停止拜访。")
+                    return False
+                next_y = previous + _FRIEND_PITCH
+            runtime.log(f"自动复位：好友列表第 {scrolls} 次下翻，实测移动 {shift}px。")
+        selected = _select_visible_friend(runtime, next_y, page, expired)
+        if selected is None:
+            if not expired() and not runtime.stopped:
+                runtime.log("自动复位：无法确认下一个可见好友，停止本次操作。")
+            return False
+        runtime.log(f"自动复位：已确认选中第 {index + 1} 位好友，尝试拜访。")
         if not _click_friend_ui_label(runtime, "互动", _FRIEND_INTERACT_ROI, expired=expired):
             return False
         if not _click_friend_ui_label(runtime, "拜访星球", _VISIT_PLANET_ROI, post_delay=0.0, expired=expired):
@@ -237,15 +427,14 @@ def request_recovery_planet_visit(runtime: Runtime, *, expired: Callable[[], boo
             runtime.log("自动复位：等待拜访结果超时，未确认到达，不重复发送拜访请求。")
             return False
         runtime.log(f"自动复位：拜访失败（{reason}）。")
-        if index + 1 == len(_FRIEND_CARD_CENTERS_Y):
-            break
-        # Don't let the previous request's still-visible toast reject the next one.
+        if index + 1 == _MAX_VISIT_ATTEMPTS:
+            runtime.log("自动复位：已达到好友拜访次数上限，停止拜访。")
+            return False
         if not _wait_for_visit_rejection_to_clear(runtime, expired=expired):
             if not expired() and not runtime.stopped:
                 runtime.log("自动复位：拜访失败提示持续未消失，停止本次操作。")
             return False
-    if not expired() and not runtime.stopped:
-        runtime.log("自动复位：已尝试当前页面的所有可见好友，未能拜访。")
+        next_y = selected + _FRIEND_PITCH
     return False
 
 
