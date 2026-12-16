@@ -1,7 +1,7 @@
 //! Only this module owns the state lock. Native calls and event delivery run outside it.
 use super::super::{
-    build_layout_event, compute_anchor_position, OverlayAnchor, OverlayGeometryState,
-    OverlayLayoutEvent, OverlaySizeLimits, ScreenRect,
+    build_layout_event, compute_anchor_position, sanitize_scale, OrbAlign, OverlayAnchor,
+    OverlayGeometryState, OverlayLayoutEvent, OverlaySizeLimits, ScreenRect,
 };
 use super::super::{compute_custom_drag_offset, Measurement, ResolvedOverlayGeometry};
 use super::{
@@ -28,6 +28,15 @@ const FISHING_SIZE_LIMITS: OverlaySizeLimits = OverlaySizeLimits {
     max_css_height: 1600.0,
     min_header_css_height: 20.0,
     max_header_css_height: 120.0,
+};
+
+const ISLAND_SIZE_LIMITS: OverlaySizeLimits = OverlaySizeLimits {
+    min_css_width: 36.0,
+    max_css_width: 1200.0,
+    min_css_height: 36.0,
+    max_css_height: 1600.0,
+    min_header_css_height: 20.0,
+    max_header_css_height: 240.0,
 };
 
 const TRACKER_POLL_MS: u64 = 55;
@@ -88,6 +97,9 @@ struct OverlayState {
     create_failure_count: u32,
     create_retry_after: Option<Instant>,
     preview_custom_pos: Option<(f64, f64)>,
+    /// 灵动岛自由拖动/自定义位置确立时的物理像素基准宽度，用于在胶囊/圆点/展开态宽度变化时保持水平中心不变（不原地改写 `options.custom_x`）
+    custom_anchor_width_px: Option<f64>,
+    preview_anchor_width_px: Option<f64>,
     last_anchor: Option<ScreenRect>,
     last_placed: Option<(i32, i32)>,
 }
@@ -128,6 +140,8 @@ impl Default for OverlayState {
             create_failure_count: 0,
             create_retry_after: None,
             preview_custom_pos: None,
+            custom_anchor_width_px: None,
+            preview_anchor_width_px: None,
             last_anchor: None,
             last_placed: None,
         }
@@ -277,6 +291,7 @@ fn decide_drag_finish(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_fishing_anchor_position(
     anchor: ScreenRect,
     width_px: i32,
@@ -284,29 +299,54 @@ fn compute_fishing_anchor_position(
     scale: f64,
     options: &FishingOverlayOptions,
     preview_custom_pos: Option<(f64, f64)>,
+    custom_anchor_width_px: Option<f64>,
+    preview_anchor_width_px: Option<f64>,
 ) -> (i32, i32) {
+    let is_island = options.ui_mode == "dynamic-island";
+    let fallback_pos = if is_island {
+        "top-center"
+    } else {
+        DEFAULT_POSITION
+    };
+    let safe_scale = sanitize_scale(scale);
     if options.preview {
         if let Some((px, py)) = preview_custom_pos {
+            let compensated_x = if is_island {
+                preview_anchor_width_px
+                    .map(|anchor_w| px + (anchor_w - width_px as f64) / (2.0 * safe_scale))
+                    .unwrap_or(px)
+            } else {
+                px
+            };
             return compute_anchor_position(
                 anchor,
                 width_px,
                 height_px,
-                scale,
+                safe_scale,
                 "custom",
-                DEFAULT_POSITION,
-                Some(px),
+                fallback_pos,
+                Some(compensated_x),
                 Some(py),
             );
         }
     }
+    let effective_custom_x = if is_island && options.position == "custom" {
+        options.custom_x.map(|cx| {
+            custom_anchor_width_px
+                .map(|anchor_w| cx + (anchor_w - width_px as f64) / (2.0 * safe_scale))
+                .unwrap_or(cx)
+        })
+    } else {
+        options.custom_x
+    };
     compute_anchor_position(
         anchor,
         width_px,
         height_px,
-        scale,
+        safe_scale,
         options.position.as_str(),
-        DEFAULT_POSITION,
-        options.custom_x,
+        fallback_pos,
+        effective_custom_x,
         options.custom_y,
     )
 }
@@ -370,6 +410,9 @@ pub(super) struct Poll {
     pub can_poll_cursor: bool,
     pub dragging: bool,
     pub locked: bool,
+    pub is_dynamic_island: bool,
+    pub island_telemetry_active: bool,
+    pub island_orb_hit: Option<(i32, i32, OrbAlign)>,
     pub header_px: i32,
     pub cursor_dirty: bool,
     pub wait_duration: Duration,
@@ -411,6 +454,14 @@ impl OverlayState {
             || tick.is_multiple_of(4)
     }
 
+    fn size_limits(&self) -> OverlaySizeLimits {
+        if self.options.ui_mode == "dynamic-island" {
+            ISLAND_SIZE_LIMITS
+        } else {
+            FISHING_SIZE_LIMITS
+        }
+    }
+
     fn poll(&mut self, window_exists: bool, now: Instant) -> Poll {
         let dirty_cursor = self.cursor_sync_dirty;
         self.cursor_sync_dirty = false;
@@ -431,10 +482,37 @@ impl OverlayState {
             Duration::from_millis(HIDDEN_POLL_MS)
         };
 
+        let is_dynamic_island = self.options.ui_mode == "dynamic-island";
+        let island_telemetry_active = visible_now && is_dynamic_island;
+        let island_orb_hit = if is_dynamic_island
+            && self.geometry.has_measured_size
+            && self.geometry.resolved.css_width <= 170.0
+            && self.geometry.resolved.css_height <= 50.0
+        {
+            let align = if self.options.preview && self.preview_custom_pos.is_some() {
+                OrbAlign::Center
+            } else {
+                match self.options.position.as_str() {
+                    "top-left" | "bottom-left" => OrbAlign::Left,
+                    "top-right" | "bottom-right" => OrbAlign::Right,
+                    _ => OrbAlign::Center,
+                }
+            };
+            let orb_px = (48.0 * self.geometry.resolved.fit_scale * self.geometry.resolved.pixel_ratio)
+                .ceil()
+                .max(1.0) as i32;
+            Some((orb_px, self.geometry.width_px(), align))
+        } else {
+            None
+        };
+
         Poll {
             can_poll_cursor: visible_now,
             dragging: self.drag_session.is_some(),
             locked: self.options.click_through_locked,
+            is_dynamic_island,
+            island_telemetry_active,
+            island_orb_hit,
             header_px: self.geometry.header_height_px(),
             cursor_dirty: dirty_cursor,
             wait_duration: wait,
@@ -467,6 +545,8 @@ impl OverlayState {
         self.create_failure_count = 0;
         self.create_retry_after = None;
         self.preview_custom_pos = None;
+        self.custom_anchor_width_px = None;
+        self.preview_anchor_width_px = None;
         self.last_anchor = None;
         self.last_placed = None;
     }
@@ -479,9 +559,24 @@ impl OverlayState {
     }
     fn measure(&mut self, measurement: Measurement) -> (ResolvedOverlayGeometry, bool) {
         let header = self.options.header_height;
-        let (resolved, changed) =
-            measurement.apply(&mut self.geometry, FISHING_SIZE_LIMITS, header);
+        let limits = self.size_limits();
+        let (resolved, changed) = measurement.apply(&mut self.geometry, limits, header);
         self.options.header_height = resolved.header_css_height;
+
+        // 仅在首次确立基准宽度时记录物理锚定宽；后续宽高切换在定位阶段纯函数补偿，
+        // 绝不原地改写 `options.custom_x`，免疫周期性配置同步导致的瞬移/漂移。
+        if self.options.ui_mode == "dynamic-island" {
+            if self.options.position == "custom"
+                && self.options.custom_x.is_some()
+                && self.custom_anchor_width_px.is_none()
+            {
+                self.custom_anchor_width_px = Some(resolved.width_px as f64);
+            }
+            if self.preview_custom_pos.is_some() && self.preview_anchor_width_px.is_none() {
+                self.preview_anchor_width_px = Some(resolved.width_px as f64);
+            }
+        }
+
         self.geometry_revision = self.geometry_revision.wrapping_add(1);
         self.reposition_revision = self.reposition_revision.wrapping_add(1);
         self.wakeup_requested = true;
@@ -520,9 +615,8 @@ impl OverlayState {
 
         let session = self.drag_session.take();
         self.cursor_sync_dirty = true;
-        let outcome = self
-            .geometry
-            .recompute_for_anchor(FISHING_SIZE_LIMITS, anchor, scale);
+        let limits = self.size_limits();
+        let outcome = self.geometry.recompute_for_anchor(limits, anchor, scale);
         let width_px = self.geometry.width_px();
         let height_px = self.geometry.height_px();
         let (cx, cy) =
@@ -543,6 +637,8 @@ impl OverlayState {
         let persist = match finish_outcome {
             PersistGameOffset => {
                 self.preview_custom_pos = None;
+                self.preview_anchor_width_px = None;
+                self.custom_anchor_width_px = Some(width_px as f64);
                 self.options.position = "custom".to_string();
                 self.options.custom_x = Some(cx);
                 self.options.custom_y = Some(cy);
@@ -554,6 +650,7 @@ impl OverlayState {
             }
             StoreTransientPreview => {
                 self.preview_custom_pos = Some((cx, cy));
+                self.preview_anchor_width_px = Some(width_px as f64);
                 None
             }
             Discard => {
@@ -651,6 +748,24 @@ impl OverlayState {
         }
         if !options.preview || position_changed || preview_reset_changed {
             self.preview_custom_pos = None;
+            self.preview_anchor_width_px = None;
+        }
+
+        let ui_mode_changed = self.options.ui_mode != options.ui_mode;
+        if options.ui_mode != "dynamic-island" || options.position != "custom" {
+            self.custom_anchor_width_px = None;
+        } else if position_changed || ui_mode_changed {
+            self.custom_anchor_width_px = if self.geometry.has_measured_size {
+                Some(self.geometry.width_px() as f64)
+            } else {
+                None
+            };
+        }
+        if ui_mode_changed || self.options.click_through_locked != options.click_through_locked {
+            self.cursor_sync_dirty = true;
+        }
+        if ui_mode_changed {
+            self.geometry_revision = self.geometry_revision.wrapping_add(1);
         }
 
         options.config_seq = self.config_seq;
@@ -699,6 +814,8 @@ impl OverlayState {
             self.drag_session = None;
             self.hidden_by_game_state = false;
             self.preview_custom_pos = None;
+            self.custom_anchor_width_px = None;
+            self.preview_anchor_width_px = None;
             self.emitted_visibility = None;
             self.create_failure_count = 0;
             self.create_retry_after = None;
@@ -772,9 +889,8 @@ impl OverlayState {
 
         let need_show = currently_hidden || self.hidden_by_game_state;
         let anchor = anchor_state.rect();
-        let outcome = self
-            .geometry
-            .recompute_for_anchor(FISHING_SIZE_LIMITS, anchor, scale);
+        let limits = self.size_limits();
+        let outcome = self.geometry.recompute_for_anchor(limits, anchor, scale);
         if outcome.size_changed {
             self.geometry_revision = self.geometry_revision.wrapping_add(1);
         }
@@ -801,6 +917,8 @@ impl OverlayState {
             scale,
             &self.options,
             self.preview_custom_pos,
+            self.custom_anchor_width_px,
+            self.preview_anchor_width_px,
         );
         let geometry_revision = self.geometry_revision;
         let reposition_revision = self.reposition_revision;

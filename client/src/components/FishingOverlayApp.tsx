@@ -5,7 +5,16 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { ChevronDown, ChevronUp, Fish, GripHorizontal, Lock, Sparkles, Unlock } from 'lucide-react';
 
 import type { FishingStatsResponse } from '@/components/FishingReportPanel';
+import {
+  FishingDynamicIsland,
+  type IslandVisualState,
+} from '@/components/fishing/FishingDynamicIsland';
 import { useOverlayWindowSync } from '@/hooks/useOverlayWindowSync';
+import type {
+  FishingIslandCollapseMode,
+  FishingIslandTheme,
+  FishingOverlayUiMode,
+} from '@/types/config';
 import { resolvePreferredAccountKey } from '@/utils/fishingAccounts';
 import {
   applyIncomingOverlayConfig,
@@ -30,19 +39,32 @@ interface OverlayBackendConfig {
   fishingActive: boolean;
   preview?: boolean;
   language?: string | null;
+  uiMode?: FishingOverlayUiMode;
+  islandTheme?: FishingIslandTheme;
+  islandCollapseMode?: FishingIslandCollapseMode;
+  islandAutoCollapseSec?: number;
+  islandAutoExpandOnFishing?: boolean;
+  islandRareCatchToast?: boolean;
+  appTheme?: string | null;
   configSeq?: number;
 }
 
 const DEFAULT_CONFIG: OverlayBackendConfig = {
   enabled: true,
   visible: false,
-  position: 'top-right',
+  position: 'top-center',
   collapsed: false,
   clickThroughLocked: false,
   opacity: 0.84,
   headerHeight: 36,
   fishingActive: false,
   preview: false,
+  uiMode: 'dynamic-island',
+  islandTheme: 'dark',
+  islandCollapseMode: 'never',
+  islandAutoCollapseSec: 15,
+  islandAutoExpandOnFishing: false,
+  islandRareCatchToast: true,
   configSeq: 0,
 };
 
@@ -98,6 +120,7 @@ export function FishingOverlayApp() {
   const [config, setConfig] = useState<OverlayBackendConfig>(DEFAULT_CONFIG);
   const [stats, setStats] = useState<FishingStatsResponse | null>(null);
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
+  const [islandVisualState, setIslandVisualState] = useState<IslandVisualState>('pill');
   const rootRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
@@ -200,15 +223,43 @@ export function FishingOverlayApp() {
     [stats, nowTick],
   );
 
+  const isDynamicIsland = config.uiMode === 'dynamic-island';
+
   // 监听内容自然尺寸、DPI/文本缩放与可用区域变化，同步原生窗口物理尺寸
   const { fitTransformStyle, requestResync } = useOverlayWindowSync({
     rootRef,
     headerRef,
     sizeCommand: 'fishing_overlay_set_size',
     layoutEvent: 'fishing-overlay-layout',
-    fallbackHeaderHeight: 36,
-    layoutKey: `${config.collapsed ? 'c' : 'e'}:${vm.speciesCount}:${vm.hourlySlots.length}`,
+    fallbackHeaderHeight: isDynamicIsland ? 86 : 36,
+    layoutKey: isDynamicIsland
+      ? `island:${islandVisualState}:${vm.speciesCount}:${vm.hourlySlots.length}`
+      : `classic:${config.collapsed ? 'c' : 'e'}:${vm.speciesCount}:${vm.hourlySlots.length}`,
   });
+
+  const handleIslandVisualStateChange = useCallback((next: IslandVisualState) => {
+    setIslandVisualState(next);
+  }, []);
+
+  const startOverlayDrag = useCallback(async () => {
+    draggingRef.current = true;
+    try {
+      await invoke('fishing_overlay_begin_drag');
+      await getCurrentWindow().startDragging();
+    } catch {
+      // 忽略取消拖动异常
+    } finally {
+      draggingRef.current = false;
+      await invoke('fishing_overlay_finish_drag').catch(() => {});
+      requestResync({ resetCalibration: false });
+    }
+  }, [requestResync]);
+
+  const handleIslandFocusGame = useCallback(() => {
+    window.setTimeout(() => {
+      void invoke('fishing_overlay_focus_game').catch(() => {});
+    }, 30);
+  }, []);
 
   const toggleCollapsed = useCallback(() => {
     setConfig((prev) => {
@@ -249,19 +300,7 @@ export function FishingOverlayApp() {
         if (dx * dx + dy * dy >= 16) {
           moved = true;
           cleanup();
-          draggingRef.current = true;
-          void (async () => {
-            try {
-              await invoke('fishing_overlay_begin_drag');
-              await getCurrentWindow().startDragging();
-            } catch {
-              // 忽略取消拖动异常
-            } finally {
-              draggingRef.current = false;
-              await invoke('fishing_overlay_finish_drag').catch(() => {});
-              requestResync({ resetCalibration: false });
-            }
-          })();
+          void startOverlayDrag();
         }
       };
 
@@ -282,7 +321,7 @@ export function FishingOverlayApp() {
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onUp);
     },
-    [requestResync, toggleCollapsed],
+    [startOverlayDrag, toggleCollapsed],
   );
 
   const bgAlpha = Math.max(0.45, Math.min(0.95, config.opacity > 1 ? config.opacity / 100 : config.opacity));
@@ -304,6 +343,34 @@ export function FishingOverlayApp() {
   const normalPct = Math.max(0, 100 - goldPct - purplePct);
 
   const firstHourLabel = vm.hourlySlots[0]?.rangeLabel.slice(0, 5);
+
+  if (isDynamicIsland) {
+    return (
+      <FishingDynamicIsland
+        rootRef={rootRef}
+        headerRef={headerRef}
+        fitTransformStyle={fitTransformStyle}
+        vm={vm}
+        visible={config.visible}
+        hasStats={stats !== null}
+        position={config.position}
+        opacity={config.opacity}
+        fishingActive={config.fishingActive}
+        preview={Boolean(config.preview)}
+        clickThroughLocked={config.clickThroughLocked}
+        islandTheme={config.islandTheme ?? 'dark'}
+        appTheme={config.appTheme}
+        collapseMode={config.islandCollapseMode ?? 'never'}
+        autoCollapseSec={config.islandAutoCollapseSec ?? 15}
+        autoExpandOnFishing={config.islandAutoExpandOnFishing === true}
+        rareCatchToast={config.islandRareCatchToast !== false}
+        onToggleLock={toggleClickThroughLock}
+        onStartDrag={startOverlayDrag}
+        onFocusGame={handleIslandFocusGame}
+        onVisualStateChange={handleIslandVisualStateChange}
+      />
+    );
+  }
 
   return (
     <div

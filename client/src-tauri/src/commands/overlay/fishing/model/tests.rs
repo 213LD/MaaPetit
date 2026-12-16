@@ -31,37 +31,37 @@ fn computes_all_corner_and_center_anchors() {
 
     opts.position = "top-right".into();
     assert_eq!(
-        compute_fishing_anchor_position(anchor, 400, 200, 1.0, &opts, None),
+        compute_fishing_anchor_position(anchor, 400, 200, 1.0, &opts, None, None, None),
         (968, 62)
     );
 
     opts.position = "top-left".into();
     assert_eq!(
-        compute_fishing_anchor_position(anchor, 400, 200, 1.0, &opts, None),
+        compute_fishing_anchor_position(anchor, 400, 200, 1.0, &opts, None, None, None),
         (112, 62)
     );
 
     opts.position = "bottom-right".into();
     assert_eq!(
-        compute_fishing_anchor_position(anchor, 400, 200, 1.0, &opts, None),
+        compute_fishing_anchor_position(anchor, 400, 200, 1.0, &opts, None, None, None),
         (968, 558)
     );
 
     opts.position = "bottom-left".into();
     assert_eq!(
-        compute_fishing_anchor_position(anchor, 400, 200, 1.0, &opts, None),
+        compute_fishing_anchor_position(anchor, 400, 200, 1.0, &opts, None, None, None),
         (112, 558)
     );
 
     opts.position = "top-center".into();
     assert_eq!(
-        compute_fishing_anchor_position(anchor, 400, 200, 1.0, &opts, None),
+        compute_fishing_anchor_position(anchor, 400, 200, 1.0, &opts, None, None, None),
         (540, 62)
     );
 
     opts.position = "bottom-center".into();
     assert_eq!(
-        compute_fishing_anchor_position(anchor, 400, 200, 1.0, &opts, None),
+        compute_fishing_anchor_position(anchor, 400, 200, 1.0, &opts, None, None, None),
         (540, 558)
     );
 
@@ -69,18 +69,36 @@ fn computes_all_corner_and_center_anchors() {
     opts.custom_x = Some(2000.0);
     opts.custom_y = Some(-50.0);
     assert_eq!(
-        compute_fishing_anchor_position(anchor, 400, 200, 1.0, &opts, None),
+        compute_fishing_anchor_position(anchor, 400, 200, 1.0, &opts, None, None, None),
         (980, 50)
     );
 
     opts.preview = true;
     assert_eq!(
-        compute_fishing_anchor_position(anchor, 400, 200, 1.0, &opts, Some((20.0, 30.0))),
+        compute_fishing_anchor_position(
+            anchor,
+            400,
+            200,
+            1.0,
+            &opts,
+            Some((20.0, 30.0)),
+            None,
+            None
+        ),
         (120, 80)
     );
     opts.preview = false;
     assert_eq!(
-        compute_fishing_anchor_position(anchor, 400, 200, 1.0, &opts, Some((20.0, 30.0))),
+        compute_fishing_anchor_position(
+            anchor,
+            400,
+            200,
+            1.0,
+            &opts,
+            Some((20.0, 30.0)),
+            None,
+            None
+        ),
         (980, 50)
     );
 }
@@ -1090,4 +1108,145 @@ fn capture_protection_defaults_on_and_can_change_while_visible() {
         } if anti_capture == expected));
         payload["antiCapture"] = (!expected).into();
     }
+}
+
+#[test]
+fn dynamic_island_custom_position_preserves_horizontal_center_across_syncs_and_dpi() {
+    let mut state = OverlayState::default();
+    let anchor = work_rect();
+    let opts = FishingOverlayOptions {
+        enabled: true,
+        visible: true,
+        ui_mode: "dynamic-island".to_string(),
+        position: "custom".to_string(),
+        custom_x: Some(718.0),
+        custom_y: Some(24.0),
+        ..Default::default()
+    };
+    assert!(state.apply_synced_options(opts.clone()));
+
+    // Initial pill measurement at 125% display scale + 120% text scale (pixel_ratio=1.5):
+    // pill width_px = ceil(484 * 1.5) = 726; custom_x * 1.25 = 897.5 -> 898; center_px = 898 + 363 = 1261
+    let (pill_geo, _) = state.measure(Measurement {
+        scale: 1.25,
+        anchor,
+        width: 484.0,
+        height: 88.0,
+        header: Some(88.0),
+        ratio: Some(1.5),
+    });
+    assert_eq!(state.options.custom_x, Some(718.0));
+    let pill_pos = compute_fishing_anchor_position(
+        anchor,
+        pill_geo.width_px as i32,
+        pill_geo.height_px as i32,
+        1.25,
+        &state.options,
+        state.preview_custom_pos,
+        state.custom_anchor_width_px,
+        state.preview_anchor_width_px,
+    );
+    let pill_center_x = pill_pos.0 as f64 + pill_geo.width_px as f64 / 2.0;
+
+    // Shrink to dot wrapper (width_px = 240): persisted custom_x stays untouched, rendered center stays locked.
+    let (dot_geo, _) = state.measure(Measurement {
+        scale: 1.25,
+        anchor,
+        width: 160.0,
+        height: 44.0,
+        header: Some(44.0),
+        ratio: Some(1.5),
+    });
+    assert_eq!(state.options.custom_x, Some(718.0));
+    let dot_pos = compute_fishing_anchor_position(
+        anchor,
+        dot_geo.width_px as i32,
+        dot_geo.height_px as i32,
+        1.25,
+        &state.options,
+        state.preview_custom_pos,
+        state.custom_anchor_width_px,
+        state.preview_anchor_width_px,
+    );
+    let dot_center_x = dot_pos.0 as f64 + dot_geo.width_px as f64 / 2.0;
+    assert!((dot_center_x - pill_center_x).abs() <= 1.0);
+
+    // Mid-dot config sync with original custom_x must NOT drift or jump!
+    assert!(state.apply_synced_options(FishingOverlayOptions {
+        fishing_active: true,
+        ..opts
+    }));
+    let dot_pos_after_sync = compute_fishing_anchor_position(
+        anchor,
+        dot_geo.width_px as i32,
+        dot_geo.height_px as i32,
+        1.25,
+        &state.options,
+        state.preview_custom_pos,
+        state.custom_anchor_width_px,
+        state.preview_anchor_width_px,
+    );
+    assert_eq!(dot_pos_after_sync, dot_pos);
+
+    // Expand back to pill: returns to the exact original position with zero drift.
+    let (pill2_geo, _) = state.measure(Measurement {
+        scale: 1.25,
+        anchor,
+        width: 484.0,
+        height: 88.0,
+        header: Some(88.0),
+        ratio: Some(1.5),
+    });
+    let pill2_pos = compute_fishing_anchor_position(
+        anchor,
+        pill2_geo.width_px as i32,
+        pill2_geo.height_px as i32,
+        1.25,
+        &state.options,
+        state.preview_custom_pos,
+        state.custom_anchor_width_px,
+        state.preview_anchor_width_px,
+    );
+    assert_eq!(pill2_pos, pill_pos);
+}
+
+#[test]
+fn dynamic_island_poll_reports_telemetry_and_orb_hit_only_when_visible() {
+    let mut state = OverlayState::default();
+    let anchor = work_rect();
+    assert!(state.apply_synced_options(FishingOverlayOptions {
+        enabled: true,
+        visible: true,
+        ui_mode: "dynamic-island".to_string(),
+        position: "top-right".to_string(),
+        ..Default::default()
+    }));
+    state.measure(Measurement {
+        scale: 1.0,
+        anchor,
+        width: 160.0,
+        height: 44.0,
+        header: Some(44.0),
+        ratio: Some(1.0),
+    });
+
+    // Hidden window must not activate shared telemetry consumer.
+    state.window_is_hidden = true;
+    let hidden_poll = state.poll(true, Instant::now());
+    assert!(!hidden_poll.island_telemetry_active);
+
+    // Visible window activates telemetry and reports right-aligned orb hit area.
+    state.window_is_hidden = false;
+    let visible_poll = state.poll(true, Instant::now());
+    assert!(visible_poll.island_telemetry_active);
+    assert_eq!(visible_poll.island_orb_hit, Some((48, 160, OrbAlign::Right)));
+
+    // Preview custom drag forces center-aligned orb matching horizontal center compensation.
+    state.options.preview = true;
+    state.preview_custom_pos = Some((400.0, 40.0));
+    let preview_drag_poll = state.poll(true, Instant::now());
+    assert_eq!(
+        preview_drag_poll.island_orb_hit,
+        Some((48, 160, OrbAlign::Center))
+    );
 }

@@ -4,7 +4,7 @@ use super::super::{
     sanitize_scale,
     win32_overlay::{configure_overlay_window, focus_game_window, hide_window, show_no_activate},
     window_origin_px,
-    HitArea::Header,
+    HitArea::{Header, Island, IslandOrb},
     Measurement, OverlaySizeResult,
 };
 use super::{
@@ -139,6 +139,7 @@ fn ensure_coordinator_running(app: &AppHandle) {
         .spawn(move || {
             let mut applied_capture = None;
             let mut last_ignore: Option<bool> = None;
+            let mut last_island_telemetry = false;
             let mut tick: u32 = 0;
             #[cfg(windows)]
             let mut z_order = super::super::z_order::Tracker::default();
@@ -190,13 +191,30 @@ fn ensure_coordinator_running(app: &AppHandle) {
                     can_poll_cursor,
                     dragging,
                     locked,
+                    is_dynamic_island,
+                    island_telemetry_active,
+                    island_orb_hit,
                     header_px,
                     cursor_dirty,
                     wait_duration,
                 }) = guard.next_poll(live_window.is_some(), Instant::now())
                 else {
+                    if last_island_telemetry {
+                        super::super::debug::set_fishing_island_telemetry_consumer(
+                            &app_handle,
+                            false,
+                        );
+                    }
                     break;
                 };
+
+                if island_telemetry_active != last_island_telemetry {
+                    super::super::debug::set_fishing_island_telemetry_consumer(
+                        &app_handle,
+                        island_telemetry_active,
+                    );
+                    last_island_telemetry = island_telemetry_active;
+                }
 
                 if cursor_dirty {
                     last_ignore = None;
@@ -209,7 +227,14 @@ fn ensure_coordinator_running(app: &AppHandle) {
 
                 if can_poll_cursor {
                     if let Some(window) = live_window.as_ref() {
-                        Header.update(window, dragging, locked, header_px, &mut last_ignore);
+                        let area = if let Some((orb_px, content_w_px, align)) = island_orb_hit {
+                            IslandOrb(orb_px, content_w_px, align)
+                        } else if is_dynamic_island {
+                            Island
+                        } else {
+                            Header
+                        };
+                        area.update(window, dragging, locked, header_px, &mut last_ignore);
                     }
                 }
 
@@ -223,6 +248,7 @@ fn ensure_coordinator_running(app: &AppHandle) {
 /// 关闭并销毁悬浮窗（应用退出或重启时调用，绝不阻塞主事件循环）
 pub fn destroy_overlay(app: &AppHandle) {
     shutdown();
+    super::super::debug::set_fishing_island_telemetry_consumer(app, false);
     if let Some(window) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
         let _ = window.destroy();
     }
@@ -251,6 +277,8 @@ pub async fn sync_fishing_overlay(
 
     if needs_coordinator || app.get_webview_window(OVERLAY_WINDOW_LABEL).is_some() {
         ensure_coordinator_running(&app);
+    } else {
+        super::super::debug::set_fishing_island_telemetry_consumer(&app, false);
     }
     Ok(())
 }

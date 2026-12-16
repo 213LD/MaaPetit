@@ -23,10 +23,10 @@ use fishing::window::destroy_overlay as destroy_fishing_overlay;
 use serde::Serialize;
 use tauri::{AppHandle, PhysicalSize, WebviewWindow};
 use win32_overlay::{
-    cursor_in_header, cursor_in_window, is_alt_pressed, probe_game_window, window_rect,
-    work_area_for_window,
+    cursor_in_header, cursor_in_island_orb, cursor_in_window, is_alt_pressed, probe_game_window,
+    window_rect, work_area_for_window,
 };
-use HitArea::{Header, Log};
+use HitArea::{Header, Island, IslandOrb, Log};
 use OverlayAnchor::{GameActive, GameMinimized, GameNotReady, NoGameWindow};
 
 const OVERLAY_ANCHOR_MARGIN_LOGICAL: f64 = 12.0;
@@ -895,6 +895,33 @@ mod win32_overlay {
         pt.x >= rect.left && pt.x <= rect.right && pt.y >= rect.top && pt.y <= header_bottom
     }
 
+    pub(super) fn cursor_in_island_orb(
+        window: &WebviewWindow,
+        orb_size_px: i32,
+        content_width_px: i32,
+        align: super::OrbAlign,
+    ) -> bool {
+        let _dpi = PerMonitorDpiGuard::enter();
+        let Some(rect) = window_rect(window) else {
+            return false;
+        };
+        let mut pt = Point::default();
+        if unsafe { GetCursorPos(&mut pt) } == 0 {
+            return false;
+        }
+        let orb = orb_size_px.max(1).min(rect.width());
+        let effective_w = content_width_px.max(orb).min(rect.width());
+        let (orb_left, orb_right) = match align {
+            super::OrbAlign::Left => (rect.left, rect.left + orb),
+            super::OrbAlign::Right => (rect.left + effective_w - orb, rect.left + effective_w),
+            super::OrbAlign::Center => {
+                let left = rect.left + (effective_w - orb) / 2;
+                (left, left + orb)
+            }
+        };
+        pt.x >= orb_left && pt.x <= orb_right && pt.y >= rect.top && pt.y <= rect.bottom
+    }
+
     pub(super) fn is_alt_pressed() -> bool {
         unsafe { (GetAsyncKeyState(VK_MENU) as u16 & 0x8000) != 0 }
     }
@@ -976,6 +1003,15 @@ mod win32_overlay {
         true
     }
 
+    pub(super) fn cursor_in_island_orb(
+        _window: &WebviewWindow,
+        _orb_size_px: i32,
+        _content_width_px: i32,
+        _align: super::OrbAlign,
+    ) -> bool {
+        true
+    }
+
     pub(super) fn is_alt_pressed() -> bool {
         false
     }
@@ -998,11 +1034,22 @@ fn mouse_guard_armed() -> bool {
     }
 }
 
-/// Alt unlocks the debug log for scrolling. The fishing HUD never intercepts
-/// input below its header, even with Alt held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OrbAlign {
+    Left,
+    Center,
+    Right,
+}
+
+/// Alt unlocks the debug log for scrolling. The classic fishing HUD never intercepts
+/// input below its header, even with Alt held. Dynamic Island mode allows full-card
+/// hover/click/scroll interaction whenever unlocked and `mouse_guard` is not armed;
+/// in dot-orb mode (`IslandOrb`) only the 48px orb sub-rect (44px orb + 2px margin) is interactive.
 enum HitArea {
     Header,
     Log,
+    Island,
+    IslandOrb(i32, i32, OrbAlign),
 }
 
 impl HitArea {
@@ -1021,6 +1068,11 @@ impl HitArea {
                     Log => {
                         (is_alt_pressed() && cursor_in_window(window))
                             || (!locked && cursor_in_header(window, header))
+                    }
+                    Island => (!locked || is_alt_pressed()) && cursor_in_window(window),
+                    IslandOrb(orb_px, content_w_px, align) => {
+                        (!locked || is_alt_pressed())
+                            && cursor_in_island_orb(window, orb_px, content_w_px, align)
                     }
                 });
         let ignore = !interactive;

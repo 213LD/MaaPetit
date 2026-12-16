@@ -137,6 +137,8 @@ struct TelemetryBuffer {
     udp_stop: Option<Arc<AtomicBool>>,
     udp_generation: u64,
     active_generation: Option<u64>,
+    debug_consumer: bool,
+    island_consumer: bool,
     latest_state: Option<serde_json::Value>,
     logs: VecDeque<serde_json::Value>,
 }
@@ -148,9 +150,17 @@ impl Default for TelemetryBuffer {
             udp_stop: None,
             udp_generation: 0,
             active_generation: None,
+            debug_consumer: false,
+            island_consumer: false,
             latest_state: None,
             logs: VecDeque::with_capacity(MAX_BUFFERED_LOGS),
         }
+    }
+}
+
+impl TelemetryBuffer {
+    fn any_consumer_active(&self) -> bool {
+        self.debug_consumer || self.island_consumer
     }
 }
 
@@ -186,6 +196,47 @@ impl Default for OverlayState {
 
 static OVERLAY_STATE: OnceLock<Mutex<OverlayState>> = OnceLock::new();
 static TELEMETRY_STATE: OnceLock<Mutex<TelemetryBuffer>> = OnceLock::new();
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TelemetryConsumer {
+    DebugOverlay,
+    FishingIsland,
+}
+
+fn update_telemetry_consumer_locked(
+    buf: &mut TelemetryBuffer,
+    consumer: TelemetryConsumer,
+    active: bool,
+    endpoint_path: Option<&Path>,
+) -> bool {
+    match consumer {
+        TelemetryConsumer::DebugOverlay => buf.debug_consumer = active,
+        TelemetryConsumer::FishingIsland => buf.island_consumer = active,
+    }
+    if buf.any_consumer_active() {
+        true
+    } else {
+        deactivate_udp_session(buf, endpoint_path);
+        false
+    }
+}
+
+fn set_telemetry_consumer(app: &AppHandle, consumer: TelemetryConsumer, active: bool) {
+    let effective = cfg!(target_os = "windows") && active;
+    let ep_path = endpoint_file_path();
+    let should_run = {
+        let mut tb = telemetry_lock().lock().unwrap();
+        update_telemetry_consumer_locked(&mut tb, consumer, effective, ep_path.as_deref())
+    };
+    if should_run {
+        ensure_udp_receiver_running(app);
+    }
+}
+
+/// 供钓鱼灵动岛共享本地 UDP 遥测流：即使未开启调试信息浮窗，灵动岛仍可实时显示收线/瞄准/巡逻/抛竿状态。
+pub(super) fn set_fishing_island_telemetry_consumer(app: &AppHandle, active: bool) {
+    set_telemetry_consumer(app, TelemetryConsumer::FishingIsland, active);
+}
 
 fn state_lock() -> &'static Mutex<OverlayState> {
     OVERLAY_STATE.get_or_init(|| Mutex::new(OverlayState::default()))
@@ -354,14 +405,13 @@ fn ensure_udp_receiver_running(app: &AppHandle) {
     let port = local_addr.port();
     let _ = socket.set_read_timeout(Some(Duration::from_millis(200)));
 
-    if !state_lock().lock().unwrap().options.enabled {
-        return;
-    }
-
     let stop_flag = Arc::new(AtomicBool::new(false));
     let generation = {
         let mut tb = telemetry_lock().lock().unwrap();
-        // 并发双检：若在 bind 期间其他调用已启动新会话，则直接复用并释放临时 socket
+        // 在同一把锁内双检活跃消费者与已有会话，彻底消除 bind 期间关闭消费者导致的 TOCTOU 泄漏。
+        if !tb.any_consumer_active() {
+            return;
+        }
         if let Some(existing_stop) = &tb.udp_stop {
             if !existing_stop.load(Ordering::Acquire) && tb.active_generation.is_some() {
                 return;
@@ -378,23 +428,55 @@ fn ensure_udp_receiver_running(app: &AppHandle) {
             while !stop_flag.load(Ordering::Acquire) {
                 match socket.recv_from(&mut recv_buf) {
                     Ok((n, _addr)) if n > 0 => {
-                        let (kind, parsed) = {
+                        let (kind, parsed, send_debug, send_island) = {
                             let mut tb = telemetry_lock().lock().unwrap();
-                            ingest_udp_packet(&mut tb, &recv_buf[..n])
+                            let (kind, parsed) = ingest_udp_packet(&mut tb, &recv_buf[..n]);
+                            (kind, parsed, tb.debug_consumer, tb.island_consumer)
                         };
                         if let Some(payload) = parsed {
-                            if let Some(window) =
-                                app_handle.get_webview_window(OVERLAY_WINDOW_LABEL)
-                            {
-                                match kind {
-                                    PacketKind::State => {
-                                        let _ = window.emit("debug-overlay-telemetry", &payload);
+                            // Tauri v2 中 `WebviewWindow::emit` 默认广播给所有 WebView；
+                            // 这里使用 `emit_to` 按窗口标签定向投递，避免双窗同开时重复触发双倍渲染。
+                            match kind {
+                                PacketKind::State => {
+                                    if send_debug
+                                        && app_handle
+                                            .get_webview_window(OVERLAY_WINDOW_LABEL)
+                                            .is_some()
+                                    {
+                                        let _ = app_handle.emit_to(
+                                            OVERLAY_WINDOW_LABEL,
+                                            "debug-overlay-telemetry",
+                                            &payload,
+                                        );
                                     }
-                                    PacketKind::Log => {
-                                        let _ = window.emit("debug-overlay-log", &payload);
+                                    if send_island
+                                        && app_handle
+                                            .get_webview_window(
+                                                super::fishing::window::OVERLAY_WINDOW_LABEL,
+                                            )
+                                            .is_some()
+                                    {
+                                        let _ = app_handle.emit_to(
+                                            super::fishing::window::OVERLAY_WINDOW_LABEL,
+                                            "debug-overlay-telemetry",
+                                            &payload,
+                                        );
                                     }
-                                    PacketKind::Ignored => {}
                                 }
+                                PacketKind::Log => {
+                                    if send_debug
+                                        && app_handle
+                                            .get_webview_window(OVERLAY_WINDOW_LABEL)
+                                            .is_some()
+                                    {
+                                        let _ = app_handle.emit_to(
+                                            OVERLAY_WINDOW_LABEL,
+                                            "debug-overlay-log",
+                                            &payload,
+                                        );
+                                    }
+                                }
+                                PacketKind::Ignored => {}
                             }
                         }
                     }
@@ -417,12 +499,6 @@ fn ensure_udp_receiver_running(app: &AppHandle) {
         let mut tb = telemetry_lock().lock().unwrap();
         cleanup_exited_udp_session(&mut tb, generation, ep_path.as_deref());
     }
-}
-
-fn stop_udp_receiver() {
-    let ep_path = endpoint_file_path();
-    let mut tb = telemetry_lock().lock().unwrap();
-    deactivate_udp_session(&mut tb, ep_path.as_deref());
 }
 
 fn compute_debug_anchor_position(
@@ -669,6 +745,8 @@ pub fn destroy_overlay(app: &AppHandle) {
     {
         let mut st = state_lock().lock().unwrap();
         stop_tracker_locked(&mut st);
+        st.options.enabled = false;
+        st.options.visible = false;
         st.geometry.reset();
         st.dragging = false;
         st.hidden_by_minimize = false;
@@ -676,7 +754,7 @@ pub fn destroy_overlay(app: &AppHandle) {
         st.last_anchor = None;
         st.last_placed = None;
     }
-    stop_udp_receiver();
+    set_telemetry_consumer(app, TelemetryConsumer::DebugOverlay, false);
     if let Some(window) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
         let _ = window.destroy();
     }
@@ -714,7 +792,7 @@ pub async fn sync_debug_overlay(
         return Ok(());
     }
 
-    ensure_udp_receiver_running(&app);
+    set_telemetry_consumer(&app, TelemetryConsumer::DebugOverlay, true);
 
     if !should_show {
         if let Some(window) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
@@ -1100,6 +1178,63 @@ mod tests {
         assert!(!ep_path.exists());
         assert_eq!(buf.udp_port, None);
         assert_eq!(buf.active_generation, None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shared_udp_consumers_deactivate_only_when_both_stop_regardless_of_order() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "maapetit-debug-consumers-test-{}-{unique}",
+            std::process::id()
+        ));
+        let ep_path = dir.join(ENDPOINT_FILENAME);
+
+        let mut buf = TelemetryBuffer::default();
+        assert!(!buf.any_consumer_active());
+
+        // 开启两个消费者并激活 UDP 会话
+        assert!(update_telemetry_consumer_locked(
+            &mut buf,
+            TelemetryConsumer::DebugOverlay,
+            true,
+            Some(&ep_path),
+        ));
+        assert!(update_telemetry_consumer_locked(
+            &mut buf,
+            TelemetryConsumer::FishingIsland,
+            true,
+            Some(&ep_path),
+        ));
+        let stop = Arc::new(AtomicBool::new(false));
+        activate_udp_session(&mut buf, 51010, stop.clone(), Some(&ep_path));
+        assert!(ep_path.exists());
+
+        // 先停调试浮窗：灵动岛仍在消费，会话与端点文件保持活动
+        assert!(update_telemetry_consumer_locked(
+            &mut buf,
+            TelemetryConsumer::DebugOverlay,
+            false,
+            Some(&ep_path),
+        ));
+        assert!(!stop.load(Ordering::Acquire));
+        assert!(ep_path.exists());
+        assert!(buf.active_generation.is_some());
+
+        // 再停灵动岛：无活跃消费者，立即停用会话并删除端点文件
+        assert!(!update_telemetry_consumer_locked(
+            &mut buf,
+            TelemetryConsumer::FishingIsland,
+            false,
+            Some(&ep_path),
+        ));
+        assert!(stop.load(Ordering::Acquire));
+        assert!(!ep_path.exists());
+        assert!(buf.active_generation.is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

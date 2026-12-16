@@ -6,6 +6,8 @@ html.maapetit-overlay-window,
 body.maapetit-overlay-window,
 body.maapetit-overlay-window #root {
   background: transparent !important;
+  background-color: transparent !important;
+  box-shadow: none !important;
   margin: 0;
   padding: 0;
   overflow: hidden;

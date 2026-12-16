@@ -98,6 +98,10 @@ export function useOverlayWindowSync({
   }, []);
 
   const syncSizeRef = useRef<(force?: boolean) => void>(() => {});
+  const pendingForceRef = useRef(false);
+  const observerRef = useRef<ResizeObserver | null>(null);
+  const observedRootRef = useRef<HTMLElement | null>(null);
+  const observedHeaderRef = useRef<HTMLElement | null>(null);
   const runCalibrationCheckRef = useRef<(allowSettledRecheck?: boolean) => Promise<void>>(
     async () => {},
   );
@@ -273,10 +277,14 @@ export function useOverlayWindowSync({
 
   const scheduleSync = useCallback(
     (options?: { force?: boolean; withSettleFollowUp?: boolean }) => {
-      const force = Boolean(options?.force);
+      if (options?.force) {
+        pendingForceRef.current = true;
+      }
       cancelAnimationFrame(syncRafRef.current);
       syncRafRef.current = requestAnimationFrame(() => {
-        syncSizeRef.current(force);
+        const shouldForce = pendingForceRef.current;
+        pendingForceRef.current = false;
+        syncSizeRef.current(shouldForce);
       });
       if (options?.withSettleFollowUp) {
         clearFollowUpTimer();
@@ -289,6 +297,31 @@ export function useOverlayWindowSync({
     [clearFollowUpTimer],
   );
 
+  const rebindObservedTargets = useCallback(() => {
+    const observer = observerRef.current;
+    if (!observer) return;
+    const nextRoot = rootRef.current;
+    const nextHeader = headerRef.current;
+    if (observedRootRef.current !== nextRoot) {
+      if (observedRootRef.current) {
+        observer.unobserve(observedRootRef.current);
+      }
+      if (nextRoot) {
+        observer.observe(nextRoot);
+      }
+      observedRootRef.current = nextRoot;
+    }
+    if (observedHeaderRef.current !== nextHeader) {
+      if (observedHeaderRef.current && observedHeaderRef.current !== observedRootRef.current) {
+        observer.unobserve(observedHeaderRef.current);
+      }
+      if (nextHeader && nextHeader !== nextRoot) {
+        observer.observe(nextHeader);
+      }
+      observedHeaderRef.current = nextHeader;
+    }
+  }, [headerRef, rootRef]);
+
   const requestResync = useCallback(
     (options?: { resetCalibration?: boolean }) => {
       if (options?.resetCalibration !== false) {
@@ -300,36 +333,36 @@ export function useOverlayWindowSync({
     [scheduleSync],
   );
 
-  // 1. 监听面板与抬头自然尺寸变化（不依赖高频业务状态重绑）
+  // 1. 监听面板与抬头自然尺寸变化（不因 layoutKey 反复销毁重建观察器）
   useEffect(() => {
     disposedRef.current = false;
-    const el = rootRef.current;
-    if (!el) return;
-
     const observer = new ResizeObserver(() => {
       calibrationAttemptsRef.current = 0;
       scheduleSync();
     });
-    observer.observe(el);
-    if (headerRef.current) {
-      observer.observe(headerRef.current);
-    }
+    observerRef.current = observer;
+    rebindObservedTargets();
     scheduleSync({ force: true });
 
     return () => {
       disposedRef.current = true;
+      pendingForceRef.current = false;
       cancelAnimationFrame(syncRafRef.current);
       clearFollowUpTimer();
       clearCalibrationTimers();
       observer.disconnect();
+      observerRef.current = null;
+      observedRootRef.current = null;
+      observedHeaderRef.current = null;
     };
-  }, [clearCalibrationTimers, clearFollowUpTimer, headerRef, rootRef, scheduleSync]);
+  }, [clearCalibrationTimers, clearFollowUpTimer, rebindObservedTargets, scheduleSync]);
 
-  // 2. 折叠/展开等结构性状态切换时主动重报一次
+  // 2. 样式切换或折叠/展开等结构性状态变化时，按需补绑替换后的 DOM 节点并主动重报
   useEffect(() => {
+    rebindObservedTargets();
     calibrationAttemptsRef.current = 0;
     scheduleSync();
-  }, [layoutKey, scheduleSync]);
+  }, [layoutKey, rebindObservedTargets, scheduleSync]);
 
   // 3. 监听 devicePixelRatio（系统显示缩放 / 辅助文本放大 / 跨屏 DPI）与视口变化
   useEffect(() => {

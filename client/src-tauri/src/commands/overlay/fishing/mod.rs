@@ -48,6 +48,20 @@ pub struct FishingOverlayOptions {
     pub preview_reset_nonce: Option<u64>,
     #[serde(default)]
     pub language: Option<String>,
+    #[serde(default = "default_ui_mode")]
+    pub ui_mode: String,
+    #[serde(default = "default_island_theme")]
+    pub island_theme: String,
+    #[serde(default = "default_island_collapse_mode")]
+    pub island_collapse_mode: String,
+    #[serde(default = "default_island_auto_collapse_sec")]
+    pub island_auto_collapse_sec: u32,
+    #[serde(default)]
+    pub island_auto_expand_on_fishing: bool,
+    #[serde(default = "default_true")]
+    pub island_rare_catch_toast: bool,
+    #[serde(default)]
+    pub app_theme: Option<String>,
     #[serde(default)]
     pub sync_session: Option<u64>,
     #[serde(default)]
@@ -68,6 +82,26 @@ fn default_header_height() -> f64 {
     38.0
 }
 
+fn default_ui_mode() -> String {
+    "dynamic-island".to_string()
+}
+
+fn default_island_theme() -> String {
+    "dark".to_string()
+}
+
+fn default_island_collapse_mode() -> String {
+    "never".to_string()
+}
+
+fn default_island_auto_collapse_sec() -> u32 {
+    15
+}
+
+fn default_true() -> bool {
+    true
+}
+
 impl Default for FishingOverlayOptions {
     fn default() -> Self {
         Self {
@@ -85,6 +119,13 @@ impl Default for FishingOverlayOptions {
             preview: false,
             preview_reset_nonce: None,
             language: None,
+            ui_mode: default_ui_mode(),
+            island_theme: default_island_theme(),
+            island_collapse_mode: default_island_collapse_mode(),
+            island_auto_collapse_sec: default_island_auto_collapse_sec(),
+            island_auto_expand_on_fishing: false,
+            island_rare_catch_toast: true,
+            app_theme: None,
             sync_session: None,
             sync_seq: None,
             config_seq: 0,

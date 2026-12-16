@@ -70,6 +70,76 @@ export interface OverlaySpeciesItem {
   hasPrice: boolean;
 }
 
+export interface OverlayDisplaySpeciesItem {
+  key: string;
+  name: string;
+  count: number;
+  rarity: FishRarity;
+  isRadiant: boolean;
+  estimatedRevenue: number | null;
+  hasPrice: boolean;
+}
+
+/**
+ * 将同鱼种里的焕彩/炫彩渔获与普通渔获拆分为独立条目：
+ * 例如账本记录「太阳鱼 total=11, radiant=1」时，拆分为「焕彩·太阳鱼 ×1」与「太阳鱼 ×10」，
+ * 避免炫彩鱼与普通鱼混在一起造成数量误解。
+ */
+export function splitRadiantOverlaySpecies(
+  species: readonly OverlaySpeciesItem[],
+): OverlayDisplaySpeciesItem[] {
+  const radiantRows: OverlayDisplaySpeciesItem[] = [];
+  const regularRows: OverlayDisplaySpeciesItem[] = [];
+
+  for (const item of species) {
+    if (item.count <= 0) continue;
+    const radiantQty = Math.min(item.count, Math.max(0, Math.round(item.radiantCount)));
+    const regularQty = Math.max(0, item.count - radiantQty);
+    const unitPrice = item.hasPrice ? lookupFishHandbookPrice(item.name) : null;
+    const unitEst =
+      unitPrice !== null
+        ? unitPrice * ESTIMATED_PRICE_FACTOR
+        : item.estimatedRevenue !== null && item.count > 0
+          ? item.estimatedRevenue / item.count
+          : null;
+
+    if (radiantQty > 0) {
+      radiantRows.push({
+        key: `${item.name}::radiant`,
+        name: item.name,
+        count: radiantQty,
+        rarity: item.rarity,
+        isRadiant: true,
+        estimatedRevenue: unitEst !== null ? Math.round(unitEst * radiantQty) : null,
+        hasPrice: item.hasPrice,
+      });
+    }
+
+    if (regularQty > 0) {
+      regularRows.push({
+        key: `${item.name}::regular`,
+        name: item.name,
+        count: regularQty,
+        rarity: item.rarity,
+        isRadiant: false,
+        estimatedRevenue: unitEst !== null ? Math.round(unitEst * regularQty) : null,
+        hasPrice: item.hasPrice,
+      });
+    }
+  }
+
+  const sortRows = (a: OverlayDisplaySpeciesItem, b: OverlayDisplaySpeciesItem) => {
+    const rDiff = raritySortRank(a.rarity) - raritySortRank(b.rarity);
+    if (rDiff !== 0) return rDiff;
+    if (b.count !== a.count) return b.count - a.count;
+    return (b.estimatedRevenue ?? 0) - (a.estimatedRevenue ?? 0);
+  };
+
+  radiantRows.sort(sortRows);
+  regularRows.sort(sortRows);
+  return [...radiantRows, ...regularRows];
+}
+
 export interface OverlayHourSlot {
   hour: number;
   hourKey: string;
@@ -78,6 +148,10 @@ export interface OverlayHourSlot {
   catches: number;
   activeSecs: number;
   cph: number;
+  /** 本时段按有效采样折算的预估每小时效率（当前小时为实时预估，历史小时为累计滚动均值参考） */
+  estimatedCph: number;
+  /** 本时段估算失败数（跑鱼 + 超时，按场次跨小时时长比例分配） */
+  failures: number;
   isCurrent: boolean;
 }
 
@@ -186,6 +260,34 @@ function formatHourRange(hour: number): { short: string; full: string } {
   };
 }
 
+/** 将 `[startMs, endMs)` 按服务器小时边界拆分为连续段，供渔获与失败数按时长比例分摊复用。 */
+function splitSessionIntoHourlySegments(
+  startMs: number,
+  endMs: number,
+): { hour: number; wallMs: number }[] {
+  const segments: { hour: number; wallMs: number }[] = [];
+  let cursor = startMs;
+  while (cursor < endMs && segments.length < 25) {
+    const dt = toServerDate(cursor);
+    const nextHourServerMs = Date.UTC(
+      dt.getUTCFullYear(),
+      dt.getUTCMonth(),
+      dt.getUTCDate(),
+      dt.getUTCHours() + 1,
+      0,
+      0,
+      0,
+    );
+    const segEnd = Math.min(endMs, nextHourServerMs - PETIT_SERVER_OFFSET_MS);
+    const wallMs = Math.max(0, segEnd - cursor);
+    if (wallMs > 0) {
+      segments.push({ hour: dt.getUTCHours(), wallMs });
+    }
+    cursor = segEnd;
+  }
+  return segments;
+}
+
 /**
  * 兼容旧账本（无 session.hourly 字段）时，根据场次起止时间把渔获与活跃时长按比例分配到跨过的小时槽中。
  */
@@ -234,26 +336,7 @@ function buildHourlyMapFromDay(dayDoc?: FishingDayDoc): Map<number, FishingHourl
       continue;
     }
 
-    const segments: { hour: number; wallMs: number }[] = [];
-    let cursor = startMs;
-    while (cursor < endMs && segments.length < 25) {
-      const dt = toServerDate(cursor);
-      const nextHourServerMs = Date.UTC(
-        dt.getUTCFullYear(),
-        dt.getUTCMonth(),
-        dt.getUTCDate(),
-        dt.getUTCHours() + 1,
-        0,
-        0,
-        0,
-      );
-      const segEnd = Math.min(endMs, nextHourServerMs - PETIT_SERVER_OFFSET_MS);
-      const wallMs = Math.max(0, segEnd - cursor);
-      if (wallMs > 0) {
-        segments.push({ hour: dt.getUTCHours(), wallMs });
-      }
-      cursor = segEnd;
-    }
+    const segments = splitSessionIntoHourlySegments(startMs, endMs);
 
     const totalWall = segments.reduce((sum, s) => sum + s.wallMs, 0);
     if (totalWall <= 0) {
@@ -275,6 +358,71 @@ function buildHourlyMapFromDay(dayDoc?: FishingDayDoc): Map<number, FishingHourl
   }
 
   return merged;
+}
+
+/**
+ * 根据当日场次起止时间把跑鱼 + 超时失败数按活跃比例分配到各小时槽，供灵动岛折线图展示时段失败趋势。
+ */
+function buildHourlyFailureMapFromDay(dayDoc?: FishingDayDoc): Map<number, number> {
+  const failuresByHour = new Map<number, number>();
+  const addFailure = (hour: number, count: number) => {
+    if (hour < 0 || hour > 23 || count <= 0) return;
+    failuresByHour.set(hour, (failuresByHour.get(hour) ?? 0) + count);
+  };
+
+  for (const session of dayDoc?.sessions ?? []) {
+    const sessionFails = Math.max(0, (session.escaped ?? 0) + (session.timeouts ?? 0));
+    if (sessionFails <= 0) continue;
+
+    if (session.hourly && Object.keys(session.hourly).length > 0) {
+      const entries = Object.entries(session.hourly)
+        .map(([k, v]) => ({
+          hour: Number(k),
+          weight: Math.max(0, Number(v?.active_secs) || 0) || Math.max(0, Number(v?.catches) || 0),
+        }))
+        .filter((e) => Number.isInteger(e.hour) && e.hour >= 0 && e.hour <= 23 && e.weight > 0);
+      const totalWeight = entries.reduce((sum, e) => sum + e.weight, 0);
+      if (totalWeight > 0) {
+        let remaining = sessionFails;
+        entries.forEach((entry, idx) => {
+          const share =
+            idx === entries.length - 1
+              ? remaining
+              : Math.min(remaining, Math.round((sessionFails * entry.weight) / totalWeight));
+          remaining = Math.max(0, remaining - share);
+          addFailure(entry.hour, share);
+        });
+        continue;
+      }
+    }
+
+    const startMs = Date.parse(session.started_at);
+    if (Number.isNaN(startMs)) continue;
+    const endRaw = session.ended_at || session.updated_at || session.started_at;
+    const endMs = Math.max(startMs, Date.parse(endRaw) || startMs);
+    if (endMs <= startMs + 1000) {
+      addFailure(toServerDate(startMs).getUTCHours(), sessionFails);
+      continue;
+    }
+
+    const segments = splitSessionIntoHourlySegments(startMs, endMs);
+    const totalWall = segments.reduce((sum, s) => sum + s.wallMs, 0);
+    if (totalWall <= 0) {
+      addFailure(toServerDate(startMs).getUTCHours(), sessionFails);
+      continue;
+    }
+    let remaining = sessionFails;
+    segments.forEach((seg, idx) => {
+      const share =
+        idx === segments.length - 1
+          ? remaining
+          : Math.min(remaining, Math.round((sessionFails * seg.wallMs) / totalWall));
+      remaining = Math.max(0, remaining - share);
+      addFailure(seg.hour, share);
+    });
+  }
+
+  return failuresByHour;
 }
 
 function formatClockTime(iso: string): string {
@@ -452,6 +600,7 @@ export function buildFishingOverlayViewModel(
   const curHourNum = toServerDate(now.getTime()).getUTCHours();
   const prevHourNum = (curHourNum + 23) % 24;
   const hourlyMap = buildHourlyMapFromDay(dayDoc);
+  const hourlyFailureMap = buildHourlyFailureMapFromDay(dayDoc);
 
   const hourlySlots: OverlayHourSlot[] = [];
   for (const [hour, bucket] of hourlyMap.entries()) {
@@ -468,10 +617,26 @@ export function buildFishingOverlayViewModel(
       catches: bucket.catches,
       activeSecs: bucket.active_secs,
       cph,
+      estimatedCph: cph,
+      failures: hourlyFailureMap.get(hour) ?? 0,
       isCurrent: hour === curHourNum,
     });
   }
   hourlySlots.sort((a, b) => gameDayHourOrder(a.hour) - gameDayHourOrder(b.hour));
+
+  // 为每个小时槽补齐平滑预估效率基线（累计滚动活跃折算速率，便于与单小时瞬时效率对比走势）
+  let cumulativeCatches = 0;
+  let cumulativeSecs = 0;
+  for (const slot of hourlySlots) {
+    cumulativeCatches += slot.catches;
+    cumulativeSecs += slot.activeSecs;
+    if (cumulativeSecs >= 30 && cumulativeCatches > 0) {
+      slot.estimatedCph =
+        Math.round((cumulativeCatches / (cumulativeSecs / 3600)) * 10) / 10;
+    } else {
+      slot.estimatedCph = slot.cph;
+    }
+  }
 
   const prevBucket = hourlyMap.get(prevHourNum);
   const prevHour: OverlayPrevHourSummary | null =
