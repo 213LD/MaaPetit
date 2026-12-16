@@ -139,6 +139,7 @@ export function FishingOverlayApp() {
         res.accounts ?? [],
         null,
         res.selected_key,
+        res.multi_account_enabled !== false,
       );
       if (preferredKey !== res.selected_key) {
         res = await invoke<FishingStatsResponse>('get_fishing_stats', { accountKey: preferredKey });

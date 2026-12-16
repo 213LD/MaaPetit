@@ -840,6 +840,9 @@ export default {
     confirmBeforeDelete: 'Xác nhận thao tác xóa',
     confirmBeforeDeleteHint:
       'Hiện hộp thoại xác nhận trước khi xóa/làm trống danh sách và các thao tác nguy hiểm khác.',
+    multiAccountStats: 'Bật thống kê nhiều tài khoản',
+    multiAccountStatsHint:
+      'Tách riêng thống kê câu cá và thu hoạch theo UID 9 chữ số ở góc dưới bên phải game. Tắt nếu chơi một tài khoản để ghi chung vào "Bản ghi mặc định" và bỏ qua OCR UID.',
     helpImproveSoftware: 'Giúp cải thiện phần mềm',
     helpImproveSoftwareHint:
       'Gửi báo cáo sự cố, thống kê tác vụ, cùng nhật ký và ảnh chụp lỗi liên quan từ các tác vụ thất bại đến Sentry để khắc phục sự cố. Nhật ký và ảnh chụp có thể chứa thông tin tài khoản game. Bạn có thể tắt bất cứ lúc nào.',
@@ -3298,6 +3301,9 @@ export default {
         export: 'Xuất',
         refresh: 'Làm mới',
         clearStats: 'Xóa thống kê',
+        removeUid: 'Xóa UID',
+        removeUidHint: 'Xóa tệp thống kê cục bộ của UID này và đặt lại lịch sử nhận dạng để lần chạy sau tự nhận lại UID đúng',
+        singleAccountMode: 'Một tài khoản',
       },
       export: {
         fish: 'Xuất thống kê câu cá cục bộ (JSON)',
@@ -3400,6 +3406,12 @@ export default {
         confirm: 'Xác nhận xóa',
         cancel: 'Hủy',
       },
+      removeUid: {
+        title: 'Xóa bản ghi thống kê UID',
+        message: 'Xóa tệp thống kê câu cá và thu hoạch cục bộ của “{{label}}” và đặt lại trạng thái nhận dạng UID? Các tài khoản khác và lịch sử mã đổi quà không bị ảnh hưởng. Thao tác này không thể hoàn tác.',
+        confirm: 'Xác nhận xóa',
+        cancel: 'Hủy',
+      },
       toast: {
         cleared: {
           fish: 'Đã xóa thống kê câu cá cục bộ',
@@ -3412,6 +3424,8 @@ export default {
           insect: 'Đã xóa thống kê bắt côn trùng cục bộ của “{{label}}”',
         },
         clearFailed: 'Xóa thất bại: {{error}}',
+        removedUid: 'Đã xóa bản ghi thống kê của “{{label}}”. UID sẽ được nhận dạng lại ở lần chạy sau.',
+        removeUidFailed: 'Xóa UID thất bại: {{error}}',
       },
       account: {
         option: '{{label}} ({{days}} ngày)',

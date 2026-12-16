@@ -36,6 +36,7 @@ from maapetit.agent.fishing_stats import (
     ResidentAccountResolver,
     _UidOcrRuntime,
     detect_account_key,
+    is_multi_account_stats_enabled,
     normalize_account_key,
 )
 from maapetit.agent.img_types import Frame
@@ -716,7 +717,11 @@ class HarvestSessionTracker:
         self.kind: HarvestKind = kind
         self.meta: dict[str, Any] = dict(meta or {})
         self.root = root
-        self.account_key = normalize_account_key(account_key)
+        self.account_key = (
+            normalize_account_key(account_key)
+            if is_multi_account_stats_enabled(self.root)
+            else "default"
+        )
         self._account_resolver = ResidentAccountResolver(root=self.root)
         if self.account_key != "default":
             self._account_resolver.confirmed_key = self.account_key
@@ -807,6 +812,8 @@ class HarvestSessionTracker:
         return max(1, int(round(self._clock() - self._start_clock)))
 
     def bind_account_key(self, account_key: str | None) -> bool:
+        if not is_multi_account_stats_enabled(self.root):
+            return False
         normalized = normalize_account_key(account_key)
         if normalized == "default" or self.account_key != "default" or self._flushed_once:
             return False
@@ -822,6 +829,8 @@ class HarvestSessionTracker:
         *,
         resolver: ResidentAccountResolver | None = None,
     ) -> str:
+        if not is_multi_account_stats_enabled(self.root):
+            return self.account_key
         if self.account_key == "default" and not self._flushed_once:
             active_resolver = resolver if resolver is not None else self._account_resolver
             raw_detected = detect_account_key(runtime, frame=frame, root=self.root)

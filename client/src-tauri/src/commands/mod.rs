@@ -28,6 +28,7 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         core_bridge::reset_flick_calibration,
         core_bridge::get_harvest_stats,
         core_bridge::clear_harvest_stats,
+        core_bridge::delete_stats_account,
         overlay::fishing::window::sync_fishing_overlay,
         overlay::fishing::window::get_fishing_overlay_config,
         overlay::fishing::window::fishing_overlay_set_size,

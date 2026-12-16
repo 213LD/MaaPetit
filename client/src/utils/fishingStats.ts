@@ -132,6 +132,7 @@ export interface FishingStatsAccount {
 
 export interface FishingStatsResponse {
   selected_key: string;
+  multi_account_enabled?: boolean;
   accounts: FishingStatsAccount[];
   stats: {
     schema_version: number;

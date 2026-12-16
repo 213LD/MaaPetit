@@ -6,7 +6,7 @@ use chrono::{Local, SecondsFormat};
 use serde_json::{json, Value};
 
 
-use super::account_state::valid_account_key;
+use super::account_state::{multi_account_stats_enabled_in, valid_account_key};
 use super::fishing_stats::normalize_stale_running_sessions;
 use maapetit_storage::{get_app_data_dir, read_json, write_atomic};
 
@@ -110,13 +110,16 @@ fn collect_stats_keys(root: &Path) -> Vec<String> {
     list
 }
 
-fn resolve_key(root: &Path, account_key: Option<String>) -> String {
+fn resolve_key(root: &Path, account_key: Option<String>, multi_account_enabled: bool) -> String {
     let requested = account_key
         .as_deref()
         .map(str::trim)
         .filter(|k| !k.is_empty() && (*k == "default" || valid_account_key(k)))
         .map(str::to_string);
     requested.unwrap_or_else(|| {
+        if !multi_account_enabled {
+            return "default".to_string();
+        }
         let keys = collect_stats_keys(root);
         keys.into_iter()
             .next()
@@ -147,8 +150,13 @@ pub fn build_harvest_stats_response_in(
     root: &Path,
     account_key: Option<String>,
 ) -> Result<Value, String> {
-    let keys = collect_stats_keys(root);
-    let selected_key = resolve_key(root, account_key);
+    let multi_account_enabled = multi_account_stats_enabled_in(root);
+    let mut keys = collect_stats_keys(root);
+    let selected_key = resolve_key(root, account_key, multi_account_enabled);
+    if (!multi_account_enabled || selected_key == "default") && !keys.iter().any(|k| k == "default")
+    {
+        keys.push("default".to_string());
+    }
 
     let mut accounts = Vec::new();
     for key in &keys {
@@ -174,6 +182,7 @@ pub fn build_harvest_stats_response_in(
 
     Ok(json!({
         "selected_key": selected_key,
+        "multi_account_enabled": multi_account_enabled,
         "accounts": accounts,
         "stats": selected_stats,
     }))
@@ -189,7 +198,8 @@ pub fn clear_harvest_stats_file_in(
     account_key: Option<String>,
     kind: Option<String>,
 ) -> Result<Value, String> {
-    let selected_key = resolve_key(root, account_key);
+    let multi_account_enabled = multi_account_stats_enabled_in(root);
+    let selected_key = resolve_key(root, account_key, multi_account_enabled);
     let normalized_kind = match kind.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
         None => None,
         Some(k) if VALID_KINDS.contains(&k) => Some(k.to_string()),
@@ -393,6 +403,37 @@ mod tests {
         assert_eq!(insect_sessions[0]["ended_at"], "2026-12-13T09:20:00+08:00");
         assert_eq!(insect_sessions[1]["status"], "running");
         assert!(insect_sessions[1]["ended_at"].is_null());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn single_account_mode_defaults_harvest_to_default_and_exposes_legacy_uid() {
+        let root = temp_root("single_account_harvest");
+        let cn_dir = root.join("config/harvest_stats/CN");
+        std::fs::create_dir_all(&cn_dir).unwrap();
+        std::fs::write(
+            cn_dir.join("100000001.json"),
+            r#"{"schema_version":1,"kinds":{"shore":{"days":{}},"insect":{"days":{}}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("config/mxu-MaaPetit.json"),
+            r#"{"settings":{"multiAccountStats":false}}"#,
+        )
+        .unwrap();
+
+        let res = build_harvest_stats_response_in(&root, None).unwrap();
+        assert_eq!(res["multi_account_enabled"], false);
+        assert_eq!(res["selected_key"], "default");
+        let keys: Vec<&str> = res["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["key"].as_str())
+            .collect();
+        assert!(keys.contains(&"default"));
+        assert!(keys.contains(&"CN:100000001"));
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -64,10 +64,47 @@ POLLUTED_NEW_CATCHES_WINDOW_START_EPOCH = datetime(2026, 12, 10, 15, 0, 0, tzinf
 POLLUTED_NEW_CATCHES_WINDOW_END_EPOCH = datetime(2026, 12, 12, 16, 0, 0, tzinfo=timezone.utc).timestamp()
 POLLUTED_NEW_CATCHES_HIGH_COUNT_THRESHOLD = 10
 # Bottom-right HUD UID strip (verified on 16:9 / 16:10 / ultrawide captures: "UID: 123456789").
+UID_EXACT_LENGTH = 9
+UID_PREFIX_MIN_DIGITS = 6
 UID_OCR_REF_SIZE = (1280, 720)
 UID_OCR_REF_BOX = (240, 40)
 UID_OCR_MIN_SCORE = 0.65
-_UID_LABEL_RE = re.compile(r"(?<![A-Za-z])(?:[UuJjVv]?[IiLl1][Dd])\s*[:：;.\-]?\s*(\d{6,15})")
+_UID_LABEL_RE = re.compile(r"(?<![A-Za-z])(?:[UuJjVv]?[IiLl1][Dd])\s*[:：;.\-]?\s*(\d+)")
+_UID_BARE_9_RE = re.compile(r"(?<!\d)(\d{9})(?!\d)")
+
+
+def is_valid_game_uid(uid: object) -> bool:
+    """Return True iff `uid` is an exact 9-digit ASCII game UID."""
+    return isinstance(uid, str) and len(uid) == UID_EXACT_LENGTH and uid.isascii() and uid.isdigit()
+
+
+def is_multi_account_stats_enabled(root: Path | None = None) -> bool:
+    """Return True unless `settings.multiAccountStats` is explicitly `False` in `mxu-MaaPetit.json`."""
+    try:
+        base = Path(root) if root is not None else data_directory(ROOT)
+        cfg_path = base / "config" / "mxu-MaaPetit.json"
+        if not cfg_path.is_file():
+            return True
+        cfg = read_json(cfg_path, default=None)
+        if isinstance(cfg, dict):
+            settings: object = cfg.get("settings")
+            if isinstance(settings, dict) and settings.get("multiAccountStats") is False:
+                return False
+    except Exception:
+        return True
+    return True
+
+
+def _repair_uid_prefix_to_known(digits: str, known_uids: Iterable[str]) -> str | None:
+    """Validate an exact 9-digit UID or uniquely repair a 6-8 digit truncated prefix to a known 9-digit UID."""
+    if is_valid_game_uid(digits):
+        return digits
+    if not (UID_PREFIX_MIN_DIGITS <= len(digits) < UID_EXACT_LENGTH and digits.isascii() and digits.isdigit()):
+        return None
+    matches = [k for k in known_uids if is_valid_game_uid(k) and k.startswith(digits)]
+    if len(matches) == 1:
+        return matches[0]
+    return None
 
 
 def normalize_account_key(account_key: str | None) -> str:
@@ -102,38 +139,62 @@ def extract_uid_from_texts(
     known_uids: Iterable[str] = (),
     require_full_label: bool = False,
 ) -> str | None:
-    """Extract a player UID string from bottom-right HUD OCR texts.
+    """Extract a validated player UID from bottom-right HUD OCR texts.
 
     Accepts both `UID:` and `ID:` (when the leading `U` is clipped by the
-    bottom-right HUD icon). If the label prefix itself is clipped away, falls
-    back only to an exact match against an already-known local UID (`>= 9` digits).
-    For input authorization, require the entire ordered strip to be one labelled UID.
+    bottom-right HUD icon).
+    - When `require_full_label=False` (default, stats/account detection): enforces
+      exact 9-digit UID length (`UID_EXACT_LENGTH = 9`), rejects 10+ digit trailing
+      OCR noise, repairs 6-8 digit truncated prefixes only when uniquely matching a
+      known local 9-digit UID, and falls back to a standalone 9-digit match only
+      against `known_uids`.
+    - When `require_full_label=True` (strict full-strip authorization such as
+      orchard ownership checks): requires the entire ordered strip to be one
+      labelled 6-15 digit UID.
     """
     lines = [t.strip() for t in texts if t.strip()]
     if not lines:
         return None
     if require_full_label:
         match = _UID_LABEL_RE.fullmatch("".join("".join(lines).split()))
-        return str(match[1]) if match else None
-    for line in lines:
-        match = _UID_LABEL_RE.search(line)
-        if match:
-            start, end = match.span(1)
-            return line[start:end]
-    joined = "".join("".join(lines).split())
-    match = _UID_LABEL_RE.search(joined)
-    if match:
-        start, end = match.span(1)
-        return joined[start:end]
+        digits = str(match[1]) if match else ""
+        return (
+            digits
+            if UID_PREFIX_MIN_DIGITS <= len(digits) <= 15 and digits.isascii() and digits.isdigit()
+            else None
+        )
     known_set = {
         cleaned
         for raw in known_uids
-        if (cleaned := str(raw).strip()).isascii() and cleaned.isdigit() and len(cleaned) >= 9
+        if is_valid_game_uid(cleaned := str(raw).strip())
     }
+    joined = "".join("".join(lines).split())
+    candidates = (*lines, joined)
+    # Pass 1: prefer an exact labelled 9-digit UID before attempting prefix repair.
+    for candidate in candidates:
+        match = _UID_LABEL_RE.search(candidate)
+        if not match:
+            continue
+        start, end = match.span(1)
+        digits = candidate[start:end]
+        if is_valid_game_uid(digits):
+            return digits
+    # Pass 2: uniquely repair a labelled 6-8 digit truncated prefix against known 9-digit UIDs.
     if known_set:
-        for candidate_text in (*lines, joined):
-            for digit_match in re.finditer(r"\d{9,15}", candidate_text):
-                digits = digit_match.group(0)
+        for candidate in candidates:
+            match = _UID_LABEL_RE.search(candidate)
+            if not match:
+                continue
+            start, end = match.span(1)
+            digits = candidate[start:end]
+            repaired = _repair_uid_prefix_to_known(digits, known_set)
+            if repaired is not None:
+                return repaired
+        # Pass 3: when the label prefix itself is clipped away, allow exact 9-digit match against known UIDs.
+        for candidate_text in candidates:
+            for digit_match in _UID_BARE_9_RE.finditer(candidate_text):
+                start, end = digit_match.span(1)
+                digits = candidate_text[start:end]
                 if digits in known_set:
                     return digits
     return None
@@ -193,10 +254,10 @@ def stats_path(root: Path | None = None, account_key: str = "default") -> Path:
 
 
 def list_known_account_uids(root: Path | None = None) -> tuple[str, ...]:
-    """Return known numeric UIDs discovered across local fishing and harvest stats ledgers.
+    """Return known valid 9-digit UIDs discovered across local fishing and harvest stats ledgers.
 
-    Drops any UID that is a strict prefix of a longer UID already on disk so earlier
-    truncated files cannot poison prefix repair.
+    Strictly ignores non-9-digit files (e.g. historical OCR-truncated or trailing-noise
+    ledgers) so they can never poison prefix repair or bare-digit fallback.
     """
     fishing_dir = stats_dir(root)
     raw_uids: set[str] = set()
@@ -209,39 +270,40 @@ def list_known_account_uids(root: Path | None = None) -> tuple[str, ...]:
         try:
             for item in folder.glob("*.json"):
                 uid = item.stem.strip()
-                if 6 <= len(uid) <= 32 and uid.isascii() and uid.isdigit():
+                if is_valid_game_uid(uid):
                     raw_uids.add(uid)
         except OSError:
             continue
-    canonical = sorted(
-        uid
-        for uid in raw_uids
-        if not any(other != uid and other.startswith(uid) for other in raw_uids)
-    )
-    return tuple(canonical)
+    return tuple(sorted(raw_uids))
 
 
 class ResidentAccountResolver:
-    """Stabilize bottom-right HUD UID OCR against right-edge digit truncation.
+    """Stabilize bottom-right HUD UID OCR with strict 9-digit validation and anti-glitch confirmation.
 
-    In 16:10 or bright terrain scenes, PaddleOCR can clip the trailing 1-3 digits of
-    the translucent `UID:` watermark (e.g. `102337275` -> `102337` or `10233727`)
-    while still reporting >=0.99 confidence. This resolver:
-    1. Repairs a truncated prefix when it uniquely matches a longer local UID on disk.
-    2. Never downgrades an already-confirmed UID to a shorter prefix of itself.
-    3. Requires consecutive confirmation before switching away from a confirmed UID
-       or accepting an unseen <9-digit UID as a brand-new account.
+    In 16:10 or bright terrain scenes, PaddleOCR can clip trailing digits (`102337275` -> `102337`),
+    append trailing noise (`1023372750`), or misread a single digit (`102837275`). This resolver:
+    1. Strictly accepts only exact 9-digit game UIDs; >9-digit noise and unrepaired <9-digit
+       truncations are never bound or written as new accounts.
+    2. Repairs a 6-8 digit truncated prefix when it uniquely matches a known local 9-digit UID,
+       or treats it as a heartbeat for the already-confirmed 9-digit UID.
+    3. Requires consecutive confirmation (`SWITCH_CONFIRM_COUNT = 2`) before switching away from
+       a confirmed UID or binding an unseen 9-digit UID when local known UID(s) already exist.
     """
 
-    MIN_DIRECT_BIND_DIGITS = 9
+    MIN_DIRECT_BIND_DIGITS = UID_EXACT_LENGTH
     SWITCH_CONFIRM_COUNT = 2
-    SHORT_UID_CONFIRM_COUNT = 3
 
     def __init__(self, *, root: Path | None = None) -> None:
         self.root = root
         self.confirmed_key: str | None = None
         self._pending_key: str | None = None
         self._pending_hits: int = 0
+
+    def reset(self) -> None:
+        """Clear confirmed and pending UID state (e.g. when multi-account stats is disabled)."""
+        self.confirmed_key = None
+        self._pending_key = None
+        self._pending_hits = 0
 
     @staticmethod
     def _uid_digits(account_key: str | None) -> str | None:
@@ -252,37 +314,41 @@ class ResidentAccountResolver:
 
     @staticmethod
     def _repair_with_known_uids(digits: str, known: tuple[str, ...]) -> str | None:
-        if not known or digits in known:
-            return digits
-        super_matches = [k for k in known if len(k) > len(digits) and k.startswith(digits)]
-        if len(super_matches) == 1:
-            return super_matches[0]
-        if len(super_matches) > 1:
-            return None
-        return digits
+        return _repair_uid_prefix_to_known(digits, known)
 
     def resolve(self, raw_detected_key: str | None) -> str | None:
         raw_digits = self._uid_digits(raw_detected_key)
         if raw_digits is None:
             return self.confirmed_key
 
+        cur_digits = self._uid_digits(self.confirmed_key)
+        if (
+            cur_digits is not None
+            and is_valid_game_uid(cur_digits)
+            and (
+                (
+                    UID_PREFIX_MIN_DIGITS <= len(raw_digits) < UID_EXACT_LENGTH
+                    and cur_digits.startswith(raw_digits)
+                )
+                or (
+                    len(raw_digits) > UID_EXACT_LENGTH
+                    and raw_digits.startswith(cur_digits)
+                )
+            )
+        ):
+            self._pending_key = None
+            self._pending_hits = 0
+            return self.confirmed_key
+
         known = list_known_account_uids(self.root)
         repaired = self._repair_with_known_uids(raw_digits, known)
-        if repaired is None:
+        if repaired is None or not is_valid_game_uid(repaired):
             return self.confirmed_key
         digits = repaired
         candidate_key = f"CN:{digits}"
 
-        cur_digits = self._uid_digits(self.confirmed_key)
         if cur_digits is not None:
-            if digits == cur_digits or cur_digits.startswith(digits):
-                self._pending_key = None
-                self._pending_hits = 0
-                return self.confirmed_key
-            if digits.startswith(cur_digits) and (
-                len(cur_digits) < self.MIN_DIRECT_BIND_DIGITS or digits in known
-            ):
-                self.confirmed_key = candidate_key
+            if digits == cur_digits:
                 self._pending_key = None
                 self._pending_hits = 0
                 return self.confirmed_key
@@ -291,29 +357,26 @@ class ResidentAccountResolver:
             else:
                 self._pending_key = candidate_key
                 self._pending_hits = 1
-            required = (
-                self.SWITCH_CONFIRM_COUNT
-                if len(digits) >= self.MIN_DIRECT_BIND_DIGITS
-                else self.SHORT_UID_CONFIRM_COUNT
-            )
-            if self._pending_hits >= required:
+            if self._pending_hits >= self.SWITCH_CONFIRM_COUNT:
                 self.confirmed_key = candidate_key
                 self._pending_key = None
                 self._pending_hits = 0
             return self.confirmed_key
 
-        if digits in known or len(digits) >= self.MIN_DIRECT_BIND_DIGITS:
+        if digits in known or not known:
             self.confirmed_key = candidate_key
             self._pending_key = None
             self._pending_hits = 0
             return self.confirmed_key
 
+        # Known local 9-digit account(s) already exist: require consecutive identical hits
+        # before binding an unseen 9-digit UID so a single-frame digit misread cannot create a ghost file.
         if self._pending_key == candidate_key:
             self._pending_hits += 1
         else:
             self._pending_key = candidate_key
             self._pending_hits = 1
-        if self._pending_hits >= self.SHORT_UID_CONFIRM_COUNT:
+        if self._pending_hits >= self.SWITCH_CONFIRM_COUNT:
             self.confirmed_key = candidate_key
             self._pending_key = None
             self._pending_hits = 0
@@ -1535,7 +1598,11 @@ class FishingSessionTracker:
         self._native_id = native_id if type(native_id) is int and native_id > 0 else None
         self._run_id = _run_plan_id() if self._native_id is not None else None
         self.root = root
-        self.account_key = normalize_account_key(account_key)
+        self.account_key = (
+            normalize_account_key(account_key)
+            if is_multi_account_stats_enabled(root)
+            else "default"
+        )
         self._account_resolver = ResidentAccountResolver(root=root)
         self.min_flush_interval_s = max(0.0, float(min_flush_interval_s))
         # Active running-time clock: callers inside a task session pass
@@ -1762,6 +1829,8 @@ class FishingSessionTracker:
 
     def bind_account_key(self, account_key: str | None) -> bool:
         """Bind a detected `CN:<uid>` key before the first ledger flush."""
+        if not is_multi_account_stats_enabled(self.root):
+            return False
         normalized = normalize_account_key(account_key)
         if normalized == "default" or self.account_key != "default" or self._flushed_once:
             return False
@@ -1775,6 +1844,8 @@ class FishingSessionTracker:
         frame: Frame | None = None,
     ) -> str:
         """Best-effort UID detection from bottom-right HUD before the first flush."""
+        if not is_multi_account_stats_enabled(self.root):
+            return self.account_key
         if self.account_key == "default" and not self._flushed_once:
             raw_detected = detect_account_key(runtime, frame=frame, root=self.root)
             detected = self._account_resolver.resolve(raw_detected)

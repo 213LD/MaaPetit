@@ -16,6 +16,7 @@ from maapetit.agent.fishing_stats import (
     FishingSessionTracker,
     ResidentAccountResolver,
     detect_account_key,
+    is_multi_account_stats_enabled,
 )
 from maapetit.agent.harvest_stats import HarvestSessionTracker
 from maapetit.agent.harvest_vision import CreatureCatchObservation, ResidentHarvestWatcher
@@ -71,6 +72,10 @@ class ResidentHarvestCoordinator:
         runtime: _ResidentHarvestRuntime,
         probe_frame: Frame | None,
     ) -> str | None:
+        if not is_multi_account_stats_enabled(self._root):
+            self.last_known_account_key = None
+            self.account_resolver.reset()
+            return None
         if probe_frame is None:
             return self.account_resolver.confirmed_key
         raw_key = detect_account_key(runtime, frame=probe_frame, root=self.account_resolver.root)
@@ -86,16 +91,25 @@ class ResidentHarvestCoordinator:
         include_current_reel_in_next: bool = False,
         current_used_background: bool = False,
     ) -> FishingSessionTracker:
-        if detected_key is not None:
-            self.last_known_account_key = detected_key
-        eff_key = detected_key or self.last_known_account_key or "default"
+        multi_enabled = is_multi_account_stats_enabled(self._root)
+        if not multi_enabled:
+            detected_key = None
+            self.last_known_account_key = None
+            eff_key = "default"
+        else:
+            if detected_key is not None:
+                self.last_known_account_key = detected_key
+            eff_key = detected_key or self.last_known_account_key or "default"
         cur_day = server_day_key()
         if self.fishing_tracker is not None:
             current_key = self.fishing_tracker.account_key or "default"
-            if detected_key is not None and current_key == "default":
+            if multi_enabled and detected_key is not None and current_key == "default":
                 if self.fishing_tracker.bind_account_key(detected_key):
                     current_key = detected_key
-            account_changed = detected_key is not None and current_key != detected_key
+            switched_to_default = (not multi_enabled) and current_key != "default"
+            account_changed = switched_to_default or (
+                multi_enabled and detected_key is not None and current_key != detected_key
+            )
             day_changed = self.fishing_tracker.day_key != cur_day
             if account_changed or day_changed:
                 prev_casts = (
@@ -108,11 +122,12 @@ class ResidentHarvestCoordinator:
                     if include_current_reel_in_next
                     else self.bg_reels
                 )
-                stop_reason = (
-                    "跨日切换"
-                    if day_changed and not account_changed
-                    else ("识别到账号" if current_key == "default" else "切换账号")
-                )
+                if day_changed and not account_changed:
+                    stop_reason = "跨日切换"
+                elif switched_to_default:
+                    stop_reason = "关闭多账号统计"
+                else:
+                    stop_reason = "识别到账号" if current_key == "default" else "切换账号"
                 self.fishing_tracker.finish(
                     status="completed",
                     stop_reason=stop_reason,
@@ -120,7 +135,7 @@ class ResidentHarvestCoordinator:
                     timeouts=self.fishing_timeouts,
                     meta={"background_reels": prev_bg_reels},
                 )
-                if account_changed and current_key != "default":
+                if account_changed and current_key != "default" and multi_enabled:
                     self._log("检测到游戏账号切换，已自动拆分常驻渔获统计场次。")
                 self.fishing_tracker = None
                 self.session_reels = 1 if include_current_reel_in_next else 0
@@ -142,24 +157,34 @@ class ResidentHarvestCoordinator:
         kind: str,
         detected_key: str | None,
     ) -> HarvestSessionTracker:
-        if detected_key is not None:
-            self.last_known_account_key = detected_key
-        eff_key = detected_key or self.last_known_account_key or "default"
+        multi_enabled = is_multi_account_stats_enabled(self._root)
+        if not multi_enabled:
+            detected_key = None
+            self.last_known_account_key = None
+            eff_key = "default"
+        else:
+            if detected_key is not None:
+                self.last_known_account_key = detected_key
+            eff_key = detected_key or self.last_known_account_key or "default"
         cur_day = server_day_key()
         tracker = self.shore_tracker if kind == "shore" else self.insect_tracker
         if tracker is not None:
             current_key = tracker.account_key or "default"
-            if detected_key is not None and current_key == "default":
+            if multi_enabled and detected_key is not None and current_key == "default":
                 if tracker.bind_account_key(detected_key):
                     current_key = detected_key
-            account_changed = detected_key is not None and current_key != detected_key
+            switched_to_default = (not multi_enabled) and current_key != "default"
+            account_changed = switched_to_default or (
+                multi_enabled and detected_key is not None and current_key != detected_key
+            )
             day_changed = tracker.day_key != cur_day
             if account_changed or day_changed:
-                stop_reason = (
-                    "跨日切换"
-                    if day_changed and not account_changed
-                    else ("识别到账号" if current_key == "default" else "切换账号")
-                )
+                if day_changed and not account_changed:
+                    stop_reason = "跨日切换"
+                elif switched_to_default:
+                    stop_reason = "关闭多账号统计"
+                else:
+                    stop_reason = "识别到账号" if current_key == "default" else "切换账号"
                 tracker.finish(status="completed", stop_reason=stop_reason)
                 tracker = None
         if tracker is None:

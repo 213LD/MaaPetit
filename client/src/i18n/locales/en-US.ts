@@ -882,6 +882,9 @@ export default {
     confirmBeforeDelete: 'Confirm delete actions',
     confirmBeforeDeleteHint:
       'Show a confirmation dialog before delete/clear list and other dangerous actions.',
+    multiAccountStats: 'Enable multi-account stats',
+    multiAccountStatsHint:
+      'Isolate fishing and harvest stats by the 9-digit bottom-right game UID. Turn off for single-account play to record everything under "Default record" and skip UID OCR.',
     helpImproveSoftware: 'Help Improve the Software',
     helpImproveSoftwareHint:
       'Send crash reports, task statistics, and relevant logs and error screenshots from failed tasks to Sentry for troubleshooting. Logs and screenshots may contain game account information. You can turn this off at any time.',
@@ -3262,6 +3265,9 @@ export default {
         export: 'Export',
         refresh: 'Refresh',
         clearStats: 'Clear stats',
+        removeUid: 'Remove UID',
+        removeUidHint: 'Delete local stats files for this UID and reset UID detection so the next run detects the real UID',
+        singleAccountMode: 'Single-account',
       },
       export: {
         fish: 'Export local fishing stats (JSON)',
@@ -3364,6 +3370,12 @@ export default {
         confirm: 'Clear',
         cancel: 'Cancel',
       },
+      removeUid: {
+        title: 'Remove UID stats record',
+        message: 'Remove the local fishing and harvest stats files for “{{label}}” and reset its detected UID record? Other accounts and redeem-code history are not affected. This cannot be undone.',
+        confirm: 'Remove UID',
+        cancel: 'Cancel',
+      },
       toast: {
         cleared: {
           fish: 'Local fishing stats cleared',
@@ -3376,6 +3388,8 @@ export default {
           insect: 'Local bug catching stats for “{{label}}” cleared',
         },
         clearFailed: 'Clear failed: {{error}}',
+        removedUid: 'Removed stats record for “{{label}}”. UID will be re-detected on the next run.',
+        removeUidFailed: 'Failed to remove UID: {{error}}',
       },
       account: {
         option: '{{label}} ({{days}} d)',

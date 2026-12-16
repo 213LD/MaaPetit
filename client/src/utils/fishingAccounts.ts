@@ -19,14 +19,18 @@ export function sortFishingAccounts(accounts: readonly FishingStatsAccount[]): F
   });
 }
 
-/** 解析统计页应当展示的账号键：优先保留用户当前选择，其次选择最近活跃账号。 */
+/** 解析统计页应当展示的账号键：优先保留用户当前选择；关闭多账号统计时默认指向默认记录，否则选择最近活跃账号。 */
 export function resolvePreferredAccountKey(
   accounts: readonly FishingStatsAccount[],
   currentKey: string | null,
   backendSelectedKey?: string | null,
+  multiAccountEnabled = true,
 ): string {
   if (currentKey && accounts.some((acc) => acc.key === currentKey)) {
     return currentKey;
+  }
+  if (!multiAccountEnabled) {
+    return 'default';
   }
   const sorted = sortFishingAccounts(accounts);
   if (sorted.length > 0) {
@@ -98,4 +102,37 @@ export function resolveClearAccountTarget(
   const label = rawLabel === null ? null : localizeFishingAccountLabel(loadedKey, rawLabel);
   const isScoped = accounts.length > 1 || loadedKey !== 'default';
   return { key: loadedKey, label, isScoped };
+}
+
+export interface RemovableUidTarget {
+  key: string;
+  uid: string;
+  label: string;
+}
+
+/**
+ * 解析当前已展示账号是否属于可移除的 UID 记录（`CN:<digits>`）。
+ * 仅当界面选中键与任一已加载响应的 `selected_key` 一致时返回目标，
+ * 避免切换账号尚未返回时误删其他 UID；即使该 UID 当前 0 天记录也允许移除。
+ */
+export function resolveRemovableUidTarget(
+  fishingData: { selected_key?: string | null; accounts?: readonly FishingStatsAccount[] } | null | undefined,
+  harvestData: { selected_key?: string | null; accounts?: readonly FishingStatsAccount[] } | null | undefined,
+  selectedAccountKey: string | null | undefined,
+): RemovableUidTarget | null {
+  const candidate =
+    selectedAccountKey?.trim() ||
+    fishingData?.selected_key?.trim() ||
+    harvestData?.selected_key?.trim();
+  if (!candidate || !candidate.startsWith('CN:')) return null;
+  const uid = candidate.slice(3).trim();
+  if (!uid) return null;
+  const fishMatches = fishingData?.selected_key?.trim() === candidate;
+  const harvestMatches = harvestData?.selected_key?.trim() === candidate;
+  if (!fishMatches && !harvestMatches) return null;
+  const matchedAcc =
+    fishingData?.accounts?.find((acc) => acc.key === candidate) ??
+    harvestData?.accounts?.find((acc) => acc.key === candidate);
+  const label = localizeFishingAccountLabel(candidate, matchedAcc?.label ?? `UID ${uid}`);
+  return { key: candidate, uid, label };
 }

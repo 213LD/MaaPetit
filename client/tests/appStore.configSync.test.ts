@@ -1058,4 +1058,25 @@ describe('multi-client config sync stability (WebUI + Desktop)', () => {
     expect(useAppStore.getState().lockedSecrets).toEqual([]);
     expect(useAppStore.getState().secretStoreError).toBeNull();
   });
+
+  it('flushes multiAccountStats toggle immediately without waiting for the 500ms debounce', async () => {
+    setTauriEnv(false);
+    useAppStore.getState().importConfig(makeConfig());
+    useAppStore.getState().setConfigPersistenceReady(true);
+    h.saved.length = 0;
+
+    useAppStore.getState().setMultiAccountStats(false);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(h.saved.length).toBe(1);
+    expect((h.saved[0].config.settings as { multiAccountStats?: boolean }).multiAccountStats).toBe(false);
+
+    useAppStore.getState().setMultiAccountStats(true);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(h.saved.length).toBe(2);
+    expect((h.saved[1].config.settings as { multiAccountStats?: boolean }).multiAccountStats).toBe(true);
+  });
 });

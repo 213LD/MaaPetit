@@ -184,6 +184,21 @@ pub async fn clear_harvest_stats(
 }
 
 #[tauri::command]
+pub async fn delete_stats_account(
+    events: State<'_, Arc<EventBus>>,
+    account_key: String,
+) -> Result<Value, String> {
+    maapetit_account::delete_stats_account(
+        || {
+            events.emit(maapetit_maa::CoreEvent::FishingStatsChanged);
+            events.emit(maapetit_maa::CoreEvent::HarvestStatsChanged);
+        },
+        account_key,
+    )
+    .await
+}
+
+#[tauri::command]
 pub fn list_routes() -> Result<Value, String> {
     maapetit_routes::list_routes()
 }

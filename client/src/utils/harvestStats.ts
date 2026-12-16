@@ -116,6 +116,7 @@ export interface HarvestStatsAccount extends FishingStatsAccount {
 
 export interface HarvestStatsResponse {
   selected_key: string;
+  multi_account_enabled?: boolean;
   accounts?: HarvestStatsAccount[];
   stats: HarvestStatsDoc;
 }

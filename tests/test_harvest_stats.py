@@ -508,6 +508,113 @@ class HarvestLedgerTests(unittest.TestCase):
             self.assertEqual(coord.shore_tracker.account_key, "CN:100000001")
             coord.finish_all()
 
+    def test_multi_account_disabled_forces_default_in_harvest_and_coordinator(self) -> None:
+        from maapetit.agent.fishing_stats import stats_path as fishing_stats_path
+        from maapetit.agent.resident_harvest import ResidentHarvestCoordinator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_path = root / "config" / "mxu-MaaPetit.json"
+            cfg_path.parent.mkdir(parents=True, exist_ok=True)
+            cfg_path.write_text(json.dumps({"settings": {"multiAccountStats": False}}), encoding="utf-8")
+
+            rt = _FakeOcrRuntime([[_FakeHit("UID: 100000001", 0.99, (1120, 697, 130, 18))]])
+            tracker = HarvestSessionTracker(
+                "shore",
+                root=root,
+                min_flush_interval_s=0.0,
+                account_key="CN:100000001",
+            )
+            self.assertEqual(tracker.account_key, "default")
+            self.assertFalse(tracker.bind_account_key("CN:100000001"))
+            self.assertEqual(tracker.try_detect_account(rt, frame=_make_blank_frame()), "default")
+            self.assertEqual(rt.calls, [])
+
+            # Coordinator skips UID OCR when disabled and writes both fishing & harvest into default.json.
+            coord = ResidentHarvestCoordinator(harvest_stats_on=True, root=root)
+            toast_img = _make_toast_frame(text_variant=0)
+            rt_coord = _FakeOcrRuntime([
+                [_FakeHit("草莓蟹 x1", 0.96, (70, 398, 120, 26))],  # toast OCR only; UID OCR must NOT fire
+            ])
+            self.assertTrue(coord.observe_toast(rt_coord, toast_img, 1.0))
+            self.assertEqual(len(rt_coord.calls), 1)
+            assert coord.shore_tracker is not None
+            self.assertEqual(coord.shore_tracker.account_key, "default")
+
+            rt_fish = _FakeOcrRuntime([[_FakeHit("UID: 100000001", 0.99, (1120, 697, 130, 18))]])
+            coord.record_assist_fishing_reel(used_background=False)
+            coord.record_assist_fishing_catch(
+                rt_fish,
+                probe_frame=_make_blank_frame(),
+                caught_name="沙丁鱼",
+                rarity="normal",
+                is_radiant=False,
+                is_new=False,
+                red_events=0,
+                used_background=False,
+                now=2.0,
+            )
+            self.assertEqual(rt_fish.calls, [])
+            assert coord.fishing_tracker is not None
+            self.assertEqual(coord.fishing_tracker.account_key, "default")
+            coord.finish_all()
+
+            self.assertTrue(harvest_stats_path(root, "default").is_file())
+            self.assertTrue(fishing_stats_path(root, "default").is_file())
+            self.assertFalse(harvest_stats_path(root, "CN:100000001").exists())
+            self.assertFalse(fishing_stats_path(root, "CN:100000001").exists())
+
+            # Runtime toggle from True -> False splits active CN:* trackers cleanly into default.json.
+            cfg_path.write_text(json.dumps({"settings": {"multiAccountStats": True}}), encoding="utf-8")
+            coord_switch = ResidentHarvestCoordinator(harvest_stats_on=True, root=root)
+            rt_on = _FakeOcrRuntime([[_FakeHit("UID: 100000001", 0.99, (1120, 697, 130, 18))]])
+            coord_switch.record_assist_fishing_reel(used_background=False)
+            coord_switch.record_assist_fishing_catch(
+                rt_on,
+                probe_frame=_make_blank_frame(),
+                caught_name="沙丁鱼",
+                rarity="normal",
+                is_radiant=False,
+                is_new=False,
+                red_events=0,
+                used_background=False,
+                now=10.0,
+            )
+            assert coord_switch.fishing_tracker is not None
+            self.assertEqual(coord_switch.fishing_tracker.account_key, "CN:100000001")
+
+            cfg_path.write_text(json.dumps({"settings": {"multiAccountStats": False}}), encoding="utf-8")
+            rt_off = _FakeOcrRuntime([[_FakeHit("UID: 100000001", 0.99, (1120, 697, 130, 18))]])
+            coord_switch.record_assist_fishing_reel(used_background=False)
+            coord_switch.record_assist_fishing_catch(
+                rt_off,
+                probe_frame=_make_blank_frame(),
+                caught_name="红衫鱼",
+                rarity="normal",
+                is_radiant=False,
+                is_new=False,
+                red_events=0,
+                used_background=False,
+                now=15.0,
+            )
+            self.assertEqual(rt_off.calls, [])
+            assert coord_switch.fishing_tracker is not None
+            self.assertEqual(coord_switch.fishing_tracker.account_key, "default")
+            self.assertIsNone(coord_switch.account_resolver.confirmed_key)
+
+            # Re-enabling without a fresh frame must not leak the pre-disable cached UID.
+            cfg_path.write_text(json.dumps({"settings": {"multiAccountStats": True}}), encoding="utf-8")
+            self.assertIsNone(coord_switch.resolve_account_key(rt_off, None))
+            coord_switch.finish_all()
+
+            cn_doc = json.loads(fishing_stats_path(root, "CN:100000001").read_text(encoding="utf-8"))
+            cn_sessions = [
+                sess
+                for day in cn_doc["days"].values()
+                for sess in day.get("sessions", [])
+            ]
+            self.assertTrue(any(s.get("stop_reason") == "关闭多账号统计" for s in cn_sessions))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1894,6 +1894,7 @@ export const useAppStore = create<AppState>()(
           ...(config.settings.minimap ?? {}),
         },
         releaseWindowWhenIdle: config.settings.releaseWindowWhenIdle ?? true,
+        multiAccountStats: config.settings.multiAccountStats ?? true,
         hdrCaptureMode: normalizeHdrCaptureMode(config.settings.hdrCaptureMode),
         hdrBrightness: clampHdrBrightness(config.settings.hdrBrightness),
         fishingOverlay: normalizeFishingOverlaySettings(config.settings.fishingOverlay),
@@ -2553,6 +2554,22 @@ export const useAppStore = create<AppState>()(
     releaseWindowWhenIdle: true,
     setReleaseWindowWhenIdle: (enabled) => set({ releaseWindowWhenIdle: enabled }),
 
+    // 多账号统计隔离（默认开启；关闭后统一写入默认记录）
+    multiAccountStats: true,
+    setMultiAccountStats: (enabled) => {
+      if (get().multiAccountStats === enabled) return;
+      set({ multiAccountStats: enabled });
+      // 立即落盘并在桌面端广播统计刷新事件，避免 500ms 防抖窗口内切页或独立悬浮窗读到旧磁盘配置。
+      void flushSaveConfigAsync()
+        .then(() => {
+          if (!isTauri()) return;
+          return import('@tauri-apps/api/event').then(({ emit }) =>
+            emit('fishing-stats-changed', { multiAccountStats: enabled }),
+          );
+        })
+        .catch(() => {});
+    },
+
     // Windows HDR 画面兼容设置（亮度与 auto<->force 热更新，无需重连）
     hdrCaptureMode: 'auto',
     hdrBrightness: 100,
@@ -3118,6 +3135,7 @@ function generateConfig(): MxuConfig {
           autoStartRemovedInstanceName: state.autoStartRemovedInstanceName,
           minimizeToTray: state.minimizeToTray,
           releaseWindowWhenIdle: state.releaseWindowWhenIdle,
+          multiAccountStats: state.multiAccountStats,
           hdrCaptureMode: state.hdrCaptureMode,
           hdrBrightness: state.hdrBrightness,
           fishingOverlay: state.fishingOverlay,
@@ -3399,6 +3417,7 @@ useAppStore.subscribe(
       autoStartRemovedInstanceName: state.autoStartRemovedInstanceName,
       minimizeToTray: state.minimizeToTray,
       releaseWindowWhenIdle: state.releaseWindowWhenIdle,
+      multiAccountStats: state.multiAccountStats,
       hdrCaptureMode: state.hdrCaptureMode,
       hdrBrightness: state.hdrBrightness,
       fishingOverlay: state.fishingOverlay,

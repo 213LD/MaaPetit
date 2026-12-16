@@ -1126,12 +1126,37 @@ class FishingStatsMultiAccountUidTests(unittest.TestCase):
             with self.subTest(texts=texts):
                 self.assertEqual(fs_mod.extract_uid_from_texts(texts), expected)
 
-        # When the entire `UID:` prefix is clipped, allow exact fallback only to a known local >=9-digit UID.
-        known = ("102337275",)
+        # Strict 9-digit UID validation: reject truncated <9-digit and trailing-noise >9-digit strings.
+        for bad_uid in ("", "12345", "123456", "12345678", "1234567890", "123456789012345", "12345678a", "１２３４５６７８９", None):
+            with self.subTest(bad_uid=bad_uid):
+                self.assertFalse(fs_mod.is_valid_game_uid(bad_uid))
+        self.assertTrue(fs_mod.is_valid_game_uid("102337275"))
+
+        for texts, expected in (
+            (["UID: 102337"], None),
+            (["UID: 10233727"], None),
+            (["UID: 1023372750"], None),
+            (["UID: 123456789012"], None),
+            (["ID: 1023372750"], None),
+            # Strict full-label mode (used by orchard ownership checks) preserves 6-15 digit support.
+        ):
+            with self.subTest(strict_reject=texts):
+                self.assertEqual(fs_mod.extract_uid_from_texts(texts), expected)
+        self.assertEqual(fs_mod.extract_uid_from_texts(["UID: 1234567890"], require_full_label=True), "1234567890")
+        self.assertIsNone(fs_mod.extract_uid_from_texts(["UID: 1234567890123456"], require_full_label=True))
+
+        # When the entire `UID:` prefix is clipped, allow exact fallback only to a known local 9-digit UID;
+        # labelled 6-8 digit prefixes repair uniquely against known 9-digit UIDs, while exact 9-digit
+        # joined labels win over prefix repair.
+        known = ("102337275", "102337", "1023372750")
         for texts, expected in (
             ([":102337275"], "102337275"),
             (["102337275"], "102337275"),
             (["0", "102337275"], "102337275"),
+            (["UID: 102337"], "102337275"),
+            (["UID: 102337", "999"], "102337999"),
+            (["UID: 1023372750"], None),
+            (["1023372750"], None),
             (["999999999"], None),
             (["10233727"], None),
         ):
@@ -1333,40 +1358,51 @@ class FishingStatsMultiAccountUidTests(unittest.TestCase):
             # Confirm a full 9-digit UID first.
             self.assertEqual(resolver.resolve("CN:102337275"), "CN:102337275")
 
-            # A single frame with a trailing OCR noise digit (10 digits, unknown) must NOT hijack.
+            # Trailing OCR noise (10 digits) must NEVER hijack or bind even across repeated frames,
+            # and also resets any pending switch candidate because it starts with the confirmed UID.
             self.assertEqual(resolver.resolve("CN:1023372750"), "CN:102337275")
-            # A truncated prefix of the current UID confirms we are still on the same account
-            # and clears pending switch hits so non-consecutive noise cannot accumulate.
-            self.assertEqual(resolver.resolve("CN:10233727"), "CN:102337275")
             self.assertEqual(resolver.resolve("CN:1023372750"), "CN:102337275")
-            # Reading the real 9-digit UID back also clears pending hits.
-            self.assertEqual(resolver.resolve("CN:102337275"), "CN:102337275")
             self.assertEqual(resolver.resolve("CN:1023372750"), "CN:102337275")
-            # Only two consecutive reads of the new 10-digit UID confirm a switch.
-            self.assertEqual(resolver.resolve("CN:1023372750"), "CN:1023372750")
 
-            # Non-consecutive unrelated UID separated by a truncated prefix does not switch.
+            # Non-consecutive unrelated 9-digit UID separated by a truncated prefix or trailing noise does not switch.
             other_res = fs_mod.ResidentAccountResolver(root=root)
             self.assertEqual(other_res.resolve("CN:102337275"), "CN:102337275")
             self.assertEqual(other_res.resolve("CN:200000002"), "CN:102337275")
             self.assertEqual(other_res.resolve("CN:102337"), "CN:102337275")
             self.assertEqual(other_res.resolve("CN:200000002"), "CN:102337275")
+            self.assertEqual(other_res.resolve("CN:1023372750"), "CN:102337275")
+            self.assertEqual(other_res.resolve("CN:200000002"), "CN:102337275")
             self.assertEqual(other_res.resolve("CN:200000002"), "CN:200000002")
 
-            # A short (<9-digit) confirmed UID still upgrades to its full UID in a single frame.
+            # Unrepaired <9-digit UIDs must NEVER bind even after repeated hits, until a real 9-digit UID appears.
             short_res = fs_mod.ResidentAccountResolver(root=root)
-            self.assertIsNone(short_res.resolve("CN:102337"))
-            self.assertIsNone(short_res.resolve("CN:102337"))
-            self.assertEqual(short_res.resolve("CN:102337"), "CN:102337")
+            for _ in range(5):
+                self.assertIsNone(short_res.resolve("CN:102337"))
+                self.assertIsNone(short_res.resolve("CN:1023372750"))
             self.assertEqual(short_res.resolve("CN:102337275"), "CN:102337275")
 
-            # A known longer UID already on disk still upgrades in a single frame.
-            known_long = root / "config" / "fishing_stats" / "CN" / "1023372750.json"
-            known_long.parent.mkdir(parents=True, exist_ok=True)
-            known_long.write_text("{}", encoding="utf-8")
+            # Malformed historical files on disk (<9 or >9 digits) are ignored by list_known_account_uids
+            # and never poison prefix repair or cold-start binding.
+            cn_dir = root / "config" / "fishing_stats" / "CN"
+            cn_dir.mkdir(parents=True, exist_ok=True)
+            (cn_dir / "102337275.json").write_text("{}", encoding="utf-8")
+            (cn_dir / "102337.json").write_text("{}", encoding="utf-8")
+            (cn_dir / "1023372750.json").write_text("{}", encoding="utf-8")
+            self.assertEqual(fs_mod.list_known_account_uids(root), ("102337275",))
+
             known_res = fs_mod.ResidentAccountResolver(root=root)
             known_res.confirmed_key = "CN:102337275"
-            self.assertEqual(known_res.resolve("CN:1023372750"), "CN:1023372750")
+            self.assertEqual(known_res.resolve("CN:1023372750"), "CN:102337275")
+
+            # When local 9-digit account(s) already exist, a single-frame 1-digit OCR substitution on cold start
+            # must NOT bind a ghost account; two consecutive hits confirm a genuine second account.
+            glitch_res = fs_mod.ResidentAccountResolver(root=root)
+            self.assertIsNone(glitch_res.resolve("CN:102837275"))
+            self.assertEqual(glitch_res.resolve("CN:102337275"), "CN:102337275")
+
+            second_acct_res = fs_mod.ResidentAccountResolver(root=root)
+            self.assertIsNone(second_acct_res.resolve("CN:200000002"))
+            self.assertEqual(second_acct_res.resolve("CN:200000002"), "CN:200000002")
 
             # Cold-start resolve() only scans the stats directory once.
             scan_calls = 0
@@ -1381,6 +1417,50 @@ class FishingStatsMultiAccountUidTests(unittest.TestCase):
                 cold_res = fs_mod.ResidentAccountResolver(root=root)
                 self.assertIsNone(cold_res.resolve("CN:999888"))
                 self.assertEqual(scan_calls, 1)
+
+    def test_multi_account_stats_disabled_forces_default_ledger_and_skips_uid_ocr(self) -> None:
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        ocr_calls = 0
+
+        class _CountingRuntime:
+            def capture(self):
+                return frame
+
+            def ocr(self, *, roi, frame=None):
+                nonlocal ocr_calls
+                del roi, frame
+                ocr_calls += 1
+                return [_FakeHit("UID: 102337275", (1120, 697, 130, 18), 0.99)]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Default (missing config or omitted field) keeps multi-account stats enabled.
+            self.assertTrue(fs_mod.is_multi_account_stats_enabled(root))
+
+            cfg_path = root / "config" / "mxu-MaaPetit.json"
+            cfg_path.parent.mkdir(parents=True, exist_ok=True)
+            cfg_path.write_text(json.dumps({"settings": {"multiAccountStats": True}}), encoding="utf-8")
+            self.assertTrue(fs_mod.is_multi_account_stats_enabled(root))
+
+            cfg_path.write_text(json.dumps({"settings": {"multiAccountStats": False}}), encoding="utf-8")
+            self.assertFalse(fs_mod.is_multi_account_stats_enabled(root))
+
+            rt = _CountingRuntime()
+            tracker = fs_mod.FishingSessionTracker(
+                "coastal",
+                root=root,
+                min_flush_interval_s=0.0,
+                account_key="CN:102337275",
+            )
+            self.assertEqual(tracker.account_key, "default")
+            self.assertFalse(tracker.bind_account_key("CN:102337275"))
+            self.assertEqual(tracker.try_detect_account(rt, frame=frame), "default")
+            self.assertEqual(ocr_calls, 0)
+
+            tracker.record_catch("月亮鱼", casts=1)
+            tracker.finish(status="completed")
+            self.assertTrue(fs_mod.stats_path(root, "default").is_file())
+            self.assertFalse(fs_mod.stats_path(root, "CN:102337275").exists())
 
 
 class FishingStatsLegacyMigrationTests(unittest.TestCase):

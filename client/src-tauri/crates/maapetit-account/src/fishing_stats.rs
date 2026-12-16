@@ -600,13 +600,16 @@ pub(crate) fn collect_stats_keys(root: &Path) -> Vec<String> {
     list
 }
 
-fn resolve_key(root: &Path, account_key: Option<String>) -> String {
+fn resolve_key(root: &Path, account_key: Option<String>, multi_account_enabled: bool) -> String {
     let requested = account_key
         .as_deref()
         .map(str::trim)
         .filter(|k| !k.is_empty() && (*k == "default" || valid_account_key(k)))
         .map(str::to_string);
     requested.unwrap_or_else(|| {
+        if !multi_account_enabled {
+            return "default".to_string();
+        }
         let keys = collect_stats_keys(root);
         keys.into_iter()
             .next()
@@ -614,12 +617,17 @@ fn resolve_key(root: &Path, account_key: Option<String>) -> String {
     })
 }
 
-fn build_fishing_stats_response_in_root(
+pub(crate) fn build_fishing_stats_response_in_root(
     root: &Path,
     account_key: Option<String>,
 ) -> Result<Value, String> {
-    let keys = collect_stats_keys(root);
-    let selected_key = resolve_key(root, account_key);
+    let multi_account_enabled = super::account_state::multi_account_stats_enabled_in(root);
+    let mut keys = collect_stats_keys(root);
+    let selected_key = resolve_key(root, account_key, multi_account_enabled);
+    if (!multi_account_enabled || selected_key == "default") && !keys.iter().any(|k| k == "default")
+    {
+        keys.push("default".to_string());
+    }
 
     let mut accounts = Vec::new();
     let mut selected_stats: Option<Value> = None;
@@ -653,6 +661,7 @@ fn build_fishing_stats_response_in_root(
 
     Ok(json!({
         "selected_key": selected_key,
+        "multi_account_enabled": multi_account_enabled,
         "accounts": accounts,
         "stats": selected_stats,
     }))
@@ -665,7 +674,8 @@ pub fn build_fishing_stats_response(account_key: Option<String>) -> Result<Value
 
 pub fn clear_fishing_stats_file(account_key: Option<String>) -> Result<Value, String> {
     let root = get_app_data_dir()?;
-    let selected_key = resolve_key(&root, account_key);
+    let multi_account_enabled = super::account_state::multi_account_stats_enabled_in(&root);
+    let selected_key = resolve_key(&root, account_key, multi_account_enabled);
     let dir = root.join("config/fishing_stats");
     std::fs::create_dir_all(&dir).map_err(|_| "无法创建钓鱼统计目录。")?;
     let lock = std::fs::OpenOptions::new()
@@ -1277,6 +1287,48 @@ mod tests {
             POLLUTED_NEW_CATCHES_MIGRATION_ID
         ));
         assert_eq!(count_backups(&stats_dir, "default.new-catches-backup-"), 1);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn single_account_mode_defaults_to_default_and_keeps_legacy_uid_visible() {
+        let root = make_temp_root("single_account_mode");
+        let cn_dir = root.join("config/fishing_stats/CN");
+        std::fs::create_dir_all(&cn_dir).unwrap();
+        std::fs::write(
+            cn_dir.join("102337275.json"),
+            r#"{"schema_version":1,"account_key":"CN:102337275","days":{}}"#,
+        )
+        .unwrap();
+
+        // Enabled by default: selects CN:102337275.
+        let enabled_res = build_fishing_stats_response_in_root(&root, None).unwrap();
+        assert_eq!(enabled_res["multi_account_enabled"], true);
+        assert_eq!(enabled_res["selected_key"], "CN:102337275");
+
+        // Disabled via mxu-MaaPetit.json: defaults to "default" while retaining legacy UID in list.
+        std::fs::write(
+            root.join("config/mxu-MaaPetit.json"),
+            r#"{"settings":{"multiAccountStats":false}}"#,
+        )
+        .unwrap();
+        let disabled_res = build_fishing_stats_response_in_root(&root, None).unwrap();
+        assert_eq!(disabled_res["multi_account_enabled"], false);
+        assert_eq!(disabled_res["selected_key"], "default");
+        let keys: Vec<&str> = disabled_res["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["key"].as_str())
+            .collect();
+        assert!(keys.contains(&"default"));
+        assert!(keys.contains(&"CN:102337275"));
+
+        // Explicit request for legacy UID still loads it cleanly.
+        let explicit_res =
+            build_fishing_stats_response_in_root(&root, Some("CN:102337275".into())).unwrap();
+        assert_eq!(explicit_res["selected_key"], "CN:102337275");
 
         let _ = std::fs::remove_dir_all(&root);
     }

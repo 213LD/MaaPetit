@@ -562,6 +562,10 @@ export interface AppState {
   releaseWindowWhenIdle: boolean;
   setReleaseWindowWhenIdle: (enabled: boolean) => void;
 
+  // 多账号统计隔离（默认开启；关闭后钓鱼与收获统计统一记录到默认记录，不再识别 UID）
+  multiAccountStats: boolean;
+  setMultiAccountStats: (enabled: boolean) => void;
+
   // Windows HDR 画面兼容设置（自动 / 强制 FP16 / 关闭 + 50-150% 亮度补偿）
   hdrCaptureMode: 'auto' | 'force' | 'off';
   hdrBrightness: number;

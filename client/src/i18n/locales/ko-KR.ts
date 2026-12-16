@@ -879,6 +879,9 @@ export default {
       '앱을 수동으로 열 때도 위에서 선택한 구성을 자동 실행합니다 (비활성화 시 시스템 시작 시에만 실행)',
     confirmBeforeDelete: '삭제 작업 확인',
     confirmBeforeDeleteHint: '삭제/목록 비우기 등 위험한 작업 전에 확인 대화 상자를 표시합니다',
+    multiAccountStats: '다중 계정 통계 사용',
+    multiAccountStatsHint:
+      '켜면 게임 우측 하단의 9자리 UID별로 낚시 및 채집 통계를 분리 기록합니다. 단일 계정으로 플레이할 때 끄면 "기본 기록"에 통합 저장되며 UID 인식을 건너뜁니다',
     helpImproveSoftware: '소프트웨어 개선에 참여',
     helpImproveSoftwareHint:
       '충돌, 작업 통계, 실패한 작업의 관련 로그와 오류 스크린샷을 Sentry로 전송하여 문제를 조사합니다. 로그와 스크린샷에는 게임 계정 정보가 포함될 수 있습니다. 언제든지 끌 수 있습니다.',
@@ -3210,6 +3213,9 @@ export default {
         export: '내보내기',
         refresh: '새로고침',
         clearStats: '통계 비우기',
+        removeUid: 'UID 제거',
+        removeUidHint: '이 UID의 로컬 통계 파일을 삭제하고 인식 기록을 초기화하여 다음 실행 시 올바른 UID를 다시 인식합니다',
+        singleAccountMode: '단일 계정',
       },
       export: {
         fish: '로컬 낚시 통계 JSON 내보내기',
@@ -3312,6 +3318,12 @@ export default {
         confirm: '비우기',
         cancel: '취소',
       },
+      removeUid: {
+        title: 'UID 통계 기록 제거',
+        message: '「{{label}}」의 로컬 낚시 및 채집 통계 파일을 삭제하고 UID 인식 기록을 초기화하시겠습니까? 다른 계정이나 리딤 코드 기록에는 영향을 주지 않으며 되돌릴 수 없습니다.',
+        confirm: '제거',
+        cancel: '취소',
+      },
       toast: {
         cleared: {
           fish: '로컬 낚시 통계를 비웠습니다',
@@ -3324,6 +3336,8 @@ export default {
           insect: '「{{label}}」의 로컬 곤충 채집 통계를 비웠습니다',
         },
         clearFailed: '비우기 실패: {{error}}',
+        removedUid: '「{{label}}」의 통계 기록을 제거했습니다. 다음 실행 시 UID를 다시 인식합니다',
+        removeUidFailed: 'UID 제거 실패: {{error}}',
       },
       account: {
         option: '{{label}} ({{days}}일)',
