@@ -23,7 +23,7 @@ pub use commands::maa_core::{
 };
 pub use commands::maa_library::{check_vcredist_missing, configure_logging};
 pub use commands::run::{
-    end_update_install, try_begin_update_install, verify_update_restart, AdmissionError,
+    end_update_install, reset_flick_calibration, try_begin_update_install, verify_update_restart, AdmissionError,
     Reservation, TaskGroup,
 };
 pub use commands::state::{acquire_window_hold, release_window_hold};

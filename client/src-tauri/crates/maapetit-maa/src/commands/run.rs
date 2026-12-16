@@ -27,6 +27,76 @@ fn has_running_tasks(state: &MaaState) -> Result<bool, String> {
     Ok(instances.values().any(InstanceRuntime::busy))
 }
 
+/// Keep admission closed while removing calibration, including during task preparation.
+pub fn reset_flick_calibration(state: &MaaState, mode: &str, confirmed: bool) -> Result<usize, String> {
+    if !confirmed || !matches!(mode, "pond" | "coastal") {
+        return Err("Invalid calibration reset request".into());
+    }
+    let root = maapetit_storage::get_app_data_dir()?;
+    let installing = state.installing.lock().map_err(|e| e.to_string())?;
+    if *installing || has_running_tasks(state)? {
+        return Err("Stop all tasks before resetting calibration".into());
+    }
+    clear_flick_files(&root, mode).map_err(|e| e.to_string())
+}
+
+fn clear_flick_files(root: &std::path::Path, mode: &str) -> std::io::Result<usize> {
+    use std::{fs, io};
+    let mut dir = root.to_path_buf();
+    for part in ["config", "flick_calibration"] {
+        dir.push(part);
+        let metadata = match dir.symlink_metadata() {
+            Ok(metadata) => metadata,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e),
+        };
+        #[cfg(windows)]
+        let redirected = std::os::windows::fs::MetadataExt::file_attributes(&metadata) & 0x400 != 0;
+        #[cfg(not(windows))]
+        let redirected = metadata.is_symlink();
+        if redirected || !metadata.is_dir() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid calibration directory"));
+        }
+    }
+    let prefix = format!("{mode}-");
+    let mut removed = 0;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some((width, height)) = name.to_str()
+            .and_then(|s| s.strip_prefix(prefix.as_str()))
+            .and_then(|s| s.strip_suffix(".json"))
+            .and_then(|s| s.split_once('x')) else { continue };
+        let dimension = |s: &str| !s.starts_with('0') && !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        if dimension(width) && dimension(height) && entry.file_type()?.is_file() {
+            fs::remove_file(entry.path())?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+#[cfg(test)]
+#[test]
+fn reset_only_selected_flick_mode() {
+    use std::fs;
+    let root = std::env::temp_dir().join(format!("flick-reset-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    assert_eq!(clear_flick_files(&root, "pond").unwrap(), 0);
+    let dir = root.join("config/flick_calibration");
+    fs::create_dir_all(&dir).unwrap();
+    for f in ["pond-1280x720.json", "pond-1920x1200.json", "coastal-1280x720.json",
+              "pond-1920x1200.json.bak", "pond-1x.json", "settings.json"] {
+        fs::write(dir.join(f), "{}").unwrap();
+    }
+    fs::create_dir(dir.join("pond-800x600.json")).unwrap();
+    assert_eq!(clear_flick_files(&root, "pond").unwrap(), 2);
+    assert_eq!(clear_flick_files(&root, "pond").unwrap(), 0);
+    assert_eq!(clear_flick_files(&root, "coastal").unwrap(), 1);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
+    fs::remove_dir_all(&root).unwrap();
+}
+
 /// Own the active run from admission through collection of the last appended task.
 pub struct Reservation {
     state: Arc<MaaState>,

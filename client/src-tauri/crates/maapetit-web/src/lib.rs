@@ -506,6 +506,7 @@ protected_routes! {
     post "/redeem-codes/status" => account::set_redeem_code_status,
     get "/fishing-stats" => account::get_fishing_stats,
     post "/fishing-stats/clear" => account::clear_fishing_stats,
+    post "/fishing/flick-calibration/reset" => account::reset_flick_calibration,
     get "/harvest-stats" => account::get_harvest_stats,
     post "/harvest-stats/clear" => account::clear_harvest_stats,
     post "/notifications/test" => notifications::test,

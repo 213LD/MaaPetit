@@ -50,6 +50,7 @@ import { screenshotDirectories } from '@/utils/screenshotFolder';
 import { stripInlineRichText } from '@/utils/richText';
 import { matchesPinyinQuery } from '@/utils/pinyinSearch';
 import { SwitchButton, TextInput, FileInput, TimeInput, HotkeyInput } from './FormControls';
+import { FlickResetButton } from './FlickResetButton';
 import { GameKeyInput } from './GameKeyInput';
 import { MovementStepsEditor } from './MovementStepsEditor';
 import {
@@ -1012,6 +1013,9 @@ export function OptionEditor({
 
   // 选项超过 4 个时使用 ComboBox（带搜索功能）
   const useComboBox = optionDef.cases.length > 4;
+  const flickMode = selectedCaseName !== 'flick_cast' ? null
+    : optionKey === 'CoastalFishing_CastStrategy' ? 'coastal'
+    : optionKey === 'InlandLakeFishing_CastStrategy' ? 'pond' : null;
   const SelectComponent = useComboBox ? OptionSelectComboBox : OptionSelectDropdown;
 
   return (
@@ -1041,9 +1045,12 @@ export function OptionEditor({
             disabled={effectiveDisabled}
           />
         )}
+        {flickMode && (
+          <FlickResetButton key={flickMode} mode={flickMode} disabled={effectiveDisabled} />
+        )}
         <SelectComponent
-          // 有子选项时由箭头承担 ml-auto 贴右；无子选项时下拉框自身贴右
-          className={clsx('w-[40%] max-w-xs flex-shrink-0', nestedOptionKeys.length === 0 && 'ml-auto')}
+          // 折叠箭头或校准按钮存在时，由它们将整组控件贴右。
+          className={clsx('w-[40%] max-w-xs flex-shrink-0', !flickMode && nestedOptionKeys.length === 0 && 'ml-auto')}
           ariaLabel={stripInlineRichText(optionLabel)}
           value={selectedCaseName}
           disabled={effectiveDisabled}

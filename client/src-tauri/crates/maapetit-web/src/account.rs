@@ -71,6 +71,21 @@ pub(super) async fn get_fishing_stats(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 
+#[derive(serde::Deserialize)]
+pub(super) struct FlickReset {
+    mode: String,
+    confirmed: bool,
+}
+
+pub(super) async fn reset_flick_calibration(
+    State(state): State<WebState>,
+    Json(request): Json<FlickReset>,
+) -> Result<Json<usize>, (StatusCode, String)> {
+    maapetit_maa::reset_flick_calibration(&state.maa_state, &request.mode, request.confirmed)
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))
+}
+
 pub(super) async fn clear_fishing_stats(
     State(state): State<WebState>,
     Query(query): Query<FishingStatsQuery>,
