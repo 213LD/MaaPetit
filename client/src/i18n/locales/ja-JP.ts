@@ -2767,7 +2767,11 @@ export default {
 
   // 作物・堆肥プランナーワークベンチ
   cropWorkbench: {
-    recommendationSafetyNote: "推奨配合には余裕分のスコアを加えています。表示閾値と推計には従来の段階ルールを使うため、実際のゲーム内出力をご確認ください。",
+    recommendationSafetyNote: '1 回の堆肥に入れられる素材は最大 50 個です。推奨配合には余裕分のスコアを加えており、表示閾値と推計には従来の段階ルールを使うため、実際のゲーム内出力をご確認ください。',
+    inputCountBadge: '投入 {{count}} / {{max}} 個',
+    inputLimitReached: '1 回の投入上限（最大 {{max}} 個）に達しました',
+    inputLimitExceeded: '現在 {{count}} 個の素材が入っており、1 回の投入上限（最大 {{max}} 個）を超えています。先に余分な素材を減らしてください。',
+    comboItemsCount: '{{count}}/{{max}} 個',
     exactFertilizerTier: '目標の袋数にぴったり一致',
     fertilizerTierDiffers: '実際の袋数が目標の {{count}} 袋と異なります',
     title: '作物・堆肥プランナーワークベンチ',

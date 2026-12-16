@@ -331,8 +331,12 @@ export interface FertilizerInputItem {
   count: number;
 }
 
+/** 单次堆肥桶最多可投入的材料总数 */
+export const MAX_FERTILIZER_INPUT_ITEMS = 50;
+
 export interface FertilizerBlendEvaluation {
   totalItems: number;
+  exceedsItemLimit: boolean;
   totalN: number;
   totalP: number;
   totalK: number;
@@ -400,6 +404,7 @@ export function evaluateFertilizerBlend(
 
   return {
     totalItems,
+    exceedsItemLimit: totalItems > MAX_FERTILIZER_INPUT_ITEMS,
     totalN: Math.round(totalN * 10) / 10,
     totalP: Math.round(totalP * 10) / 10,
     totalK: Math.round(totalK * 10) / 10,
@@ -465,33 +470,49 @@ export function recommendFertilizerCombos(
   };
 
   if (targetFertilizer === 'SUPERIOR') {
-    // 方案 A：枯萎苗万能法（2 棵枯萎苗直接 N=10, K=10, 分=6，再用普通作物/木材精准补齐分数）
+    // 方案 A：枯萎苗万能法（2 棵枯萎苗直接 N=10, K=10, 分=6，再用作物精准补齐分数且总数 ≤ 50）
     const witheredCnt = 2;
+    const remSlotsA = MAX_FERTILIZER_INPUT_ITEMS - witheredCnt;
     const remA = Math.max(0, bar - witheredCnt * 3);
+    const rank1CropsA = remA > remSlotsA ? Math.ceil((remA - remSlotsA) / 4) : 0;
+    const normalCropsA = Math.max(0, Math.ceil(remA - rank1CropsA * 5));
     pushCombo(
       'sup-withered',
       '枯萎苗万能省心法',
       'Withered Seedling Combo',
-      '2 棵枯萎苗直接拉满 N=10 & K=10（触发提质 +20%），可用普通作物补分。',
-      '2 Withered Seedlings give N=10 & K=10 (+20% Superior), then use basic crops to raise the score.',
+      rank1CropsA > 0
+        ? '2 棵枯萎苗直接拉满 N=10 & K=10（触发提质 +20%），高档位自动混入少量良品质果实以控制在 50 个材料上限内。'
+        : '2 棵枯萎苗直接拉满 N=10 & K=10（触发提质 +20%），可用普通作物补分。',
+      rank1CropsA > 0
+        ? '2 Withered Seedlings give N=10 & K=10 (+20% Superior), mixing in a few Good-quality fruits to stay within the 50-item limit.'
+        : '2 Withered Seedlings give N=10 & K=10 (+20% Superior), then use basic crops to raise the score.',
       [
         { materialId: 'withered', rank: 0, count: witheredCnt },
-        { materialId: 'crop_fruit', rank: 0, count: Math.ceil(remA) },
+        { materialId: 'crop_fruit', rank: 1, count: rank1CropsA },
+        { materialId: 'crop_fruit', rank: 0, count: normalCropsA },
       ],
     );
 
-    // 方案 B：纯普通作物 + 杂草（8 普通作物 N=8 + 4 杂草 K=2 -> 总分 10，剩余用普通作物补齐）
+    // 方案 B：纯普通品质零稀有料（8 普通作物 N=8 + 4 杂草 K=2 -> 总分 10，剩余优先普通作物，超 50 格时用普通树胶 3 分/个压件数）
     const baseCrops = 8;
     const baseWeeds = 4;
+    const remSlotsB = MAX_FERTILIZER_INPUT_ITEMS - baseCrops - baseWeeds;
     const remB = Math.max(0, bar - (baseCrops * 1 + baseWeeds * 0.5));
+    const resinB = remB > remSlotsB ? Math.ceil((remB - remSlotsB) / 2) : 0;
+    const extraCropsB = Math.max(0, Math.ceil(remB - resinB * 3));
     pushCombo(
       'sup-crop-weed',
-      '普通果实 + 杂草零稀有料',
-      'Basic Fruit + Weeds',
-      '8 个普通作物/果树水果凑齐 N=8，配 4 棵杂草（缇卡除草箱白嫖）凑齐 K=2，刚好 10 分起手！',
-      '8 basic fruits (N=8) + 4 weeds (K=2) hit the exact +20% threshold at 10 score.',
+      resinB > 0 ? '普通果实 + 树胶 + 杂草零稀有料' : '普通果实 + 杂草零稀有料',
+      resinB > 0 ? 'Basic Fruit + Resin + Weeds' : 'Basic Fruit + Weeds',
+      resinB > 0
+        ? '8 个普通果实（N=8）配 4 棵杂草（K=2）起手，高档位改用普通树胶（3 分/个）补分，零稀有且严守 50 个投料上限。'
+        : '8 个普通作物/果树水果凑齐 N=8，配 4 棵杂草（缇卡除草箱白嫖）凑齐 K=2，刚好 10 分起手！',
+      resinB > 0
+        ? '8 basic fruits (N=8) + 4 weeds (K=2), topped up with basic tree resin (3 pts each) to stay within the 50-item cap.'
+        : '8 basic fruits (N=8) + 4 weeds (K=2) hit the exact +20% threshold at 10 score.',
       [
-        { materialId: 'crop_fruit', rank: 0, count: baseCrops + Math.ceil(remB) },
+        { materialId: 'crop_fruit', rank: 0, count: baseCrops + extraCropsB },
+        { materialId: 'resin', rank: 0, count: resinB },
         { materialId: 'grass', rank: 0, count: baseWeeds },
       ],
     );
@@ -550,46 +571,99 @@ export function recommendFertilizerCombos(
       ],
     );
 
-    // 方案 C：零成本海滩贝壳 + 杂草
-    const shells = 12; // P=6, score=12
-    const remC = Math.max(0, bar - (shells * 1 + 4 * 0.5));
+    // 方案 C：零成本海滩贝壳 + 杂草（超 50 个材料时以最少量良品质贝壳替代普通贝壳）
+    const weedC = 4;
+    const maxShellSlots = MAX_FERTILIZER_INPUT_ITEMS - weedC;
+    const shellScoreNeed = Math.max(12, Math.ceil(bar - weedC * 0.5));
+    const rank1Shells = shellScoreNeed > maxShellSlots ? shellScoreNeed - maxShellSlots : 0;
+    const normalShells = Math.max(0, shellScoreNeed - rank1Shells * 2);
     pushCombo(
       'fast-beach',
       '海边拾取贝壳 + 杂草零成本',
       'Free Beach Shells + Weeds',
-      '12 个海滩贝壳（P=6）配 4 棵杂草（K=2），全程免费捡垃圾即可触发速生 +20%。',
-      '12 beach shells (P=6) + 4 weeds (K=2) trigger +20% Fast-Grow at zero cost.',
+      rank1Shells > 0
+        ? '海滩贝壳（P≥6）配 4 棵杂草（K=2），高档位自动以少量良品质贝壳替代以控制在 50 个投料上限内。'
+        : '12 个海滩贝壳（P=6）配 4 棵杂草（K=2），全程免费捡垃圾即可触发速生 +20%。',
+      rank1Shells > 0
+        ? 'Beach shells (P≥6) + 4 weeds (K=2), substituting a few Good-quality shells to stay within the 50-item cap.'
+        : '12 beach shells (P=6) + 4 weeds (K=2) trigger +20% Fast-Grow at zero cost.',
       [
-        { materialId: 'beach_shell', rank: 0, count: shells + Math.ceil(remC) },
-        { materialId: 'grass', rank: 0, count: 4 },
+        { materialId: 'beach_shell', rank: 1, count: rank1Shells },
+        { materialId: 'beach_shell', rank: 0, count: normalShells },
+        { materialId: 'grass', rank: 0, count: weedC },
       ],
     );
   } else {
     // 硕果累累肥：避免触发提质(N>=8&K>=2)和速生(P>=6&K>=2)，即可稳拿 50% 最高基础占比
-    const weedsOnly = Math.max(2, Math.ceil(bar / 0.5));
+    const scoreNeed = Math.max(1, Math.ceil(bar));
+    const rank1Wood = scoreNeed > MAX_FERTILIZER_INPUT_ITEMS ? scoreNeed - MAX_FERTILIZER_INPUT_ITEMS : 0;
+    const normalWood = Math.max(0, scoreNeed - rank1Wood * 2);
     pushCombo(
       'prolific-wood',
-      '碎木/普通花朵/杂草纯凑分法',
+      '碎木/普通花朵纯凑分法',
       'Wood / Flowers Only (Zero K)',
-      '不混入 K≥2 的草木，直接用普通碎木、多余花朵或普通作物凑满分数，稳享 50% 硕果基础占比。',
-      'Avoid adding K≥2 so neither bonus dilutes Prolific’s 50% base share; use wood or flowers to raise the score.',
-      [{ materialId: 'wood_flower_ore', rank: 0, count: Math.max(1, Math.ceil(bar)) }],
+      rank1Wood > 0
+        ? '不混入 K≥2 的草木，稳享 50% 硕果基础占比；超过 50 分时自动以少量良品质木材/花朵替换以严守 50 个材料上限。'
+        : '不混入 K≥2 的草木，直接用普通碎木、多余花朵或普通作物凑满分数，稳享 50% 硕果基础占比。',
+      rank1Wood > 0
+        ? 'Keep K=0 for Prolific’s 50% base share, swapping in Good-quality wood/flowers above 50 score to stay within the 50-item cap.'
+        : 'Avoid adding K≥2 so neither bonus dilutes Prolific’s 50% base share; use wood or flowers to raise the score.',
+      [
+        { materialId: 'wood_flower_ore', rank: 1, count: rank1Wood },
+        { materialId: 'wood_flower_ore', rank: 0, count: normalWood },
+      ],
     );
 
-    pushCombo(
-      'prolific-weed-only',
-      '纯杂草清空除草箱法',
-      'Pure Weeds (Clear Weeding Box)',
-      '纯投入杂草（N=0, P=0）绝不触发另外两种肥的加权，顺手消化缇卡除草箱存货。',
-      'Pure weeds keep N=0 and P=0 so Prolific stays at 50% while draining Tika’s weeding box.',
-      [{ materialId: 'grass', rank: 0, count: weedsOnly }],
-    );
+    if (bar >= 15) {
+      const resinCnt = Math.floor(bar / 3);
+      const tailWood = Math.max(0, Math.ceil(bar - resinCnt * 3));
+      pushCombo(
+        'prolific-resin',
+        '普通树胶 + 碎木少件省心法',
+        'Basic Resin + Wood (Low Count)',
+        '普通树胶每份计 3 分且 K=0，全程纯普通料即可用不到 30 个材料轻松凑满高档位，稳享 50% 硕果占比。',
+        'Basic tree resin gives 3 score with K=0, reaching high tiers in under 30 normal items while keeping 50% Prolific share.',
+        [
+          { materialId: 'resin', rank: 0, count: resinCnt },
+          { materialId: 'wood_flower_ore', rank: 0, count: tailWood },
+        ],
+      );
+    }
+
+    // 纯草木法：N=0 & P=0 绝不触发提质或速生；50 棵普通杂草最多 25 分，超过时自动混入普通灌木（2 分/棵）控在 50 件内
+    const maxWeedOnlyScore = MAX_FERTILIZER_INPUT_ITEMS * 0.5;
+    if (bar <= maxWeedOnlyScore) {
+      const weedsOnly = Math.max(2, Math.ceil(bar / 0.5));
+      pushCombo(
+        'prolific-weed-only',
+        '纯杂草清空除草箱法',
+        'Pure Weeds (Clear Weeding Box)',
+        '纯投入杂草（N=0, P=0）绝不触发另外两种肥的加权，顺手消化缇卡除草箱存货。',
+        'Pure weeds keep N=0 and P=0 so Prolific stays at 50% while draining Tika’s weeding box.',
+        [{ materialId: 'grass', rank: 0, count: weedsOnly }],
+      );
+    } else {
+      const bushCnt = Math.ceil((2 * bar - MAX_FERTILIZER_INPUT_ITEMS) / 3);
+      const weedCnt = Math.max(0, Math.ceil((bar - bushCnt * 2) / 0.5));
+      pushCombo(
+        'prolific-weed-only',
+        '灌木 + 杂草纯草木凑档法',
+        'Bushes + Weeds (N=0, P=0)',
+        '50 棵普通杂草最多凑 25 分；高档位搭配普通灌木（2 分/棵）消化除草箱存货，同样 N=0/P=0 且严守 50 个上限。',
+        '50 basic weeds cap at 25 score; pairing them with basic bushes (2 pts each) keeps N=0/P=0 within the 50-item cap.',
+        [
+          { materialId: 'bush', rank: 0, count: bushCnt },
+          { materialId: 'grass', rank: 0, count: weedCnt },
+        ],
+      );
+    }
   }
 
   return combos.sort((a, b) => {
     const distance = (result: FertilizerBlendEvaluation) =>
       Math.abs(result.outputBags - chosenTier.bags);
-    return distance(a.evalResult) - distance(b.evalResult)
+    return Number(a.evalResult.exceedsItemLimit) - Number(b.evalResult.exceedsItemLimit)
+      || distance(a.evalResult) - distance(b.evalResult)
       || a.evalResult.overflowScore - b.evalResult.overflowScore;
   });
 }

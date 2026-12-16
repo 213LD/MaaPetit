@@ -2725,7 +2725,11 @@ export default {
 
   // 農作物與堆肥規劃工作台
   cropWorkbench: {
-    recommendationSafetyNote: "推薦配方額外預留分數餘量；下拉門檻與估算仍沿用現有分檔規則，請以遊戲實際產出為準。",
+    recommendationSafetyNote: '單次堆肥最多投入 50 個材料；推薦配方額外預留分數餘量，下拉門檻與估算仍沿用現有分檔規則，請以遊戲實際產出為準。',
+    inputCountBadge: '已放 {{count}} / {{max}} 個',
+    inputLimitReached: '已達單次堆肥上限（最多 {{max}} 個材料）',
+    inputLimitExceeded: '目前已放入 {{count}} 個材料，超出單次堆肥上限（最多 {{max}} 個），請先刪減後再投料。',
+    comboItemsCount: '{{count}}/{{max}} 個',
     exactFertilizerTier: '恰好達到目標檔位',
     fertilizerTierDiffers: '實際產量與目標 {{count}} 袋不同',
     title: '農作物與堆肥規劃工作台',

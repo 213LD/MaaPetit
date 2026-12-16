@@ -40,6 +40,7 @@ import {
   CROP_MARKET_CONSTANTS,
   FERTILIZER_MATERIALS,
   FERTILIZER_TYPES,
+  MAX_FERTILIZER_INPUT_ITEMS,
   MUTANT_COLOR_TAGS,
   PLANTING_LEVELS,
   RADIANT_PITY_TABLE,
@@ -311,12 +312,16 @@ export function CropWorkbenchModal({
 
   const updateBlendMaterial = (materialId: string, rank: MaterialRank, delta: number) => {
     setBlendInputs((prev) => {
+      const currentTotal = prev.reduce((sum, it) => sum + Math.max(0, it.count), 0);
+      const allowedDelta =
+        delta > 0 ? Math.min(delta, Math.max(0, MAX_FERTILIZER_INPUT_ITEMS - currentTotal)) : delta;
+      if (allowedDelta === 0) return prev;
       const idx = prev.findIndex((it) => it.materialId === materialId && it.rank === rank);
       if (idx === -1) {
-        if (delta <= 0) return prev;
-        return [...prev, { materialId, rank, count: delta }];
+        if (allowedDelta <= 0) return prev;
+        return [...prev, { materialId, rank, count: allowedDelta }];
       }
-      const nextCount = Math.max(0, prev[idx].count + delta);
+      const nextCount = Math.max(0, prev[idx].count + allowedDelta);
       if (nextCount === 0) {
         return prev.filter((_, i) => i !== idx);
       }
@@ -1488,6 +1493,18 @@ export function CropWorkbenchModal({
                       })}
                     </div>
 
+                    {blendEval.exceedsItemLimit && (
+                      <div className="flex items-start gap-2 rounded-xl border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-text-primary">
+                        <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0 text-danger" />
+                        <span>
+                          {t('cropWorkbench.inputLimitExceeded', {
+                            count: blendEval.totalItems,
+                            max: MAX_FERTILIZER_INPUT_ITEMS,
+                          })}
+                        </span>
+                      </div>
+                    )}
+
                     {blendEval.nextTier && blendEval.overflowScore > 0 && (
                       <div className="flex items-start gap-2 rounded-xl border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-text-primary">
                         <Info className="h-4 w-4 mt-0.5 shrink-0" />
@@ -1504,18 +1521,35 @@ export function CropWorkbenchModal({
 
                   {/* 自选投料列表 */}
                   <div className="rounded-2xl border border-border bg-bg-primary p-4 space-y-3">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-sm font-semibold text-text-primary">
                         {t('cropWorkbench.customInputTitle')}
                       </h3>
-                      <button
-                        type="button"
-                        onClick={() => setBlendInputs([])}
-                        className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-secondary px-2.5 py-1 text-xs text-text-secondary hover:underline"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        {t('cropWorkbench.clearAll')}
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={clsx(
+                            'rounded-lg border px-2 py-1 text-xs font-mono font-semibold tabular-nums',
+                            blendEval.exceedsItemLimit
+                              ? 'border-danger/45 bg-danger/10 text-danger'
+                              : blendEval.totalItems >= MAX_FERTILIZER_INPUT_ITEMS
+                                ? 'border-warning/45 bg-warning/15 text-text-primary'
+                                : 'border-border bg-bg-secondary text-text-secondary',
+                          )}
+                        >
+                          {t('cropWorkbench.inputCountBadge', {
+                            count: blendEval.totalItems,
+                            max: MAX_FERTILIZER_INPUT_ITEMS,
+                          })}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setBlendInputs([])}
+                          className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-secondary px-2.5 py-1 text-xs text-text-secondary hover:underline"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          {t('cropWorkbench.clearAll')}
+                        </button>
+                      </div>
                     </div>
 
                     <div className="space-y-2">
@@ -1574,8 +1608,16 @@ export function CropWorkbenchModal({
                                     </span>
                                     <button
                                       type="button"
+                                      disabled={blendEval.totalItems >= MAX_FERTILIZER_INPUT_ITEMS}
+                                      title={
+                                        blendEval.totalItems >= MAX_FERTILIZER_INPUT_ITEMS
+                                          ? t('cropWorkbench.inputLimitReached', {
+                                              max: MAX_FERTILIZER_INPUT_ITEMS,
+                                            })
+                                          : undefined
+                                      }
                                       onClick={() => updateBlendMaterial(mat.id, rk, 1)}
-                                      className="rounded p-0.5 text-text-secondary hover:bg-bg-hover"
+                                      className="rounded p-0.5 text-text-secondary hover:bg-bg-hover disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"
                                     >
                                       <Plus className="h-3 w-3" />
                                     </button>
@@ -1644,6 +1686,13 @@ export function CropWorkbenchModal({
                             <span>
                               N:{combo.evalResult.totalN} P:{combo.evalResult.totalP} K:
                               {combo.evalResult.totalK}
+                            </span>
+                            <span>·</span>
+                            <span>
+                              {t('cropWorkbench.comboItemsCount', {
+                                count: combo.evalResult.totalItems,
+                                max: MAX_FERTILIZER_INPUT_ITEMS,
+                              })}
                             </span>
                             <span>·</span>
                             <span className="text-text-primary font-semibold">

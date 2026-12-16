@@ -2801,7 +2801,11 @@ export default {
 
   // Crop & Compost Workbench
   cropWorkbench: {
-    recommendationSafetyNote: "Presets include extra score headroom. Displayed thresholds and estimates keep the existing tier rules; actual in-game output takes precedence.",
+    recommendationSafetyNote: 'Each compost batch holds up to 50 items. Presets include extra score headroom; displayed thresholds and estimates keep the existing tier rules, and actual in-game output takes precedence.',
+    inputCountBadge: '{{count}} / {{max}} items',
+    inputLimitReached: 'Reached single-batch compost cap (max {{max}} items)',
+    inputLimitExceeded: 'Currently {{count}} items added, exceeding the single-batch compost cap (max {{max}}). Remove surplus items first.',
+    comboItemsCount: '{{count}}/{{max}} items',
     exactFertilizerTier: 'Exact target tier',
     fertilizerTierDiffers: 'Yield differs from the target of {{count}} bags',
     title: 'Crop & Compost Workbench',
