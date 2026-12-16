@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AGGREGATOR_CHANNELS, CHANNEL_ENDPOINT_MAP, CHANNEL_SITE_URLS, detectWindowRollover, nextChannelResetMs, formatCountdownHMS, filterClientItems, sortClientItems, validateIdentityInput, validateShopPublishInput, validateVegetableRows, validateFlowerRows, validateConsignmentInput, validateWantedInput, extractOwnerEntriesFromMutationResponse, extractWantedMatches, getItemLikes, getItemOfferCount, getItemAuthorUid, getMyWantedOfferIds, setMyWantedOfferId, loadSavedViewMode, saveViewMode } from '../src/components/aggregator/aggregatorUtils';
+import { AGGREGATOR_CHANNELS, CHANNEL_ENDPOINT_MAP, CHANNEL_SITE_URLS, buildAggregatorPageView, detectWindowRollover, nextChannelResetMs, formatCountdownHMS, filterClientItems, sortClientItems, validateIdentityInput, validateShopPublishInput, validateVegetableRows, validateFlowerRows, validateConsignmentInput, validateWantedInput, extractOwnerEntriesFromMutationResponse, extractWantedMatches, getItemLikes, getItemOfferCount, getItemAuthorUid, getMyWantedOfferIds, setMyWantedOfferId, loadSavedViewMode, saveViewMode } from '../src/components/aggregator/aggregatorUtils';
 import { responseBelongsToWindow } from '../src/components/aggregator/useAggregatorFeed';
 import { aggregatorWindowKey } from '../src/services/aggregatorService';
 import en from '../src/i18n/locales/en-US';
@@ -62,6 +62,109 @@ describe('channel and reset view model', () => {
     expect(sortClientItems(items, 'recent').map(i => i.id)).toEqual([2, 1]);
     expect(sortClientItems(items, 'oldest').map(i => i.id)).toEqual([1, 2]);
     expect(items.map(i => i.id)).toEqual([1, 2]);
+  });
+  it('re-paginates vegetable_price and featured_flower local search matches starting from page 1 (#261)', () => {
+    // 24 non-matching items (page 1) followed by 3 matching items on later pages, including 2 from the same player.
+    const vegItems = [
+      ...Array.from({ length: 24 }, (_, idx) => ({
+        id: `wheat-${idx + 1}`,
+        star_code: `WH${String(idx + 1).padStart(6, '0')}`,
+        crops_data: '小麦:20',
+        created_at: '2026-12-08 12:10:00',
+      })),
+      { id: 'hit-1', author_uid: '123456789', star_code: 'AB12CD34', crops_data: '草莓:48', created_at: '2026-12-08 12:15:00' },
+      { id: 'hit-2', author_uid: '123456789', star_code: 'AB12CD34', crops_data: [{ crop: '草莓', price: 46 }] as unknown as string, created_at: '2026-12-08 12:16:00' },
+      { id: 'hit-3', star_code: 'CD34EF56', crops_data: '番茄:45', notes: '高价草莓房', created_at: '2026-12-08 12:17:00' },
+    ];
+    const vegResponse = {
+      endpoint: 'vegetable_prices',
+      windowKey: aggregatorWindowKey('vegetable_prices', now),
+      data: { items: vegItems, pagination: { page: 1, limit: 50, total: vegItems.length } },
+    } as AggregatorFetchResponse<{ items: typeof vegItems; pagination: { page: number; limit: number; total: number } }>;
+
+    const page1 = buildAggregatorPageView('vegetable_price', vegResponse, {
+      search: '草莓',
+      localOrder: 'recent',
+      page: 1,
+      limit: 24,
+      localSearchPaginated: true,
+      now,
+    });
+    expect(page1.page).toBe(1);
+    expect(page1.total).toBe(3);
+    expect(page1.totalPages).toBe(1);
+    expect(page1.listings).toHaveLength(2);
+    expect(page1.listings[0].records.map(r => r.id)).toEqual(['hit-1', 'hit-2']);
+    expect(page1.listings[1].records.map(r => r.id)).toEqual(['hit-3']);
+
+    // Multi-page featured_flower search results slice cleanly across pages and clamp out-of-range page numbers.
+    const flowerItems = [
+      ...Array.from({ length: 15 }, (_, idx) => ({ id: `daisy-${idx}`, flower: '雏菊', star_code: `DS${String(idx).padStart(6, '0')}`, created_at: '2026-12-08T12:00:00Z' })),
+      ...Array.from({ length: 5 }, (_, idx) => ({ id: `lily-${idx}`, flower: '百合', star_code: `LL${String(idx).padStart(6, '0')}`, created_at: `2026-12-08T12:0${idx}:00Z` })),
+    ];
+    const flowerResponse = {
+      endpoint: 'featured_flowers',
+      windowKey: '',
+      data: { items: flowerItems, pagination: { page: 1, limit: 50, total: flowerItems.length } },
+    } as AggregatorFetchResponse<{ items: typeof flowerItems; pagination: { page: number; limit: number; total: number } }>;
+
+    const flPage1 = buildAggregatorPageView('featured_flower', flowerResponse, {
+      search: '百合',
+      localOrder: 'oldest',
+      page: 1,
+      limit: 2,
+      localSearchPaginated: true,
+      now,
+    });
+    expect(flPage1.total).toBe(5);
+    expect(flPage1.totalPages).toBe(3);
+    expect(flPage1.page).toBe(1);
+    expect(flPage1.items.map(i => i.id)).toEqual(['lily-0', 'lily-1']);
+
+    const flPage3 = buildAggregatorPageView('featured_flower', flowerResponse, {
+      search: '百合',
+      localOrder: 'oldest',
+      page: 99,
+      limit: 2,
+      localSearchPaginated: true,
+      now,
+    });
+    expect(flPage3.page).toBe(3);
+    expect(flPage3.items.map(i => i.id)).toEqual(['lily-4']);
+
+    // Pinyin matching works across merged crops/notes (#455/#585) and single-page shop pinyin filtering stays intact.
+    const vegPinyin = buildAggregatorPageView('vegetable_price', vegResponse, {
+      search: 'cm',
+      localOrder: 'recent',
+      page: 1,
+      limit: 24,
+      localSearchPaginated: true,
+      now,
+    });
+    expect(vegPinyin.total).toBe(3);
+    expect(vegPinyin.listings).toHaveLength(2);
+
+    const shopResponse = {
+      endpoint: 'shop_items',
+      windowKey: aggregatorWindowKey('shop_items', now),
+      data: {
+        items: [
+          { id: 'shop-1', item_name: '复古电话亭', created_at: '2026-12-08 12:10:00' },
+          { id: 'shop-2', item_name: '木质小椅', created_at: '2026-12-08 12:12:00' },
+        ],
+        pagination: { page: 1, limit: 24, total: 50 },
+      },
+    } as AggregatorFetchResponse<{ items: { id: string; item_name: string; created_at: string }[]; pagination: { page: number; limit: number; total: number } }>;
+    const shopPinyinPage = buildAggregatorPageView('shop', shopResponse, {
+      search: 'dht',
+      localOrder: 'recent',
+      page: 1,
+      limit: 24,
+      localSearchPaginated: false,
+      now,
+    });
+    expect(shopPinyinPage.items.map(i => i.id)).toEqual(['shop-1']);
+    expect(shopPinyinPage.total).toBe(50);
   });
 });
 describe('all publishing forms validate before issuing mutations', () => {
