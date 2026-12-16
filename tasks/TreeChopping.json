@@ -227,7 +227,7 @@
       "type": "select",
       "label": "$option.TreeChopping_LineDetector.label",
       "description": "$option.TreeChopping_LineDetector.description",
-      "default_case": "cv",
+      "default_case": "ai",
       "cases": [
         {
           "name": "cv",

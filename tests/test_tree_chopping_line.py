@@ -146,6 +146,40 @@ class LineRouteVisionTests(unittest.TestCase):
                 found = sorted((t.side, round(t.dx / 25) * 25, round(t.dy / 25) * 25) for t in view.tiles)
                 self.assertEqual(found, [("east", 100, 0), ("west", -100, -75)])
 
+    def test_a_tile_mostly_under_a_crown_still_reads_beside_the_line_as_a_piece(self) -> None:
+        from maapetit.agent.tree_chopping_line import TASK_MIN_AREA_PX
+
+        cells = {**_straight(), (-1, -3): "chop"}
+        crown = tuple(int(c) for c in cv2.cvtColor(np.uint8([[[60, 160, 60]]]), cv2.COLOR_HSV2BGR)[0, 0])
+        for lighting in ("day", "night"):
+            with self.subTest(lighting=lighting):
+                frame = _frame(cells, (0.0, -2.0), lighting=lighting)
+                whole = [t for t in observe_line_route(frame).tiles if t.side == "west"]
+                self.assertEqual(len(whole), 1)
+                cx, cy = (int(v) for v in whole[0].center_xy)
+                # 12-15 01:45: a crown leaves only a lower corner of the tile showing (~37x30 px).
+                cv2.rectangle(frame, (cx - 60, cy - 50), (cx + 60, cy + 2), crown, -1)
+                cv2.rectangle(frame, (cx - 5, cy + 2), (cx + 60, cy + 50), crown, -1)
+                piece = [t for t in observe_line_route(frame).tiles if t.side == "west"]
+                self.assertEqual(len(piece), 1)
+                self.assertLess(piece[0].area_px, TASK_MIN_AREA_PX)
+                self.assertAlmostEqual(piece[0].dx, whole[0].dx, delta=40.0)
+
+    def test_the_leg_through_the_feet_beats_a_longer_one_two_tiles_aside(self) -> None:
+        from maapetit.agent.tree_chopping_line import _fit_leg
+
+        # 12-14 11:20: the own leg half hidden by the sprite and a crown, a long line past the crown 137 px
+        # aside; the far one won and the corner was read the wrong way round.
+        near = [(OY + dy, float(OX)) for dy in (*range(-260, -200), *range(90, 150))]
+        far = [(OY + dy, float(OX + 200)) for dy in range(-360, 0)]
+        fit = _fit_leg(sorted(near + far), OX, OY)
+        assert fit is not None
+        self.assertAlmostEqual(fit[0], OX, delta=3.0)
+        # Off the line (recentering), the nearest leg still wins when it is the only one.
+        alone = _fit_leg(far, OX, OY)
+        assert alone is not None
+        self.assertAlmostEqual(alone[0], OX + 200, delta=3.0)
+
     def test_a_line_on_sunlit_grey_road_counts_but_not_on_the_lavender_beach_sand(self) -> None:
         def hsv_bgr(h: int, s: int, v: int) -> tuple[int, int, int]:
             return tuple(int(c) for c in cv2.cvtColor(np.uint8([[[h, s, v]]]), cv2.COLOR_HSV2BGR)[0, 0])
@@ -497,7 +531,14 @@ class LineRouteLoopTests(unittest.TestCase):
     def _run(self, world: _VirtualTileWorld) -> TreeChoppingResult:
         with _patched_camera(world):
             return run_tree_chopping_loop(
-                world, world, self.vision, route_style="line", chop_hits=3, walk_step_s=0.22, max_grid_steps=200
+                world,
+                world,
+                self.vision,
+                route_style="line",
+                line_detector="cv",
+                chop_hits=3,
+                walk_step_s=0.22,
+                max_grid_steps=200,
             )
 
     def _assert_done(self, res: TreeChoppingResult, world: _VirtualTileWorld, trees: int, end_xy) -> None:
@@ -750,6 +791,7 @@ class LineRouteLoopTests(unittest.TestCase):
         self.assertLessEqual(abs(turns[0] + 11.0), 0.3, turns)
 
     def _run_held(self, world: _VirtualTileWorld, **kwargs) -> TreeChoppingResult:
+        kwargs.setdefault("line_detector", "cv")
         with _patched_camera(world):
             return run_tree_chopping_loop(
                 world, world, self.vision, route_style="line", chop_hold_s=3.5, walk_step_s=0.22,
@@ -879,7 +921,7 @@ class SunHoursOptionTests(unittest.TestCase):
         common = json.loads((root / "resource" / "pipeline" / "common.json").read_text(encoding="utf-8-sig"))
         param = common["MaaPetit_TreeChopping"]["custom_action_param"]
         self.assertEqual((param["sunrise"], param["sunset"]), ("07:00", "16:00"))
-        self.assertEqual(param["line_detector"], "cv")
+        self.assertEqual(param["line_detector"], "ai")
         for lang in ("zh_cn", "en_us"):
             i18n = json.loads((root / "resource" / "i18n" / f"{lang}.json").read_text(encoding="utf-8"))
             for key in ("label", "description", "input.sunrise.label", "input.sunset.label", "pattern_msg"):
@@ -895,7 +937,7 @@ class AiLineDetectorOptionTests(unittest.TestCase):
         task_cfg = json.loads((root / "tasks" / "TreeChopping.json").read_text(encoding="utf-8"))
         opt = task_cfg["option"]["TreeChopping_LineDetector"]
         self.assertEqual(opt["type"], "select")
-        self.assertEqual(opt["default_case"], "cv")
+        self.assertEqual(opt["default_case"], "ai")
         cases = {c["name"]: c for c in opt["cases"]}
         self.assertEqual(
             cases["cv"]["pipeline_override"]["MaaPetit_TreeChopping"]["custom_action_param"],
@@ -996,6 +1038,14 @@ class AiLineDetectorOptionTests(unittest.TestCase):
                     soil_px=0,
                 )
 
+        from maapetit.agent.chop_tile_ai import ChopTileSegResult
+
+        class _FakeEmptyTileSeg:
+            backend = "onnxruntime"
+
+            def segment(self, _bgr):
+                return ChopTileSegResult(tile_mask=empty_mask, tile_px=0)
+
         with (
             telemetry_scope() as metrics,
             patch("maapetit.agent.action.tree_chopping_line_route.ensure_axe_equipped", return_value=True),
@@ -1008,6 +1058,7 @@ class AiLineDetectorOptionTests(unittest.TestCase):
                 auto_eat=False,
                 line_detector="ai",
                 line_segmenter=_FakeEmptySeg(),
+                tile_segmenter=_FakeEmptyTileSeg(),
             )
         self.assertFalse(res.succeeded)
         self.assertEqual(res.stop_reason, "no_start_line")
@@ -1015,13 +1066,15 @@ class AiLineDetectorOptionTests(unittest.TestCase):
         self.assertEqual(metrics.get("seg_backend"), "dml")
         self.assertIsNotNone(metrics.get("observe_ms_p50"))
         self.assertIsNone(tcl._ai_segmenter)
+        self.assertIsNone(tcl._ai_tile_segmenter)
 
-        # 2) AI mode when model unavailable -> records seg_backend="ai_fallback_cv" and logs fallback
+        # 2) AI mode when models unavailable -> records seg_backend="ai_fallback_cv" and logs fallback
         world2 = _line_world({(0, 0): "chop"}, {})
         with (
             telemetry_scope() as metrics2,
             patch("maapetit.agent.action.tree_chopping_line_route.ensure_axe_equipped", return_value=True),
             patch("maapetit.agent.inland_ai.get_inland_segmenter", return_value=None),
+            patch("maapetit.agent.chop_tile_ai.get_chop_tile_segmenter", return_value=None),
         ):
             run_line_route(
                 world2,
@@ -1033,9 +1086,115 @@ class AiLineDetectorOptionTests(unittest.TestCase):
             )
         self.assertEqual(metrics2.get("line_detector"), "ai")
         self.assertEqual(metrics2.get("seg_backend"), "ai_fallback_cv")
-        self.assertTrue(any("回退" in m for m in world2.logs), world2.logs)
+        self.assertTrue(any("白线识别已自动回退" in m for m in world2.logs), world2.logs)
+        self.assertTrue(any("砍树点识别已自动回退" in m for m in world2.logs), world2.logs)
         self.assertIsNone(tcl._ai_segmenter)
+        self.assertIsNone(tcl._ai_tile_segmenter)
+
+    def test_ai_tile_segmenter_cache_hud_dusk_partial_and_fallback(self) -> None:
+        from maapetit.agent.chop_tile_ai import ChopTileSegResult
+        from maapetit.agent.inland_ai import InlandSegResult
+        from maapetit.agent.tree_chopping_line import (
+            LineLight,
+            observe_line_route,
+            set_line_light,
+            set_line_segmenter,
+            set_tile_segmenter,
+        )
+
+        # Solid dark frame (classic CV sees zero line and zero sand tiles).
+        frame = np.full((720, 1280, 3), 24, dtype=np.uint8)
+        line_mask = np.zeros((720, 1280), dtype=np.uint8)
+        line_mask[100:680, 632:648] = 255
+        empty_mask = np.zeros((720, 1280), dtype=np.uint8)
+
+        # AI chop-tile mask puts:
+        # 1) a dusk partial tile (~720 px, 24x30) on the west side within TASK_SIDE_DX
+        # 2) a whole tile (~2400 px, 60x40) on the east side within TASK_SIDE_DX
+        # 3) a fake blob inside the top-left HUD (must be stripped)
+        # 4) a fake blob far right at x=1000..1060 (outside TASK_SIDE_DX, must be ignored)
+        tile_mask = np.zeros((720, 1280), dtype=np.uint8)
+        tile_mask[380:410, 530:554] = 255  # west partial (720 px, dy < 80)
+        tile_mask[440:480, 710:770] = 255  # east whole (2400 px)
+        tile_mask[20:70, 20:90] = 255  # HUD region
+        tile_mask[420:460, 1000:1060] = 255  # parallel lane outside TASK_SIDE_DX
+
+        class _FakeLineSeg:
+            def __init__(self, mask):
+                self._mask = mask
+
+            def segment(self, _bgr):
+                return InlandSegResult(
+                    white_line_mask=self._mask,
+                    water_mask=empty_mask,
+                    white_line_px=int(np.count_nonzero(self._mask)),
+                    water_px=0,
+                    soil_mask=empty_mask,
+                    soil_px=0,
+                )
+
+        class _FakeTileSeg:
+            def __init__(self, mask):
+                self._mask = mask
+                self.calls = 0
+
+            def segment(self, _bgr):
+                self.calls += 1
+                if self._mask is None:
+                    return None
+                return ChopTileSegResult(tile_mask=self._mask, tile_px=int(np.count_nonzero(self._mask)))
+
+        prev_light = LineLight()
+        try:
+            # 1) When no line is found, tile segmenter must not be invoked.
+            tile_seg_empty = _FakeTileSeg(tile_mask)
+            set_line_segmenter(_FakeLineSeg(empty_mask))
+            set_tile_segmenter(tile_seg_empty)
+            self.assertEqual(observe_line_route(frame).line_px, 0)
+            self.assertEqual(tile_seg_empty.calls, 0)
+
+            # 2) At dusk, AI accepts both the dusk partial tile (west) and whole tile (east),
+            #    while filtering HUD and out-of-corridor blobs.
+            set_line_light(LineLight(sun=0.0, dusk=True))
+            tile_seg = _FakeTileSeg(tile_mask)
+            set_line_segmenter(_FakeLineSeg(line_mask))
+            set_tile_segmenter(tile_seg)
+            view = observe_line_route(frame)
+            self.assertEqual(tile_seg.calls, 1)
+            self.assertEqual(sorted(t.side for t in view.tiles), ["east", "west"])
+            # Second call hits scene cache without re-running tile segmenter.
+            observe_line_route(frame)
+            self.assertEqual(tile_seg.calls, 1)
+
+            # 3) If segment() returns None, falls back cleanly to classic CV (0 tiles on dark frame).
+            set_tile_segmenter(_FakeTileSeg(None))
+            self.assertEqual(observe_line_route(frame).tiles, ())
+        finally:
+            set_line_light(prev_light)
+            set_line_segmenter(None)
+            set_tile_segmenter(None)
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PartialTileTrustTests(unittest.TestCase):
+    def test_a_tile_piece_needs_a_second_sight_before_it_can_start_a_chop(self) -> None:
+        from maapetit.agent.action.tree_chopping_line_route import _SeenTile, _track_seen_tiles, _trusted_tiles
+        from maapetit.agent.tree_chopping_line import TASK_MIN_AREA_PX
+        from maapetit.agent.tree_chopping_vision import ForwardChopTile
+
+        def tile(dy: float, area: int) -> ForwardChopTile:
+            return ForwardChopTile((OX - 90.0, OY + dy), -90.0, dy, "west", area, OX - 120, OX - 60)
+
+        whole = tile(-10.0, TASK_MIN_AREA_PX + 500)
+        self.assertEqual(_trusted_tiles([whole], []), [whole])
+
+        seen: list[_SeenTile] = []
+        first = tile(-110.0, 700)
+        _track_seen_tiles(seen, [first], 0.0, [])
+        self.assertEqual(_trusted_tiles([first], seen), [])  # Once: a sand-coloured scrap as like as not.
+        second = tile(-10.0, 800)
+        _track_seen_tiles(seen, [second], 100.0, [])  # Walked 100 px: the same piece, now on the feet row.
+        self.assertEqual(_trusted_tiles([second], seen), [second])

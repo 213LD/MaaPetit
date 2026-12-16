@@ -551,6 +551,61 @@ class InlandSegmenterModelParityTest(unittest.TestCase):
         finally:
             seg_cv.close()
 
+    def test_bundled_chop_tile_seg_loads_and_matches_ort_and_cv2_dnn(self) -> None:
+        import cv2
+        from maapetit.agent import chop_tile_ai as chop_tile_ai_mod
+        from maapetit.agent import coastal_ai as coastal_ai_mod
+        from maapetit.agent import ort_ctypes as ort_mod
+
+        if not hasattr(cv2, "dnn"):
+            self.skipTest("requires OpenCV dnn module")
+        if not chop_tile_ai_mod.CHOP_TILE_SEG_MODEL_PATH.is_file():
+            self.skipTest("bundled chop_tile_seg.onnx not found")
+
+        rng = np.random.default_rng(42)
+        frame = rng.integers(0, 256, size=(720, 1280, 3), dtype=np.uint8)
+
+        seg_cv = chop_tile_ai_mod.ChopTileSegmenterAI(prefer_ort=False)
+        try:
+            self.assertTrue(seg_cv.ready)
+            self.assertEqual(seg_cv.backend, "opencv_dnn")
+            res_cv = seg_cv.segment(frame)
+            self.assertIsNotNone(res_cv)
+            assert res_cv is not None
+            self.assertEqual(res_cv.tile_mask.shape, (720, 1280))
+            self.assertIsNotNone(res_cv.soil_mask)
+            assert res_cv.soil_mask is not None
+            self.assertEqual(res_cv.soil_mask.shape, (720, 1280))
+
+            if ort_mod.find_onnxruntime_dll() is None:
+                return
+
+            seg_ort = chop_tile_ai_mod.ChopTileSegmenterAI(prefer_ort=True)
+            try:
+                self.assertTrue(seg_ort.ready)
+                self.assertEqual(seg_ort.backend, "onnxruntime")
+                small = cv2.resize(frame, (seg_ort.input_w, seg_ort.input_h), interpolation=cv2.INTER_AREA)
+                blob = cv2.dnn.blobFromImage(
+                    small, 1.0 / 255.0, (seg_ort.input_w, seg_ort.input_h), swapRB=True, crop=False
+                )
+                out_ort = coastal_ai_mod._infer_net(seg_ort._net, blob)
+                out_cv = coastal_ai_mod._infer_net(seg_cv._net, blob)
+                self.assertEqual(out_ort.shape, out_cv.shape)
+                self.assertEqual(out_ort.shape[1], 3)
+                is_cpu = getattr(seg_ort._net, "backend_device", "cpu") == "cpu"
+                if is_cpu:
+                    self.assertLess(float(np.max(np.abs(out_ort - out_cv))), 5e-4)
+                else:
+                    self.assertLess(float(np.max(np.abs(out_ort - out_cv))), 0.1)
+                    self.assertLess(float(np.mean(np.abs(out_ort - out_cv))), 0.02)
+                    self.assertTrue(
+                        np.array_equal(np.argmax(out_ort[0], axis=0), np.argmax(out_cv[0], axis=0))
+                    )
+            finally:
+                seg_ort.close()
+        finally:
+            seg_cv.close()
+
 
 if __name__ == "__main__":
     unittest.main()

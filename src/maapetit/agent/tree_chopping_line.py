@@ -89,6 +89,11 @@ LEG_SEARCH_HALF_W = 170  # Where the leg under the feet may be, from the screen 
 LEG_FIT_ROWS = (-360, 160)
 LEG_INLIER_PX = 7.0
 LEG_MIN_INLIER_ROWS = 14
+# Leg choice: a leg passing within this of the feet beats any further one, however many more rows it shows. With
+# the AI line a parallel road two tiles aside can show more rows than the player's own leg, half hidden by the
+# sprite and crowns (17:06 yellow-grass case: the leg 200 px aside won on rows alone). Off the line by more than
+# this (recentering reads up to ~120 px), the nearest leg still wins on the row score below.
+LEG_NEAR_PX = 100.0
 LEG_TRACK_TOL_PX = 14.0
 LEG_MAX_GAP_ROWS = 30  # Open (not under the sprite) rows without line before the leg counts as ended.
 LEG_MAX_START_GAP_ROWS = 110  # Open rows between the sprite and the first sight of the leg.
@@ -139,6 +144,17 @@ TASK_NIGHT_HUE_S_MIN = 20
 TASK_DUSK_STRIP_MAX_W = 40
 TASK_DUSK_STRIP_RATIO = 1.75
 TASK_MIN_AREA_PX = 1200
+# A crown drawn over a tile beside the road leaves only part of it (12-15 01:45 night run: four rows walked past with
+# 460-1060 px pieces showing, 28-56 px wide and 31-47 px tall). Beside the road such a piece still counts, flagged
+# partial (`area_px` under `TASK_MIN_AREA_PX`): the route waits for a second sight before stepping off for one.
+# Not at dusk: there the grey-pink rule relative to the road also takes stone-path cobbles, yellow grass and shaded
+# soil in pieces this size (case library: 57 such pieces across the dusk cases, no tile among them).
+TASK_PARTIAL_MIN_AREA_PX = 450
+TASK_PARTIAL_MIN_SIDE_PX = 22  # Narrower or flatter is a sliver of grass edge or flower, not a tile's corner.
+TASK_PARTIAL_MIN_FILL = 0.45  # Of its box: a tile's piece is a solid patch, not a ragged speckle.
+# Only ahead of and at the feet row, where the route still looks for tiles; further behind the pieces are lit
+# plaza stones and the like (12-12 21:03: two such ~670 px pieces 250 px behind the feet).
+TASK_PARTIAL_MAX_DY = 80.0
 # One tile shows at most ~90x70 px: a bigger blob is sunlit bare ground or sky the weaker-sun floor lets in.
 TASK_MAX_BOX_PX = (130, 100)
 TASK_SIDE_DX = (45.0, 170.0)  # A spur's center sits about one tile (100 px) beside the line.
@@ -422,14 +438,20 @@ class _LineScene:
 
     masks: tuple[Frame, Frame, Frame]
     light: LineLight
+    # The classic line mask when `masks` carries the AI one: chop tiles keep reading their road reference
+    # beside this narrower line (the AI ribbon takes in the line's glow and the road right beside it).
+    tile_line: Frame | None = None
+    # Optional AI chop-point mask (`ChopTileSegmenterAI`); `None` uses the classic HSV colour-window rules.
+    tile_mask: Frame | None = None
 
     @cached_property
     def view(self) -> LineRouteView:
-        return _observe_line_route(*self.masks, self.light)
+        return _observe_line_route(*self.masks, self.light, tile_line=self.tile_line, tile_mask=self.tile_mask)
 
 
 _LINE_CACHE: list[tuple[object, _LineScene]] = []
 _ai_segmenter: Any | None = None
+_ai_tile_segmenter: Any | None = None
 
 
 def set_line_segmenter(segmenter: Any | None) -> None:
@@ -439,6 +461,15 @@ def set_line_segmenter(segmenter: Any | None) -> None:
     """
     global _ai_segmenter
     _ai_segmenter = segmenter
+
+
+def set_tile_segmenter(segmenter: Any | None) -> None:
+    """Opt into an AI semantic segmenter (`chop_tile_seg.onnx`) for chop-point (原始沙土路) masks.
+
+    Pass `None` to restore the classic OpenCV HSV colour-window rules.
+    """
+    global _ai_tile_segmenter
+    _ai_tile_segmenter = segmenter
 
 
 def _filter_line_components(mask: Frame) -> Frame:
@@ -453,21 +484,21 @@ def _filter_line_components(mask: Frame) -> Frame:
     return out
 
 
-def _segment_line_route_with_ai(frame: Frame, light: LineLight, segmenter: Any) -> tuple[Frame, Frame, Frame]:
+def _segment_line_route_with_ai(
+    frame: Frame, light: LineLight, segmenter: Any
+) -> tuple[tuple[Frame, Frame, Frame], Frame | None]:
+    """`(line, soil, hsv)` with the AI line added to the classic one, and the classic line alone for chop tiles.
+
+    The AI line alone misses what the classic reading holds (case library: short stretches between crowns and
+    beside the feet, so a road going on read as its end), while it keeps lines the classic colour windows lose
+    to the light. Together the route sees both; soil stays the classic mask the chop-tile rules were measured on.
+    """
+    cv_line, soil, hsv = _segment_line_route_uncached(frame, light)
     seg_res = segmenter.segment(frame)
     if seg_res is None:
-        return _segment_line_route_uncached(frame, light)
-    h, w = frame.shape[:2]
-    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-    line = _filter_line_components(seg_res.white_line_mask)
-    soil_raw = getattr(seg_res, "soil_mask", None)
-    soil_px = int(getattr(seg_res, "soil_px", 0) or 0)
-    if soil_raw is not None and soil_px >= 600:
-        soil = (soil_raw > 0).astype(np.uint8) * 255
-        soil[build_chop_hud_mask(h, w) > 0] = 0
-    else:
-        _, soil, _ = _segment_line_route_uncached(frame, light)
-    return line, soil, hsv
+        return (cv_line, soil, hsv), None
+    line = _filter_line_components(cv2.bitwise_or(cv_line, seg_res.white_line_mask))
+    return (line, soil, hsv), cv_line
 
 
 def segment_line_route(frame: Frame) -> tuple[Frame, Frame, Frame]:
@@ -478,19 +509,34 @@ def segment_line_route(frame: Frame) -> tuple[Frame, Frame, Frame]:
 def _line_scene(frame: Frame) -> _LineScene:
     light = _light
     seg = _ai_segmenter
+    tile_seg = _ai_tile_segmenter
     seg_tag = 0 if seg is None else id(seg)
+    tile_seg_tag = 0 if tile_seg is None else id(tile_seg)
     try:
-        key = (frame.shape, frame.dtype.str, zlib.crc32(np.ascontiguousarray(frame)), light, seg_tag)
+        key = (frame.shape, frame.dtype.str, zlib.crc32(np.ascontiguousarray(frame)), light, seg_tag, tile_seg_tag)
     except Exception:
         key = None
     if key is not None:
         for cached_key, cached in _LINE_CACHE:
             if cached_key == key:
                 return cached
-    masks = _segment_line_route_with_ai(frame, light, seg) if seg is not None else _segment_line_route_uncached(frame, light)
-    for m in masks:
+    tile_line: Frame | None = None
+    if seg is not None:
+        masks, tile_line = _segment_line_route_with_ai(frame, light, seg)
+    else:
+        masks = _segment_line_route_uncached(frame, light)
+    tile_mask: Frame | None = None
+    if tile_seg is not None and int(np.count_nonzero(masks[0])) > 0:
+        tile_res = tile_seg.segment(frame)
+        if tile_res is not None:
+            tile_mask = tile_res.tile_mask.copy()
+    for m in (
+        *masks,
+        *(() if tile_line is None else (tile_line,)),
+        *(() if tile_mask is None else (tile_mask,)),
+    ):
         m.flags.writeable = False
-    out = _LineScene(masks, light)
+    out = _LineScene(masks, light, tile_line, tile_mask)
     if key is not None:
         _LINE_CACHE.insert(0, (key, out))
         del _LINE_CACHE[4:]
@@ -701,7 +747,7 @@ def _fit_leg(points: list[tuple[int, float]], ox: int, oy: int) -> tuple[float, 
             cnt = int(np.count_nonzero(inl))
             if cnt < LEG_MIN_INLIER_ROWS:
                 continue
-            score = cnt - abs(a - float(ox)) / 20.0
+            score = cnt - abs(a - float(ox)) / 20.0 + (1000.0 if abs(a - float(ox)) <= LEG_NEAR_PX else 0.0)
             if best is None or score > best[3]:
                 best = (a, b, cnt, score)
     if best is None:
@@ -759,8 +805,17 @@ def observe_line_route(frame: Frame) -> LineRouteView:
     return _line_scene(frame).view
 
 
-def _observe_line_route(line: Frame, soil: Frame, hsv: Frame, light: LineLight) -> LineRouteView:
+def _observe_line_route(
+    line: Frame,
+    soil: Frame,
+    hsv: Frame,
+    light: LineLight,
+    *,
+    tile_line: Frame | None = None,
+    tile_mask: Frame | None = None,
+) -> LineRouteView:
     h, w = line.shape[:2]
+    tl_mask = line if tile_line is None else tile_line
     ox, oy = PLAYER_TILE_CENTER_XY
     line_px = int(np.count_nonzero(line))
     lighting = "dusk" if light.dusk else line_lighting(hsv, line)
@@ -786,7 +841,7 @@ def _observe_line_route(line: Frame, soil: Frame, hsv: Frame, light: LineLight) 
     fit = _fit_leg(points, ox, oy)
     if fit is None:
         branches = _find_branches(visible, None, oy, sx0, sx1, sy0, sy1)
-        tiles = _task_tiles(hsv, lighting, light, soil, line, None)
+        tiles = _task_tiles(hsv, lighting, light, soil, tl_mask, None, tile_mask=tile_mask)
         # Just turned onto a leg whose near part the sprite covers and a crown the rest: the line straight up
         # the player's column further on still says it goes on.
         resume = _resume_ahead(visible, lambda y: float(ox), oy, sy0 - 1, 0.0)
@@ -913,7 +968,7 @@ def _observe_line_route(line: Frame, soil: Frame, hsv: Frame, light: LineLight) 
         line_px=line_px,
         under_feet=under_feet,
         lighting=lighting,
-        tiles=_task_tiles(hsv, lighting, light, soil, line, leg_x),
+        tiles=_task_tiles(hsv, lighting, light, soil, tl_mask, leg_x, tile_mask=tile_mask),
         leg_rows=int(leg_rows),
         gap_behind_px=None if first_below is None else float(first_below - oy),
         behind_capped=behind_capped,
@@ -983,18 +1038,45 @@ def _soil_sv_near(hsv: Frame, soil: Frame, line: Frame, leg_x) -> tuple[float, f
 
 
 def _task_tiles(
-    hsv: Frame, lighting: str, light: LineLight, soil: Frame, line: Frame, leg_x
+    hsv: Frame,
+    lighting: str,
+    light: LineLight,
+    soil: Frame,
+    line: Frame,
+    leg_x,
+    *,
+    tile_mask: Frame | None = None,
 ) -> tuple[ForwardChopTile, ...]:
+    h, w = hsv.shape[:2]
     ox, oy = PLAYER_TILE_CENTER_XY
-    soil_sv = _soil_sv_near(hsv, soil, line, leg_x) if light.dusk else None
-    mask, windowed = _task_masks(hsv, lighting, light, soil_sv)
+    using_ai = tile_mask is not None
+    if tile_mask is not None:
+        ai_m = (
+            tile_mask
+            if tile_mask.shape[:2] == (h, w)
+            else cv2.resize(tile_mask, (w, h), interpolation=cv2.INTER_NEAREST)
+        )
+        mask = (ai_m > 0).astype(np.uint8) * 255
+        mask[build_chop_hud_mask(h, w) > 0] = 0
+        mask[build_player_sprite_mask(h, w) > 0] = 0
+        windowed: MaskBool | None = None
+    else:
+        soil_sv = _soil_sv_near(hsv, soil, line, leg_x) if light.dusk else None
+        mask, windowed = _task_masks(hsv, lighting, light, soil_sv)
     n, labels, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
     out: list[ForwardChopTile] = []
     for i in range(1, n):
         area = int(stats[i, 4])
-        if area < TASK_MIN_AREA_PX or stats[i, 2] > TASK_MAX_BOX_PX[0] or stats[i, 3] > TASK_MAX_BOX_PX[1]:
+        if area < TASK_PARTIAL_MIN_AREA_PX or stats[i, 2] > TASK_MAX_BOX_PX[0] or stats[i, 3] > TASK_MAX_BOX_PX[1]:
             continue
-        if lighting in ("night", "dusk"):
+        partial = area < TASK_MIN_AREA_PX
+        if partial and (
+            (not using_ai and lighting == "dusk")
+            or min(int(stats[i, 2]), int(stats[i, 3])) < TASK_PARTIAL_MIN_SIDE_PX
+            or area < TASK_PARTIAL_MIN_FILL * int(stats[i, 2]) * int(stats[i, 3])
+        ):
+            continue
+        if not using_ai and lighting in ("night", "dusk"):
             bx, by, bw, bh = (int(v) for v in stats[i, :4])
             blob = labels[by : by + bh, bx : bx + bw] == i
             px = hsv[by : by + bh, bx : bx + bw][blob]
@@ -1002,12 +1084,19 @@ def _task_tiles(
             if 2 * tinted.size >= area and TASK_NIGHT_COOL_H[0] <= float(np.median(tinted)) <= TASK_NIGHT_COOL_H[1]:
                 continue  # Paving or cobbles, not sand.
             if lighting == "dusk" and bw <= TASK_DUSK_STRIP_MAX_W and bh >= TASK_DUSK_STRIP_RATIO * bw:
-                if 2 * int(np.count_nonzero(windowed[by : by + bh, bx : bx + bw][blob])) < area:
+                if (
+                    windowed is not None
+                    and 2 * int(np.count_nonzero(windowed[by : by + bh, bx : bx + bw][blob])) < area
+                ):
                     continue  # The dark middle of a stone path, not a tile.
         cx, cy = float(cents[i][0]), float(cents[i][1])
+        if partial and cy - float(oy) > TASK_PARTIAL_MAX_DY:
+            continue
         x_line = leg_x(cy) if leg_x is not None else float(ox)
         off = cx - x_line
         if abs(off) <= TASK_INLINE_DX:
+            if partial:
+                continue  # On the road itself only a whole tile counts (a piece there is sunlit soil or a prop).
             side = "ahead" if cy < oy - 0.5 * GRID_STEP_Y else "center"
         elif TASK_SIDE_DX[0] <= abs(off) <= TASK_SIDE_DX[1]:
             side = "west" if off < 0 else "east"
