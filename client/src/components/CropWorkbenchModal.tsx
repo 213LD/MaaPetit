@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useSaveWorkbenchProgress } from '@/hooks/useSaveWorkbenchProgress';
+import { AlbumControls } from './handbook/AlbumControls';
 import clsx from 'clsx';
 import { SelectDropdown } from './ui/SelectDropdown';
 import {
@@ -412,6 +413,7 @@ export function CropWorkbenchModal({
                 current={ownedFruits.size}
                 total={totalFruitsCount}
               />
+              <AlbumControls />
             </div>
           </header>
           {backBanner && (

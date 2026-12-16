@@ -1,0 +1,568 @@
+"""Collect unlocked handbook names from 万象收藏 in memory; the client merges progress.
+
+Based on the prototype by @BDDTLEG1, refactored for current MaaPetit runtime paths,
+multi-aspect viewports (16:9, 16:10 fullscreen, 21:9 ultrawide), and selective section sync.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from concurrent.futures import Future, ThreadPoolExecutor
+import json
+import os
+import re
+from threading import Event, RLock
+import time
+from uuid import uuid4
+
+import cv2
+import numpy as np
+from maa.custom_action import CustomAction
+from maa.define import OCRResult
+
+from maapetit.agent.claim_assist import dismiss_encyclopedia_reward, has_reward_popup
+from maapetit.agent.client_config import parse_custom_param
+from maapetit.agent.daily.runtime import Runtime
+from maapetit.agent.game_view import GameViewport, REFERENCE_VIEWPORT
+from maapetit.agent.img_types import Frame
+from maapetit.agent.registration import agent_action
+from maapetit.agent.runtime_paths import data_directory
+from maapetit.agent.task_control import TaskStopped
+from maapetit.paths import app_root
+
+# duration (ms), settling time (s), swipe distance in uniform 1280-wide UI pixels
+SPEEDS = ((650, 1.0, 176), (500, 0.72, 176), (350, 0.42, 148), (200, 0.20, 108))
+STABLE_DELTA = 2.5
+# A mostly locked page can move by a full row with a low median difference.
+# Check its left-hand group markers before dropping a frame as a duplicate.
+BOUNDARY_REPEATS = 3
+MIN_OVERLAP_SCORE = 0.85
+
+# (section_key, zh_label, fallback_ref_x, fallback_ref_y, home_ocr_roi, tabs)
+# Each tab: (tab_key, zh_title_keyword, top_pill_ref_x_or_0)
+SECTIONS = (
+    (
+        "creature",
+        "生物",
+        602,
+        522,
+        (460, 440, 280, 160),
+        (("fish", "水生", 582), ("land", "陆地", 640), ("star", "海岸", 696)),
+    ),
+    (
+        "plant",
+        "植物",
+        588,
+        223,
+        (440, 150, 280, 160),
+        (("crop", "作物", 555), ("flower", "花", 612)),
+    ),
+    (
+        "dishes",
+        "菜肴",
+        998,
+        557,
+        (860, 470, 280, 170),
+        (("dishes", "菜肴", 0),),
+    ),
+)
+VALID_SECTION_KEYS = frozenset(section[0] for section in SECTIONS)
+TAB_LABELS = {
+    tab_key: tab_label
+    for _, _, _, _, _, tabs in SECTIONS
+    for tab_key, tab_label, _ in tabs
+}
+
+
+def album_sync_cache_path():
+    """Cache path aligned with Rust `get_app_data_dir()/cache/album-sync.json`."""
+    return data_directory(app_root()) / "cache" / "album-sync.json"
+
+
+def to_uniform_ui(frame: Frame, viewport: GameViewport | None = None) -> Frame:
+    """Restore uniform 1:1 1280-wide UI coordinates from normalized 1280x720 frames.
+
+    - 16:9 (`vertical_scale == 1`, `horizontal_scale == 1`): unchanged `1280x720`.
+    - 16:10 (`vertical_scale < 1`, e.g. 0.90): expands height to `1280x800` so vertical
+      row pitches (194/198), anchor circles (31x30), and glyph aspect ratios match 16:9.
+    - 21:9 (`horizontal_scale < 1`, e.g. 0.744): expands width back to `1280/horizontal_scale`
+      and crops the centred `1280x720` encyclopedia panel band.
+    """
+    vp = viewport or REFERENCE_VIEWPORT
+    h, w = frame.shape[:2]
+    if vp.horizontal_scale < 0.999:
+        expanded_w = max(w, int(round(w / vp.horizontal_scale)))
+        expanded = cv2.resize(frame, (expanded_w, h), interpolation=cv2.INTER_LINEAR)
+        left = max(0, (expanded_w - 1280) // 2)
+        return expanded[:, left : left + 1280]
+    if vp.vertical_scale < 0.999:
+        expanded_h = max(h, int(round(h / vp.vertical_scale)))
+        return cv2.resize(frame, (w, expanded_h), interpolation=cv2.INTER_LINEAR)
+    return frame
+
+
+def header_crop(norm_frame: Frame, viewport: GameViewport | None = None) -> Frame:
+    """Slice the top-left HUD title bar from a normalized 1280x720 frame.
+
+    Using the normalized frame with `vp.hud_roi(...)` keeps the header anchored on
+    the left screen edge on 21:9 ultrawide (where `to_uniform_ui()` crops the left
+    HUD margin away).
+    """
+    vp = viewport or REFERENCE_VIEWPORT
+    hx, hy, hw, hh = vp.hud_roi((10, 10, 250, 58))
+    vs = vp.vertical_scale
+    y0 = max(0, int(round(hy * vs)))
+    y1 = min(norm_frame.shape[0], max(y0 + 1, int(round((hy + hh) * vs))))
+    x0 = max(0, hx)
+    x1 = min(norm_frame.shape[1], max(x0 + 1, hx + hw))
+    return norm_frame[y0:y1, x0:x1].copy()
+
+
+def _is_windows_sharing_error(exc: OSError) -> bool:
+    if isinstance(exc, PermissionError):
+        return True
+    return getattr(exc, "winerror", None) in (5, 32)
+
+
+def difference(a: Frame, b: Frame) -> float:
+    bot = a.shape[0] - 110
+    span = bot - 100
+    rows = 30
+    trim = (span // rows) * rows
+    diff = cv2.absdiff(a[100 : 100 + trim, 90:1180, 1], b[100 : 100 + trim, 90:1180, 1])
+    return float(np.median(diff.reshape(rows, trim // rows, -1).mean(axis=(1, 2))))
+
+
+def unchanged(previous: Frame, current: Frame) -> bool:
+    if difference(previous, current) >= STABLE_DELTA:
+        return False
+    bot = previous.shape[0] - 110
+    markers = cv2.absdiff(previous[100:bot, 75:235, 1], current[100:bot, 75:235, 1])
+    return int(np.count_nonzero(markers > 60)) < 140
+
+
+def join_frames(frames: list[Frame]) -> Frame:
+    """Stitch sequential uniform-UI frames vertically via multi-band overlap matching."""
+    if not frames:
+        raise ValueError("未捕获到有效图鉴画面。")
+    h = frames[0].shape[0]
+    top_cut = 90
+    bot_cut = h - 110
+    max_shift = bot_cut - top_cut
+    tpl_h = 140
+    previous = frames[0]
+    strips = [previous[:bot_cut]]
+    for frame in frames[1:]:
+        best_score = -1.0
+        best_shift = 0
+        # Try bottom band first; fall back to an upper band if the bottom band is sparse/blank.
+        for tpl_bot in (bot_cut, bot_cut - 140):
+            tpl_top = tpl_bot - tpl_h
+            if tpl_top < top_cut:
+                continue
+            tpl = previous[tpl_top:tpl_bot, 90:1170]
+            if float(tpl.std()) < 3.5:
+                continue
+            scores = cv2.matchTemplate(
+                frame[top_cut:bot_cut, 90:1170],
+                tpl,
+                cv2.TM_CCOEFF_NORMED,
+            )
+            _, score, _, (_, y) = cv2.minMaxLoc(scores)
+            shift = (tpl_top - top_cut) - y
+            if score > best_score:
+                best_score, best_shift = float(score), int(shift)
+            if score >= 0.90 and 3 <= shift < max_shift:
+                break
+        if best_score < MIN_OVERLAP_SCORE or not 3 <= best_shift < max_shift:
+            raise ValueError("画面重叠不足，请降低拖动速度并保持默认分组。")
+        strips.append(frame[bot_cut - best_shift : bot_cut])
+        previous = frame
+    return np.vstack([*strips, previous[bot_cut:]])
+
+
+def nameplates(image: Frame, tab: str) -> Iterable[Frame]:
+    """Yield cropped nameplate patches for every unlocked slot in a stitched uniform-UI image."""
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    contours = cv2.findContours(
+        (gray[:, :118] < 120).astype("uint8"),
+        cv2.RETR_EXTERNAL,
+        cv2.CHAIN_APPROX_SIMPLE,
+    )[0]
+    raw_anchors = sorted(
+        y + 15
+        for x, y, w, h in map(cv2.boundingRect, contours)
+        if 77 <= x <= 83 and 27 <= w <= 34 and 27 <= h <= 34
+    )
+    anchors: list[int] = []
+    for anchor in raw_anchors:
+        if not anchors or anchor - anchors[-1] > 20:
+            anchors.append(anchor)
+    if not anchors:
+        raise ValueError("未找到图鉴分组，请使用默认分组并展开列表。")
+
+    creature = tab in ("fish", "land", "star")
+    columns = (167, 351, 535, 719, 903, 1087)
+    pitch = 194 if creature else 198
+    height = len(image)
+    for top, bottom in zip(
+        anchors, anchors[1:] + [height - (70 if creature else 0)]
+    ):
+        for y in range(top + 194, bottom - 20, pitch):
+            for x in columns[: 5 if tab == "crop" else 6]:
+                if creature:
+                    if (
+                        np.count_nonzero(gray[y - 13 : y + 14, x - 70 : x + 70] < 140)
+                        > 45
+                    ):
+                        yield image[max(0, y - 17) : min(height, y + 18), x - 85 : x + 85]
+                else:
+                    icon = image[max(0, y - 128) : max(0, y - 42), x - 60 : x + 60]
+                    if icon.size == 0:
+                        continue
+                    if (
+                        np.count_nonzero(
+                            cv2.cvtColor(icon, cv2.COLOR_BGR2HSV)[:, :, 1] > 70
+                        )
+                        >= 500
+                    ):
+                        z = y + (9 if tab == "dishes" else 0)
+                        yield image[max(0, z - 13) : min(height, z + 15), x - 90 : x + 90]
+
+
+def normalize_sections_param(raw: object) -> tuple[str, ...]:
+    if not isinstance(raw, (list, tuple)):
+        return tuple(section[0] for section in SECTIONS)
+    picked = [str(item) for item in raw if str(item) in VALID_SECTION_KEYS]
+    if not picked:
+        return tuple(section[0] for section in SECTIONS)
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for section in SECTIONS:
+        key = section[0]
+        if key in picked and key not in seen:
+            seen.add(key)
+            ordered.append(key)
+    return tuple(ordered)
+
+
+class Reader:
+    """Run OCR on supplied uniform-UI crops through a cloned agent context, without game input."""
+
+    def __init__(self, context):
+        self.context = context.clone()
+
+    def read_name(self, patch: Frame) -> str:
+        enlarged = cv2.resize(patch, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+        height, width = enlarged.shape[:2]
+        entry = "MaaPetit_Daily_OCR"
+        detail = self.context.run_recognition(
+            entry, enlarged, {entry: {"roi": [0, 0, width, height], "expected": [".*"]}}
+        )
+        if not detail:
+            return ""
+        return "".join(
+            str(hit.text) for hit in detail.filtered_results if isinstance(hit, OCRResult)
+        ).strip()
+
+    def read(self, tab: str, frames: list[Frame], cancelled: Event) -> list[str]:
+        names: list[str] = []
+        for patch in nameplates(join_frames(frames), tab):
+            if cancelled.is_set():
+                raise TaskStopped("已停止图鉴同步。")
+            names.append(self.read_name(patch))
+        return names
+
+
+class Scanner:
+    def __init__(
+        self,
+        rt: Runtime,
+        session: str,
+        speed: int,
+        section_keys: tuple[str, ...] | None = None,
+    ):
+        self.rt = rt
+        self.session = session
+        self.speed = speed
+        self.section_keys = section_keys or tuple(section[0] for section in SECTIONS)
+        self.lines: list[str] = []
+        self.results: dict[str, dict[str, object]] = {}
+        self.status = "running"
+        self.lock = RLock()
+        self.path = album_sync_cache_path()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    def recognize(
+        self,
+        reader: Reader,
+        tab: str,
+        frames: list[Frame],
+        cancelled: Event,
+        count: int,
+    ) -> None:
+        names = reader.read(tab, frames, cancelled)
+        with self.lock:
+            self.results[tab] = dict(count=count, names=names)
+            label = TAB_LABELS.get(tab, tab)
+            self.report(
+                f"{label} · 已缓存识别结果（识别 {len(names)} / 图鉴 {count}）",
+                critical=True,
+            )
+
+    def report(
+        self,
+        message: str,
+        *,
+        status: str | None = None,
+        critical: bool = False,
+    ) -> None:
+        with self.lock:
+            if status is not None:
+                self.status = status
+            self._publish(message, critical=critical or status is not None)
+
+    def _publish(self, message: str, *, critical: bool = False) -> None:
+        self.lines.append(message)
+        payload = json.dumps(
+            dict(
+                session=self.session,
+                status=self.status,
+                sections=list(self.section_keys),
+                lines=self.lines[-120:],
+                results=self.results,
+            ),
+            ensure_ascii=False,
+        )
+        temp = self.path.with_name(f"{self.path.name}.{os.getpid()}.{uuid4().hex[:8]}.tmp")
+        max_attempts = 10 if critical else 6
+        try:
+            temp.write_text(payload, encoding="utf8")
+            for attempt in range(max_attempts):
+                try:
+                    temp.replace(self.path)
+                    return
+                except OSError as exc:
+                    if not _is_windows_sharing_error(exc):
+                        raise
+                    if attempt + 1 < max_attempts:
+                        time.sleep(0.02 * (attempt + 1))
+                        continue
+                    if not critical:
+                        self.rt.log(f"图鉴同步进度写入被读取占用，已跳过本次刷新：{exc}", detail=True)
+                        return
+                    raise
+        finally:
+            try:
+                if temp.exists():
+                    temp.unlink()
+            except OSError:
+                pass
+
+    def check(self) -> None:
+        if self.rt.stopped:
+            raise TaskStopped("图鉴同步已停止。")
+
+    def _capture_uniform(self) -> tuple[Frame, Frame, GameViewport]:
+        norm = self.rt.capture()
+        vp = self.rt.viewport
+        return norm, to_uniform_ui(norm, vp), vp
+
+    def click(self, x: int, y: int) -> None:
+        self.check()
+        if not self.rt.click(x, y, post_delay=1.0):
+            raise RuntimeError("点击失败，请确认游戏窗口在前台。")
+
+    def _is_main_home(self) -> tuple[bool, Frame | None]:
+        for _ in range(3):
+            self.check()
+            frame = self.rt.capture()
+            if has_reward_popup(self.rt, frame):
+                dismiss_encyclopedia_reward(self.rt)
+                continue
+            hits = self.rt.ocr(roi=(0, 0, 340, 90), frame=frame, anchor="hud")
+            joined = "".join(hit.text for hit in hits)
+            if "万象收藏" in joined and "收藏值" not in joined:
+                return True, frame
+            self.rt.sleep(0.25)
+        return False, None
+
+    def _click_home_section(
+        self,
+        frame: Frame,
+        section: str,
+        fallback_x: int,
+        fallback_y: int,
+        ocr_roi: tuple[int, int, int, int],
+    ) -> None:
+        vp = self.rt.viewport
+        hit = self.rt.find_text(section, roi=ocr_roi, frame=frame)
+        if hit is not None:
+            cx, cy = hit.center
+            self.click(cx, cy)
+            return
+        self.click(vp.panel_x(fallback_x), int(round(fallback_y * vp.vertical_scale)))
+
+    def title(self) -> tuple[Frame, Frame, str, int]:
+        for _ in range(5):
+            self.check()
+            norm, uniform, _ = self._capture_uniform()
+            if has_reward_popup(self.rt, norm):
+                dismiss_encyclopedia_reward(self.rt)
+                continue
+            text = "".join(
+                h.text for h in self.rt.ocr(roi=(0, 0, 475, 85), frame=norm, anchor="hud")
+            )
+            count = re.search(r"(\d+)\s*/\s*(\d+)", text)
+            if count:
+                return norm, uniform, text, int(count[1])
+            self.rt.sleep(0.25)
+        raise ValueError("未识别到图鉴标题或进度，请确认游戏使用简体中文。")
+
+    def walk(
+        self,
+        norm_frame: Frame,
+        uniform_frame: Frame,
+        name: str,
+        down: bool,
+    ) -> tuple[Frame, Frame, list[Frame]]:
+        frames = [uniform_frame] if down else []
+        repeats = 0
+        header = header_crop(norm_frame, self.rt.viewport)
+        for step in range(65):
+            self.check()
+            vp = self.rt.viewport
+            duration, wait, distance = SPEEDS[self.speed]
+            swipe_x = vp.panel_x(810)
+            vs = vp.vertical_scale
+            start_y, end_y = (
+                (int(round(450 * vs)), int(round((450 - distance) * vs)))
+                if down
+                else (int(round(200 * vs)), int(round(515 * vs)))
+            )
+            if not self.rt.swipe(
+                swipe_x,
+                start_y,
+                swipe_x,
+                end_y,
+                duration_ms=duration,
+                end_hold_ms=60,
+                post_delay=wait,
+            ):
+                raise RuntimeError("拖动失败。")
+            prev_norm, prev, vp = self._capture_uniform()
+            best, candidate_norm, candidate = float("inf"), prev_norm, prev
+            for attempt in range(18):
+                self.check()
+                self.rt.sleep(0.15)
+                after_norm, after, vp = self._capture_uniform()
+                delta = difference(prev, after)
+                if delta < STABLE_DELTA:
+                    candidate_norm, candidate = after_norm, after
+                    break
+                if attempt >= 6 and delta < best:
+                    best, candidate_norm, candidate = delta, after_norm, after
+                if attempt == 11 and self.speed:
+                    self.speed -= 1
+                    self.report("检测到持续滚动，已自动降低速度。")
+                prev_norm, prev = after_norm, after
+            current_header = header_crop(candidate_norm, vp)
+            if (
+                current_header.shape != header.shape
+                or float(cv2.absdiff(header, current_header).mean()) > 20.0
+            ):
+                candidate_norm, candidate, label, _ = self.title()
+                if name not in label:
+                    raise ValueError("页面已切换，停止输入。")
+                header = header_crop(candidate_norm, self.rt.viewport)
+            if unchanged(uniform_frame, candidate):
+                repeats += 1
+            else:
+                repeats = 0
+                if down:
+                    frames.append(candidate)
+            norm_frame, uniform_frame = candidate_norm, candidate
+            if repeats == BOUNDARY_REPEATS:
+                return norm_frame, uniform_frame, frames
+            if step % 4 == 0:
+                self.report(f"{name} · {'下滑' if down else '回到顶部'} {step + 1}")
+        raise RuntimeError("未找到列表边界。")
+
+    @staticmethod
+    def _drain_finished_jobs(jobs: dict[str, Future[None]]) -> None:
+        for done_tab in [tab for tab, job in jobs.items() if job.done()]:
+            jobs.pop(done_tab).result()
+
+    def run(self) -> None:
+        self.report("正在连接万象收藏…")
+        cancelled = Event()
+        jobs: dict[str, Future[None]] = {}
+        active_sections = [s for s in SECTIONS if s[0] in self.section_keys]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            try:
+                reader = Reader(self.rt.context)
+                for idx, (sec_key, section, x, y, ocr_roi, tabs) in enumerate(active_sections):
+                    self.check()
+                    self._drain_finished_jobs(jobs)
+                    on_home, home_frame = self._is_main_home()
+                    if not on_home or home_frame is None:
+                        raise ValueError("请在游戏中打开万象收藏首页，保持默认分组。")
+                    self._click_home_section(home_frame, section, x, y, ocr_roi)
+                    norm, uniform, text, count = self.title()
+                    if section not in text:
+                        raise ValueError("无法进入" + section)
+                    for tab, name, button in tabs:
+                        self._drain_finished_jobs(jobs)
+                        if name not in text and button:
+                            vp = self.rt.viewport
+                            self.click(vp.panel_x(button), int(round(45 * vp.vertical_scale)))
+                            norm, uniform, text, count = self.title()
+                        if name not in text:
+                            raise ValueError("未识别到" + name)
+                        self.report(f"开始扫描 {name} · 已收集 {count}")
+                        norm, uniform, _ = self.walk(norm, uniform, name, False)
+                        norm, uniform, frames = self.walk(norm, uniform, name, True)
+                        jobs[tab] = pool.submit(
+                            self.recognize,
+                            reader,
+                            tab,
+                            frames,
+                            cancelled,
+                            count,
+                        )
+                        self.report(f"{name} · 已截取 {len(frames)} 屏，后台识别中")
+                    # Return to main encyclopedia home if another section follows
+                    if idx + 1 < len(active_sections):
+                        vp = self.rt.viewport
+                        self.click(vp.hud_x(1222), int(round(40 * vp.vertical_scale)))
+                for job in list(jobs.values()):
+                    while not job.done():
+                        self.check()
+                        self.rt.sleep(0.15)
+                    job.result()
+            finally:
+                cancelled.set()
+        self.check()
+        self.report("扫描完成，正在匹配手册。", status="succeeded")
+
+
+@agent_action("maapetit.album_sync")
+class AlbumSyncAction(CustomAction):
+    def run(self, context, argv):
+        params = parse_custom_param(argv.custom_action_param)
+        session = str(params.get("session", ""))
+        if not re.fullmatch(r"[a-f0-9]{32}", session):
+            return False
+        speed = max(0, min(3, int(params.get("speed", 1))))
+        section_keys = normalize_sections_param(params.get("sections"))
+        scanner = Scanner(Runtime(context), session, speed, section_keys=section_keys)
+        try:
+            scanner.run()
+            return True
+        except TaskStopped:
+            scanner.report("图鉴同步已停止。", status="stopped")
+            raise
+        except Exception as exc:
+            scanner.report(str(exc), status="failed")
+            scanner.rt.log(f"图鉴同步失败：{exc}")
+            return False

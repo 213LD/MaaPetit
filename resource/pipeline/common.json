@@ -1,4 +1,11 @@
 {
+  "MaaPetit_AlbumSync": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.album_sync",
+    "custom_action_param": {},
+    "timeout": 1200000
+  },
   "MaaPetit_Daily_Action": {
     "recognition": "DirectHit",
     "action": "DoNothing"

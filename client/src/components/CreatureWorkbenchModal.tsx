@@ -4,6 +4,7 @@ import clsx from 'clsx';
 import { SelectDropdown } from './ui/SelectDropdown';
 import { Check, Pin, RotateCcw, Target } from 'lucide-react';
 import { useHandbookProgress } from '@/hooks/useHandbookProgress';
+import { AlbumControls } from './handbook/AlbumControls';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { handbookName } from '@/utils/handbook';
 import {
@@ -520,6 +521,7 @@ export function CreatureWorkbenchModal({
               current={owned.size}
               total={creatures.length}
             />
+            <AlbumControls />
             {modeInHeader && modeChoice}
           </>
         ) : undefined

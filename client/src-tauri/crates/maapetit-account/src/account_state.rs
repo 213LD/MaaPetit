@@ -115,3 +115,74 @@ pub async fn get_account_state() -> Result<Value, String> {
         .await
         .map_err(|error| error.to_string())?
 }
+
+fn valid_album_sync_session(session: &str) -> bool {
+    session.len() == 32 && session.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn read_album_sync_from_dir(data_dir: &std::path::Path, session: &str) -> Result<Option<Value>, String> {
+    if !valid_album_sync_session(session) {
+        return Err("图鉴同步会话无效".into());
+    }
+    let path = data_dir.join("cache/album-sync.json");
+    let report = read_json(&path)?;
+    Ok(report.filter(|value| value["session"].as_str() == Some(session)))
+}
+
+/// 读取与当前会话匹配的万象收藏本地扫描缓存（桌面端与 Web API 共用）。
+pub async fn read_album_sync(session: String) -> Result<Option<Value>, String> {
+    tokio::task::spawn_blocking(move || {
+        if !valid_album_sync_session(&session) {
+            return Err("图鉴同步会话无效".into());
+        }
+        let data_dir = get_app_data_dir()?;
+        read_album_sync_from_dir(&data_dir, &session)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn album_sync_session_validation_requires_32_hex_chars() {
+        assert!(valid_album_sync_session("0123456789abcdef0123456789ABCDEF"));
+        assert!(!valid_album_sync_session(""));
+        assert!(!valid_album_sync_session("short"));
+        assert!(!valid_album_sync_session("../etc/passwd0123456789abcdef012"));
+        assert!(!valid_album_sync_session("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"));
+    }
+
+    #[test]
+    fn read_album_sync_filters_by_matching_session() {
+        let dir = std::env::temp_dir().join(format!(
+            "maapetit-album-sync-test-{}",
+            std::process::id()
+        ));
+        let cache_dir = dir.join("cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        let session = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+        let other = "00000000000000000000000000000000";
+        std::fs::write(
+            cache_dir.join("album-sync.json"),
+            serde_json::to_string(&json!({
+                "session": session,
+                "status": "succeeded",
+                "lines": ["done"],
+                "results": { "fish": { "count": 1, "names": ["草鱼"] } }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let matched = read_album_sync_from_dir(&dir, session).unwrap();
+        assert!(matched.is_some());
+        assert_eq!(matched.unwrap()["status"], "succeeded");
+        assert!(read_album_sync_from_dir(&dir, other).unwrap().is_none());
+        assert!(read_album_sync_from_dir(&dir, "bad").is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

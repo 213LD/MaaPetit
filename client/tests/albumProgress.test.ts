@@ -1,0 +1,347 @@
+import * as React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  commitAlbumSync,
+  planAlbumSync,
+  saveAlbum,
+  type AlbumResults,
+} from '@/utils/albumProgress';
+import { creatures } from '@/utils/handbookCreatures';
+import { CROP_CATALOG } from '@/utils/cropPlantingData';
+import { CUISINE_RECIPES } from '@/utils/cuisineRecipes';
+import { flowerTargets } from '@/utils/handbookFlowers';
+import { flowerKey, getFlowerIconName } from '@/utils/flowerHybrid';
+import {
+  useSaveWorkbenchProgress,
+  WORKBENCH_PROGRESS_RELOAD_EVENT,
+} from '@/hooks/useSaveWorkbenchProgress';
+import { makeWorkbenchDom } from './stubs/workbenchDom';
+
+class MemoryStorage implements Storage {
+  private readonly store = new Map<string, string>();
+  failOnKey: string | null = null;
+
+  get length() {
+    return this.store.size;
+  }
+
+  clear() {
+    this.store.clear();
+  }
+
+  getItem(key: string) {
+    return this.store.has(key) ? this.store.get(key)! : null;
+  }
+
+  key(index: number) {
+    return [...this.store.keys()][index] ?? null;
+  }
+
+  removeItem(key: string) {
+    this.store.delete(key);
+  }
+
+  setItem(key: string, value: string) {
+    if (this.failOnKey === key) {
+      throw new Error(`quota exceeded for ${key}`);
+    }
+    this.store.set(key, String(value));
+  }
+}
+
+const sampleFish = creatures.filter((c) => c.kind === 'fish').slice(0, 2);
+const sampleInsect = creatures.filter((c) => c.kind === 'insect').slice(0, 2);
+const sampleShore = creatures.filter((c) => c.kind === 'shore').slice(0, 2);
+const sampleCrop = CROP_CATALOG.flatMap((c) => c.fruits).slice(0, 2);
+const sampleFlower = [...flowerTargets.values()].slice(0, 2);
+const sampleDish = CUISINE_RECIPES.slice(0, 2);
+
+let storage: MemoryStorage;
+let events: string[];
+
+beforeEach(() => {
+  storage = new MemoryStorage();
+  events = [];
+  vi.stubGlobal('localStorage', storage);
+  const win = Object.assign(new EventTarget(), {});
+  win.addEventListener(WORKBENCH_PROGRESS_RELOAD_EVENT, (event) => {
+    events.push((event as CustomEvent<string>).detail);
+  });
+  vi.stubGlobal('window', win);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('albumProgress', () => {
+  it('merges all four storage groups incrementally and preserves existing manual entries', () => {
+    const existingCreature = creatures.find(
+      (c) =>
+        c.kind === 'fish' &&
+        !sampleFish.some((s) => s.id === c.id),
+    )!;
+    storage.setItem('maapetit-creature-owned-v1', JSON.stringify([existingCreature.id]));
+    storage.setItem('maapetit-crop-owned-v1', JSON.stringify([sampleCrop[1].id]));
+
+    const results: AlbumResults = {
+      fish: { count: 1, names: [sampleFish[0].names['zh-CN']] },
+      land: { count: 1, names: [sampleInsect[0].names['zh-CN']] },
+      star: { count: 1, names: [sampleShore[0].names['zh-CN']] },
+      crop: { count: 1, names: [sampleCrop[0].name] },
+      flower: {
+        count: 1,
+        names: [getFlowerIconName(sampleFlower[0].family, sampleFlower[0].color)],
+      },
+      dishes: { count: 1, names: [sampleDish[0].name] },
+    };
+
+    const plan = planAlbumSync(results, false);
+    expect(plan.partial).toBe(false);
+    expect(plan.totalRemoved).toBe(0);
+    expect(plan.totalUnmatched).toBe(0);
+    expect(plan.totalMatched).toBe(6);
+
+    const msg = commitAlbumSync(plan);
+    expect(msg).toBeTruthy();
+
+    const savedCreatures = JSON.parse(storage.getItem('maapetit-creature-owned-v1')!);
+    expect(savedCreatures).toContain(existingCreature.id);
+    expect(savedCreatures).toContain(sampleFish[0].id);
+    expect(savedCreatures).toContain(sampleInsect[0].id);
+    expect(savedCreatures).toContain(sampleShore[0].id);
+
+    const savedCrops = JSON.parse(storage.getItem('maapetit-crop-owned-v1')!);
+    expect(savedCrops).toEqual([sampleCrop[1].id, sampleCrop[0].id]);
+    expect(savedCrops.every((id: unknown) => typeof id === 'number')).toBe(true);
+
+    const savedFlowers = JSON.parse(storage.getItem('maapetit-flower-owned-v1')!);
+    expect(savedFlowers).toEqual([flowerKey(sampleFlower[0].family, sampleFlower[0].color)]);
+
+    const savedDishes = JSON.parse(storage.getItem('maapetit-cuisine-owned-v1')!);
+    expect(savedDishes).toEqual([sampleDish[0].id]);
+
+    expect(events).toEqual([
+      'maapetit-creature-owned-v1',
+      'maapetit-crop-owned-v1',
+      'maapetit-flower-owned-v1',
+      'maapetit-cuisine-owned-v1',
+    ]);
+  });
+
+  it('recovers OCR aliases, punctuation noise, and unique edit-distance-1 typos', () => {
+    const bitterling = creatures.find((c) => c.names['zh-CN'] === '彩石鳑鲏');
+    const rainbowMinnow = creatures.find((c) => c.names['zh-CN'] === '彩虹鱥');
+    const longDish = CUISINE_RECIPES.find((r) => r.name.length >= 4)!;
+    const oneCharTypo = longDish.name.slice(0, -1) + 'X';
+
+    const results: AlbumResults = {
+      fish: {
+        count: (bitterling ? 1 : 0) + (rainbowMinnow ? 1 : 0),
+        names: [
+          ...(bitterling ? [' 彩石·螃皱 '] : []),
+          ...(rainbowMinnow ? ['彩虹鱼'] : []),
+        ],
+      },
+      dishes: {
+        count: 1,
+        names: [oneCharTypo],
+      },
+      flower: {
+        count: 1,
+        names: ['白马齿苋'],
+      },
+    };
+
+    const plan = planAlbumSync(results, false);
+    const fishSummary = plan.summaries.find((s) => s.tab === 'fish')!;
+    const dishSummary = plan.summaries.find((s) => s.tab === 'dishes')!;
+    const flowerSummary = plan.summaries.find((s) => s.tab === 'flower')!;
+
+    expect(fishSummary.matched).toBe(fishSummary.expected);
+    expect(dishSummary.matched).toBe(1);
+    expect(flowerSummary.matched).toBe(1);
+    expect(plan.totalUnmatched).toBe(0);
+  });
+
+  it('keeps matched items in incremental mode when some OCR names are unmatched', () => {
+    const results: AlbumResults = {
+      dishes: {
+        count: 2,
+        names: [sampleDish[0].name, '完全不存在的菜名XYZ'],
+      },
+    };
+
+    const plan = planAlbumSync(results, false);
+    expect(plan.totalMatched).toBe(1);
+    expect(plan.totalUnmatched).toBe(1);
+    expect(plan.summaries[0].unmatched).toEqual(['完全不存在的菜名XYZ']);
+
+    commitAlbumSync(plan);
+    expect(JSON.parse(storage.getItem('maapetit-cuisine-owned-v1')!)).toEqual([sampleDish[0].id]);
+  });
+
+  it('blocks overwrite mode on count mismatch and requires explicit confirmation for removals', () => {
+    storage.setItem('maapetit-cuisine-owned-v1', JSON.stringify([sampleDish[0].id, sampleDish[1].id]));
+
+    // Mismatch blocked in overwrite mode
+    expect(() =>
+      planAlbumSync(
+        {
+          dishes: { count: 2, names: [sampleDish[0].name] },
+        },
+        true,
+      ),
+    ).toThrow();
+
+    // Exact match removes sampleDish[1]
+    const validOverwrite: AlbumResults = {
+      dishes: { count: 1, names: [sampleDish[0].name] },
+    };
+    const plan = planAlbumSync(validOverwrite, true);
+    expect(plan.totalRemoved).toBe(1);
+
+    // Non-interactive helper refuses unconfirmed deletion
+    expect(() => saveAlbum(validOverwrite, true, false)).toThrow();
+    expect(JSON.parse(storage.getItem('maapetit-cuisine-owned-v1')!)).toEqual([
+      sampleDish[0].id,
+      sampleDish[1].id,
+    ]);
+
+    // Confirmed deletion succeeds
+    saveAlbum(validOverwrite, true, true);
+    expect(JSON.parse(storage.getItem('maapetit-cuisine-owned-v1')!)).toEqual([sampleDish[0].id]);
+  });
+
+  it('does not delete sibling creature tabs during partial creature scan in overwrite mode', () => {
+    storage.setItem(
+      'maapetit-creature-owned-v1',
+      JSON.stringify([sampleFish[0].id, sampleInsect[0].id]),
+    );
+
+    // Only fish tab was present (missing land/star): must NOT wipe insect entry
+    const plan = planAlbumSync(
+      {
+        fish: { count: 1, names: [sampleFish[1].names['zh-CN']] },
+      },
+      true,
+    );
+    expect(plan.totalRemoved).toBe(0);
+    commitAlbumSync(plan);
+
+    const saved = JSON.parse(storage.getItem('maapetit-creature-owned-v1')!);
+    expect(saved).toContain(sampleFish[0].id);
+    expect(saved).toContain(sampleFish[1].id);
+    expect(saved).toContain(sampleInsect[0].id);
+  });
+
+  it('disables fuzzy edit-distance-1 matching in strict overwrite mode', () => {
+    const longDish = CUISINE_RECIPES.find((r) => r.name.length >= 4)!;
+    const oneCharTypo = longDish.name.slice(0, -1) + 'X';
+
+    // Incremental mode still recovers unique 1-char OCR typo
+    const incrementalPlan = planAlbumSync({ dishes: { count: 1, names: [oneCharTypo] } }, false);
+    expect(incrementalPlan.summaries[0].matched).toBe(1);
+
+    // Overwrite mode rejects fuzzy match and blocks destructive replace on mismatch
+    expect(() => planAlbumSync({ dishes: { count: 1, names: [oneCharTypo] } }, true)).toThrow();
+  });
+
+  it('migrates legacy flower/recipe IDs and tolerates corrupted localStorage', () => {
+    // Legacy flower key 'daisy:champagne' migrates to 'daisy:pastel_pink'
+    // Legacy recipe ID '绵密麦奶' migrates to '绵绵麦奶'
+    storage.setItem('maapetit-flower-owned-v1', JSON.stringify(['daisy:champagne']));
+    storage.setItem('maapetit-cuisine-owned-v1', JSON.stringify(['绵密麦奶']));
+    storage.setItem('maapetit-crop-owned-v1', '{corrupted-json');
+
+    const pastelDaisy = [...flowerTargets.values()].find(
+      (item) => item.family === 'daisy' && item.color === 'pastel_pink',
+    )!;
+    const migratedDish = CUISINE_RECIPES.find((r) => r.id === '绵绵麦奶')!;
+
+    const plan = planAlbumSync(
+      {
+        flower: {
+          count: 1,
+          names: [getFlowerIconName(pastelDaisy.family, pastelDaisy.color)],
+        },
+        dishes: {
+          count: 1,
+          names: [migratedDish.name],
+        },
+        crop: {
+          count: 1,
+          names: [sampleCrop[0].name],
+        },
+      },
+      true,
+    );
+
+    // Migrated legacy IDs match scanned entries -> zero spurious removals!
+    expect(plan.totalRemoved).toBe(0);
+    // Corrupted crop storage was tolerated and replaced cleanly
+    commitAlbumSync(plan);
+    expect(JSON.parse(storage.getItem('maapetit-crop-owned-v1')!)).toEqual([sampleCrop[0].id]);
+  });
+
+  it('rolls back earlier storage writes atomically when a later key fails', () => {
+    storage.setItem('maapetit-crop-owned-v1', JSON.stringify([sampleCrop[1].id]));
+    storage.failOnKey = 'maapetit-cuisine-owned-v1';
+
+    const plan = planAlbumSync(
+      {
+        crop: { count: 1, names: [sampleCrop[0].name] },
+        dishes: { count: 1, names: [sampleDish[0].name] },
+      },
+      false,
+    );
+
+    expect(() => commitAlbumSync(plan)).toThrow('quota exceeded');
+    expect(JSON.parse(storage.getItem('maapetit-crop-owned-v1')!)).toEqual([sampleCrop[1].id]);
+    expect(storage.getItem('maapetit-cuisine-owned-v1')).toBeNull();
+    expect(events).toEqual([]);
+  });
+
+  it('hot-reloads open useSaveWorkbenchProgress consumers without writing stale data back', async () => {
+    const dom = makeWorkbenchDom();
+    vi.stubGlobal('React', React);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('document', dom.document);
+    vi.stubGlobal('window', dom.document.defaultView);
+
+    const setItemSpy = vi.spyOn(storage, 'setItem');
+    const load = () => new Set<string>(JSON.parse(storage.getItem('maapetit-cuisine-owned-v1') ?? '[]'));
+
+    let observed: string[] = [];
+    function Harness() {
+      const [owned, setOwned] = React.useState<Set<string>>(() => load());
+      observed = [...owned];
+      useSaveWorkbenchProgress(
+        'maapetit-cuisine-owned-v1',
+        owned,
+        true,
+        undefined,
+        { load, apply: setOwned },
+      );
+      return null;
+    }
+
+    const container = dom.document.body.appendChild(dom.document.createElement('div'));
+    const { createRoot } = await import('react-dom/client');
+    const root = createRoot(container as unknown as HTMLElement);
+
+    await React.act(async () => root.render(React.createElement(Harness)));
+    expect(observed).toEqual([]);
+    setItemSpy.mockClear();
+
+    await React.act(async () => {
+      saveAlbum({ dishes: { count: 1, names: [sampleDish[0].name] } }, false);
+    });
+
+    expect(observed).toEqual([sampleDish[0].id]);
+    // Only commitAlbumSync itself wrote localStorage; the hook did NOT trigger a redundant writeback.
+    expect(setItemSpy).toHaveBeenCalledTimes(1);
+
+    await React.act(async () => root.unmount());
+  });
+});

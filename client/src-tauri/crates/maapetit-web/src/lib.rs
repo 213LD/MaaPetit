@@ -502,6 +502,7 @@ protected_routes! {
     get "/runs" => project::history,
     get "/interface" => project::get_interface,
     get "/account-state" => account::get_account_state,
+    get "/album-sync" => account::read_album_sync,
     get "/redeem-codes" => account::get_redeem_codes_state,
     post "/redeem-codes/status" => account::set_redeem_code_status,
     get "/fishing-stats" => account::get_fishing_stats,

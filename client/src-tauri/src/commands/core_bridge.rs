@@ -99,6 +99,11 @@ pub async fn get_account_state() -> Result<Value, String> {
 }
 
 #[tauri::command]
+pub async fn read_album_sync(session: String) -> Result<Option<Value>, String> {
+    maapetit_account::read_album_sync(session).await
+}
+
+#[tauri::command]
 pub async fn get_redeem_codes_state(
     account_key: Option<String>,
     force_refresh: Option<bool>,

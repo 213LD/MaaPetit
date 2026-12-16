@@ -25,6 +25,7 @@ from maa.tasker import Tasker
 
 from maapetit.agent.log_rotation import configure_agent_log_rotation
 
+import maapetit.agent.action.album_sync
 import maapetit.agent.action.auto_recovery
 import maapetit.agent.action.bazaar_bridge_fishing
 import maapetit.agent.action.cast_aim_mapping

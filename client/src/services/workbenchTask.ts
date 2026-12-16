@@ -20,7 +20,19 @@ import { stopInstanceTasks, type RunCleanup } from './taskStopService';
 
 /** Borrow the game window for a single interactive task without touching the user's queue. */
 export async function runWorkbenchTask({
-  instanceId, taskName, label, entry, params, signal, onStarted, onSuccess, failureDetail, poll,
+  instanceId,
+  taskName,
+  label,
+  entry,
+  params,
+  signal,
+  allowWeb = false,
+  pollIntervalMs = 400,
+  onStarted,
+  onSuccess,
+  onError,
+  failureDetail,
+  poll,
 }: {
   instanceId: string;
   taskName: string;
@@ -28,8 +40,11 @@ export async function runWorkbenchTask({
   entry: string;
   params: Record<string, unknown>;
   signal: AbortSignal;
+  allowWeb?: boolean;
+  pollIntervalMs?: number;
   onStarted?: () => void;
   onSuccess?: () => Promise<void>;
+  onError?: (message: string, aborted: boolean) => void;
   failureDetail?: () => Promise<string>;
   poll?: () => Promise<void>;
 }) {
@@ -40,10 +55,14 @@ export async function runWorkbenchTask({
   let timer: number | undefined;
   const check = () => { if (signal.aborted) throw new Error(`${label}已停止`); };
   try {
-    if (!isTauri()) throw new Error(`请在桌面客户端${label}。`);
+    if (!allowWeb && !isTauri()) throw new Error(`请在桌面客户端${label}。`);
     const state = useAppStore.getState();
     const busy = `请等待当前任务结束后再${label}。`;
-    if (dailyWindowReserved() || state.instances.some((instance) => instance.isRunning)) throw new Error(busy);
+    const starting =
+      typeof document !== 'undefined' && document.documentElement?.dataset?.maapetitStarting === 'yes';
+    if (starting || dailyWindowReserved() || state.instances.some((instance) => instance.isRunning)) {
+      throw new Error(busy);
+    }
     const pi = state.projectInterface;
     const activeInstance = state.instances.find((item) => item.id === state.activeInstanceId);
     const preferredName = state.activeInstanceId
@@ -98,7 +117,7 @@ export async function runWorkbenchTask({
     ids.forEach((value) => state.registerTaskIdName(value, label));
     if (ids.length !== 1) throw new Error(`${label}提交失败。`);
     onStarted?.();
-    if (poll) timer = window.setInterval(() => void poll(), 400);
+    if (poll) timer = window.setInterval(() => void poll(), pollIntervalMs);
     const outcome = await waitForTaskResult(ids[0], { signal });
     cleanup = 'collect';
     check();
@@ -106,7 +125,9 @@ export async function runWorkbenchTask({
     if (onSuccess) await onSuccess();
     else if (!poll) toast.success(`${label}完成`);
   } catch (error) {
-    if (!signal.aborted) toast.error(String(error instanceof Error ? error.message : error));
+    const message = String(error instanceof Error ? error.message : error);
+    onError?.(message, signal.aborted);
+    if (!signal.aborted) toast.error(message);
   } finally {
     window.clearInterval(timer);
     try {
@@ -117,7 +138,7 @@ export async function runWorkbenchTask({
       toast.error(String(error instanceof Error ? error.message : error));
     }
     release?.();
-    if (runId) await focusWindow().catch(() => {});
+    if (runId && isTauri()) await focusWindow().catch(() => {});
     await poll?.();
   }
 }

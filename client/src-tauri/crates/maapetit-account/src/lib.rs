@@ -6,7 +6,7 @@ mod harvest_stats;
 mod redeem_codes;
 mod report_stats;
 
-pub use account_state::get_account_state;
+pub use account_state::{get_account_state, read_album_sync};
 pub use fishing_report::{fishing_report_stats, fishing_report_totals};
 pub use fishing_stats::{FishingRun, clear_fishing_stats, get_fishing_stats, track_fishing_run};
 pub use harvest_stats::{clear_harvest_stats, get_harvest_stats};
