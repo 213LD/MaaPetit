@@ -30,17 +30,18 @@ const FAST_RECHECK_COOLDOWN: Duration = Duration::from_secs(10);
 const FULL_RECHECK_COOLDOWN: Duration = Duration::from_secs(5);
 const FULL_EXPORT_REUSE_WINDOW: Duration = Duration::from_secs(30);
 
-/// Official Ed25519 public key (32 raw bytes) compiled directly into the binary.
-///
-/// Replace these 32 bytes with the production Ed25519 public key corresponding to
-/// the `INTEGRITY_SIGNING_KEY` secret in GitHub Actions:
-///   openssl genpkey -algorithm ED25519 -out integrity_private.pem
-///   openssl pkey -in integrity_private.pem -pubout -outform DER | tail -c 32 | xxd -i
+/// Official Ed25519 public key (32 raw bytes) compiled directly into the binary,
+/// paired with the `INTEGRITY_SIGNING_KEY` secret used by official release workflows.
 ///
 /// An all-zero key is intentionally rejected so builds without a configured official
 /// key report `unofficial_build`.
 #[cfg(not(debug_assertions))]
-const OFFICIAL_PUBLIC_KEY: [u8; 32] = [0u8; 32];
+const OFFICIAL_PUBLIC_KEY: [u8; 32] = [
+    0x64, 0x64, 0x27, 0xe6, 0x2c, 0xda, 0x91, 0xc8,
+    0x65, 0xbb, 0x2e, 0x5c, 0xe6, 0x83, 0x2f, 0xda,
+    0xb7, 0xd5, 0x42, 0xb7, 0x03, 0xfc, 0x99, 0x48,
+    0x82, 0xd0, 0x71, 0xd8, 0x6c, 0xa1, 0xb5, 0xf5,
+];
 
 // Inside watched directories, only runtime bytecode caches are ignored at arbitrary depth.
 // Top-level runtime-mutable directories (config, cache, logs, debug, debug_exports, assets, exports)
