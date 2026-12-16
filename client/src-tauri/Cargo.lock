@@ -3433,6 +3433,7 @@ dependencies = [
  "maapetit-telemetry",
  "maapetit-update",
  "maapetit-web",
+ "qrcode",
  "reqwest 0.12.28",
  "serde",
  "serde_json",

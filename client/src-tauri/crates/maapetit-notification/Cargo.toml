@@ -14,7 +14,7 @@ base64.workspace = true
 chrono.workspace = true
 getrandom = "0.2"
 log.workspace = true
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+qrcode.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 serde.workspace = true
 serde_json.workspace = true

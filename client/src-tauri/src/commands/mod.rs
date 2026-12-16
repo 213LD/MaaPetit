@@ -162,6 +162,7 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         system::get_os,
         system::get_system_info,
         system::pair_web,
+        system::render_pairing_qr,
         system::web_sessions,
         system::revoke_session,
         system::get_web_server_port,

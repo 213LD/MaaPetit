@@ -1,6 +1,6 @@
 # 桌面和浏览器的业务能力
 
-入口清单来自 [Tauri 注册表](src/lib.rs)、[HTTP 路由表](crates/maapetit-web/src/lib.rs) 和 [前端服务](../src/services)。当前列出 154 个 IPC 命令、72 个 HTTP 方法与路径组合以及 23 个服务模块。HTTP 路径省略 `/api` 前缀。每行按能力分组，同一行中的调用并不逐项对应。桌面可以把一项操作拆成多个系统调用，浏览器提交业务参数，由宿主决定路径和进程。
+入口清单来自 [Tauri 注册表](src/lib.rs)、[HTTP 路由表](crates/maapetit-web/src/lib.rs) 和 [前端服务](../src/services)。当前列出 155 个 IPC 命令、72 个 HTTP 方法与路径组合以及 23 个服务模块。HTTP 路径省略 `/api` 前缀。每行按能力分组，同一行中的调用并不逐项对应。桌面可以把一项操作拆成多个系统调用，浏览器提交业务参数，由宿主决定路径和进程。
 
 | 功能 | 客户端服务 | 宿主行为 |
 | --- | --- | --- |
@@ -71,7 +71,7 @@
 
 ### 服务与会话
 
-- IPC　`pair_web`、`web_sessions`、`revoke_session`、`get_web_server_port`、`get_web_server_info`
+- IPC　`pair_web`、`render_pairing_qr`、`web_sessions`、`revoke_session`、`get_web_server_port`、`get_web_server_info`
 - HTTP　`GET /ws`、`GET /heartbeat`、`GET /sessions`、`POST /sessions/revoke`、`DELETE /session`、`POST /session/pair`
 
 ### 设备与运行环境

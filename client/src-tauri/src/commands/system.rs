@@ -307,6 +307,92 @@ pub fn pair_web(web: State<'_, Web>) -> Result<String, String> {
         .ok_or_else(|| "Web server stopped".into())
 }
 
+/// Render an offline SVG data URL for a desktop `#pair=` QR code without network access.
+#[tauri::command]
+pub fn render_pairing_qr(url: String) -> Result<String, String> {
+    render_pairing_qr_data_url(&url)
+}
+
+fn is_supported_lan_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    !ip.is_loopback()
+        && !ip.is_unspecified()
+        && (ip.is_private()
+            || ip.is_link_local()
+            || (octets[0] == 100 && (64..=127).contains(&octets[1])))
+}
+
+fn validate_lan_ipv4_authority(authority: &str) -> Result<(), String> {
+    if authority.is_empty()
+        || !authority.is_ascii()
+        || authority.contains(['/', '\\', '?', '#', '@', '[', ']'])
+    {
+        return Err("Invalid pairing URL authority".into());
+    }
+    let (host, port) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    if host.is_empty() {
+        return Err("Invalid pairing URL host".into());
+    }
+    let ip: std::net::Ipv4Addr = host
+        .parse()
+        .map_err(|_| "Pairing URL host must be a LAN IPv4 address".to_string())?;
+    if !is_supported_lan_ipv4(ip) {
+        return Err("Pairing URL host must be a supported LAN IPv4 address".into());
+    }
+    if let Some(port_str) = port {
+        if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("Invalid pairing URL port".into());
+        }
+        let parsed: u16 = port_str
+            .parse()
+            .map_err(|_| "Invalid pairing URL port".to_string())?;
+        if parsed == 0 {
+            return Err("Pairing URL port must be 1..=65535".into());
+        }
+    }
+    Ok(())
+}
+
+fn render_pairing_qr_data_url(url: &str) -> Result<String, String> {
+    use base64::Engine;
+
+    if url.is_empty() || url.len() > 256 || !url.is_ascii() {
+        return Err("Invalid pairing URL length or encoding".into());
+    }
+    if url.chars().any(|ch| ch.is_control() || ch.is_whitespace() || ch == '\\') {
+        return Err("Invalid pairing URL characters".into());
+    }
+    let Some(rest) = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+    else {
+        return Err("Pairing URL must use http or https".into());
+    };
+    let Some((authority, code)) = rest.split_once("/#pair=") else {
+        return Err("Pairing URL must contain /#pair=".into());
+    };
+    validate_lan_ipv4_authority(authority)?;
+    if code.len() != 43
+        || !code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("Invalid pairing code in URL".into());
+    }
+    let svg = qrcode::QrCode::new(url.as_bytes())
+        .map_err(|e| format!("Failed to encode QR code: {e}"))?
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(220, 220)
+        .build();
+    Ok(format!(
+        "data:image/svg+xml;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(svg.as_bytes())
+    ))
+}
+
 /// Active paired browsers for the local settings page.
 #[tauri::command]
 pub fn web_sessions(web: State<'_, Web>) -> Result<maapetit_web::SessionSnapshot, String> {
@@ -325,4 +411,69 @@ pub fn revoke_session(web: State<'_, Web>, id: String) -> Result<(), String> {
         server.revoke(&id).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render_pairing_qr_data_url;
+    use base64::Engine;
+
+    #[test]
+    fn renders_offline_svg_for_valid_lan_pairing_url() {
+        let code = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk012345";
+        for valid in [
+            format!("http://192.168.1.50:12701/#pair={code}"),
+            format!("http://10.0.0.8:80/#pair={code}"),
+            format!("http://172.16.4.2:65535/#pair={code}"),
+            format!("http://100.64.1.2:12701/#pair={code}"),
+            format!("http://169.254.10.20:12701/#pair={code}"),
+            format!("https://192.168.1.50/#pair={code}"),
+        ] {
+            let data_url = render_pairing_qr_data_url(&valid).unwrap();
+            let encoded = data_url
+                .strip_prefix("data:image/svg+xml;base64,")
+                .expect("svg data url");
+            let svg = String::from_utf8(
+                base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .unwrap(),
+            )
+            .unwrap();
+            assert!(svg.contains("<svg"), "{valid}");
+            assert!(svg.contains("</svg>"), "{valid}");
+        }
+    }
+
+    #[test]
+    fn rejects_non_pairing_or_malformed_urls() {
+        let code = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk012345";
+        for invalid in [
+            String::new(),
+            format!("javascript:alert(1)/#pair={code}"),
+            format!("http://192.168.1.50:12701/?pair={code}"),
+            "http://192.168.1.50:12701/#pair=short".to_string(),
+            format!("http://192.168.1.50:12701/#pair={code}extra"),
+            format!("http://user@192.168.1.50:12701/#pair={code}"),
+            format!("http://192.168.1.50:12701/path/#pair={code}"),
+            format!("http://evil.com\\192.168.1.50:12701/#pair={code}"),
+            format!("http://:12701/#pair={code}"),
+            format!("http://192.168.1.50:0/#pair={code}"),
+            format!("http://192.168.1.50:65536/#pair={code}"),
+            format!("http://192.168.1.50:abc/#pair={code}"),
+            format!("http://192.168.1.50:12701:80/#pair={code}"),
+            format!("http://127.0.0.1:12701/#pair={code}"),
+            format!("http://127.0.0.2:12701/#pair={code}"),
+            format!("http://0.0.0.0:12701/#pair={code}"),
+            format!("http://8.8.8.8:12701/#pair={code}"),
+            format!("http://[::1]:12701/#pair={code}"),
+            format!("http://[::1/#pair={code}"),
+            format!("http://中文:12701/#pair={code}"),
+            format!("http://192.168.1.50:12701/#pair={code} bad"),
+        ] {
+            assert!(
+                render_pairing_qr_data_url(&invalid).is_err(),
+                "expected rejection for {invalid}"
+            );
+        }
+    }
 }

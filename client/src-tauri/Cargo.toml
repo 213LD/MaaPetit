@@ -49,6 +49,7 @@ futures-util = "0.3"
 libc = "0.2.180"
 log = "0.4"
 maa-framework = { version = "1.22.0", features = ["dynamic"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 regex = "1.10"
 reqwest = "0.12"
 ring = "0.17.14"
@@ -101,6 +102,7 @@ maapetit-telemetry.workspace = true
 maapetit-update.workspace = true
 maapetit-web.workspace = true
 base64.workspace = true
+qrcode.workspace = true
 maapetit-aggregator.workspace = true
 maapetit-core.workspace = true
 tauri = { version = "2", features = ["image-png", "image-ico", "tray-icon"] }

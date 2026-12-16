@@ -7,6 +7,10 @@ export interface DialogFrameProps {
   open: boolean;
   onClose: () => void;
   title: ReactNode;
+  /** Optional non-truncating inline metadata placed next to the title (e.g. expiry badge). */
+  headerMeta?: ReactNode;
+  /** Optional compact action controls placed immediately left of the close button. */
+  headerActions?: ReactNode;
   description?: ReactNode;
   children: ReactNode;
   /** Right-aligned action bar (conventionally `.mp-btn.mp-btn-sm` buttons). */
@@ -33,6 +37,8 @@ export function DialogFrame({
   open,
   onClose,
   title,
+  headerMeta,
+  headerActions,
   description,
   children,
   footer,
@@ -110,29 +116,37 @@ export function DialogFrame({
           )}
         >
           <div className="flex items-start justify-between gap-4 px-5 pt-4 pb-3 border-b border-border shrink-0">
-            <div className="min-w-0">
-              <h2
-                id={titleId}
-                className="text-[16px] font-semibold leading-6 text-text-primary truncate"
-              >
-                {title}
-              </h2>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
+                <h2
+                  id={titleId}
+                  className="text-[16px] font-semibold leading-6 text-text-primary truncate min-w-0"
+                >
+                  {title}
+                </h2>
+                {headerMeta && <div className="shrink-0">{headerMeta}</div>}
+              </div>
               {description && (
                 <p id={descriptionId} className="mt-1 text-xs leading-5 text-text-secondary">
                   {description}
                 </p>
               )}
             </div>
-            {!hideCloseButton && (
-              <button
-                type="button"
-                onClick={handleClose}
-                disabled={busy}
-                aria-label={closeLabel}
-                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                <X className="h-4 w-4" />
-              </button>
+            {(headerActions || !hideCloseButton) && (
+              <div className="flex items-center gap-1 shrink-0">
+                {headerActions}
+                {!hideCloseButton && (
+                  <button
+                    type="button"
+                    onClick={handleClose}
+                    disabled={busy}
+                    aria-label={closeLabel}
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
             )}
           </div>
 
