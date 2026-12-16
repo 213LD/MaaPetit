@@ -174,6 +174,8 @@ from maapetit.agent.tree_chopping_line import (
 PATROL_TICK_S: float = 0.12
 STEP_UNIT_S: float = 0.24
 FISH_CONFIRM_SETTLE_S: float = 0.12
+FLICK_CHAIN_INTERVAL_S = 0.075
+FLICK_CHAIN_MIN_WAIT_S = 0.036
 FISH_CONFIRM_MATCH_PX: float = 95.0
 RIPPLE_CHECK_AFTER_S: float = 1.0  # Start observing the float, not yet protecting the cast.
 RIPPLE_SPLASH_END_S: float = 1.35  # Only the first burst can be the landing splash.
@@ -921,9 +923,16 @@ def _confirm_inland_fish(
     *,
     target_quality: str,
     skip_zones: list[SkipZone],
+    chain_frame_at: float | None = None,
 ) -> tuple[FishShadow, Frame] | None:
     """Confirm a candidate fish shadow on a second settled frame without turning the camera."""
-    runtime.sleep(FISH_CONFIRM_SETTLE_S)
+    delay = FISH_CONFIRM_SETTLE_S
+    if chain_frame_at is not None:
+        # Already stationary after a catch. Count inference towards the frame interval,
+        # but still yield before capturing the confirmation frame on slow devices.
+        elapsed = max(0.0, task_time.monotonic() - chain_frame_at)
+        delay = max(FLICK_CHAIN_MIN_WAIT_S, FLICK_CHAIN_INTERVAL_S - elapsed)
+    runtime.sleep(delay)
     if runtime.stopped:
         return None
     frame2 = runtime.capture()
@@ -2143,9 +2152,12 @@ def _run_confirmed_school_session(
         patrol.restore_pitch_quick(runtime, adapter)
         if stop_ctrl.check(counters.catches) is not None or stop_ctrl.timed_stop() is not None:
             break
+        if chained >= MAX_CHAINED_SCHOOL_CATCHES:
+            break
         after_cap = runtime.capture()
         if after_cap is None:
             break
+        chain_frame_at = task_time.monotonic() if direct_first_move else None
         after_seg = segment_frame(after_cap)
         after_water = after_seg.water_mask if (after_seg is not None and after_seg.water_px >= 2000) else None
         nearby_ready = [
@@ -2166,6 +2178,7 @@ def _run_confirmed_school_session(
             detect_fish,
             target_quality=target_quality,
             skip_zones=skip_zones,
+            chain_frame_at=chain_frame_at,
         )
         if next_confirmed is None:
             break

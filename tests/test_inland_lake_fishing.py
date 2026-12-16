@@ -1036,6 +1036,44 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
         self.assertGreaterEqual(world.wx, 2.0)
         self.assertLessEqual(world.wy, -2.5)
 
+    def test_chain_rechecks_a_second_frame_and_stops_scanning_at_the_limit(self) -> None:
+        from ._fishing_fakes import FakeRuntime
+
+        fish = FishShadow(
+            cx=380, cy=330, area_px=900, peak_contrast=75, box=(350, 310, 60, 40),
+            dist_to_player=275, is_gold=False, source="ai_fish",
+        )
+        for flick, scan, delay in ((False, 0.025, 0.120), (True, 0.025, 0.050), (True, 0.150, 0.036)):
+            runtime = FakeRuntime()
+            with (
+                self.subTest(flick=flick, scan=scan),
+                patch.object(ilf, "MAX_CHAINED_SCHOOL_CATCHES", 2),
+                patch.object(ilf, "task_time") as clock,
+                patch.object(ilf, "_fish_confirmed_target", return_value=ilf._FishAttemptOutcome("caught")) as cast,
+                patch.object(runtime, "capture", wraps=runtime.capture) as capture,
+            ):
+                clock.monotonic.return_value = 1.0
+
+                def detect(_frame, _water):
+                    clock.monotonic.return_value += scan
+                    return [fish]
+
+                ilf._run_confirmed_school_session(
+                    runtime, None, SimpleNamespace(restore_pitch_quick=lambda *_: None),
+                    initial_target=fish, initial_frame=runtime.frames[0], water_mask=None, approach_shore=False,
+                    segment_frame=lambda _: None, plan_frame=None, detect_fish=lambda _: [fish],
+                    detect_fish_with_water=detect, c_vision=None, f_vision=None, detector=None, fd_vision=None,
+                    adaptive_tracker=None, stop_ctrl=SimpleNamespace(check=lambda _: None, timed_stop=lambda: None),
+                    net_guard=None, tracker=None, harvest_counts=None, counters=ilf._SessionCounters(), skip_zones=[],
+                    target_quality="all", verify_fish_before_release=True, predictive_lead=False, direct_first_move=flick,
+                    bite_timeout=20, reel_timeout=12, auto_eat=False, record_harvest=False,
+                    footprints_vision=None, footprints_state=None,
+                )
+                self.assertEqual(cast.call_count, 2)
+                self.assertEqual(capture.call_count, 2)
+                self.assertEqual(len(runtime.sleeps), 1)
+                self.assertAlmostEqual(runtime.sleeps[0], delay)
+
     def test_nearby_school_chaining_catches_two_fish_without_resuming_walk(self) -> None:
         cells = {(0, y): "path" for y in range(0, -6, -1)}
         world = _VirtualTileWorld(
