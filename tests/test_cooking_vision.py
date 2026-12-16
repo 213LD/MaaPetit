@@ -63,12 +63,31 @@ def _draw_quantity_bar(
     btn_left: int = 1052,
     btn_cy: int = 668,
     radius_y: int = 17,
+    knob_offset: int | None = None,
+    draw_fill_bar: bool = False,
+    fill_bar_half_h: int = 9,
+    draw_floating_bubble: bool = False,
 ) -> tuple[int, int]:
     """Draw a synthetic cooking quantity slider capsule with active or dimmed `+` button."""
     cx = btn_left - 66
     cy = btn_cy + 1
     # Dark capsule background behind slider + buttons
     cv2.rectangle(canvas, (cx - 255, cy - 22), (cx + 28, cy + 22), (48, 52, 56), -1)
+    if knob_offset is not None:
+        track_left = cx - 190
+        track_right = cx - 37
+        knob_cx = cx - knob_offset
+        # Dark slider groove (~19 px in 16:10, up to ~21 px in 16:9)
+        cv2.rectangle(canvas, (track_left, cy - fill_bar_half_h), (track_right, cy + fill_bar_half_h), (28, 34, 33), -1)
+        if draw_fill_bar and knob_cx > track_left:
+            cv2.rectangle(canvas, (track_left, cy - fill_bar_half_h), (knob_cx, cy + fill_bar_half_h), (87, 205, 251), -1)
+        if draw_floating_bubble:
+            # Floating quantity badge (~30 px above knob center)
+            cv2.rectangle(canvas, (knob_cx - 22, cy - 38), (knob_cx + 22, cy - 21), (87, 205, 251), -1)
+            cv2.rectangle(canvas, (knob_cx - 2, cy - 35), (knob_cx + 2, cy - 24), (45, 55, 65), -1)
+        # Orange circular slider knob (outer golden ring + inner amber core)
+        cv2.ellipse(canvas, (knob_cx, cy), (17, radius_y), 0, 0, 360, (87, 205, 251), -1)
+        cv2.ellipse(canvas, (knob_cx, cy), (7, max(4, radius_y - 10)), 0, 0, 360, (52, 160, 211), -1)
     if plus_enabled:
         cv2.ellipse(canvas, (cx, cy), (17, radius_y), 0, 0, 360, (238, 246, 248), -1)
         cross_color = (72, 78, 86)
@@ -1531,6 +1550,283 @@ class TestCookingVision(unittest.TestCase):
         self.assertEqual(res_off.rounds, 1)
         self.assertEqual(res_off.quantity_clicks, 0)
         self.assertGreater(rt_off.clicks[0][0], 1050)
+
+    def test_quantity_slider_knob_detection_ignores_bubble_and_fill_bar(self) -> None:
+        purple_bgr = tuple(int(c) for c in SLOT_SWATCH_PURPLE_BGR)
+
+        # 1. Qty=1 at left end with floating number bubble ~30 px above knob.
+        f_left = self._make_main_screen([purple_bgr, purple_bgr], enabled=True)
+        plus_pt = _draw_quantity_bar(
+            f_left,
+            plus_enabled=True,
+            knob_offset=187,
+            draw_floating_bubble=True,
+        )
+        plus = self.vision.detect_quantity_plus_button(f_left)
+        knob = self.vision.detect_quantity_slider_knob(f_left)
+        self.assertIsNotNone(plus)
+        self.assertIsNotNone(knob)
+        assert plus is not None and knob is not None
+        self.assertLessEqual(abs(knob.center[0] - (plus_pt[0] - 187)), 2)
+        self.assertLessEqual(abs(knob.center[1] - plus_pt[1]), 2)
+        self.assertLess(knob.drag_end[0], plus.box[0])
+        self.assertEqual(knob.drag_end[1], plus.click_point[1])
+
+        # 2. Qty=3 mid-track with an attached orange fill bar to the left (both 19 px and 21 px tall).
+        for fill_half_h in (9, 10):
+            f_mid = self._make_main_screen([purple_bgr, purple_bgr], enabled=True)
+            _draw_quantity_bar(
+                f_mid,
+                plus_enabled=True,
+                knob_offset=105,
+                draw_fill_bar=True,
+                fill_bar_half_h=fill_half_h,
+                draw_floating_bubble=True,
+            )
+            knob_mid = self.vision.detect_quantity_slider_knob(f_mid)
+            self.assertIsNotNone(knob_mid)
+            assert knob_mid is not None
+            self.assertLessEqual(abs(knob_mid.center[0] - (plus_pt[0] - 105)), 2)
+            self.assertLessEqual(abs(knob_mid.center[1] - plus_pt[1]), 2)
+
+        # 3. 16:10 vertically compressed knob (radius_y=15) also detected cleanly.
+        f_16_10 = self._make_main_screen([purple_bgr, purple_bgr], enabled=True)
+        _draw_quantity_bar(
+            f_16_10,
+            plus_enabled=True,
+            radius_y=15,
+            knob_offset=187,
+            draw_floating_bubble=True,
+        )
+        self.assertIsNotNone(self.vision.detect_quantity_slider_knob(f_16_10))
+
+        # 4. Dimmed `+` (MAX) or disabled `开始烹饪` or missing knob returns None.
+        f_max = self._make_main_screen([purple_bgr, purple_bgr], enabled=True)
+        _draw_quantity_bar(f_max, plus_enabled=False, knob_offset=37)
+        self.assertIsNone(self.vision.detect_quantity_slider_knob(f_max))
+
+        f_no_knob = self._make_main_screen([purple_bgr, purple_bgr], enabled=True)
+        _draw_quantity_bar(f_no_knob, plus_enabled=True)
+        self.assertIsNone(self.vision.detect_quantity_slider_knob(f_no_knob))
+
+    def test_auto_cook_loop_maximizes_batch_by_dragging_slider_knob(self) -> None:
+        class _SwipeRuntime(_FakeAutoCookRuntime):
+            def __init__(self, frames: list[np.ndarray]):
+                super().__init__(frames)
+                self.swipes: list[tuple[int, int, int, int]] = []
+                self.moves: list[tuple[int, int]] = []
+
+            def swipe(
+                self,
+                x1: int,
+                y1: int,
+                x2: int,
+                y2: int,
+                *,
+                duration_ms: int = 160,
+                end_hold_ms: int = 300,
+                post_delay: float = 0.0,
+                contact: int = 0,
+            ) -> bool:
+                del duration_ms, end_hold_ms, post_delay, contact
+                self.swipes.append((int(x1), int(y1), int(x2), int(y2)))
+                return True
+
+            def move(self, x: int, y: int) -> bool:
+                self.moves.append((int(x), int(y)))
+                return True
+
+        normal_bgr = tuple(int(c) for c in SLOT_SWATCH_NORMAL_BGR)
+        purple_bgr = tuple(int(c) for c in SLOT_SWATCH_PURPLE_BGR)
+        f_p_qty1 = self._make_main_screen([purple_bgr, purple_bgr], button_variant="hq")
+        plus_pt = _draw_quantity_bar(
+            f_p_qty1, plus_enabled=True, knob_offset=187, draw_floating_bubble=True
+        )
+        f_p_qty4 = self._make_main_screen([purple_bgr, purple_bgr], button_variant="hq")
+        _draw_quantity_bar(
+            f_p_qty4, plus_enabled=True, knob_offset=65, draw_fill_bar=True, draw_floating_bubble=True
+        )
+        f_p_max = self._make_main_screen([purple_bgr, purple_bgr], button_variant="hq")
+        _draw_quantity_bar(f_p_max, plus_enabled=False, knob_offset=37, draw_fill_bar=True)
+        f_modal = np.zeros((720, 1280, 3), dtype=np.uint8)
+        _draw_hq_modal(f_modal, self.hq_title_bgr, self.hq_cancel_bgr)
+        f_skip = self._make_skip_screen()
+        f_reward = self._make_reward_screen()
+        f_ins = self._make_main_screen([], enabled=False, button_variant="insufficient")
+
+        # Round 1: single slider drag jumps straight from qty=1 to 5x MAX (0 `+` clicks).
+        # Round 2: partial drag stops at qty=4, then cursor-safe `+` click finishes to MAX.
+        rt = _SwipeRuntime(
+            [
+                # Preflight
+                f_p_qty1,
+                # Round 1: frame1(qty=1) -> 1 drag -> frame1(MAX) -> frame2(MAX)
+                f_p_qty1,
+                f_p_max,
+                f_p_max,
+                # Round 1 post-click
+                f_modal,
+                f_skip,
+                f_reward,
+                f_p_qty1,
+                # Round 2: frame1(qty=1) -> 1 drag -> qty=4 -> 1 `+` click -> frame1(MAX) -> frame2(MAX)
+                f_p_qty1,
+                f_p_qty4,
+                f_p_max,
+                f_p_max,
+                # Round 2 post-click -> insufficient
+                f_modal,
+                f_skip,
+                f_reward,
+                f_ins,
+                f_ins,
+            ]
+        )
+        res = run_auto_cook_loop(
+            rt,
+            self.vision,
+            max_rounds=5,
+            max_quality="purple",
+            auto_max_batch=True,
+            settle_sec=0.0,
+            double_check_sec=0.0,
+            poll_sec=0.0,
+            hq_confirm_retry_sec=0.0,
+            quantity_click_delay_sec=0.0,
+        )
+        self.assertTrue(res.succeeded)
+        self.assertEqual(res.rounds, 2)
+        self.assertEqual(res.hq_confirms, 2)
+        self.assertEqual(res.quantity_clicks, 3)  # Round 1: 1 drag; Round 2: 1 drag + 1 `+` fallback
+        self.assertEqual(len(rt.swipes), 2)
+        for sx1, sy1, sx2, sy2 in rt.swipes:
+            self.assertLessEqual(abs(sx1 - (plus_pt[0] - 187)), 2)
+            self.assertLessEqual(abs(sy1 - plus_pt[1]), 2)
+            self.assertGreater(sx2, sx1 + 120)
+            self.assertLess(sx2, plus_pt[0] - 20)
+            self.assertEqual(sy2, plus_pt[1])
+        # Round 1 first click must be `开始烹饪` (no `+` click); cursor parked well left of `+`
+        # after each drag and after the Round 2 `+` fallback click.
+        self.assertGreater(rt.clicks[0][0], 1050)
+        self.assertEqual(len(rt.moves), 3)
+        for mx, my in rt.moves:
+            self.assertLess(mx, plus_pt[0] - 60)
+            self.assertEqual(my, plus_pt[1])
+
+        # Safety: if dragging the slider pulls a purple slot into a `blue`-capped run, abort before Start.
+        f_n_qty1 = self._make_main_screen([normal_bgr, normal_bgr])
+        _draw_quantity_bar(f_n_qty1, plus_enabled=True, knob_offset=187, draw_floating_bubble=True)
+        rt_block = _SwipeRuntime([f_n_qty1, f_n_qty1, f_p_max])
+        res_block = run_auto_cook_loop(
+            rt_block,
+            self.vision,
+            max_quality="blue",
+            auto_max_batch=True,
+            settle_sec=0.0,
+            double_check_sec=0.0,
+            poll_sec=0.0,
+            quantity_click_delay_sec=0.0,
+        )
+        self.assertTrue(res_block.succeeded)
+        self.assertEqual(res_block.rounds, 0)
+        self.assertEqual(res_block.quantity_clicks, 1)
+        self.assertEqual(res_block.stop_reason, "purple_slot")
+        self.assertEqual(len(rt_block.swipes), 1)
+        self.assertEqual(rt_block.clicks, [])
+
+    def test_auto_cook_plus_fallback_parks_cursor_to_avoid_occlusion(self) -> None:
+        """Regression for Issue #666: fallback `+` clicks must move the cursor off `+` before capturing."""
+        purple_bgr = tuple(int(c) for c in SLOT_SWATCH_PURPLE_BGR)
+        f_base_plus = self._make_main_screen([purple_bgr, purple_bgr], button_variant="hq")
+        plus_pt = _draw_quantity_bar(f_base_plus, plus_enabled=True)
+        f_base_max = self._make_main_screen([purple_bgr, purple_bgr], button_variant="hq")
+        _draw_quantity_bar(f_base_max, plus_enabled=False)
+        f_modal = np.zeros((720, 1280, 3), dtype=np.uint8)
+        _draw_hq_modal(f_modal, self.hq_title_bgr, self.hq_cancel_bgr)
+        f_skip = self._make_skip_screen()
+        f_reward = self._make_reward_screen()
+        f_ins = self._make_main_screen([], enabled=False, button_variant="insufficient")
+
+        class _CursorOccludingRuntime:
+            """Renders an opaque cursor on `+` whenever the pointer remains over `+`."""
+
+            def __init__(self) -> None:
+                self.stopped = False
+                self.qty = 1
+                self.cursor = (640, 360)
+                self.phase = "main"
+                self.clicks: list[tuple[int, int]] = []
+                self.moves: list[tuple[int, int]] = []
+                self.keys: list[int] = []
+                self.logs: list[str] = []
+
+            def capture(self) -> np.ndarray:
+                if self.phase == "modal":
+                    return f_modal
+                if self.phase == "skip":
+                    self.phase = "reward"
+                    return f_skip
+                if self.phase == "reward":
+                    self.phase = "done"
+                    return f_reward
+                if self.phase == "done":
+                    return f_ins
+                frame = (f_base_plus if self.qty < 5 else f_base_max).copy()
+                # Draw a realistic top-left-hotspot in-game cursor extending down-right from `self.cursor`.
+                cx, cy = self.cursor
+                cv2.rectangle(frame, (cx, cy), (cx + 26, cy + 28), (40, 160, 230), -1)
+                return frame
+
+            def click(self, x: int, y: int, *, post_delay: float = 0.0) -> bool:
+                del post_delay
+                self.cursor = (int(x), int(y))
+                self.clicks.append(self.cursor)
+                if self.phase == "main" and abs(x - plus_pt[0]) <= 18 and abs(y - plus_pt[1]) <= 18:
+                    self.qty = min(5, self.qty + 1)
+                elif self.phase == "main" and x > 1050:
+                    self.phase = "modal"
+                elif self.phase == "modal":
+                    self.phase = "skip"
+                return True
+
+            def move(self, x: int, y: int) -> bool:
+                self.cursor = (int(x), int(y))
+                self.moves.append(self.cursor)
+                return True
+
+            def press_key(self, target, *, post_delay: float = 0.0) -> bool:
+                del post_delay
+                self.keys.append(int(target))
+                return True
+
+            def sleep(self, seconds: float) -> None:
+                del seconds
+
+            def log(self, text: str, *, detail: bool = False, ui_text=None) -> None:
+                del detail, ui_text
+                self.logs.append(text)
+
+        rt = _CursorOccludingRuntime()
+        res = run_auto_cook_loop(
+            rt,
+            self.vision,
+            max_rounds=1,
+            max_quality="purple",
+            auto_max_batch=True,
+            settle_sec=0.0,
+            double_check_sec=0.0,
+            poll_sec=0.0,
+            hq_confirm_retry_sec=0.0,
+            quantity_click_delay_sec=0.0,
+        )
+        self.assertTrue(res.succeeded)
+        self.assertEqual(res.rounds, 1)
+        self.assertEqual(rt.qty, 5)
+        self.assertEqual(res.quantity_clicks, 4)
+        self.assertEqual(len(rt.moves), 4)
+        for mx, my in rt.moves:
+            self.assertLess(mx, plus_pt[0] - 60)
+            self.assertEqual(my, plus_pt[1])
 
 
 class TestCookingSkipMasksOnUltrawide(unittest.TestCase):

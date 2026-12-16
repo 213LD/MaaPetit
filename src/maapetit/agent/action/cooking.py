@@ -2,8 +2,9 @@
 
 Starts from the in-game cooking screen after the user has selected a recipe.
 When `auto_max_batch` is enabled (default), each round first raises the cooking
-quantity to the maximum available (up to 5x) by clicking the active `+` button
-until it dims, handling cases where the game resets the quantity back to 1
+quantity to the maximum available (up to 5x) by dragging the orange slider knob
+to the right end of the track (and falling back to cursor-safe `+` clicks until
+`+` dims), handling cases where the game resets the quantity back to 1
 (e.g. recipes using purple-quality ingredients) while still continuing cleanly
 when fewer than 5 portions remain.
 
@@ -70,6 +71,10 @@ STAGE2_COOLDOWN_SEC = 0.06
 MIRACLE_FEAST_PAUSE_SEC = 1.5
 QUANTITY_MAX_PLUS_CLICKS = 6
 QUANTITY_PLUS_CLICK_DELAY_SEC = 0.12
+QUANTITY_PLUS_CURSOR_PARK_DX = 84
+QUANTITY_SLIDER_DRAG_DURATION_MS = 180
+QUANTITY_SLIDER_DRAG_END_HOLD_MS = 80
+QUANTITY_SLIDER_MIN_DRAG_PX = 12
 DEFAULT_MIRACLE_FEAST_SCREENSHOT_DIR = Path("config/cooking_screenshots/miracle_feast")
 
 _QUALITY_SHORT_LABEL: dict[str, str] = {
@@ -127,6 +132,22 @@ def _dismiss_hq_warning(
         runtime.click(still_open.cancel_point[0], still_open.cancel_point[1], post_delay=0.35)
 
 
+def _park_cursor_away_from_plus(
+    runtime: Runtime,
+    plus_point: tuple[int, int],
+    *,
+    horizontal_scale: float = 1.0,
+) -> bool:
+    """Move the foreground cursor off `+` without clicking so hover/cursor never hides `+`."""
+    move_fn = getattr(runtime, "move", None)
+    if not callable(move_fn) or getattr(runtime, "allow_background", False) or runtime.stopped:
+        return False
+    scale = min(1.0, max(0.4, float(horizontal_scale)))
+    park_x = max(0, plus_point[0] - int(round(QUANTITY_PLUS_CURSOR_PARK_DX * scale)))
+    park_y = plus_point[1]
+    return bool(move_fn(park_x, park_y))
+
+
 def _maximize_batch_quantity(
     runtime: Runtime,
     vision: CookingVision,
@@ -136,30 +157,96 @@ def _maximize_batch_quantity(
     max_clicks: int = QUANTITY_MAX_PLUS_CLICKS,
     click_delay_sec: float = QUANTITY_PLUS_CLICK_DELAY_SEC,
 ) -> tuple[Frame, CookStartButton | None, int, HighQualityWarningHit | None]:
-    """Click the active quantity `+` button until disabled (5x MAX / max craftable) or cap reached."""
+    """Raise cooking quantity to MAX via one slider drag, falling back to cursor-safe `+` clicks."""
     cur_frame = frame
     cur_btn: CookStartButton | None = cook_btn
-    clicks_done = 0
-    for _ in range(max(0, max_clicks)):
+    actions_done = 0
+    budget = max(0, max_clicks)
+    delay = max(0.0, click_delay_sec)
+    if budget == 0 or runtime.stopped or cur_btn is None or not cur_btn.enabled:
+        return (cur_frame, cur_btn, 0, None)
+
+    plus_btn = vision.detect_quantity_plus_button(cur_frame, cur_btn)
+    if plus_btn is None:
+        return (cur_frame, cur_btn, 0, None)
+
+    # Fast path: drag the orange slider knob straight to the right end of the track,
+    # then park the foreground cursor well left of `+` before capturing so a down-right
+    # cursor sprite tail never clips `+` if the drag stops short of MAX.
+    can_park = callable(getattr(runtime, "move", None)) and not getattr(runtime, "allow_background", False)
+    pre_park_delay = min(0.03, delay) if can_park else delay
+    remaining_delay = delay - pre_park_delay
+
+    swipe_fn = getattr(runtime, "swipe", None)
+    if callable(swipe_fn):
+        knob = vision.detect_quantity_slider_knob(cur_frame, cur_btn, plus_btn)
+        if knob is not None and (knob.drag_end[0] - knob.center[0]) >= QUANTITY_SLIDER_MIN_DRAG_PX:
+            dragged = bool(
+                swipe_fn(
+                    knob.center[0],
+                    knob.center[1],
+                    knob.drag_end[0],
+                    knob.drag_end[1],
+                    duration_ms=QUANTITY_SLIDER_DRAG_DURATION_MS,
+                    end_hold_ms=QUANTITY_SLIDER_DRAG_END_HOLD_MS,
+                    post_delay=pre_park_delay,
+                )
+            )
+            if runtime.stopped:
+                return (cur_frame, cur_btn, actions_done + int(dragged), None)
+            if dragged:
+                actions_done += 1
+                if can_park:
+                    _park_cursor_away_from_plus(
+                        runtime,
+                        plus_btn.click_point,
+                        horizontal_scale=vision.horizontal_scale(),
+                    )
+                    if remaining_delay > 0:
+                        runtime.sleep(remaining_delay)
+                    if runtime.stopped:
+                        return (cur_frame, cur_btn, actions_done, None)
+                cur_frame = runtime.capture()
+                hq = vision.detect_high_quality_warning(cur_frame, allow_structural_fallback=False)
+                if hq is not None:
+                    return (cur_frame, None, actions_done, hq)
+                cur_btn = vision.detect_cook_button(cur_frame)
+                if cur_btn is None or not cur_btn.enabled:
+                    return (cur_frame, cur_btn, actions_done, None)
+                plus_btn = vision.detect_quantity_plus_button(cur_frame, cur_btn)
+
+    # Fallback / verification loop: click `+` if slider drag was unavailable or stopped short
+    # of MAX, moving the cursor off `+` before capturing the next frame.
+    while actions_done < budget and plus_btn is not None:
         if runtime.stopped or cur_btn is None or not cur_btn.enabled:
-            break
-        plus_btn = vision.detect_quantity_plus_button(cur_frame, cur_btn)
-        if plus_btn is None:
             break
         runtime.click(
             plus_btn.click_point[0],
             plus_btn.click_point[1],
-            post_delay=max(0.0, click_delay_sec),
+            post_delay=pre_park_delay,
         )
-        clicks_done += 1
+        actions_done += 1
         if runtime.stopped:
             break
+        if can_park:
+            _park_cursor_away_from_plus(
+                runtime,
+                plus_btn.click_point,
+                horizontal_scale=vision.horizontal_scale(),
+            )
+            if remaining_delay > 0:
+                runtime.sleep(remaining_delay)
+            if runtime.stopped:
+                break
         cur_frame = runtime.capture()
         hq = vision.detect_high_quality_warning(cur_frame, allow_structural_fallback=False)
         if hq is not None:
-            return (cur_frame, None, clicks_done, hq)
+            return (cur_frame, None, actions_done, hq)
         cur_btn = vision.detect_cook_button(cur_frame)
-    return (cur_frame, cur_btn, clicks_done, None)
+        if cur_btn is None or not cur_btn.enabled:
+            break
+        plus_btn = vision.detect_quantity_plus_button(cur_frame, cur_btn)
+    return (cur_frame, cur_btn, actions_done, None)
 
 
 @dataclass
@@ -419,7 +506,7 @@ def run_auto_cook_loop(
                         runtime.log(f"调整数量后烹饪按钮不可用或界面关闭（已完成 {rounds} 轮），自动做菜安全停止。")
                         break
                     if clicks:
-                        runtime.log(f"本轮已自动点击「+」{clicks} 次将烹饪数量调至最大。", detail=True)
+                        runtime.log(f"本轮已自动拉满烹饪数量（执行 {clicks} 次调量操作）。", detail=True)
                         phase = "调量后"
                         continue
                 clear_frames += 1

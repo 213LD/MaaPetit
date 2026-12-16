@@ -124,6 +124,30 @@ QUANTITY_PLUS_DIAG_MIN_VAL = 180.0
 QUANTITY_PLUS_CROSS_MAX_VAL = 175.0
 QUANTITY_PLUS_CONTRAST_MIN = 45.0
 
+# Quantity slider orange circular knob anchored left of the `+` button (1280x720 normalized).
+# Vertical ROI half-height (+/-19 px) strictly stays inside the dark slider capsule below the
+# floating quantity number bubble (~30 px above the knob), while a 23 px vertical morphological
+# opening removes orange track fill bars (~19 px in 16:10, up to ~21 px in 16:9) when
+# quantity > 1 so the circular knob core stays isolated at its exact center.
+QUANTITY_SLIDER_ROI_LEFT_OFFSET = 225
+QUANTITY_SLIDER_ROI_RIGHT_OFFSET = 24
+QUANTITY_SLIDER_ROI_HALF_H = 19
+QUANTITY_SLIDER_END_OFFSET = 32
+QUANTITY_SLIDER_ORANGE_H_MIN = 12
+QUANTITY_SLIDER_ORANGE_H_MAX = 34
+QUANTITY_SLIDER_ORANGE_S_MIN = 100
+QUANTITY_SLIDER_ORANGE_V_MIN = 170
+QUANTITY_SLIDER_OPEN_H = 23
+QUANTITY_SLIDER_MIN_W = 12
+QUANTITY_SLIDER_MAX_W = 44
+QUANTITY_SLIDER_MIN_H = 23
+QUANTITY_SLIDER_MAX_H = 38
+QUANTITY_SLIDER_MIN_AREA = 220
+QUANTITY_SLIDER_MIN_FILL = 0.55
+QUANTITY_SLIDER_MAX_DY = 6
+
+_SLIDER_OPEN_KERNEL = np.ones((QUANTITY_SLIDER_OPEN_H, 1), dtype=np.uint8)
+
 _PLUS_GRID_Y, _PLUS_GRID_X = np.ogrid[
     -QUANTITY_PLUS_PATCH_RADIUS : QUANTITY_PLUS_PATCH_RADIUS + 1,
     -QUANTITY_PLUS_PATCH_RADIUS : QUANTITY_PLUS_PATCH_RADIUS + 1,
@@ -233,6 +257,13 @@ class QuantityPlusButton:
     click_point: tuple[int, int]
     box: tuple[int, int, int, int]
     contrast: float
+
+
+@dataclass(frozen=True)
+class QuantitySliderKnob:
+    center: tuple[int, int]
+    box: tuple[int, int, int, int]
+    drag_end: tuple[int, int]
 
 
 @dataclass(frozen=True)
@@ -847,6 +878,85 @@ class CookingVision:
             )
             if best is None or dist < best[0] or (abs(dist - best[0]) < 1.0 and contrast > best[1]):
                 best = (dist, contrast, candidate)
+
+        return best[2] if best is not None else None
+
+    def detect_quantity_slider_knob(
+        self,
+        frame: Frame,
+        cook_btn: CookStartButton | None = None,
+        plus_btn: QuantityPlusButton | None = None,
+    ) -> QuantitySliderKnob | None:
+        """Detect the orange circular quantity slider knob left of the active `+` button.
+
+        Returns `None` when `+` is dimmed/absent (already at MAX or max craftable) or no
+        valid circular knob is found on the track. `drag_end` stops safely left of `+`
+        so releasing the drag reaches MAX without leaving the cursor over `+`.
+        """
+        if frame.ndim != 3:
+            return None
+        plus = plus_btn if plus_btn is not None else self.detect_quantity_plus_button(frame, cook_btn)
+        if plus is None:
+            return None
+
+        frame_h, frame_w = frame.shape[:2]
+        scale = self.horizontal_scale()
+        plus_cx, plus_cy = plus.click_point
+        x0 = max(0, plus_cx - int(round(QUANTITY_SLIDER_ROI_LEFT_OFFSET * scale)))
+        x1 = min(frame_w, plus_cx - int(round(QUANTITY_SLIDER_ROI_RIGHT_OFFSET * scale)))
+        y0 = max(0, plus_cy - QUANTITY_SLIDER_ROI_HALF_H)
+        y1 = min(frame_h, plus_cy + QUANTITY_SLIDER_ROI_HALF_H)
+
+        min_w = max(8, int(round(QUANTITY_SLIDER_MIN_W * scale)))
+        max_w = max(min_w + 1, int(round(QUANTITY_SLIDER_MAX_W * scale)))
+        min_area = max(140, int(round(QUANTITY_SLIDER_MIN_AREA * scale)))
+        if x1 - x0 < min_w or y1 - y0 < QUANTITY_SLIDER_MIN_H:
+            return None
+
+        roi_hsv = cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+        orange = (
+            (roi_hsv[:, :, 0] >= QUANTITY_SLIDER_ORANGE_H_MIN)
+            & (roi_hsv[:, :, 0] <= QUANTITY_SLIDER_ORANGE_H_MAX)
+            & (roi_hsv[:, :, 1] >= QUANTITY_SLIDER_ORANGE_S_MIN)
+            & (roi_hsv[:, :, 2] >= QUANTITY_SLIDER_ORANGE_V_MIN)
+        ).astype(np.uint8)
+        opened = cv2.morphologyEx(orange, cv2.MORPH_OPEN, _SLIDER_OPEN_KERNEL)
+        num_labels, _, stats, centroids = cv2.connectedComponentsWithStats(opened)
+        if num_labels <= 1:
+            return None
+
+        drag_end_x = max(0, min(frame_w - 1, plus_cx - int(round(QUANTITY_SLIDER_END_OFFSET * scale))))
+        best: tuple[int, float, QuantitySliderKnob] | None = None
+
+        for label_idx in range(1, num_labels):
+            lx = int(stats[label_idx, cv2.CC_STAT_LEFT])
+            ly = int(stats[label_idx, cv2.CC_STAT_TOP])
+            ww = int(stats[label_idx, cv2.CC_STAT_WIDTH])
+            hh = int(stats[label_idx, cv2.CC_STAT_HEIGHT])
+            area = int(stats[label_idx, cv2.CC_STAT_AREA])
+            if (
+                area < min_area
+                or not (min_w <= ww <= max_w)
+                or not (QUANTITY_SLIDER_MIN_H <= hh <= QUANTITY_SLIDER_MAX_H)
+            ):
+                continue
+            fill = area / float(ww * hh)
+            if fill < QUANTITY_SLIDER_MIN_FILL:
+                continue
+
+            abs_cx = int(round(x0 + float(centroids[label_idx, 0])))
+            abs_cy = int(round(y0 + float(centroids[label_idx, 1])))
+            dy = abs(abs_cy - plus_cy)
+            if dy > QUANTITY_SLIDER_MAX_DY:
+                continue
+
+            candidate = QuantitySliderKnob(
+                center=(abs_cx, abs_cy),
+                box=(x0 + lx, y0 + ly, ww, hh),
+                drag_end=(max(abs_cx, drag_end_x), plus_cy),
+            )
+            if best is None or area > best[0] or (area == best[0] and dy < best[1]):
+                best = (area, float(dy), candidate)
 
         return best[2] if best is not None else None
 
