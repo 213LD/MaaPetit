@@ -7,6 +7,7 @@ import { AppWindow, Layers, Lock, Map as MapIcon, Pencil } from 'lucide-react';
 import clsx from 'clsx';
 import { useAppStore } from '@/stores/appStore';
 import { isTauri } from '@/utils/paths';
+import { ButtonGroup } from './ui/ButtonGroup';
 
 function formatInvokeError(err: unknown): string {
   if (err instanceof Error && err.message) return err.message;
@@ -143,26 +144,11 @@ export function MinimapToolbarButtons({ desktopHeaderMode = false }: { desktopHe
   };
 
   const handleToggleEdit = async () => {
-    if (busyRef.current) return;
+    if (busyRef.current || !visible) return;
     busyRef.current = true;
     setBusy(true);
     try {
       const next = !editing;
-      if (next && !visible) {
-        await pushSettingsToBackend();
-        await invoke('open_minimap_window', {
-          x: minimap.x ?? null,
-          y: minimap.y ?? null,
-          width: minimap.width,
-          height: minimap.height,
-          editMode: true,
-        });
-        setVisible(true);
-        setEditing(true);
-        setLastError(null);
-        updateMinimapSettings({ enabled: true });
-        return;
-      }
       await invoke('set_minimap_edit_mode', { editing: next });
       setEditing(next);
       setLastError(null);
@@ -177,7 +163,7 @@ export function MinimapToolbarButtons({ desktopHeaderMode = false }: { desktopHe
   const isWindowed = (minimap.windowMode ?? 'overlay') === 'windowed';
 
   const handleToggleWindowMode = async () => {
-    if (busyRef.current) return;
+    if (busyRef.current || !visible) return;
     busyRef.current = true;
     setBusy(true);
     try {
@@ -200,16 +186,16 @@ export function MinimapToolbarButtons({ desktopHeaderMode = false }: { desktopHe
       : t('minimap.open');
 
   return (
-    <div className={clsx('flex items-center', desktopHeaderMode ? 'gap-1' : 'gap-0.5')}>
+    <ButtonGroup ariaLabel={t('minimap.toggleTitle')}>
       <button
         type="button"
-        disabled={busy}
+        aria-disabled={busy}
         onClick={() => void handleToggleWindow()}
         className={clsx(
           desktopHeaderMode
             ? 'mp-btn mp-btn-sm mp-header-action whitespace-nowrap'
             : 'flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-sm transition-colors',
-          busy && 'opacity-60 cursor-wait',
+          busy && 'opacity-60',
           visible
             ? desktopHeaderMode
               ? '!border-accent !text-accent bg-[var(--mp-selected-bg)]'
@@ -227,34 +213,46 @@ export function MinimapToolbarButtons({ desktopHeaderMode = false }: { desktopHe
       </button>
       <button
         type="button"
-        disabled={busy}
+        disabled={!visible}
+        aria-disabled={busy || !visible}
         onClick={() => void handleToggleEdit()}
         className={clsx(
           desktopHeaderMode ? 'mp-btn mp-btn-sm mp-header-icon-action' : 'p-1.5 rounded-lg text-sm transition-colors',
-          busy && 'opacity-60 cursor-wait',
+          !visible ? 'opacity-45 cursor-not-allowed' : busy ? 'opacity-60' : '',
           editing
             ? 'bg-amber-500/20 text-amber-600 dark:text-amber-300'
             : !desktopHeaderMode && 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
         )}
-        title={`${editing ? t('minimap.lockDone') : t('minimap.editMode')} (${minimap.editHotkey})`}
+        title={
+          visible
+            ? `${editing ? t('minimap.lockDone') : t('minimap.editMode')} (${minimap.editHotkey})`
+            : t('minimap.requiresVisible')
+        }
       >
         {editing ? <Lock className="w-3.5 h-3.5" /> : <Pencil className="w-3.5 h-3.5" />}
       </button>
       <button
         type="button"
-        disabled={busy}
+        disabled={!visible}
+        aria-disabled={busy || !visible}
         onClick={() => void handleToggleWindowMode()}
         className={clsx(
           desktopHeaderMode ? 'mp-btn mp-btn-sm mp-header-icon-action' : 'p-1.5 rounded-lg text-sm transition-colors',
-          busy && 'opacity-60 cursor-wait',
+          !visible ? 'opacity-45 cursor-not-allowed' : busy ? 'opacity-60' : '',
           isWindowed
             ? 'bg-indigo-500/20 text-indigo-600 dark:text-indigo-300'
             : !desktopHeaderMode && 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
         )}
-        title={isWindowed ? t('minimap.switchToOverlay') : t('minimap.switchToWindowed')}
+        title={
+          visible
+            ? isWindowed
+              ? t('minimap.switchToOverlay')
+              : t('minimap.switchToWindowed')
+            : t('minimap.requiresVisible')
+        }
       >
         {isWindowed ? <Layers className="w-3.5 h-3.5" /> : <AppWindow className="w-3.5 h-3.5" />}
       </button>
-    </div>
+    </ButtonGroup>
   );
 }

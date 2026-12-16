@@ -201,7 +201,9 @@ def pitch_to_top_down(
 
 def ensure_walk_mode(runtime: Runtime, adapter: ForegroundInput, frame: Frame | None) -> None:
     """Disable sprint if active so grid-cell steps never overshoot corners."""
-    if frame is None or not _is_sprinting(frame):
+    if frame is None or not _is_sprinting(
+        frame, horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0)
+    ):
         return
     adapter.check()
     adapter._down(_LSHIFT_BINDING)

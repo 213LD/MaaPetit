@@ -13,6 +13,7 @@ from maa.custom_action import CustomAction
 
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.daily.runtime import Runtime
+from maapetit.agent.game_view import horizontal_scale_of
 from maapetit.agent.navigation.island_cache import IslandCacheStore, load_player_name, save_player_name
 from maapetit.agent.navigation.map_panorama import ISLAND_2D_CONFIG, IslandPanoramaCache
 import cv2
@@ -73,7 +74,9 @@ def run_calibrate_motion(
 ) -> CalibrateMotionResult:
     """加载已有岛屿缓存并执行三档移速 + 大角度转镜校准，可选原子写回 `calibration.json`。"""
     first = runtime.capture()
-    if first is not None and is_star_sea_island(normalize_frame_720(first)):
+    if first is not None and is_star_sea_island(
+        normalize_frame_720(first), horizontal_scale=horizontal_scale_of(runtime),
+    ):
         runtime.log("当前位于星海航行岛，暂不支持岛屿移速与转向校准。")
         return CalibrateMotionResult(False, "star_sea_unsupported")
 
@@ -88,6 +91,7 @@ def run_calibrate_motion(
             if open_fr is None or getattr(runtime, "stopped", False):
                 runtime.log("未能打开 M 大地图，移速与转向校准中止。")
                 return CalibrateMotionResult(False, "map_open_failed")
+            probe_cache.bind_horizontal_scale(horizontal_scale_of(runtime))
             planet_name = read_planet_name(runtime, normalize_frame_720(open_fr))
             cf = _zoom_out_to_min(runtime, open_fr, session)
             if cf is None:
@@ -111,6 +115,9 @@ def run_calibrate_motion(
     pano_cache = IslandPanoramaCache(config=ISLAND_2D_CONFIG, scale=float(meta.get("scale", 1.0) or 1.0))
     pano_cache._set_pano_images(pano)
     pano_cache.meta = dict(meta)
+    pano_cache.restore_geometry(meta)
+    # 底图/单应矩阵停留在建图比例，当前帧裁切与定位改用实时采集比例。
+    pano_cache.bind_runtime_scale(horizontal_scale_of(runtime))
     h_rect = load_homography(meta, int(meta.get("tile_w", 1120) or 1120), int(meta.get("tile_h", 398) or 398))
     old_cal = sanitize_calibration_dict(store.load_calibration(found_id))
     self_name = _clean_player_name_token(str(old_cal.get("self_player_name") or ""), planet_name=planet_name) or load_player_name(store.root)

@@ -466,10 +466,12 @@ pub fn run() {
                         api.prevent_close();
                     }
                 }
-                // 窗口销毁时清理所有 agent 子进程与悬浮窗
+                // 窗口销毁时清理所有 agent 子进程与悬浮窗。
+                // 注意「最小化到托盘」只隐藏主窗口，不会触发 Destroyed，小地图得以保留。
                 tauri::WindowEvent::Destroyed => {
                     commands::window_pin::reset(window.app_handle());
                     commands::overlay::close(window.app_handle());
+                    commands::minimap::shutdown(window.app_handle());
                 }
                 _ => {}
             }

@@ -20,6 +20,18 @@ from typing import TYPE_CHECKING, TypedDict
 import cv2
 import numpy as np
 
+from maapetit.agent.game_view import (
+    clamp_hs,
+    click_hud,
+    desquash_frame,
+    horizontal_scale_of,
+    hud_roi,
+    hud_x,
+    natural_viewport_roi,
+    scale_swipe_x,
+    squash_x,
+    unsquash_x,
+)
 from maapetit.agent.img_types import Frame, MaskBool
 from maapetit.agent.navigation import beacon_nav as _bn
 from maapetit.agent.navigation.controller import ForegroundInput, relative_camera
@@ -90,9 +102,10 @@ def _is_excluded_name(token: str, *, max_len: int = 10) -> bool:
     return any(ex.lower() in low for ex in _UI_EXCLUDE) or any(ex in token for ex in _LANDMARK_NPC_EXCLUDE)
 
 
-def _is_excluded_map_pos(cx: float, cy: float) -> bool:
+def _is_excluded_map_pos(cx: float, cy: float, horizontal_scale: float = 1.0) -> bool:
     """排除左上星球名、左下友邻胶囊与左侧固定缩放/图例图标栏（`cx < 58 and cy >= 112`）。"""
-    return (cx < 240.0 and cy < 68.0) or (cx < 490.0 and cy > 480.0) or (cx < 58.0 and cy >= 112.0)
+    hs = clamp_hs(horizontal_scale)
+    return (cx < 240.0 * hs and cy < 68.0) or (cx < 490.0 * hs and cy > 480.0) or (cx < 58.0 * hs and cy >= 112.0)
 
 
 class _MapLocateResult(TypedDict):
@@ -154,12 +167,15 @@ def _orange_home_mask(patch: Frame) -> MaskBool:
     return (hsv[:, :, 0] >= 11) & (hsv[:, :, 0] <= 28) & (hsv[:, :, 1] >= 85) & (hsv[:, :, 2] >= 175)
 
 
-def is_star_sea_island(bgr: Frame, *, runtime: Runtime | None = None) -> bool:
+def is_star_sea_island(
+    bgr: Frame, *, runtime: Runtime | None = None, horizontal_scale: float = 1.0,
+) -> bool:
     """检测右上角「回家」橙黄门形按钮或 OCR 文本，识别星海航行岛并跳过主星球返海。"""
     if bgr.ndim == 3 and bgr.shape[2] >= 3 and bgr.shape[0] >= 180 and bgr.shape[1] >= 320:
         h, w = bgr.shape[:2]
-        x0, y0, x1, y1 = _scale_roi(HOME_BTN_ROI_1280, w, h)
-        bx0, by0, bx1, by1 = _scale_roi(HOME_BTN_RING_1280, w, h)
+        hs = clamp_hs(horizontal_scale)
+        x0, y0, x1, y1 = _scale_roi(hud_roi(HOME_BTN_ROI_1280, hs), w, h)
+        bx0, by0, bx1, by1 = _scale_roi(hud_roi(HOME_BTN_RING_1280, hs), w, h)
         mask = _orange_home_mask(bgr[y0:y1, x0:x1])
         area = int(mask.size)
         if area > 0 and float(np.mean(mask)) >= 0.22:
@@ -225,16 +241,26 @@ def _heading_from_arrow_contour(cnt: Frame, local_cx: float, local_cy: float) ->
     return round((math.degrees(math.atan2(dx, -dy))) % 360.0, 1)
 
 
-def _find_map_player_arrow_candidates(bgr: Frame) -> list[tuple[float, float, float, float | None]]:
-    """提取 `M` 地图主视口内的亮橙三角朝向箭头候选列表 `(score, cx, cy, heading_deg)`。"""
+def _find_map_player_arrow_candidates(
+    bgr: Frame, *, horizontal_scale: float = 1.0,
+) -> list[tuple[float, float, float, float | None]]:
+    """提取 `M` 地图主视口内的亮橙三角朝向箭头候选列表 `(score, cx, cy, heading_deg)`。
+
+    21:9 压缩归一化帧会让箭头 bbox/填充率/面积阈值失准，此时在去压缩的自然比例帧检测，
+    返回坐标再映射回压缩归一化帧（`cx` 乘 `horizontal_scale`）。
+    """
     if bgr.ndim != 3 or bgr.shape[2] < 3 or bgr.shape[0] < 120 or bgr.shape[1] < 160:
         return []
+    hs = clamp_hs(horizontal_scale)
     img = bgr if bgr.shape[:2] == (720, 1280) else cv2.resize(bgr, (1280, 720), interpolation=cv2.INTER_AREA)
+    if hs < 0.999:
+        img = desquash_frame(img, hs)
     hsv, lab = cv2.cvtColor(img, cv2.COLOR_BGR2HSV), cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
     hh, ss, vv, aa, bb_l = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2], lab[:, :, 1], lab[:, :, 2]
-    rx, ry, rw, rh = MAP_VIEWPORT_ROI
-    roi_m = np.zeros((720, 1280), dtype=bool)
-    roi_m[ry : ry + rh, rx : rx + rw] = True
+    img_h, img_w = img.shape[:2]
+    vx, vy, vw, vh = natural_viewport_roi(MAP_VIEWPORT_ROI, hs, width=img_w)
+    roi_m = np.zeros((img_h, img_w), dtype=bool)
+    roi_m[vy : vy + vh, vx : vx + vw] = True
     roi_m[480:, :490] = False
     roi_m[:95, :240] = False
     orange = (roi_m & (hh >= 6) & (hh <= 21) & (ss >= 160) & (vv >= 175) & (aa >= 139) & (bb_l >= 162)).astype(np.uint8) * 255
@@ -261,13 +287,16 @@ def _find_map_player_arrow_candidates(bgr: Frame) -> list[tuple[float, float, fl
         if ms >= 175.0 and mv >= 185.0 and ma >= 142.0 and mb >= 168.0:
             lcx, lcy = float(xs.mean()), float(ys.mean())
             heading = _heading_from_arrow_contour(cnt, lcx, lcy)
-            cands.append(((ma - 128.0) * ms * min(float(area), 240.0), x + lcx, y + lcy, heading))
+            cx = (x + lcx) * hs if hs < 0.999 else x + lcx
+            cands.append(((ma - 128.0) * ms * min(float(area), 240.0), cx, y + lcy, heading))
     return cands if 1 <= len(cands) <= 3 else []
 
 
-def detect_map_player_arrow(bgr: Frame) -> tuple[float, float] | None:
+def detect_map_player_arrow(
+    bgr: Frame, *, horizontal_scale: float = 1.0,
+) -> tuple[float, float] | None:
     """在 `M` 地图主视口检测亮橙色三角朝向箭头，返回归一化 `1280×720` `(cx, cy)`。"""
-    cands = _find_map_player_arrow_candidates(bgr)
+    cands = _find_map_player_arrow_candidates(bgr, horizontal_scale=horizontal_scale)
     if not cands:
         return None
     _, cx, cy, _ = max(cands, key=lambda it: it[0])
@@ -277,9 +306,11 @@ def detect_map_player_arrow(bgr: Frame) -> tuple[float, float] | None:
 def estimate_map_player_heading_deg(
     map_frame: Frame,
     player_xy: tuple[float, float] | None = None,
+    *,
+    horizontal_scale: float = 1.0,
 ) -> float | None:
     """估算 `M` 地图上角色亮橙三角箭头的罗盘朝向角（北=0°、东=90°、南=180°、西=270°）。"""
-    cands = _find_map_player_arrow_candidates(map_frame)
+    cands = _find_map_player_arrow_candidates(map_frame, horizontal_scale=horizontal_scale)
     if not cands:
         return None
     if player_xy is not None:
@@ -295,6 +326,8 @@ def estimate_map_player_heading_deg(
 def find_nearest_map_coast_bearing(
     map_frame: Frame,
     player_xy: tuple[float, float],
+    *,
+    horizontal_scale: float = 1.0,
 ) -> _MapCoastBearing | None:
     """在当前 `M` 地图帧中识别与视口外缘连通的 360° 环海蓝色海洋，返回离 `player_xy` 最近的海岸方位。
 
@@ -306,10 +339,14 @@ def find_nearest_map_coast_bearing(
         return None
     if map_frame.shape[0] < 120 or map_frame.shape[1] < 160:
         return None
-    px, py = float(player_xy[0]), float(player_xy[1])
+    hs = clamp_hs(horizontal_scale)
+    # 与 heading 估计保持一致：先在自然比例空间求方位，避免东西向距离被压扁 0.55 倍。
+    px, py = unsquash_x(float(player_xy[0]), hs), float(player_xy[1])
     img = map_frame if map_frame.shape[:2] == (720, 1280) else cv2.resize(map_frame, (1280, 720), interpolation=cv2.INTER_AREA)
+    if hs < 0.999:
+        img = desquash_frame(img, hs)
 
-    rx, ry, rw, rh = MAP_VIEWPORT_ROI
+    rx, ry, rw, rh = natural_viewport_roi(MAP_VIEWPORT_ROI, hs, width=img.shape[1])
     crop = img[ry : ry + rh, rx : rx + rw]
     hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
     hh, ss, vv = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
@@ -317,6 +354,7 @@ def find_nearest_map_coast_bearing(
     blue = (hh >= 86) & (hh <= 126) & (ss >= 55) & (vv >= 85) & (b_minus_r >= 18)
 
     # 屏蔽视口内固定 UI 角标（左上星球名、左下友邻标签栏），避免蓝色 UI 徽章被当作外海。
+    # 自然比例帧中左侧贴边 UI 仍在参考 x 上，无需再按 hs 缩放。
     ui_mask = np.zeros((rh, rw), dtype=bool)
     ui_tl_x, ui_tl_y = max(0, 240 - rx), max(0, 95 - ry)
     ui_mask[:ui_tl_y, :ui_tl_x] = True
@@ -367,8 +405,9 @@ def find_nearest_map_coast_bearing(
         cardinal = "south"
     else:
         cardinal = "west"
+    # coast_xy 对外仍保持压缩帧坐标契约，内部 dx/dy/bearing 用自然比例结果。
     return {
-        "coast_xy": (round(nx, 1), round(ny, 1)),
+        "coast_xy": (round(squash_x(nx, hs), 1), round(ny, 1)),
         "dx": round(dx, 1),
         "dy": round(dy, 1),
         "distance_px": round(dist, 1),
@@ -424,12 +463,17 @@ def make_coast_visible_checker(
     return _check
 
 
-def detect_offscreen_player_dir(runtime: Runtime, map_frame: Frame, *, player_name: str | None = None) -> str | None:
+def detect_offscreen_player_dir(
+    runtime: Runtime, map_frame: Frame, *, player_name: str | None = None, horizontal_scale: float = 1.0,
+) -> str | None:
     """检测 `M` 地图四向边缘离屏方向标签（`◀`西 / `▶`东 / `▲`北 / `▼`南）。"""
     hits = _safe_ocr(runtime, (0, 55, 1280, 445), map_frame)
     if not hits:
         return None
+    hs = clamp_hs(horizontal_scale)
     sx, sy = 1280.0 / float(max(1, map_frame.shape[1])), 720.0 / float(max(1, map_frame.shape[0]))
+    west_hi, west_lo = hud_x(72, hs), hud_x(115, hs)
+    east_lo, east_hi = hud_x(1165, hs), hud_x(1208, hs)
     target = _clean_token(player_name) if player_name else ""
     lead = target[0] if target else ""
     fallback: str | None = None
@@ -440,9 +484,9 @@ def detect_offscreen_player_dir(runtime: Runtime, map_frame: Frame, *, player_na
         pt = hit.center
         cx, cy = float(pt[0] * sx), float(pt[1] * sy)
         edge: str | None = None
-        if cx <= 72.0 or (cx <= 115.0 and any(g in raw for g in _ARROW_GLYPHS["west"])):
+        if cx <= west_hi or (cx <= west_lo and any(g in raw for g in _ARROW_GLYPHS["west"])):
             edge = "west"
-        elif cx >= 1208.0 or (cx >= 1165.0 and any(g in raw for g in _ARROW_GLYPHS["east"])):
+        elif cx >= east_hi or (cx >= east_lo and any(g in raw for g in _ARROW_GLYPHS["east"])):
             edge = "east"
         elif cy <= 96.0 or (cy <= 112.0 and any(g in raw for g in _ARROW_GLYPHS["north"])):
             edge = "north"
@@ -461,9 +505,12 @@ def _extract_overhead_player_name(runtime: Runtime, frame: Frame) -> str | None:
     return next((t for h in _safe_ocr(runtime, OVERHEAD_NAME_ROI, frame) if not _is_excluded_name(t := _clean_token(h.text), max_len=8)), None)
 
 
-def _scan_map_player(runtime: Runtime, map_frame: Frame, *, cached_name: str | None) -> tuple[tuple[float, float] | None, str | None, str | None]:
+def _scan_map_player(
+    runtime: Runtime, map_frame: Frame, *, cached_name: str | None, horizontal_scale: float = 1.0,
+) -> tuple[tuple[float, float] | None, str | None, str | None]:
     """同时检查玩家昵称 OCR 与亮橙三角朝向箭头，返回 `(xy, mode, updated_name)`。"""
-    arrow_xy = detect_map_player_arrow(map_frame)
+    hs = clamp_hs(horizontal_scale)
+    arrow_xy = detect_map_player_arrow(map_frame, horizontal_scale=hs)
     sx, sy = 1280.0 / float(max(1, map_frame.shape[1])), 720.0 / float(max(1, map_frame.shape[0]))
     hits = _safe_ocr(runtime, MAP_OCR_ROI, map_frame)
     clean_cached = _clean_token(cached_name) if cached_name else ""
@@ -471,7 +518,7 @@ def _scan_map_player(runtime: Runtime, map_frame: Frame, *, cached_name: str | N
         for hit in hits:
             tok = _clean_token(hit.text)
             pt = hit.center
-            if tok and clean_cached in tok and not _is_excluded_map_pos(pt[0] * sx, pt[1] * sy):
+            if tok and clean_cached in tok and not _is_excluded_map_pos(pt[0] * sx, pt[1] * sy, hs):
                 return ((round(pt[0] * sx, 1), round(pt[1] * sy + MAP_NAME_TO_FEET_DY, 1)), "name", clean_cached)
         if not hits:
             try:
@@ -480,7 +527,7 @@ def _scan_map_player(runtime: Runtime, map_frame: Frame, *, cached_name: str | N
                 found_hit = None
             if found_hit is not None:
                 pt = found_hit.center
-                if not _is_excluded_map_pos(pt[0] * sx, pt[1] * sy):
+                if not _is_excluded_map_pos(pt[0] * sx, pt[1] * sy, hs):
                     return ((round(pt[0] * sx, 1), round(pt[1] * sy + MAP_NAME_TO_FEET_DY, 1)), "name", clean_cached)
 
     # 未缓存昵称时仅在亮橙箭头 125px 邻域内自动发现，防误缓存固定地标/NPC。
@@ -492,7 +539,7 @@ def _scan_map_player(runtime: Runtime, map_frame: Frame, *, cached_name: str | N
                 continue
             pt = hit.center
             cx, cy = float(pt[0] * sx), float(pt[1] * sy)
-            if not _is_excluded_map_pos(cx, cy):
+            if not _is_excluded_map_pos(cx, cy, hs):
                 dist = math.hypot(cx - arrow_xy[0], cy - arrow_xy[1])
                 if dist <= 125.0:
                     near.append((dist, tok, cx, cy))
@@ -525,7 +572,7 @@ def _close_map_safely(runtime: Runtime) -> bool:
         after_m = runtime.capture()
         if not _bn._is_map_open(runtime, after_m):
             return True
-        runtime.click(_bn.MAP_CLOSE_PT[0], _bn.MAP_CLOSE_PT[1], post_delay=0.32)
+        click_hud(runtime, _bn.MAP_CLOSE_PT[0], _bn.MAP_CLOSE_PT[1], post_delay=0.32)
     final_f = runtime.capture()
     return not _bn._is_map_open(runtime, final_f)
 
@@ -595,7 +642,7 @@ class _MapSpiralScanner:
             self.map_still_open = False
             return _StepAborted("map_closed")
 
-        x1, y1, x2, y2 = _SWIPE_BY_DIR[direction]
+        x1, y1, x2, y2 = scale_swipe_x(_SWIPE_BY_DIR[direction], horizontal_scale_of(self.runtime))
         self.runtime.swipe(x1, y1, x2, y2, duration_ms=320, post_delay=0.28)
         self.swipes.append(direction)
         if self.runtime.stopped:
@@ -615,7 +662,9 @@ class _MapSpiralScanner:
         else:
             self._record_edge(direction)
 
-        hit_xy, hit_mode, self.name = _scan_map_player(self.runtime, nxt, cached_name=self.name)
+        hit_xy, hit_mode, self.name = _scan_map_player(
+            self.runtime, nxt, cached_name=self.name, horizontal_scale=horizontal_scale_of(self.runtime),
+        )
         if hit_xy is not None:
             return _StepFound(xy=hit_xy, mode=hit_mode)
         return _StepMoved() if moved else _StepBlocked()
@@ -645,7 +694,10 @@ class _MapSpiralScanner:
 
     def scan_offscreen_hint(self) -> _MapLocateResult | None:
         """Phase A：四向边缘离屏方向标签优先滑行（最多 3 步覆盖扩建大岛，撞边即停）。"""
-        hint_dir = detect_offscreen_player_dir(self.runtime, self.cur, player_name=self.name)
+        hint_dir = detect_offscreen_player_dir(
+            self.runtime, self.cur, player_name=self.name,
+            horizontal_scale=horizontal_scale_of(self.runtime),
+        )
         if hint_dir is None or hint_dir not in _SWIPE_BY_DIR:
             return None
         for _ in range(3):
@@ -691,7 +743,7 @@ def locate_player_on_map_4way(
     """打开 `M` 地图执行多环 2D 扩展滑动定位（含 `MAD < 1.5` 撞边剪枝）；默认保持地图打开并带回地图帧。"""
     name = _clean_token(player_name) if player_name else None
     pre = runtime.capture()
-    if is_star_sea_island(pre, runtime=runtime):
+    if is_star_sea_island(pre, runtime=runtime, horizontal_scale=horizontal_scale_of(runtime)):
         return _res(False, "star_sea", None, None, name, [])
     already_open = _bn._is_map_open(runtime, pre)
     # 仅在 3D 主画面探测角色头顶昵称，绝不在已打开的地图帧上误读地标/离屏标签。
@@ -709,7 +761,9 @@ def locate_player_on_map_4way(
         if not _bn._is_map_open(runtime, cur):
             map_still_open = False
             return _res(False, "map_open_failed", None, None, name, [])
-        xy, mode, name = _scan_map_player(runtime, cur, cached_name=name)
+        xy, mode, name = _scan_map_player(
+            runtime, cur, cached_name=name, horizontal_scale=horizontal_scale_of(runtime),
+        )
         if xy is not None:
             return _res(True, "ok", xy, mode, name, [], frame=cur, map_open=not close_on_finish)
         if limit <= 0:
@@ -953,8 +1007,9 @@ def return_to_coast_via_map(
             path_s = "→".join(_DIR_CN.get(d, d) for d in loc["swipes"]) or "当前视口"
             mode_cn = "昵称" if loc["mode"] == "name" else "朝向箭头"
             if map_fr is not None:
-                bearing = find_nearest_map_coast_bearing(map_fr, (lx, ly))
-                heading_deg = estimate_map_player_heading_deg(map_fr, (lx, ly))
+                hs_fr = horizontal_scale_of(runtime)
+                bearing = find_nearest_map_coast_bearing(map_fr, (lx, ly), horizontal_scale=hs_fr)
+                heading_deg = estimate_map_player_heading_deg(map_fr, (lx, ly), horizontal_scale=hs_fr)
             if bearing is not None and heading_deg is not None:
                 delta_deg = _shortest_signed_angle_deg(bearing["bearing_deg"], heading_deg)
             coast_note = _format_coast_note(bearing, allow_npc_fallback=allow_npc_fallback)

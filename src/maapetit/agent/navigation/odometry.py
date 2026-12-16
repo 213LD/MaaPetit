@@ -359,6 +359,15 @@ class VisualOdometry2D:
         self._prev_mask: Frame | None = None
         self._elapsed_dt: float = 0.0
         self._last_speed: float = 0.0
+        self.horizontal_scale: float = 1.0
+
+    def bind_horizontal_scale(self, horizontal_scale: float) -> None:
+        """绑定当前采集帧的横向压缩比，21:9 下把帧内像素位移还原到参考尺度。"""
+        try:
+            hs = float(horizontal_scale)
+        except (TypeError, ValueError):
+            hs = 1.0
+        self.horizontal_scale = min(1.0, max(0.4, hs))
 
     @property
     def pose(self) -> tuple[float, float]:
@@ -554,7 +563,9 @@ class VisualOdometry2D:
 
         self.last_sampled = True
         inv_s = 1.0 / max(1e-6, eff_scale)
-        raw_dx = -bg_dx_s * inv_s if ok else 0.0
+        hs = min(1.0, max(0.4, float(self.horizontal_scale)))
+        # 21:9 归一化帧横向被压扁，帧内 x 位移只等于参考像素的 hs 倍。
+        raw_dx = (-bg_dx_s * inv_s / hs) if ok else 0.0
         raw_dy = -bg_dy_s * inv_s if ok else 0.0
         raw_mag = float(math.hypot(raw_dx, raw_dy))
         if (not ok) or raw_mag > self.max_step_px:

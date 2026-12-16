@@ -14,6 +14,7 @@ import numpy as np
 
 from maapetit.agent.img_types import Frame
 from maapetit.agent.game_keys import Binding
+from maapetit.agent.game_view import hud_roi
 
 SPRINT_GLOW_ROI = (1205, 655, 43, 40)
 VK_SPACE = 32
@@ -23,11 +24,11 @@ DEFAULT_JUMP_COOLDOWN_S = 0.55
 _LSHIFT_BINDING = Binding("key", VK_LSHIFT)
 
 
-def is_sprinting(frame: Frame | None) -> bool:
-    """检测右下角奔跑图标背后的金色径向冲刺光晕。"""
+def is_sprinting(frame: Frame | None, *, horizontal_scale: float = 1.0) -> bool:
+    """检测右下角奔跑图标背后的金色径向冲刺光晕（21:9 下按贴边 HUD 映射 ROI）。"""
     if frame is None or getattr(frame, "ndim", 0) != 3 or getattr(frame, "size", 0) == 0:
         return False
-    rx, ry, rw, rh = SPRINT_GLOW_ROI
+    rx, ry, rw, rh = hud_roi(SPRINT_GLOW_ROI, horizontal_scale)
     if frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
         return False
     crop = frame[ry : ry + rh, rx : rx + rw]

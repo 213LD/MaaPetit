@@ -18,6 +18,7 @@ import numpy as np
 from maa.custom_action import CustomAction
 
 from maapetit.agent.img_types import Frame
+from maapetit.agent.game_view import horizontal_scale_of
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.jump_vision import has_jump_prompt
@@ -124,12 +125,15 @@ def _format_waypoints_detail(
     return " → ".join(tokens)
 
 
-def _build_in_memory_pano_cache(pano_bgr: Frame, meta: dict[str, Any], tmp_dir: Path) -> tuple[IslandPanoramaCache, Frame]:
+def _build_in_memory_pano_cache(
+    pano_bgr: Frame, meta: dict[str, Any], tmp_dir: Path, runtime: Any | None = None,
+) -> tuple[IslandPanoramaCache, Frame]:
     sc = float(meta.get("scale", 1.0) or 1.0)
     pc = IslandPanoramaCache(cache_dir=tmp_dir, config=ISLAND_2D_CONFIG, scale=sc)
-    roi = meta.get("viewport_roi")
-    if isinstance(roi, list) and len(roi) == 4:
-        pc.viewport_roi = (int(roi[0]), int(roi[1]), int(roi[2]), int(roi[3]))
+    pc.restore_geometry(meta)
+    if runtime is not None:
+        # 全景几何来自建图时，裁切/定位必须用当前采集比例。
+        pc.bind_runtime_scale(horizontal_scale_of(runtime))
     pc._set_pano_images(pano_bgr)
     md = dict(meta)
     md.setdefault("east_x", float(pano_bgr.shape[1]))
@@ -299,7 +303,7 @@ def run_minimap_goto(
         runtime.log("定点寻路中止：无法初始化游戏输入控制器。")
         return MinimapGotoResult(False, island_id=cid, reason="no_motion_driver")
 
-    pano_cache, h_rect = _build_in_memory_pano_cache(pano, meta, store.root / "_tmp_nav")
+    pano_cache, h_rect = _build_in_memory_pano_cache(pano, meta, store.root / "_tmp_nav", runtime)
     eff_wg = wg if wg is not None else WorldGrid(width=max(1, int(grid.shape[1])), height=max(1, int(grid.shape[0])))
     coord_mapper = IslandCoordinateMapper(
         world_grid=eff_wg,
@@ -514,7 +518,9 @@ def run_minimap_goto(
                 sprint_since = None
 
             driver.move(fwd_cmd, 0.0)
-            if fwd_cmd > 0.5 and (need_jump_here or (cur_frame is not None and has_jump_prompt(cur_frame))):
+            if fwd_cmd > 0.5 and (need_jump_here or (cur_frame is not None and has_jump_prompt(
+                cur_frame, horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0)
+            ))):
                 jump_b = (getattr(driver.adapter, "bindings", {}) or {}).get("jump")
                 jumper.try_jump(driver.adapter, jump_b, now=now)
 
@@ -524,7 +530,9 @@ def run_minimap_goto(
             )
             if turn_dx == 0:
                 pose.lock_camera(True)
-            pose.observe_visual_frame(cur_frame, dt)
+            pose.observe_visual_frame(
+                cur_frame, dt, horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0),
+            )
 
             stalled = False
             if fwd_cmd > 0.5 and cur_frame is not None:

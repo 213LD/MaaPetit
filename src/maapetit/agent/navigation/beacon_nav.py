@@ -20,7 +20,18 @@ import numpy as np
 from maapetit.agent.daily.catalog import DIALOGUE_SPEAKER_ROI, check_dialogue_speaker
 from maapetit.agent.daily.runtime import RESOURCE, Runtime
 from maapetit.agent.game_keys import Binding
-from maapetit.agent.game_view import hud_x, scale_bottom_anchored_roi
+from maapetit.agent.game_view import (
+    click_hud,
+    click_natural,
+    click_panel,
+    panel_roi,
+    horizontal_scale_of,
+    left_scaled_roi,
+    hud_x,
+    scale_bottom_anchored_roi,
+    search_roi,
+)
+from maapetit.agent.vision import anisotropic_scale
 from maapetit.agent.img_types import Frame, MaskBool
 from maapetit.agent.jump_vision import has_jump_prompt as _has_jump_prompt
 from maapetit.agent.navigation.controller import ForegroundInput, relative_camera
@@ -100,7 +111,17 @@ def _match_template(
     threshold: float,
     mask: Frame | None = None,
     min_patch_std: float = 0.0,
+    scale_x: float = 1.0,
 ) -> tuple[int, int, float] | None:
+    if tpl is None:
+        return None
+    if abs(float(scale_x) - 1.0) > 0.01:
+        # 21:9 归一化帧把世界/UI 横向压缩 scale_x 倍，模板同步各向异性缩放才能命中。
+        tpl = anisotropic_scale(tpl, scale_x=float(scale_x))
+        if mask is not None:
+            mask = cv2.resize(
+                mask, (tpl.shape[1], tpl.shape[0]), interpolation=cv2.INTER_NEAREST,
+            )
     rx, ry, rw, rh = roi
     crop = frame[ry : ry + rh, rx : rx + rw]
     th, tw = tpl.shape[:2]
@@ -141,10 +162,19 @@ def _is_map_open(runtime: RuntimeProtocol, frame: Frame) -> bool:
     return runtime.find_text(tabs, roi=MAP_TABS_ROI, frame=frame) is not None
 
 
-def _slot_has_portrait(frame: Frame, cx: int, cy: int = MAP_PORTRAIT_Y) -> bool:
+def _slot_has_portrait(
+    frame: Frame, cx: int, cy: int = MAP_PORTRAIT_Y, *, horizontal_scale: float = 1.0,
+) -> bool:
     """Check whether a map bottom-bar slot contains a portrait instead of flat bar background."""
-    bg = frame[675:705, 860:1040].mean(axis=(0, 1))
-    patch = frame[cy - 22 : cy + 22, cx - 22 : cx + 22]
+    scale = min(1.0, max(0.4, float(horizontal_scale)))
+    # 纵轴不压缩，保持参考 22px；横向槽位仍按 hs 缩放。
+    half_y = 22
+    half_x = max(8, int(round(22 * scale)))
+    bg_x0 = int(round(860 * scale))
+    bg_x1 = max(bg_x0 + 1, int(round(1040 * scale)))
+    sx = int(round(cx * scale))
+    bg = frame[675:705, bg_x0:bg_x1].mean(axis=(0, 1))
+    patch = frame[cy - half_y : cy + half_y, sx - half_x : sx + half_x]
     if patch.size == 0:
         return False
     diff = np.linalg.norm(patch.astype(np.float32) - bg, axis=2)
@@ -202,7 +232,7 @@ def _close_map_safe(runtime: Runtime, *, max_attempts: int = 3) -> bool:
         after_m = runtime.capture()
         if not _is_map_open(runtime, after_m):
             return True
-        runtime.click(MAP_CLOSE_PT[0], MAP_CLOSE_PT[1], post_delay=0.45)
+        click_hud(runtime, MAP_CLOSE_PT[0], MAP_CLOSE_PT[1], post_delay=0.45)
     final_f = runtime.capture()
     return not _is_map_open(runtime, final_f)
 
@@ -223,11 +253,18 @@ def _select_map_target(
         runtime.click_text(category, roi=MAP_TABS_ROI, post_delay=0.45, frame=frame)
         frame = runtime.capture()
 
+    hs = horizontal_scale_of(runtime)
     tpl_rel = next((_NPC_TEMPLATES[n] for n in names if n in _NPC_TEMPLATES), None)
     if tpl_rel:
         tpl = _load_bgr(tpl_rel)
-        hit = _match_template(frame, tpl, MAP_PORTRAITS_ROI, threshold=0.80) if tpl is not None else None
+        portrait_roi = MAP_PORTRAITS_ROI if hs >= 0.999 else left_scaled_roi(MAP_PORTRAITS_ROI, hs)
+        hit = (
+            _match_template(frame, tpl, portrait_roi, threshold=0.80, scale_x=hs)
+            if tpl is not None
+            else None
+        )
         if hit is not None:
+            # 模板在压缩帧的 left_scaled_roi 内匹配，hit 已是压缩帧坐标，不能再用 click_natural 压一次。
             runtime.click(hit[0], hit[1], post_delay=0.6)
             check = runtime.capture()
             # 严格校验右侧已选名称命中目标或别名，防止模板误点邻近居民槽位却因出现「寻找友邻」误判选中。
@@ -238,9 +275,9 @@ def _select_map_target(
     for sx in MAP_PORTRAIT_XS:
         if runtime.stopped:
             return False
-        if not _slot_has_portrait(frame, sx):
+        if not _slot_has_portrait(frame, sx, horizontal_scale=hs):
             continue
-        runtime.click(sx, MAP_PORTRAIT_Y, post_delay=0.45)
+        click_natural(runtime, sx, MAP_PORTRAIT_Y, post_delay=0.45)
         check = runtime.capture()
         if runtime.find_text(names, roi=MAP_SELECTED_NAME_ROI, frame=check) is not None:
             return True
@@ -294,7 +331,7 @@ def start_map_tracking(
     btn_frame = runtime.capture()
     if runtime.find_text(_TRACK_CANCEL_KEYWORDS, roi=MAP_TRACK_BTN_ROI, frame=btn_frame) is None:
         if runtime.click_text(_TRACK_START_KEYWORDS, roi=MAP_TRACK_BTN_ROI, post_delay=0.9, frame=btn_frame) is None:
-            runtime.click(MAP_TRACK_BTN_FALLBACK[0], MAP_TRACK_BTN_FALLBACK[1], post_delay=0.9)
+            click_hud(runtime, MAP_TRACK_BTN_FALLBACK[0], MAP_TRACK_BTN_FALLBACK[1], post_delay=0.9)
 
     # 此时游戏内追踪已处于激活态；若关图失败或抛错，先取消追踪再返回 False，防止青色信标孤儿残留。
     def _cancel_tracking_best_effort() -> None:
@@ -360,9 +397,11 @@ def cancel_map_tracking(
             for sx in MAP_PORTRAIT_XS:
                 if runtime.stopped:
                     break
-                if not _slot_has_portrait(frame, sx):
+                if not _slot_has_portrait(
+                    frame, sx, horizontal_scale=horizontal_scale_of(runtime)
+                ):
                     continue
-                runtime.click(sx, MAP_PORTRAIT_Y, post_delay=0.4)
+                click_natural(runtime, sx, MAP_PORTRAIT_Y, post_delay=0.4)
                 if _click_cancel_track_btn(runtime, runtime.capture()):
                     canceled = True
                     break
@@ -620,7 +659,17 @@ def _is_dialogue_open(
             )
             is not None
         )
-    return detector.has_bubble_body(frame, vertical_scale=vertical_scale)
+    # 先按垂直缩放把气泡 ROI 从底边锚定，再按横向压缩比映射到居中面板。
+    roi = scale_bottom_anchored_roi(DIALOGUE_BUBBLE_ROI, vertical_scale)
+    rx, ry, rw, rh = panel_roi(roi, horizontal_scale)
+    box = frame[ry : ry + rh, rx : rx + rw]
+    if box.size == 0:
+        return False
+    b = box[:, :, 0].astype(np.int16)
+    g = box[:, :, 1].astype(np.int16)
+    r = box[:, :, 2].astype(np.int16)
+    cream = (r >= 220) & (g >= 210) & (b >= 175) & (r >= b)
+    return float(np.mean(cream)) >= 0.55
 
 
 def _is_dialogue_open_for_runtime(runtime: object, frame: Frame) -> bool:
@@ -654,24 +703,36 @@ class BeaconNavigator:
     def detect_beacon(self, frame: Frame) -> tuple[int, int, float] | None:
         if self._beacon_tpl is None:
             return None
+        hs = horizontal_scale_of(self.runtime)
         return _match_template(
             frame,
             self._beacon_tpl,
-            BEACON_SEARCH_ROI,
+            search_roi(self.runtime, BEACON_SEARCH_ROI),
             threshold=BEACON_THRESHOLD,
             mask=self._beacon_mask,
             min_patch_std=BEACON_MIN_PATCH_STD,
+            scale_x=hs,
         )
 
     def detect_target_interact(self, frame: Frame, target_name: str) -> bool:
         """True when `[F] <target_name>` interaction capsule is visible."""
         if self._f_tpl is None:
             return False
-        f_hit = _match_template(frame, self._f_tpl, INTERACT_F_ROI, threshold=INTERACT_F_THRESHOLD)
+        hs = horizontal_scale_of(self.runtime)
+        f_hit = _match_template(
+            frame, self._f_tpl, search_roi(self.runtime, INTERACT_F_ROI),
+            threshold=INTERACT_F_THRESHOLD, scale_x=hs,
+        )
         if f_hit is None:
             return False
-        _, fy, _ = f_hit
-        pill_roi = (862, max(0, fy - 24), 250, 48)
+        fx, fy, _ = f_hit
+        # 胶囊紧贴 [F] 图标右侧，宽度与偏移随横向压缩比同步缩放。
+        pill_roi = (
+            max(0, int(fx) + int(round(7 * hs))),
+            max(0, int(fy) - 24),
+            max(40, int(round(250 * hs))),
+            48,
+        )
         if not target_name:
             return True
         # Match full name or 2-char slice for mild OCR noise tolerance (e.g. 艾莎莎尼 -> 莎莎尼).
@@ -679,7 +740,13 @@ class BeaconNavigator:
         if len(target_name) >= 3:
             keywords.append(target_name[:2])
             keywords.append(target_name[-2:])
-        return self.runtime.find_text(tuple(keywords), roi=pill_roi, frame=frame) is not None
+        try:
+            hit = self.runtime.find_text(
+                tuple(keywords), roi=pill_roi, frame=frame, anchor="world",
+            )
+        except TypeError:
+            hit = self.runtime.find_text(tuple(keywords), roi=pill_roi, frame=frame)
+        return hit is not None
 
     def _matches_target(self, frame: Frame, names: tuple[str, ...]) -> bool:
         if not names:
@@ -800,7 +867,11 @@ class BeaconNavigator:
                     return (self._is_dialogue_speaker_compatible(frame, names), actual_dir)
                 if self._matches_target(frame, names):
                     return (True, actual_dir)
-                if _has_jump_prompt(frame, vertical_scale=getattr(self.runtime, "capture_vertical_scale", 1.0)):
+                if _has_jump_prompt(
+                    frame,
+                    vertical_scale=getattr(self.runtime, "capture_vertical_scale", 1.0),
+                    horizontal_scale=getattr(self.runtime, "capture_horizontal_scale", 1.0),
+                ):
                     self._tap_key(adapter, VK_SPACE)
                 now = wall_time.monotonic()
                 if now - prev_side_at >= 0.30:
@@ -917,7 +988,9 @@ class BeaconNavigator:
                         adapter.release()
                         return True
                 if now - last_jump_at >= 0.55 and _has_jump_prompt(
-                    frame, vertical_scale=getattr(self.runtime, "capture_vertical_scale", 1.0)
+                    frame,
+                    vertical_scale=getattr(self.runtime, "capture_vertical_scale", 1.0),
+                    horizontal_scale=getattr(self.runtime, "capture_horizontal_scale", 1.0),
                 ):
                     self._tap_key(adapter, VK_SPACE)
                     last_jump_at = now
@@ -1242,7 +1315,7 @@ def travel_to_bazaar(runtime: Runtime, *, timeout_s: float = 70.0) -> bool:
             and runtime.find_text(("有其他的事", "没什么事", "再见"), roi=DIALOGUE_CHOICE_ROI, frame=frame) is not None
         ):
             # Fallback to the top option capsule center if OCR missed its text.
-            runtime.click(980, 326, post_delay=0.95)
+            click_panel(runtime, 980, 326, post_delay=0.95)
             selected_bazaar = True
             continue
 

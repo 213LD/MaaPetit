@@ -16,13 +16,21 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from typing import Any
 
 import cv2
 import numpy as np
 
+from maapetit.agent.game_view import (
+    clamp_hs,
+    desquash_frame,
+    hud_roi,
+    ocr_roi,
+    natural_roi,
+    natural_width,
+)
 from maapetit.agent.img_types import Frame, MaskBool
 from maapetit.agent.task_control import TaskStopped
 from .models import GameWindowClosed
@@ -34,6 +42,7 @@ from ._player_adaptive import (
     OffscreenNameIndicator,
     clean_player_name_token,
     detect_offscreen_name_indicators,
+    fixed_ui_exclusions_natural,
     fuzzy_name_similarity,
     locate_player_adaptive_impl,
 )
@@ -87,7 +96,7 @@ def _scale_roi(roi: tuple[int, int, int, int], w: int, h: int) -> tuple[int, int
     return (x0, y0, x1, y1)
 
 
-def is_star_sea_island(bgr: Frame | None) -> bool:
+def is_star_sea_island(bgr: Frame | None, *, horizontal_scale: float = 1.0) -> bool:
     """检测右上角 F2 左侧橙黄门形「回家」按钮，区分星海航行岛与主星球（支持任意分辨率）。"""
     if bgr is None or getattr(bgr, "ndim", 0) != 3 or bgr.shape[2] < 3:
         return False
@@ -95,8 +104,10 @@ def is_star_sea_island(bgr: Frame | None) -> bool:
     if h < 180 or w < 320:
         return False
 
-    x0, y0, x1, y1 = _scale_roi(HOME_BTN_ROI_1280, w, h)
-    bx0, by0, bx1, by1 = _scale_roi(HOME_BTN_RING_1280, w, h)
+    hs = clamp_hs(horizontal_scale)
+    # 「回家」按钮贴右屏边：21:9 归一化帧里被推向右侧，先按 HUD 锚点映射再按高度缩放。
+    x0, y0, x1, y1 = _scale_roi(hud_roi(HOME_BTN_ROI_1280, hs), w, h)
+    bx0, by0, bx1, by1 = _scale_roi(hud_roi(HOME_BTN_RING_1280, hs), w, h)
     roi = bgr[y0:y1, x0:x1]
     area = int(roi.shape[0] * roi.shape[1])
     if area <= 0:
@@ -223,34 +234,60 @@ def _estimate_name_roi(
     return (x0, y0, x1 - x0, y1 - y0)
 
 
-def _build_search_roi_mask(w: int, h: int, apply_ui_mask: bool | None) -> MaskBool:
-    use_ui = (w >= 960 and h >= 540 and abs((w / float(h)) - (16.0 / 9.0)) < 0.25) if apply_ui_mask is None else bool(apply_ui_mask)
+def _build_search_roi_mask(
+    w: int, h: int, apply_ui_mask: bool | None, horizontal_scale: float = 1.0,
+) -> MaskBool:
+    """在自然比例帧上构造 M 地图搜索掩膜（1px = 1 参考像素，仅按高度等比缩放）。"""
+    hs = clamp_hs(horizontal_scale)
+    ref_w = w * hs
+    use_ui = (
+        (ref_w >= 960 and h >= 540 and abs((ref_w / float(max(1, h))) - (1280.0 / 720.0)) < 0.4)
+        if apply_ui_mask is None else bool(apply_ui_mask)
+    )
     if not use_ui:
         return np.ones((h, w), dtype=bool)
     mask = np.zeros((h, w), dtype=bool)
-    x0, y0, x1, y1 = _scale_roi(MAP_VIEWPORT_ROI_1280, w, h)
+    s = h / 720.0
+
+    def _rect(roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+        rx, ry, rw, rh = roi
+        x0 = max(0, min(w - 1, int(round(rx * s))))
+        y0 = max(0, min(h - 1, int(round(ry * s))))
+        x1 = max(x0 + 1, min(w, int(round((rx + rw) * s))))
+        y1 = max(y0 + 1, min(h, int(round((ry + rh) * s))))
+        return (x0, y0, x1, y1)
+
+    nat_w = natural_width(1280, hs)
+    x0, y0, x1, y1 = _rect(natural_roi(MAP_VIEWPORT_ROI_1280, hs, anchor="stretch", width=nat_w))
     mask[y0:y1, x0:x1] = True
-    for ex_roi in FIXED_UI_EXCLUSIONS_1280:
-        ex0, ey0, ex1, ey1 = _scale_roi(ex_roi, w, h)
+    for ex_roi in fixed_ui_exclusions_natural(hs):
+        ex0, ey0, ex1, ey1 = _rect(ex_roi)
         mask[ey0:ey1, ex0:ex1] = False
     return mask
 
 
-def detect_map_player_poses(
-    bgr: Frame | None,
-    *,
-    apply_ui_mask: bool | None = None,
-    min_area: int = 24,
-    max_area: int = 2400,
-) -> list[PlayerArrowPose]:
-    """检测图像中所有符合色度与等腰三角几何特征的亮橙玩家朝向三角（按 score 降序）。
+def _squash_pose(pose: PlayerArrowPose, hs: float) -> PlayerArrowPose:
+    """把自然比例帧坐标下的位姿换算回压缩归一化帧（仅 x 轴缩放）。"""
+    x, y, bw, bh = pose.bbox
+    nx, ny, nw, nh = pose.name_roi
+    return replace(
+        pose,
+        arrow_xy=(round(pose.arrow_xy[0] * hs, 2), pose.arrow_xy[1]),
+        foot_xy=(round(pose.foot_xy[0] * hs, 2), pose.foot_xy[1]),
+        bbox=(int(round(x * hs)), y, max(1, int(round(bw * hs))), bh),
+        name_roi=(int(round(nx * hs)), ny, max(1, int(round(nw * hs))), nh),
+    )
 
-    面积上限必须盖住「放大到最大」时的三角：缩小态三角 150~210 px²，最大放大后会到
-    ~600 px²，旧值 600 会把它卡在边界上直接漏掉。篝火在最大放大下约 1900~3800 px²，
-    1600 仍能挡住；形状再交给下面的 `fill` 上限区分（三角 ≈ 0.5，圆形篝火 ≈ 0.785）。
-    """
-    if bgr is None or getattr(bgr, "ndim", 0) != 3 or bgr.shape[2] < 3 or bgr.size == 0:
-        return []
+
+def _detect_map_player_poses_core(
+    bgr: Frame,
+    *,
+    apply_ui_mask: bool | None,
+    min_area: int,
+    max_area: int,
+    horizontal_scale: float,
+) -> list[PlayerArrowPose]:
+    """在自然比例帧上执行亮橙等腰三角检测（阈值按 1px = 1 参考像素标定）。"""
     h, w = bgr.shape[:2]
     if h < 32 or w < 32:
         return []
@@ -260,7 +297,7 @@ def detect_map_player_poses(
     hh, ss, vv = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
     aa, bb_l = lab[:, :, 1], lab[:, :, 2]
 
-    roi_mask = _build_search_roi_mask(w, h, apply_ui_mask)
+    roi_mask = _build_search_roi_mask(w, h, apply_ui_mask, horizontal_scale)
     orange_mask = (
         roi_mask
         & (hh >= 6)
@@ -356,13 +393,48 @@ def detect_map_player_poses(
     return poses
 
 
+def detect_map_player_poses(
+    bgr: Frame | None,
+    *,
+    apply_ui_mask: bool | None = None,
+    min_area: int = 24,
+    max_area: int = 2400,
+    horizontal_scale: float = 1.0,
+) -> list[PlayerArrowPose]:
+    """检测图像中所有符合色度与等腰三角几何特征的亮橙玩家朝向三角（按 score 降序）。
+
+    面积上限必须盖住「放大到最大」时的三角：缩小态三角 150~210 px²，最大放大后会到
+    ~600 px²，旧值 600 会把它卡在边界上直接漏掉。篝火在最大放大下约 1900~3800 px²，
+    1600 仍能挡住；形状再交给下面的 `fill` 上限区分（三角 ≈ 0.5，圆形篝火 ≈ 0.785）。
+
+    21:9 归一化帧横向压扁会让三角的 bbox 长宽比与填充率失准，此时先在去压缩的自然比例帧
+    上检测，再把结果坐标映射回输入帧（`horizontal_scale < 1` 时返回压缩帧坐标）。
+    """
+    if bgr is None or getattr(bgr, "ndim", 0) != 3 or bgr.shape[2] < 3 or bgr.size == 0:
+        return []
+    h, w = bgr.shape[:2]
+    if h < 32 or w < 32:
+        return []
+    hs = clamp_hs(horizontal_scale)
+    if hs < 0.999:
+        nat = desquash_frame(bgr, hs)
+        poses = _detect_map_player_poses_core(
+            nat, apply_ui_mask=apply_ui_mask, min_area=min_area, max_area=max_area, horizontal_scale=hs,
+        )
+        return [_squash_pose(p, hs) for p in poses]
+    return _detect_map_player_poses_core(
+        bgr, apply_ui_mask=apply_ui_mask, min_area=min_area, max_area=max_area, horizontal_scale=1.0,
+    )
+
+
 def detect_map_player_pose(
     bgr: Frame | None,
     *,
     apply_ui_mask: bool | None = None,
+    horizontal_scale: float = 1.0,
 ) -> PlayerArrowPose | None:
     """返回得分最高的玩家亮橙三角 3-DOF 位姿；未检出返回 `None`。"""
-    poses = detect_map_player_poses(bgr, apply_ui_mask=apply_ui_mask)
+    poses = detect_map_player_poses(bgr, apply_ui_mask=apply_ui_mask, horizontal_scale=horizontal_scale)
     return poses[0] if poses else None
 
 
@@ -370,9 +442,10 @@ def detect_map_player_arrow(
     bgr: Frame | None,
     *,
     apply_ui_mask: bool | None = None,
+    horizontal_scale: float = 1.0,
 ) -> tuple[float, float] | None:
     """兼容旧签名的亮橙三角质心检测（候选超过 3 个视为杂色帧返回 `None`）。"""
-    poses = detect_map_player_poses(bgr, apply_ui_mask=apply_ui_mask)
+    poses = detect_map_player_poses(bgr, apply_ui_mask=apply_ui_mask, horizontal_scale=horizontal_scale)
     if not poses or len(poses) > 3:
         return None
     return poses[0].arrow_xy
@@ -384,7 +457,8 @@ def _normalize_name(text: str | None) -> str:
 
 def _read_roi_text(ocr_fn: Callable[..., Any], bgr: Frame, roi: tuple[int, int, int, int]) -> str:
     try:
-        raw = ocr_fn(roi=roi, frame=bgr)
+        # name_roi 已是压缩帧坐标；world 锚避免 Runtime.ocr 默认 auto 二次偏移/扩框。
+        raw = ocr_roi(ocr_fn, roi=roi, frame=bgr, anchor="world")
     except TypeError:
         x, y, rw, rh = roi
         raw = ocr_fn(bgr[y : y + rh, x : x + rw])
@@ -410,15 +484,28 @@ def locate_player_adaptive(
     predicted_xy: tuple[float, float] | None = None,
     apply_ui_mask: bool | None = None,
     require_arrow_and_name: bool = True,
+    horizontal_scale: float = 1.0,
 ) -> AdaptivePlayerResult:
     """零硬编码自适应玩家定位（大橙三角 / 缩远微型橙点 / 纯名字+小人 / 四向离屏小箭头）。
 
     `require_arrow_and_name=True` 时（仅在 OCR 可用时生效）要求方向三角与头顶名字同时命中，
     避免把火堆、装饰箭头、金色图标当成玩家。
     """
+    hs = clamp_hs(horizontal_scale)
+
+    def _detect_poses(
+        fr: Frame, *, apply_ui_mask: bool | None = None, already_natural: bool = False,
+    ) -> list[PlayerArrowPose]:
+        if already_natural and hs < 0.999:
+            # 外层已去压缩到 1280/hs 宽；直接跑核心，避免重复重采样。结果保持自然帧坐标。
+            return _detect_map_player_poses_core(
+                fr, apply_ui_mask=apply_ui_mask, min_area=24, max_area=2400, horizontal_scale=hs,
+            )
+        return detect_map_player_poses(fr, apply_ui_mask=apply_ui_mask, horizontal_scale=hs)
+
     return locate_player_adaptive_impl(
         frame,
-        detect_poses_fn=detect_map_player_poses,
+        detect_poses_fn=_detect_poses,
         read_roi_text_fn=_read_roi_text,
         extract_yaw_fn=_extract_yaw_from_contour,
         feet_back_ratio=FEET_BACK_OFFSET_RATIO,
@@ -429,6 +516,7 @@ def locate_player_adaptive(
         predicted_xy=predicted_xy,
         apply_ui_mask=apply_ui_mask,
         require_arrow_and_name=require_arrow_and_name,
+        horizontal_scale=hs,
     )
 
 
@@ -439,9 +527,10 @@ def match_self_player_pose(
     self_name: str | None = None,
     predicted_xy: tuple[float, float] | None = None,
     apply_ui_mask: bool | None = None,
+    horizontal_scale: float = 1.0,
 ) -> PlayerArrowPose | None:
     """好友岛多人/NPC 同屏防混淆：优先匹配头顶名字 OCR，再按预测坐标最近距离消歧。"""
-    poses = detect_map_player_poses(bgr, apply_ui_mask=apply_ui_mask)
+    poses = detect_map_player_poses(bgr, apply_ui_mask=apply_ui_mask, horizontal_scale=horizontal_scale)
     if not poses:
         return None
     if len(poses) == 1:
@@ -481,13 +570,17 @@ def compute_directed_swipes(
     screen_step_xy: tuple[float, float] = (520.0, 240.0),
     max_swipes: int = 3,
     deadzone_ratio: float = 0.35,
+    horizontal_scale: float = 1.0,
 ) -> list[tuple[int, int, int, int]]:
     """从 `M` 图默认中心格 `(1,1)` 生成 0~N 次定向拖拽向量 `(x1, y1, x2, y2)`。
 
     视口向东（`dx > 0`）平移需要鼠标向西拖拽（`x2 < x1`），因此屏幕拖拽与目标偏移反号。
+    21:9 下地图视口按自然比例横向更宽，同一自然像素拖拽量在归一化帧里要乘 `horizontal_scale`，
+    故先把 x 坐标按 `640` 中心对称压缩回归一化帧。
     """
     if max_swipes <= 0:
         return []
+    hs = clamp_hs(horizontal_scale)
     vx = max(1.0, float(viewport_step_xy[0]))
     vy = max(1.0, float(viewport_step_xy[1]))
     dx = float(target_xy[0]) - float(center_xy[0])
@@ -500,6 +593,11 @@ def compute_directed_swipes(
     ax, ay = float(swipe_anchor[0]), float(swipe_anchor[1])
     sx_cap = max(20.0, float(screen_step_xy[0]))
     sy_cap = max(20.0, float(screen_step_xy[1]))
+
+    def _map_x(x: int) -> int:
+        if hs >= 0.999:
+            return x
+        return int(round(640.0 + (x - 640.0) * hs))
 
     swipes: list[tuple[int, int, int, int]] = []
     rem_x, rem_y = dx, dy
@@ -516,8 +614,9 @@ def compute_directed_swipes(
         x2 = int(max(140, min(1140, round(ax + drag_x * 0.5))))
         y1 = int(max(100, min(480, round(ay - drag_y * 0.5))))
         y2 = int(max(100, min(480, round(ay + drag_y * 0.5))))
-        if math.hypot(x2 - x1, y2 - y1) >= 8.0:
-            swipes.append((x1, y1, x2, y2))
+        mx1, mx2 = _map_x(x1), _map_x(x2)
+        if math.hypot(mx2 - mx1, y2 - y1) >= 8.0:
+            swipes.append((mx1, y1, mx2, y2))
     return swipes
 
 

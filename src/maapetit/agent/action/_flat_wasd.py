@@ -15,6 +15,7 @@ from typing import Any, Sequence
 import cv2
 import numpy as np
 
+from maapetit.agent.game_view import desquash_frame, horizontal_scale_of, hud_roi, hud_x
 from maapetit.agent.img_types import Frame
 from maapetit.agent.navigation.bundle_stitcher import stitch_serpentine_rows
 
@@ -67,24 +68,53 @@ def _to_pixel_rect(width: int, height: int, roi: tuple[float, float, float, floa
     return (x1, y1, x2, y2)
 
 
-def _crop(frame: Frame) -> Frame:
+def _crop_rect(w: int, h: int, horizontal_scale: float = 1.0) -> tuple[int, int, int, int]:
+    """安全裁剪矩形；21:9 下输入为自然比例帧（宽 = 1280/hs），左右边分别贴左右屏边。"""
+    if horizontal_scale >= 0.999:
+        return _to_pixel_rect(w, h, _SAFE_CROP)
+    cx1, cy1, cx2, cy2 = _SAFE_CROP
+    x1 = int(round(cx1 * 1280))
+    x2 = max(x1 + 1, w - int(round((1.0 - cx2) * 1280)))
+    y1 = int(round(cy1 * h))
+    y2 = int(round(cy2 * h))
+    return (x1, y1, x2, y2)
+
+
+def _crop(frame: Frame, horizontal_scale: float = 1.0) -> Frame:
+    if horizontal_scale < 0.999:
+        frame = desquash_frame(frame, horizontal_scale)
     h, w = frame.shape[:2]
-    x1, y1, x2, y2 = _to_pixel_rect(w, h, _SAFE_CROP)
+    x1, y1, x2, y2 = _crop_rect(w, h, horizontal_scale)
     return frame[y1:y2, x1:x2].copy()
 
 
-def _build_crop_valid_mask(tile_w: int, tile_h: int) -> Frame | None:
+def should_build_crop_valid_mask(tile_h: int) -> bool:
+    """扩展南界的瓦片（>=440px 高）才含左下角页签条；21:9 去压缩后瓦片更宽，不能用宽高比判定。"""
+    return int(tile_h) >= 440
+
+
+def _build_crop_valid_mask(tile_w: int, tile_h: int, horizontal_scale: float = 1.0) -> Frame | None:
     """生成单张裁剪瓦片内的 HUD 排除掩膜（255=纯净地图，0=左下角固定页签条）。"""
     if tile_w <= 0 or tile_h <= 0:
         return None
-    cx1, cy1, cx2, cy2 = _SAFE_CROP
-    cw_n = max(1e-6, cx2 - cx1)
-    ch_n = max(1e-6, cy2 - cy1)
-    tx1, ty1, tx2, ty2 = _MAP_TAB_BAR_ROI
-    ix1 = int(np.floor(max(0.0, (tx1 - cx1) / cw_n) * tile_w))
-    ix2 = int(np.ceil(min(1.0, (tx2 - cx1) / cw_n) * tile_w))
-    iy1 = int(np.floor(max(0.0, (ty1 - cy1) / ch_n) * tile_h))
-    iy2 = int(np.ceil(min(1.0, (ty2 - cy1) / ch_n) * tile_h))
+    if horizontal_scale < 0.999:
+        nat_w = int(round(1280 / max(0.4, float(horizontal_scale))))
+        cx1, cy1, cx2, cy2 = _crop_rect(nat_w, 720, horizontal_scale)
+        tx1 = int(round(_MAP_TAB_BAR_ROI[0] * 1280))
+        tx2 = int(round(_MAP_TAB_BAR_ROI[2] * 1280))
+        ty1 = int(round(_MAP_TAB_BAR_ROI[1] * 720))
+        ty2 = int(round(_MAP_TAB_BAR_ROI[3] * 720))
+    else:
+        cx1, cy1, cx2, cy2 = _SAFE_CROP
+        tx1, ty1, tx2, ty2 = _MAP_TAB_BAR_ROI
+        cx1, cy1, cx2, cy2 = cx1 * 1280, cy1 * 720, cx2 * 1280, cy2 * 720
+        tx1, ty1, tx2, ty2 = tx1 * 1280, ty1 * 720, tx2 * 1280, ty2 * 720
+    cw_px = max(1e-6, cx2 - cx1)
+    ch_px = max(1e-6, cy2 - cy1)
+    ix1 = int(np.floor(max(0.0, (tx1 - cx1) / cw_px) * tile_w))
+    ix2 = int(np.ceil(min(1.0, (tx2 - cx1) / cw_px) * tile_w))
+    iy1 = int(np.floor(max(0.0, (ty1 - cy1) / ch_px) * tile_h))
+    iy2 = int(np.ceil(min(1.0, (ty2 - cy1) / ch_px) * tile_h))
     if ix2 <= ix1 or iy2 <= iy1:
         return None
     mask = np.full((tile_h, tile_w), 255, dtype=np.uint8)
@@ -114,12 +144,32 @@ def _click_norm_on_size(runtime: Any, w: int, h: int, x: float, y: float, *, pos
     click = getattr(runtime, "click", None)
     if not callable(click):
         return False
-    return bool(click(int(round(x * w)), int(round(y * h)), post_delay=float(post_delay)))
+    hs = horizontal_scale_of(runtime)
+    rx = int(round(x * 1280))
+    if hs < 0.999:
+        # 右上开关/左侧缩放条均为贴边 HUD，按屏幕边缘锚点映射后再换算到帧像素。
+        rx = hud_x(rx, hs)
+        px = int(round(rx * w / 1280.0))
+    else:
+        px = int(round(x * w))
+    return bool(click(px, int(round(y * h)), post_delay=float(post_delay)))
 
 
-def _region_grid_on(frame: Frame) -> bool:
+def _region_grid_on(frame: Frame, horizontal_scale: float = 1.0) -> bool:
     h, w = frame.shape[:2]
-    x1, y1, x2, y2 = _to_pixel_rect(w, h, _REGION_TOGGLE_ROI)
+    if horizontal_scale >= 0.999:
+        x1, y1, x2, y2 = _to_pixel_rect(w, h, _REGION_TOGGLE_ROI)
+    else:
+        ref_roi = (
+            int(round(_REGION_TOGGLE_ROI[0] * 1280)), int(round(_REGION_TOGGLE_ROI[1] * 720)),
+            max(1, int(round((_REGION_TOGGLE_ROI[2] - _REGION_TOGGLE_ROI[0]) * 1280))),
+            max(1, int(round((_REGION_TOGGLE_ROI[3] - _REGION_TOGGLE_ROI[1]) * 720))),
+        )
+        rx, ry, rw, rh = hud_roi(ref_roi, horizontal_scale)
+        x1 = max(0, min(w - 1, int(round(rx * w / 1280.0))))
+        y1 = max(0, min(h - 1, int(round(ry * h / 720.0))))
+        x2 = max(x1 + 1, min(w, int(round((rx + rw) * w / 1280.0))))
+        y2 = max(y1 + 1, min(h, int(round((ry + rh) * h / 720.0))))
     roi = frame[y1:y2, x1:x2]
     if roi.size == 0:
         return False
@@ -145,10 +195,11 @@ def _prepare_map_frame(runtime: Any, *, zoom_clicks: int = 8) -> Frame | None:
     if frame is None:
         return None
     h, w = frame.shape[:2]
-    if not _region_grid_on(frame):
+    hs = horizontal_scale_of(runtime)
+    if not _region_grid_on(frame, hs):
         _click_norm_on_size(runtime, w, h, *_REGION_TOGGLE_CLICK, post_delay=0.50)
         frame = _capture(runtime)
-        if frame is None or not _region_grid_on(frame):
+        if frame is None or not _region_grid_on(frame, hs):
             _log(runtime, "平面扫描中止：未能开启右上角「区域负荷显示」开关。")
             return None
         h, w = frame.shape[:2]
@@ -189,13 +240,14 @@ def _seek(
     curr_frame = start_frame if start_frame is not None else _capture(runtime)
     if curr_frame is None:
         return None
-    prev_crop = _crop(curr_frame)
+    hs = horizontal_scale_of(runtime)
+    prev_crop = _crop(curr_frame, hs)
     stalls = 0
     for _ in range(max(1, int(max_steps))):
         next_frame = _hold(runtime, key, hold_sec, settle)
         if next_frame is None:
             return None
-        next_crop = _crop(next_frame)
+        next_crop = _crop(next_frame, hs)
         stalled = _unchanged(prev_crop, next_crop)
         curr_frame = next_frame
         prev_crop = next_crop
@@ -218,11 +270,12 @@ def _advance(
     stall_confirm: int = _STALL_CONFIRM_STEPS,
 ) -> Frame | None:
     """对齐 BPP `AdvanceAsync`：固定脉宽步进并与步前基准对比，连续停滞则判定到达边界。"""
+    hs = horizontal_scale_of(runtime)
     for _ in range(max(1, int(stall_confirm))):
         next_frame = _hold(runtime, key, hold_sec, settle)
         if next_frame is None:
             return None
-        tile = _crop(next_frame)
+        tile = _crop(next_frame, hs)
         if not _unchanged(previous_crop, tile):
             return tile
     return None
@@ -261,7 +314,8 @@ def capture_wasd(
         return []
     _log(runtime, "平面扫描：已确认左下角锚点，开始蛇形采集。")
 
-    current = _crop(corner)
+    hs = horizontal_scale_of(runtime)
+    current = _crop(corner, hs)
     rows: list[list[Frame]] = []
     reached_top = False
 
@@ -332,8 +386,10 @@ def stitch_wasd(rows: Sequence[Sequence[Frame]], pano_cache: Any, runtime: Any =
 
     _log(runtime, f"平面拼接开始：{len(rows)} 行 / {total} 张，执行透视矫正 + 全局平差 + DP 接缝合成…")
     th0, tw0 = rows[0][0].shape[:2]
-    # 兼容旧版 404px 高裁剪瓦片（y2=0.68 无页签遮挡）：仅对扩展南界的 >=450px 高瓦片启用左下角页签掩膜。
-    tile_vm = _build_crop_valid_mask(tw0, th0) if (th0 / max(1.0, float(tw0))) >= 0.40 else None
+    hs = horizontal_scale_of(runtime) if runtime is not None else 1.0
+    # 兼容旧版 404px 高裁剪瓦片（y2=0.68 无页签遮挡）：按绝对高度判定，
+    # 21:9 去压缩后瓦片约 1567×501（宽高比 0.32），旧比例门槛会永远为 False。
+    tile_vm = _build_crop_valid_mask(tw0, th0, hs) if should_build_crop_valid_mask(th0) else None
     try:
         pano, valid_mask, summary = stitch_serpentine_rows(
             rows, phase_response_min=_PHASE_RESPONSE_MIN, tile_valid_mask=tile_vm,
@@ -364,6 +420,14 @@ def stitch_wasd(rows: Sequence[Sequence[Frame]], pano_cache: Any, runtime: Any =
             "rows": float(len(summary["row_ids"])),
         },
     }
+    # 必须落盘参考视口，否则 21:9 下已扩宽到 1560 的 viewport_roi 会在重载时被二次扩宽。
+    ref_roi = getattr(pano_cache, "_ref_viewport_roi", None)
+    if not (isinstance(ref_roi, (list, tuple)) and len(ref_roi) == 4):
+        ref_roi = getattr(getattr(pano_cache, "config", None), "viewport_roi", None)
+    if isinstance(ref_roi, (list, tuple)) and len(ref_roi) == 4:
+        meta["viewport_roi_ref"] = [int(v) for v in ref_roi]
+    if hs < 0.999:
+        meta["capture_horizontal_scale"] = round(hs, 4)
     if valid_mask is not None:
         meta["valid_mask_shape"] = [int(valid_mask.shape[0]), int(valid_mask.shape[1])]
     pano_cache._set_pano_images(pano)
@@ -379,4 +443,4 @@ def stitch_wasd(rows: Sequence[Sequence[Frame]], pano_cache: Any, runtime: Any =
     return True
 
 
-__all__ = ["capture_wasd", "dump_scan_tiles", "prepare_map", "stitch_wasd"]
+__all__ = ["capture_wasd", "dump_scan_tiles", "prepare_map", "should_build_crop_valid_mask", "stitch_wasd"]

@@ -22,6 +22,7 @@ from numpy.typing import NDArray
 
 from maapetit.agent.img_types import Frame, MaskBool
 from maapetit.agent.game_keys import Binding
+from maapetit.agent.game_view import hud_roi
 from maapetit.agent.task_control import TaskStopped
 
 from ._panorama_spherical import clamp_reprobe_grid
@@ -120,11 +121,11 @@ def solve_axis_speeds(
     return (v_x, v_y)
 
 
-def sample_sprint_glow_mean(frame: Frame | None) -> float:
+def sample_sprint_glow_mean(frame: Frame | None, *, horizontal_scale: float = 1.0) -> float:
     """采样右下角冲刺图标光晕均值（用于记录夜间/高光下 HUD 可检测度）。"""
     if frame is None or getattr(frame, "ndim", 0) != 3 or getattr(frame, "size", 0) == 0:
         return 0.0
-    rx, ry, rw, rh = SPRINT_GLOW_ROI
+    rx, ry, rw, rh = hud_roi(SPRINT_GLOW_ROI, horizontal_scale)
     if frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
         return 0.0
     crop = frame[ry : ry + rh, rx : rx + rw]
@@ -405,7 +406,9 @@ def _walk_leg_guarded(
             runtime.sleep(dt)
             elapsed += dt
             cur_fr = runtime.capture()
-            glows.append(sample_sprint_glow_mean(cur_fr))
+            glows.append(sample_sprint_glow_mean(
+                cur_fr, horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0)
+            ))
             if sd.record(scene_motion(prev_fr, cur_fr)):
                 stalled = True
                 break

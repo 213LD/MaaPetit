@@ -7,6 +7,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { AppWindow, Camera, Compass, Eye, Layers, Lock, Maximize2, MousePointerClick, Navigation, Shield, SquareDashed, SquareX, Trash2, X } from 'lucide-react';
 import { pickTreeAtScreen, renderMinimapCanvas, screenToWorld } from './minimapCanvas';
 import { formatMinimapPoseDisplay } from './minimapPoseFormat';
+import { resolveMinimapStatus } from './minimapStatus';
 import {
   DEFAULT_MINIMAP_SETTINGS,
   EMPTY_OVERRIDES,
@@ -82,6 +83,9 @@ export const MinimapOverlay: React.FC = () => {
   const [panoReloadTick, setPanoReloadTick] = useState(0);
   const lastReadyMsRef = useRef<number | null>(null);
   const lastDimReloadKeyRef = useRef<string>('');
+  const lastSnapIslandRef = useRef<string>('');
+  const lastReadyStatusKeyRef = useRef<string>('');
+  const islandListReqRef = useRef(0);
   const smoothPoseRef = useRef<MinimapPose | null>(null);
   const dragStartRef = useRef<[number, number] | null>(null);
 
@@ -166,6 +170,10 @@ export const MinimapOverlay: React.FC = () => {
         if (!alive) return;
         applyConfig(synced);
         if (snap) setSnapshot(snap);
+        lastSnapIslandRef.current = snap?.island_id ?? '';
+        if (snap?.phase === 'ready') {
+          lastReadyStatusKeyRef.current = `${snap.island_id}:${snap.updated_at_ms}`;
+        }
         setEditMode(Boolean(em));
         setIslands(list);
         if (!snap?.island_id && list.length > 0) {
@@ -179,7 +187,25 @@ export const MinimapOverlay: React.FC = () => {
       await Promise.all([
         register(
           listen<MinimapSnapshot>('minimap:state', (ev) => {
-            if (alive && ev.payload) setSnapshot(ev.payload);
+            if (!alive || !ev.payload) return;
+            const next = ev.payload;
+            setSnapshot(next);
+            // 初始化/更新任务在悬浮窗打开之后才落盘缓存：快照就绪或岛屿变化时补拉岛屿列表，
+            // 否则状态栏会一直停留在「无缓存，请先运行自动化任务」。
+            // ready 状态每 100ms 都会随快照重发，必须按 updated_at_ms 取边沿；并发请求用序号丢弃过期响应。
+            const islandChanged = next.island_id !== lastSnapIslandRef.current;
+            const readyKey = next.phase === 'ready' ? `${next.island_id}:${next.updated_at_ms}` : '';
+            const readyEdge = Boolean(readyKey) && readyKey !== lastReadyStatusKeyRef.current;
+            if (readyEdge || islandChanged) {
+              lastSnapIslandRef.current = next.island_id;
+              if (readyEdge) lastReadyStatusKeyRef.current = readyKey;
+              const req = ++islandListReqRef.current;
+              void invoke<IslandSummary[]>('list_cached_islands')
+                .then((list) => {
+                  if (alive && req === islandListReqRef.current) setIslands(list);
+                })
+                .catch(() => {});
+            }
           }),
         ),
         register(
@@ -558,10 +584,13 @@ export const MinimapOverlay: React.FC = () => {
 
   const done = snapshot?.progress?.done ?? 0;
   const total = snapshot?.active ? (snapshot.progress?.total ?? trees.length) : trees.length;
-  const statusLabel = captureNotice
-    || (snapshot?.active
-      ? snapshot.status_text || snapshot.phase
-      : activeIslandMeta ? `${activeIslandMeta.planet_name} (${t('minimap.idle')})` : t('minimap.noCache'));
+  const statusLabel = resolveMinimapStatus(
+    snapshot,
+    activeIslandId,
+    activeIslandMeta?.planet_name,
+    captureNotice,
+    { idle: t('minimap.idle'), noCache: t('minimap.noCache') },
+  );
   // 仅展示与当前视图同岛（或快照未标注岛屿）的三维坐标，避免编辑态切换预览岛时错显旧岛坐标。
   const visiblePose =
     snapshot?.pose && (!snapshot.island_id || snapshot.island_id === activeIslandId)

@@ -519,7 +519,7 @@ def run_coastal_route_test(
             waypoint_count=len(plan.waypoints), total_length_m=plan.total_length_m, reason="no_motion_driver",
         )
 
-    pano_cache, h_rect = _build_in_memory_pano_cache(pano, meta, store.root / "_tmp_coastal")
+    pano_cache, h_rect = _build_in_memory_pano_cache(pano, meta, store.root / "_tmp_coastal", runtime)
     pub = MinimapStatePublisher(cache_root=runtime_base)
     cwps = plan.waypoints
     n_cwp = len(cwps)
@@ -666,7 +666,9 @@ def run_coastal_route_test(
             # 贴海侧移观海保持平稳常速行走（不强开冲刺，保证贴海轨迹与视角极其稳定）。
             driver.set_sprint(False, frame=cur_frame, now=now)
             driver.move(float(kf), float(ks))
-            if (kf != 0 or ks != 0) and (need_jump or (cur_frame is not None and has_jump_prompt(cur_frame))):
+            if (kf != 0 or ks != 0) and (need_jump or (cur_frame is not None and has_jump_prompt(
+                cur_frame, horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0)
+            ))):
                 jump_b = (getattr(driver.adapter, "bindings", {}) or {}).get("jump")
                 jumper.try_jump(driver.adapter, jump_b, now=now)
 
@@ -676,7 +678,9 @@ def run_coastal_route_test(
             )
             if turn_dx == 0:
                 pose.lock_camera(True)
-            pose.observe_visual_frame(cur_frame, dt)
+            pose.observe_visual_frame(
+                cur_frame, dt, horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0),
+            )
 
             stalled = False
             if (kf != 0 or ks != 0) and cur_frame is not None:

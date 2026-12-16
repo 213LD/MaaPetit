@@ -206,7 +206,7 @@ class ImageRecognitionCalibrator:
                 meta = store.load_meta(cid)
                 if pano_bgr is None or not meta:
                     continue
-                pc, h_rect = _build_in_memory_pano_cache(pano_bgr, meta, store.island_dir(cid))
+                pc, h_rect = _build_in_memory_pano_cache(pano_bgr, meta, store.island_dir(cid), runtime)
                 det_p = locate_player_on_pano_detailed(
                     pc,
                     frame,

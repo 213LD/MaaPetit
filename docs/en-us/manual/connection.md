@@ -26,6 +26,7 @@ Notes for ultrawide screens:
 - The game must **render natively at 21:9** (the picture fills the screen and the HUD is pinned to the left and right edges). Do not use a stretched 16:9 mode.
 - If the game renders at 16:9 with dark side bars, any display profile detects and crops those bars automatically; no manual switch is needed.
 - OCR and template recognition undo the horizontal squeeze automatically, so text accuracy stays close to 16:9.
+- Minimap localization, M-map panorama scanning and dragging, island map init/update, pathfinding and position calibration are also adapted to 21:9, computing in restored natural proportions to match 16:9 behavior.
 - 32:9 and wider displays are not supported yet; use 21:9 or 16:9 instead.
 - Connecting to the game window and every automated flow start capture one frame to detect the resolution and sync the profile dropdown. A wrong manual choice never stops a task.
 

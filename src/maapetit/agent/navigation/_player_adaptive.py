@@ -11,14 +11,18 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
+from types import SimpleNamespace
 from typing import Any
 import unicodedata
 
 import cv2
 import numpy as np
 
+from maapetit.agent.game_view import (
+    clamp_hs, desquash_frame, natural_roi, ocr_roi, squash_box, squash_xy, unsquash_x,
+)
 from maapetit.agent.img_types import Frame
 from maapetit.agent.task_control import TaskStopped
 from .models import GameWindowClosed
@@ -38,6 +42,85 @@ FIXED_UI_EXCLUSIONS_1280: tuple[tuple[int, int, int, int], ...] = (
     (8, 172, 84, 300),   # 左侧缩放条 +/-（保留 y<172 与 y>472 通道）
     (54, 504, 426, 66),  # 左下友邻/设施/房屋胶囊（留空 x<54 放行 ◀）
 )
+# 与 `FIXED_UI_EXCLUSIONS_1280` 一一对应的超宽屏锚点：左上/左缩放/左下贴左屏边，
+# 右上两项贴右屏边；用于把排除区映射到去压缩后的自然比例帧。
+_FIXED_UI_EXCLUSION_ANCHORS: tuple[str, ...] = ("left", "right", "right", "left", "left")
+
+
+def fixed_ui_exclusions_natural(
+    horizontal_scale: float = 1.0,
+) -> tuple[tuple[int, int, int, int], ...]:
+    """把 1280×720 固定 UI 排除区映射到去压缩后的自然比例帧（1px = 1 参考像素）。"""
+    hs = clamp_hs(horizontal_scale)
+    return tuple(
+        natural_roi(roi, hs, anchor=anchor)
+        for roi, anchor in zip(FIXED_UI_EXCLUSIONS_1280, _FIXED_UI_EXCLUSION_ANCHORS)
+    )
+
+
+def _wrap_ocr_natural(
+    ocr_fn: Callable[..., Any], squeezed_frame: Frame, hs: float,
+) -> Callable[..., Any]:
+    """把自然比例帧的 OCR 请求转成压缩帧 ROI 调底层 OCR，再把结果框换回自然比例坐标。"""
+
+    def _map_hits(raw: Any) -> Any:
+        if raw is None or isinstance(raw, str):
+            return raw
+        out: list[Any] = []
+        for item in raw:
+            box = getattr(item, "box", None)
+            if isinstance(box, (tuple, list)) and len(box) == 4:
+                bx, by, bw, bh = (int(round(float(v))) for v in box)
+                box = (int(round(bx / hs)), by, max(1, int(round(bw / hs))), bh)
+            out.append(SimpleNamespace(
+                text=getattr(item, "text", ""), box=box, score=getattr(item, "score", 1.0),
+            ))
+        return out
+
+    def _wrapped(*args: Any, **kwargs: Any) -> Any:
+        roi = kwargs.pop("roi", None)
+        kwargs.pop("frame", None)
+        # 外层 ROI 已经是压缩帧坐标；必须 world 锚，避免 Runtime.ocr 默认 auto 再次偏移并扩框。
+        kwargs.pop("anchor", None)
+        if roi is not None:
+            rx, ry, rw, rh = (int(v) for v in roi)
+            x0 = int(round(rx * hs))
+            x1 = max(x0 + 1, int(round((rx + rw) * hs)))
+            raw = ocr_roi(
+                ocr_fn, roi=(x0, ry, max(1, x1 - x0), rh),
+                frame=squeezed_frame, anchor="world", **kwargs,
+            )
+            return _map_hits(raw)
+        if kwargs or not args:
+            return _map_hits(ocr_fn(frame=squeezed_frame, **kwargs))
+        return ocr_fn(*args)
+
+    return _wrapped
+
+
+def _squash_offscreen(item: OffscreenNameIndicator, hs: float) -> OffscreenNameIndicator:
+    return replace(item, bbox=squash_box(item.bbox, hs), arrow_bbox=squash_box(item.arrow_bbox, hs))
+
+
+def _squash_candidate(item: AdaptivePlayerCandidate, hs: float) -> AdaptivePlayerCandidate:
+    return replace(
+        item,
+        foot_xy=squash_xy(item.foot_xy, hs),
+        arrow_xy=squash_xy(item.arrow_xy, hs),
+        name_bbox=None if item.name_bbox is None else squash_box(item.name_bbox, hs),
+    )
+
+
+def _squash_adaptive_result(res: AdaptivePlayerResult, hs: float) -> AdaptivePlayerResult:
+    if hs >= 0.999:
+        return res
+    return replace(
+        res,
+        foot_xy=squash_xy(res.foot_xy, hs),
+        arrow_xy=squash_xy(res.arrow_xy, hs),
+        offscreen_indicators=tuple(_squash_offscreen(o, hs) for o in res.offscreen_indicators),
+        candidates=tuple(_squash_candidate(c, hs) for c in res.candidates),
+    )
 
 
 @dataclass(frozen=True)
@@ -170,10 +253,14 @@ def fuzzy_name_similarity(observed: str, target: str) -> float:
     return 0.55 * (common / float(max(len(o), len(t))))
 
 
-def _is_full_16_9_frame(w: int, h: int, apply_ui_mask: bool | None) -> bool:
+def _is_full_16_9_frame(
+    w: int, h: int, apply_ui_mask: bool | None, horizontal_scale: float = 1.0,
+) -> bool:
     if apply_ui_mask is not None:
         return bool(apply_ui_mask)
-    return w >= 960 and h >= 540 and abs((w / float(max(1, h))) - (16.0 / 9.0)) < 0.25
+    hs = clamp_hs(horizontal_scale)
+    ref_w = w * hs
+    return ref_w >= 960 and h >= 540 and abs((ref_w / float(max(1, h))) - (1280.0 / 720.0)) < 0.4
 
 
 def _viewport_bounds(w: int, h: int, is_full: bool) -> tuple[int, int, int, int]:
@@ -187,13 +274,21 @@ def _viewport_bounds(w: int, h: int, is_full: bool) -> tuple[int, int, int, int]
     return (x0, y0, x1, y1)
 
 
-def _in_fixed_ui_zone(cx: float, cy: float, w: int, h: int, is_full: bool) -> bool:
+def _in_fixed_ui_zone(
+    cx: float, cy: float, w: int, h: int, is_full: bool, horizontal_scale: float = 1.0,
+) -> bool:
     if not is_full:
         return False
-    nx, ny = cx * (1280.0 / float(max(1, w))), cy * (720.0 / float(max(1, h)))
+    hs = clamp_hs(horizontal_scale)
+    nat_ref_w = 1280.0 / hs
+    nx = cx * (nat_ref_w / float(max(1, w)))
+    ny = cy * (720.0 / float(max(1, h)))
     if ny < 8.0 or ny >= 570.0:
         return True
-    return any(rx <= nx < (rx + rw) and ry <= ny < (ry + rh) for rx, ry, rw, rh in FIXED_UI_EXCLUSIONS_1280)
+    return any(
+        rx <= nx < (rx + rw) and ry <= ny < (ry + rh)
+        for rx, ry, rw, rh in fixed_ui_exclusions_natural(hs)
+    )
 
 
 def _unit_vec(dx: float, dy: float) -> tuple[float, float]:
@@ -310,6 +405,7 @@ def _scan_visual_offscreen_indicators(
     vp: tuple[int, int, int, int],
     scale: float,
     is_full: bool,
+    horizontal_scale: float = 1.0,
 ) -> list[OffscreenNameIndicator]:
     """纯视觉无 OCR 扫描四边离屏白色小三角 + 紧邻内侧白字黑边名字字条（防 OCR 漏读边缘小字）。"""
     h, w = hsv.shape[:2]
@@ -334,7 +430,7 @@ def _scan_visual_offscreen_indicators(
         if x < vx0 or y < vy0 or (x + bw) > vx1 or (y + bh) > vy1:
             continue
         acx, acy = x + bw * 0.5, y + bh * 0.5
-        if _in_fixed_ui_zone(acx, acy, w, h, is_full):
+        if _in_fixed_ui_zone(acx, acy, w, h, is_full, horizontal_scale):
             continue
         fill = area / float(max(1, bw * bh))
         if not (0.45 <= fill <= 0.85):
@@ -461,6 +557,7 @@ def detect_offscreen_name_indicators(
     planet_name: str | None = None,
     exclude_names: Sequence[str] = (),
     apply_ui_mask: bool | None = None,
+    horizontal_scale: float = 1.0,
 ) -> list[OffscreenNameIndicator]:
     """检测视口四边离屏玩家浮动名字标签 + 小箭头（`◀/▶/▲/▼`），返回归一化指向向量。"""
     if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[2] < 3 or frame.size == 0:
@@ -468,7 +565,15 @@ def detect_offscreen_name_indicators(
     h, w = frame.shape[:2]
     if h < 48 or w < 64:
         return []
-    is_full = _is_full_16_9_frame(w, h, apply_ui_mask)
+    hs = clamp_hs(horizontal_scale)
+    orig_frame = frame
+    ocr_use = ocr_fn
+    if hs < 0.999:
+        frame = desquash_frame(frame, hs)
+        h, w = frame.shape[:2]
+        if callable(ocr_fn):
+            ocr_use = _wrap_ocr_natural(ocr_fn, orig_frame, hs)
+    is_full = _is_full_16_9_frame(w, h, apply_ui_mask, hs)
     vp = _viewport_bounds(w, h, is_full)
     scale = (h / 720.0) if is_full else max(0.5, (h / 398.0))
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
@@ -476,9 +581,9 @@ def detect_offscreen_name_indicators(
 
     target = clean_player_name_token(self_name) if self_name else ""
     results: list[OffscreenNameIndicator] = []
-    for txt, box, ocr_sc in _extract_ocr_boxes(ocr_fn, frame, vp, planet_name=planet_name, exclude_names=exclude_names):
+    for txt, box, ocr_sc in _extract_ocr_boxes(ocr_use, frame, vp, planet_name=planet_name, exclude_names=exclude_names):
         cx, cy = box[0] + box[2] * 0.5, box[1] + box[3] * 0.5
-        if _in_fixed_ui_zone(cx, cy, w, h, is_full):
+        if _in_fixed_ui_zone(cx, cy, w, h, is_full, hs):
             continue
         ok_badge, b_sc = _is_floating_name_badge(hsv, lab, box)
         if not ok_badge:
@@ -493,12 +598,14 @@ def detect_offscreen_name_indicators(
             score=round(ocr_sc * 0.4 + b_sc * 0.3 + a_sc * 0.3 + sim_bonus, 3), from_ocr=True,
         ))
 
-    for vis in _scan_visual_offscreen_indicators(hsv, lab, vp, scale, is_full):
+    for vis in _scan_visual_offscreen_indicators(hsv, lab, vp, scale, is_full, hs):
         if any(_boxes_close(vis.arrow_bbox, r.arrow_bbox, tol=28.0 * scale) or _boxes_close(vis.bbox, r.bbox, tol=42.0 * scale) for r in results):
             continue
         results.append(vis)
 
     results.sort(key=lambda r: r.score, reverse=True)
+    if hs < 0.999:
+        results = [_squash_offscreen(item, hs) for item in results]
     return results
 
 
@@ -679,10 +786,10 @@ def _read_roi_text_scored(
     return "".join(parts)
 
 
-def locate_player_adaptive_impl(
-    frame: Frame | None,
+def _locate_adaptive_core(
+    frame: Frame,
     *,
-    detect_poses_fn: Callable[..., list[Any]],
+    poses: list[Any],
     read_roi_text_fn: Callable[..., str],
     extract_yaw_fn: Callable[[Frame, float, float], float | None],
     feet_back_ratio: float,
@@ -693,24 +800,15 @@ def locate_player_adaptive_impl(
     predicted_xy: tuple[float, float] | None = None,
     apply_ui_mask: bool | None = None,
     require_arrow_and_name: bool = True,
+    horizontal_scale: float = 1.0,
 ) -> AdaptivePlayerResult:
-    """零硬编码自适应玩家定位（大橙三角 → 浮动名字+微型橙点 → 纯名字+小人 → 四向离屏小箭头）。
-
-    `require_arrow_and_name=True`（默认）时，只在 OCR 可用时收紧判据：**方向三角与头顶名字
-    必须同时命中**才算玩家。只凭橙色三角会把篝火、装饰箭头、金色图标一起认进来；
-    只凭名字又会把别人的浮动标签认成自己。OCR 不可用时退回纯视觉，避免整条链路失效。
-    """
-    if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[2] < 3 or frame.size == 0:
-        return AdaptivePlayerResult(found=False)
+    """在自然比例（去压缩）帧上执行三级定位核心；输入坐标空间由 `horizontal_scale` 声明。"""
     h, w = frame.shape[:2]
-    if h < 32 or w < 32:
-        return AdaptivePlayerResult(found=False)
-
-    is_full = _is_full_16_9_frame(w, h, apply_ui_mask)
+    hs = clamp_hs(horizontal_scale)
+    is_full = _is_full_16_9_frame(w, h, apply_ui_mask, hs)
     vp = _viewport_bounds(w, h, is_full)
     scale = (h / 720.0) if is_full else max(0.5, (h / 398.0))
     target = clean_player_name_token(self_name) if self_name else ""
-    poses = detect_poses_fn(frame, apply_ui_mask=apply_ui_mask)
 
     cands: list[AdaptivePlayerCandidate] = []
     ocr_ok = callable(ocr_fn)
@@ -740,7 +838,7 @@ def locate_player_adaptive_impl(
 
     for txt, box, ocr_sc in ocr_boxes:
         cx, cy = box[0] + box[2] * 0.5, box[1] + box[3] * 0.5
-        if _in_fixed_ui_zone(cx, cy, w, h, is_full):
+        if _in_fixed_ui_zone(cx, cy, w, h, is_full, hs):
             continue
         ok_badge, b_sc = _is_floating_name_badge(hsv, lab, box)
         if not ok_badge:
@@ -764,7 +862,8 @@ def locate_player_adaptive_impl(
             vx0, vy0, vx1, vy1 = vp
             bx, by, bw, bh = box
             ex_lo = (92.0 * scale) if is_full else (vx0 + 24.0 * scale)
-            ex_hi = (1194.0 * w / 1280.0) if is_full else (vx1 - 24.0 * scale)
+            # 右边缘阈值按自然比例帧宽度换算：贴右屏边的停靠安全边在去压缩帧里同样贴右。
+            ex_hi = ((1280.0 - 86.0 * hs) * w / 1280.0) if is_full else (vx1 - 24.0 * scale)
             ey_lo = (90.0 * scale) if is_full else (vy0 + 26.0 * scale)
             ey_hi = (482.0 * scale) if is_full else (vy1 - 24.0 * scale)
             edx = (-1.0 if bx <= ex_lo else 0.0) + (1.0 if (bx + bw) >= ex_hi else 0.0)
@@ -805,7 +904,7 @@ def locate_player_adaptive_impl(
             name=txt, name_bbox=box, has_character_blob=has_char, area=o_area,
         ))
 
-    for vis in _scan_visual_offscreen_indicators(hsv, lab, vp, scale, is_full):
+    for vis in _scan_visual_offscreen_indicators(hsv, lab, vp, scale, is_full, hs):
         if any(_boxes_close(vis.arrow_bbox, r.arrow_bbox, tol=28.0 * scale) or _boxes_close(vis.bbox, r.bbox, tol=42.0 * scale) for r in offscreens):
             continue
         offscreens.append(vis)
@@ -865,6 +964,60 @@ def locate_player_adaptive_impl(
             bo.name, bo.dir_xy, tuple(offscreens), False, (),
         )
     return AdaptivePlayerResult(found=False)
+
+
+def locate_player_adaptive_impl(
+    frame: Frame | None,
+    *,
+    detect_poses_fn: Callable[..., list[Any]],
+    read_roi_text_fn: Callable[..., str],
+    extract_yaw_fn: Callable[[Frame, float, float], float | None],
+    feet_back_ratio: float,
+    ocr_fn: Callable[..., Any] | None = None,
+    self_name: str | None = None,
+    planet_name: str | None = None,
+    exclude_names: Sequence[str] = (),
+    predicted_xy: tuple[float, float] | None = None,
+    apply_ui_mask: bool | None = None,
+    require_arrow_and_name: bool = True,
+    horizontal_scale: float = 1.0,
+) -> AdaptivePlayerResult:
+    """零硬编码自适应玩家定位（大橙三角 → 浮动名字+微型橙点 → 纯名字+小人 → 四向离屏小箭头）。
+
+    `require_arrow_and_name=True`（默认）时，只在 OCR 可用时收紧判据：**方向三角与头顶名字
+    必须同时命中**才算玩家。只凭橙色三角会把篝火、装饰箭头、金色图标一起认进来；
+    只凭名字又会把别人的浮动标签认成自己。OCR 不可用时退回纯视觉，避免整条链路失效。
+    """
+    if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[2] < 3 or frame.size == 0:
+        return AdaptivePlayerResult(found=False)
+    h, w = frame.shape[:2]
+    if h < 32 or w < 32:
+        return AdaptivePlayerResult(found=False)
+
+    hs = clamp_hs(horizontal_scale)
+    if hs < 0.999:
+        # 21:9 归一化帧横向压扁，几何/字形阈值都按 1px=1 参考像素标定，故在去压缩的自然比例
+        # 空间里做判定，OCR 经适配器往返，结果坐标再映射回输入帧（压缩）坐标系。
+        nat = desquash_frame(frame, hs)
+        # 检测器直接吃已去压缩的 nat，避免二次 desquash 和坐标往返取整；返回坐标已是自然帧尺度。
+        poses = detect_poses_fn(nat, apply_ui_mask=apply_ui_mask, already_natural=True)
+        ocr_use = _wrap_ocr_natural(ocr_fn, frame, hs) if callable(ocr_fn) else ocr_fn
+        pred_use = (unsquash_x(predicted_xy[0], hs), predicted_xy[1]) if predicted_xy is not None else None
+        res = _locate_adaptive_core(
+            nat, poses=poses, read_roi_text_fn=read_roi_text_fn, extract_yaw_fn=extract_yaw_fn,
+            feet_back_ratio=feet_back_ratio, ocr_fn=ocr_use, self_name=self_name, planet_name=planet_name,
+            exclude_names=exclude_names, predicted_xy=pred_use, apply_ui_mask=apply_ui_mask,
+            require_arrow_and_name=require_arrow_and_name, horizontal_scale=hs,
+        )
+        return _squash_adaptive_result(res, hs)
+
+    return _locate_adaptive_core(
+        frame, poses=detect_poses_fn(frame, apply_ui_mask=apply_ui_mask),
+        read_roi_text_fn=read_roi_text_fn, extract_yaw_fn=extract_yaw_fn,
+        feet_back_ratio=feet_back_ratio, ocr_fn=ocr_fn, self_name=self_name, planet_name=planet_name,
+        exclude_names=exclude_names, predicted_xy=predicted_xy, apply_ui_mask=apply_ui_mask,
+        require_arrow_and_name=require_arrow_and_name, horizontal_scale=1.0,
+    )
 
 
 __all__ = [

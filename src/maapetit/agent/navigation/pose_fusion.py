@@ -13,6 +13,7 @@ import math
 import time
 from typing import Any
 
+from maapetit.agent.game_view import click_hud, horizontal_scale_of, unsquash_x
 from maapetit.agent.img_types import Frame
 from maapetit.agent.task_control import TaskStopped
 from ._pose_reprobe import (
@@ -359,6 +360,7 @@ class PoseEstimator2D:
     def observe_visual_frame(
         self, frame: Any, dt: float, *, odometry: Any | None = None,
         pred_dx: float = 0.0, pred_dy: float = 0.0, pred_dyaw: float = 0.0,
+        horizontal_scale: float | None = None,
     ) -> PoseEstimate:
         """融合单帧俯视 VO 位移/旋转；低纹理雪地平滑降权回退运动学并加快 `sigma_xy` 增长。"""
         odom = self.odometry if odometry is None else odometry
@@ -366,6 +368,8 @@ class PoseEstimator2D:
             self.last_vo_weight = 0.0
             return self.snapshot()
 
+        if horizontal_scale is not None and callable(getattr(odom, "bind_horizontal_scale", None)):
+            odom.bind_horizontal_scale(horizontal_scale)
         motion = odom.step(frame, dt)
         method = str(getattr(odom, "last_method", "none"))
         if method == "init":
@@ -672,15 +676,18 @@ class PoseEstimator2D:
 
 def compute_offscreen_follow_swipe(
     dir_xy: tuple[float, float], *, h_swipe_px: int = 340, v_swipe_px: int = 160,
+    horizontal_scale: float = 1.0,
 ) -> tuple[int, int, int, int]:
     """根据离屏小箭头指向向量 `(dir_x, dir_y)` 生成**反向**拖拽手指坐标 `(x1, y1, x2, y2)`。
 
     例：玩家在东 `(+1, 0)` → 从右向左滑 `(810, 290)->(470, 290)`；北 `(0, -1)` → 从上向下滑 `(640, 210)->(640, 370)`。
+    21:9 下横向拖拽量按 `horizontal_scale` 映射回压缩归一化帧。
     """
     dx, dy = float(dir_xy[0]), float(dir_xy[1])
     norm = math.hypot(dx, dy)
     if norm < 1e-6:
         return (640, 290, 640, 290)
+    hs = min(1.0, max(0.4, float(horizontal_scale)))
     # 按主分量归一化至 1.0，使纯正交与 45° 斜向都能获得饱满有效位移。
     scale_axis = max(abs(dx), abs(dy))
     ux, uy = dx / scale_axis, dy / scale_axis
@@ -691,14 +698,24 @@ def compute_offscreen_follow_swipe(
     x2 = int(max(140, min(1140, round(640.0 + drag_x * 0.5))))
     y1 = int(max(100, min(480, round(290.0 - drag_y * 0.5))))
     y2 = int(max(100, min(480, round(290.0 + drag_y * 0.5))))
+    if hs < 0.999:
+        x1 = int(round(640.0 + (x1 - 640.0) * hs))
+        x2 = int(round(640.0 + (x2 - 640.0) * hs))
     return (x1, y1, x2, y2)
 
 
-def _step_grid_swipe(dc: int, dr: int, *, h_swipe_px: int = 340, v_swipe_px: int = 160) -> tuple[int, int, int, int]:
+def _step_grid_swipe(
+    dc: int, dr: int, *, h_swipe_px: int = 340, v_swipe_px: int = 160,
+    horizontal_scale: float = 1.0,
+) -> tuple[int, int, int, int]:
     # 步长与 build_2d_grid_from_open_map (340/160px) 对齐，避免单步叠加惯性跨屏漏扫玩家。
+    hs = min(1.0, max(0.4, float(horizontal_scale)))
     drag_x = -int(max(-1, min(1, dc))) * max(80, min(840, int(h_swipe_px)))
     drag_y = -int(max(-1, min(1, dr))) * max(60, min(360, int(v_swipe_px)))
-    return (640 - drag_x // 2, 290 - drag_y // 2, 640 + drag_x // 2, 290 + drag_y // 2)
+    half_x = int(round(abs(drag_x) * 0.5 * hs))
+    sx = 640 - half_x if drag_x >= 0 else 640 + half_x
+    ex = 640 + half_x if drag_x >= 0 else 640 - half_x
+    return (sx, 290 - drag_y // 2, ex, 290 + drag_y // 2)
 
 
 def reprobe_player_on_map(
@@ -769,6 +786,11 @@ def reprobe_player_on_map(
 
     session = map_session if map_session is not None else MapViewSession()
     ocr_fn = getattr(runtime, "ocr", None)
+    # 全景几何属于建图时比例；帧坐标与裁切始终以当前 runtime 采集比例为准。
+    hs = min(1.0, max(0.4, float(horizontal_scale_of(runtime))))
+    binder = getattr(pano_cache, "bind_runtime_scale", None)
+    if callable(binder):
+        binder(hs)
     swipes_used = 0
     last_state = f"ocr={'on' if callable(ocr_fn) else 'off'}:none"
 
@@ -786,13 +808,25 @@ def reprobe_player_on_map(
             return
         vx, vy, vw, vh = pano_cache.viewport_roi
         cx, cy = float(vx) + vw * 0.5, float(vy) + vh * 0.5
+        # 视口中心在建图条带空间，frame_xy 是当前压缩帧空间；先统一到条带空间算位移再换回。
         sx, sy = float(frame_xy[0]), float(frame_xy[1])
-        dx, dy = cx - sx, cy - sy
-        if abs(dx) <= 24.0 and abs(dy) <= 24.0:
-            return
+        to_strip = getattr(pano_cache, "frame_xy_to_strip_xy", None)
+        to_frame = getattr(pano_cache, "strip_xy_to_frame_xy", None)
+        if callable(to_strip) and callable(to_frame):
+            sx_s, sy_s = to_strip(sx, sy)
+            dx_s, dy_s = cx - sx_s, cy - sy_s
+            if abs(dx_s) <= 24.0 and abs(dy_s) <= 24.0:
+                return
+            ex, ey = to_frame(sx_s + dx_s, sy_s + dy_s)
+        else:
+            sx_nat = unsquash_x(sx, hs)
+            dx_nat, dy_s = cx - sx_nat, cy - sy
+            if abs(dx_nat) <= 24.0 and abs(dy_s) <= 24.0:
+                return
+            ex, ey = sx + dx_nat * hs, sy + dy_s
         fh, fw = frame.shape[:2]
-        ex = min(max(sx + dx, 8.0), float(fw) - 8.0)
-        ey = min(max(sy + dy, 8.0), float(fh) - 8.0)
+        ex = min(max(ex, 8.0), float(fw) - 8.0)
+        ey = min(max(ey, 8.0), float(fh) - 8.0)
         runtime.swipe(int(round(sx)), int(round(sy)), int(round(ex)), int(round(ey)),
                       duration_ms=280, post_delay=0.22)
 
@@ -848,6 +882,7 @@ def reprobe_player_on_map(
             hint_pano_xy=(predicted_xy if use_hint else None),
             min_conf=(min_conf if relaxed_conf is None else float(relaxed_conf)),
             fallback_yaw_deg=fallback_yaw_deg,
+            horizontal_scale=hs,
         )
         if det is not None and det.pano_xy is not None:
             last_state = f"hit:{det.source}"
@@ -874,7 +909,9 @@ def reprobe_player_on_map(
                 break
             if prev_dir is not None and (prev_dir[0] * cur_dir[0] + prev_dir[1] * cur_dir[1]) <= -0.5:
                 break
-            sw = compute_offscreen_follow_swipe(cur_dir, h_swipe_px=h_swipe_px, v_swipe_px=v_swipe_px)
+            sw = compute_offscreen_follow_swipe(
+                cur_dir, h_swipe_px=h_swipe_px, v_swipe_px=v_swipe_px, horizontal_scale=hs,
+            )
             if math.hypot(sw[2] - sw[0], sw[3] - sw[1]) < 8.0:
                 break
             runtime.swipe(*sw, duration_ms=300, post_delay=0.25)
@@ -915,7 +952,9 @@ def reprobe_player_on_map(
         pre_frame_xy: tuple[float, float] | None = None
         if can_wasd_pan and not runtime.stopped:
             from .map_player_locator import MapPlayerLocateState, locate_player_on_map_closed_loop, to_normalized_1280x720
-            want_zoom_max = mode == "max" and callable(getattr(runtime, "click", None))
+            want_zoom_max = mode == "max" and (
+                callable(getattr(runtime, "click", None)) or callable(getattr(runtime, "click_hud", None))
+            )
             pre_sum = locate_player_on_map_closed_loop(
                 runtime,
                 target_name=self_name or None,
@@ -935,13 +974,15 @@ def reprobe_player_on_map(
                 wasd_zoomed_max = True
 
         # 若未走上述「先找到再放大到最大」闭环（例如仅支持 swipe 的离线/移动端桩或 zoom_mode=="min"），再按 mode 缩放。
-        if not wasd_zoomed_max and mode in ("max", "min") and callable(click_fn := getattr(runtime, "click", None)):
+        if not wasd_zoomed_max and mode in ("max", "min") and (
+            callable(getattr(runtime, "click", None)) or callable(getattr(runtime, "click_hud", None))
+        ):
             pt = MAP_ZOOM_IN_PT if mode == "max" else MAP_ZOOM_OUT_PT
             times = 8 if mode == "max" else 2
             for _ in range(times):
                 if runtime.stopped:
                     return None
-                click_fn(pt[0], pt[1], post_delay=0.09)
+                click_hud(runtime, pt[0], pt[1], post_delay=0.09)
             zoomed = runtime.capture()
             if callable(getattr(runtime, "sleep", None)):
                 zoomed = _settle_center_roi(runtime, zoomed)
@@ -970,7 +1011,9 @@ def reprobe_player_on_map(
                 center_frame, min_conf=0.28, tile_preprocessor=_tile_preproc(h_rect), player_mask_fn=_strip_player_mask,
             )
             center_xy = (vp_x + tw * 0.5, vp_y + th * 0.5) if ok_c else (float(pano_cache.meta.get("canvas_w", tw)) * 0.5, float(pano_cache.meta.get("canvas_h", th)) * 0.5)
-            directed = compute_directed_swipes(center_xy, predicted_xy, step_xy, max_swipes=max_directed_swipes)
+            directed = compute_directed_swipes(
+                center_xy, predicted_xy, step_xy, max_swipes=max_directed_swipes, horizontal_scale=hs,
+            )
 
         for sx1, sy1, sx2, sy2 in directed:
             if runtime.stopped:
@@ -1004,7 +1047,7 @@ def reprobe_player_on_map(
                     return None
                 dc = 1 if tc > cur_c else (-1 if tc < cur_c else 0)
                 dr = 1 if tr > cur_r else (-1 if tr < cur_r else 0)
-                runtime.swipe(*_step_grid_swipe(dc, dr, h_swipe_px=h_swipe_px, v_swipe_px=v_swipe_px), duration_ms=300, post_delay=0.25)
+                runtime.swipe(*_step_grid_swipe(dc, dr, h_swipe_px=h_swipe_px, v_swipe_px=v_swipe_px, horizontal_scale=hs), duration_ms=300, post_delay=0.25)
                 swipes_used += 1
                 cur_c += dc
                 cur_r += dr

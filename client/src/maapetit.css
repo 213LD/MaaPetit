@@ -1435,6 +1435,38 @@ html.dark .mp-welcome-prose a {
   padding-inline: 0;
 }
 
+/* 相邻按钮合并为一组的容器（小地图开关/编辑/窗口模式等紧凑工具组）：
+   首尾保留 8px 圆角，中间无缝共享边框，悬停/聚焦项抬高层级避免边框被邻项遮挡。 */
+.mp-btn-group {
+  display: inline-flex;
+  align-items: center;
+}
+.mp-btn-group > * + * {
+  margin-left: -1px;
+}
+.mp-btn-group > :first-child:not(:last-child) {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  /* 激活态首按钮的右描边不能被相邻按钮盖住。 */
+  position: relative;
+  z-index: 1;
+}
+.mp-btn-group > :last-child:not(:first-child) {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.mp-btn-group > :not(:first-child):not(:last-child) {
+  border-radius: 0;
+}
+.mp-btn-group > :is(button, a):not(:disabled):is(:hover, :active) {
+  position: relative;
+  z-index: 2;
+}
+.mp-btn-group > :is(button, a):focus-visible {
+  position: relative;
+  z-index: 3;
+}
+
 /* Defensive custom chevron fallback if any native single-line <select> is rendered. */
 select:not([multiple]):not([size]) {
   appearance: none;

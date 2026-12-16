@@ -567,6 +567,98 @@ def click_panel(runtime: Any, x: int, y: int, *, post_delay: float = 0.45) -> bo
     return bool(runtime.click(px, py, post_delay=post_delay))
 
 
+def desquash_frame(frame: Frame, horizontal_scale: float = 1.0) -> Frame:
+    """Stretch a squeezed normalized frame back to natural UI proportions.
+
+    The returned frame keeps the reference pixel scale on both axes (1 px == 1 px of a
+    16:9 1280x720 reference), so calibrated pixel thresholds stay valid; its width grows
+    to ``width / horizontal_scale`` (1720 for 3440x1440).
+    """
+    scale = _clamp_scale(horizontal_scale)
+    if scale >= 0.999 or frame is None or getattr(frame, "size", 0) == 0:
+        return frame
+    height, width = frame.shape[:2]
+    return cv2.resize(
+        frame, (max(1, int(round(width / scale))), height), interpolation=cv2.INTER_LINEAR,
+    )
+
+
+def squash_x(x: float, horizontal_scale: float = 1.0) -> float:
+    """Map a natural-frame x coordinate back into the squeezed normalized frame."""
+    return float(x) * _clamp_scale(horizontal_scale)
+
+
+def unsquash_x(x: float, horizontal_scale: float = 1.0) -> float:
+    """Map a squeezed normalized-frame x coordinate into the natural frame."""
+    return float(x) / _clamp_scale(horizontal_scale)
+
+
+def natural_width(width: int, horizontal_scale: float = 1.0) -> int:
+    """Width of the natural (de-squeezed) frame for a squeezed frame of ``width``."""
+    return max(1, int(round(width / _clamp_scale(horizontal_scale))))
+
+
+def natural_roi(
+    roi: tuple[int, int, int, int],
+    horizontal_scale: float = 1.0,
+    *,
+    anchor: str = "anchor",
+    width: int | None = None,
+) -> tuple[int, int, int, int]:
+    """Map a 1280x720 reference ROI into a de-squeezed (natural-aspect) frame.
+
+    In a natural frame the UI keeps its reference pixel scale, so the ultrawide anchor
+    families become: ``"left"`` (edge-pinned HUD on the left) unchanged, ``"right"``
+    (edge-pinned HUD on the right) shifted by the extra width, ``"panel"`` (centred 16:9
+    band) shifted by half of it, ``"stretch"`` (full-bleed panels such as the M-map
+    viewport) pinned to both edges. ``"anchor"`` returns the union of all interpretations
+    so a wrong guess only widens the search area.
+    """
+    x, y, w, h = (int(v) for v in roi)
+    scale = _clamp_scale(horizontal_scale)
+    if scale >= 0.999:
+        return (x, y, w, h)
+    nat_w = int(width) if width is not None else int(round(REFERENCE_SIZE[0] / scale))
+    extra = nat_w - REFERENCE_SIZE[0]
+    if anchor == "left":
+        box = (x, y, w, h)
+    elif anchor == "right":
+        box = (x + extra, y, w, h)
+    elif anchor == "panel":
+        box = (x + extra // 2, y, w, h)
+    elif anchor == "stretch":
+        box = (x, y, max(1, nat_w - (REFERENCE_SIZE[0] - (x + w)) - x), h)
+    else:
+        left = min(x, x + extra // 2, x + extra)
+        right = max(
+            x + w, x + extra // 2 + w, x + extra + w,
+            nat_w - (REFERENCE_SIZE[0] - (x + w)),
+        )
+        left = max(0, min(nat_w - 1, left))
+        right = max(left + 1, min(nat_w, right))
+        box = (left, y, right - left, h)
+    bx, by, bw, bh = box
+    bx = max(0, min(nat_w - 1, bx))
+    bw = max(1, min(nat_w - bx, bw))
+    return (bx, by, bw, bh)
+
+
+def natural_viewport_roi(
+    roi: tuple[int, int, int, int],
+    horizontal_scale: float = 1.0,
+    *,
+    width: int | None = None,
+) -> tuple[int, int, int, int]:
+    """Map a full-bleed M-map viewport (pinned to both screen edges) into a natural frame."""
+    return natural_roi(roi, horizontal_scale, anchor="stretch", width=width)
+
+
+def click_natural(runtime: Any, x: float, y: float, *, post_delay: float = 0.45) -> bool:
+    """Click a point expressed in a natural (de-squeezed) frame's pixel coordinates."""
+    sx = int(round(squash_x(x, horizontal_scale_of(runtime))))
+    return bool(runtime.click(sx, int(round(y)), post_delay=post_delay))
+
+
 def click_hud(runtime: Any, x: int, y: int, *, post_delay: float = 0.45) -> bool:
     """Click a hard-coded reference point anchored to the nearest screen edge."""
     handler = getattr(runtime, "click_hud", None)
@@ -574,3 +666,79 @@ def click_hud(runtime: Any, x: int, y: int, *, post_delay: float = 0.45) -> bool
         return bool(handler(x, y, post_delay=post_delay))
     px, py = hud_point(runtime, x, y)
     return bool(runtime.click(px, py, post_delay=post_delay))
+
+
+def ocr_roi(
+    ocr_fn: Any,
+    *,
+    roi: tuple[int, int, int, int],
+    frame: Frame,
+    anchor: str = "world",
+) -> Any:
+    """Call an OCR callback with an explicit ROI anchor, tolerating older callbacks.
+
+    `Runtime.ocr` defaults to ``anchor="auto"``, which unions the panel/HUD/world
+    interpretations of a reference ROI. A ROI that is *already* in normalized
+    squeezed-frame coordinates (e.g. a detected nameplate) must use ``"world"``:
+    re-anchoring it shifts it again and widens it up to 3x. Callbacks without
+    an `anchor` parameter keep working via the fallback.
+    """
+    try:
+        return ocr_fn(roi=roi, frame=frame, anchor=anchor)
+    except TypeError:
+        return ocr_fn(roi=roi, frame=frame)
+
+
+def clamp_hs(horizontal_scale: Any) -> float:
+    """Normalize a 21:9 horizontal squeeze factor to [0.4, 1.0] (1.0 when invalid)."""
+    try:
+        value = float(horizontal_scale)
+    except (TypeError, ValueError):
+        return 1.0
+    return min(1.0, max(0.4, value))
+
+
+def squash_box(
+    box: tuple[int, int, int, int] | None, horizontal_scale: float,
+) -> tuple[int, int, int, int] | None:
+    """Map an `(x, y, w, h)` box from the natural frame back into the squeezed frame."""
+    if box is None:
+        return None
+    hs = clamp_hs(horizontal_scale)
+    x, y, w, h = box
+    return (int(round(x * hs)), y, max(1, int(round(w * hs))), h)
+
+
+def squash_xy(
+    xy: tuple[float, float] | None, horizontal_scale: float,
+) -> tuple[float, float] | None:
+    """Map a natural-frame point back into the squeezed normalized frame."""
+    if xy is None:
+        return None
+    hs = clamp_hs(horizontal_scale)
+    return (round(xy[0] * hs, 2), xy[1])
+
+
+def left_scaled_roi(
+    roi: tuple[int, int, int, int], horizontal_scale: float,
+) -> tuple[int, int, int, int]:
+    """Map a left-anchored reference ROI into the squeezed normalized frame."""
+    hs = clamp_hs(horizontal_scale)
+    x, y, w, h = (int(v) for v in roi)
+    left = int(round(x * hs))
+    right = max(left + 1, int(round((x + w) * hs)))
+    return (left, y, right - left, h)
+
+
+def scale_swipe_x(
+    coords: tuple[int, int, int, int], horizontal_scale: float,
+) -> tuple[int, int, int, int]:
+    """Compress a reference-frame swipe horizontally around the screen centre x=640."""
+    hs = clamp_hs(horizontal_scale)
+    if hs >= 0.999:
+        return coords
+    x1, y1, x2, y2 = coords
+    return (
+        int(round(640.0 + (x1 - 640.0) * hs)), y1,
+        int(round(640.0 + (x2 - 640.0) * hs)), y2,
+    )

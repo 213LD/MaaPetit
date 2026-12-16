@@ -107,7 +107,7 @@ from maapetit.agent.fishing_vision import (
 )
 from maapetit.agent.food_vision import FoodVision, dismiss_overeat_confirm, perform_safe_eat
 from maapetit.agent.game_keys import Binding
-from maapetit.agent.game_view import DisplayProfile
+from maapetit.agent.game_view import DisplayProfile, hud_roi
 from maapetit.agent.img_types import Frame
 from maapetit.agent.inland_ai import (
     InlandSegmenterAI,
@@ -232,13 +232,13 @@ _INLAND_CAST_REEL_POLICY = CastReelPolicy(
 )
 
 
-def _safe_is_sprinting(frame: Frame) -> bool:
+def _safe_is_sprinting(frame: Frame, *, horizontal_scale: float = 1.0) -> bool:
     if frame.ndim != 3 or frame.size == 0:
         return False
-    rx, ry, rw, rh = SPRINT_GLOW_ROI
+    rx, ry, rw, rh = hud_roi(SPRINT_GLOW_ROI, horizontal_scale)
     if frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
         return False
-    return bool(_is_sprinting(frame))
+    return bool(_is_sprinting(frame, horizontal_scale=horizontal_scale))
 
 
 @dataclass(frozen=True)
@@ -676,7 +676,9 @@ class _ContinuousLinePatrol:
     ) -> bool:
         if runtime.stopped or frame is self.last_sprint_frame:
             return False
-        sprinting_now = _safe_is_sprinting(frame)
+        sprinting_now = _safe_is_sprinting(
+            frame, horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0)
+        )
         self.currently_sprinting = sprinting_now
         if sprinting_now == want:
             return False

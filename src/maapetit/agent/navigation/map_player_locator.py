@@ -11,7 +11,7 @@ Standalone low-level navigation module that combines:
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 import math
 import time
@@ -20,6 +20,9 @@ from typing import Any
 import cv2
 import numpy as np
 
+from maapetit.agent.game_view import (
+    clamp_hs, click_hud, desquash_frame, horizontal_scale_of, ocr_roi, scale_swipe_x, squash_box, squash_xy,
+)
 from maapetit.agent.img_types import Frame
 from maapetit.agent.navigation import beacon_nav as _bn
 from maapetit.agent.navigation.models import GameWindowClosed
@@ -222,11 +225,28 @@ def _is_near_edge(pos: tuple[float, float], w: int, h: int) -> bool:
     return nx < 0.22 or nx > 0.78 or ny < 0.20 or ny > 0.60
 
 
-def _build_valid_mask(h: int, w: int, apply_hud_mask: bool) -> Frame:
+def _map_hud_rect_norm(rect: tuple[float, float, float, float], horizontal_scale: float) -> tuple[float, float, float, float]:
+    """把参考 HUD 排除区映射到去压缩自然帧的归一化坐标（宽度 = 1280/hs）。"""
+    hs = clamp_hs(horizontal_scale)
+    if hs >= 0.999:
+        return rect
+    rx0, ry0, rx1, ry1 = rect
+    if rx0 <= 0.0 and rx1 >= 1.0:
+        return rect
+    if rx0 <= 0.0:
+        return (rx0, ry0, min(1.0, rx1 * hs), ry1)
+    if rx1 >= 1.0:
+        return (max(0.0, 1.0 - (1.0 - rx0) * hs), ry0, rx1, ry1)
+    # 非贴边条目（如左下页签条）同样占固定参考像素宽度；不缩放会在自然帧上多屏蔽 ~170px 地图。
+    return (rx0 * hs, ry0, min(1.0, rx1 * hs), ry1)
+
+
+def _build_valid_mask(h: int, w: int, apply_hud_mask: bool, horizontal_scale: float = 1.0) -> Frame:
     mask = np.full((h, w), 255, dtype=np.uint8)
     if not apply_hud_mask:
         return mask
-    for rx0, ry0, rx1, ry1 in HUD_EXCLUDE_RECTS:
+    for rect in HUD_EXCLUDE_RECTS:
+        rx0, ry0, rx1, ry1 = _map_hud_rect_norm(rect, horizontal_scale)
         x0 = max(0, min(w, int(round(rx0 * w))))
         y0 = max(0, min(h, int(round(ry0 * h))))
         x1 = max(x0, min(w, int(round(rx1 * w))))
@@ -1031,17 +1051,49 @@ def _select_primary(
     return max(detections, key=_rank)
 
 
+def _squash_orange(info: MapOrangeArrowInfo, hs: float) -> MapOrangeArrowInfo:
+    return replace(
+        info,
+        bbox=squash_box(info.bbox, hs) or info.bbox,
+        centroid=squash_xy(info.centroid, hs),
+        tip=squash_xy(info.tip, hs),
+    )
+
+
+def _squash_white(info: MapWhiteArrowInfo, hs: float) -> MapWhiteArrowInfo:
+    return replace(
+        info,
+        bbox=squash_box(info.bbox, hs) or info.bbox,
+        centroid=squash_xy(info.centroid, hs),
+    )
+
+
+def _squash_detection(det: MapPlayerDetection, hs: float) -> MapPlayerDetection:
+    return replace(
+        det,
+        player_pos=squash_xy(det.player_pos, hs),
+        nameplate_bbox=squash_box(det.nameplate_bbox, hs),
+        orange_arrow=_squash_orange(det.orange_arrow, hs) if det.orange_arrow is not None else None,
+        white_arrow=_squash_white(det.white_arrow, hs) if det.white_arrow is not None else None,
+        foot_pos=squash_xy(det.foot_pos, hs) if det.foot_pos is not None else None,
+    )
+
+
 def locate_map_player(
     frame_bgr: Frame,
     *,
     target_name: str | None = None,
     ocr_reader: Callable[[Frame, tuple[int, int, int, int]], str | None] | None = None,
     enable_global_fallback: bool = True,
+    horizontal_scale: float = 1.0,
 ) -> MapPlayerLocateFrameResult:
     """Locate the player marker on a single M-map BGR screenshot.
 
     Pure OpenCV/NumPy by default. Pass ``ocr_reader(frame_bgr, roi_xywh) -> str | None``
     when crop-only nameplate OCR disambiguation is desired (for example in multiplayer).
+
+    21:9 归一化帧横向压扁会破坏箭头 PCA 航向与铭牌字形阈值，此时先还原到自然比例帧检测，
+    再把坐标映射回输入帧（压缩归一化帧）。
     """
     if not _is_valid_bgr(frame_bgr):
         return MapPlayerLocateFrameResult(
@@ -1053,10 +1105,24 @@ def locate_map_player(
             frame_height=0,
         )
 
+    hs = clamp_hs(horizontal_scale)
+    orig_h, orig_w = frame_bgr.shape[:2]
+    reader = ocr_reader
+    if hs < 0.999:
+        orig_frame = frame_bgr
+        frame_bgr = desquash_frame(frame_bgr, hs)
+        if ocr_reader is not None:
+            def _reader_squeezed(_frame: Frame, roi_xywh: tuple[int, int, int, int]) -> str | None:
+                rx, ry, rw, rh = roi_xywh
+                sq_roi = (int(round(rx * hs)), ry, max(1, int(round(rw * hs))), rh)
+                # 底层二参 reader 内部已用 ocr_roi(world) 指定锚点，这里保持二参契约。
+                return ocr_reader(orig_frame, sq_roi)
+            reader = _reader_squeezed
+
     h_img, w_img = frame_bgr.shape[:2]
     scale = float(h_img) / REF_HEIGHT
     hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
-    valid_mask = _build_valid_mask(h_img, w_img, apply_hud_mask=True)
+    valid_mask = _build_valid_mask(h_img, w_img, apply_hud_mask=True, horizontal_scale=hs)
 
     plates, _stroke_mask, _blobs = _detect_nameplate_candidates(frame_bgr, valid_mask, scale)
     detections: list[MapPlayerDetection] = []
@@ -1068,7 +1134,7 @@ def locate_map_player(
             pos = (round(px, 1), round(py, 1))
             foot = _estimate_player_foot_pos(orange)
             near_edge = _is_near_edge(pos, w_img, h_img)
-            name_text = _read_nameplate_crop(frame_bgr, plate, scale, ocr_reader)
+            name_text = _read_nameplate_crop(frame_bgr, plate, scale, reader)
             detections.append(
                 MapPlayerDetection(
                     state=MapPlayerLocateState.IN_VIEW,
@@ -1088,7 +1154,7 @@ def locate_map_player(
         white = _find_local_white_arrow(frame_bgr, hsv, plate, scale, valid_mask)
         if white is not None:
             pos = white.centroid
-            name_text = _read_nameplate_crop(frame_bgr, plate, scale, ocr_reader)
+            name_text = _read_nameplate_crop(frame_bgr, plate, scale, reader)
             detections.append(
                 MapPlayerDetection(
                     state=MapPlayerLocateState.OFF_SCREEN,
@@ -1125,6 +1191,8 @@ def locate_map_player(
                 )
             )
 
+    if hs < 0.999:
+        detections = [_squash_detection(det, hs) for det in detections]
     primary = _select_primary(detections, target_name)
     state = primary.state if primary is not None else MapPlayerLocateState.NOT_FOUND
     return MapPlayerLocateFrameResult(
@@ -1132,8 +1200,8 @@ def locate_map_player(
         primary=primary,
         all_detections=tuple(detections),
         candidate_plate_count=len(plates),
-        frame_width=w_img,
-        frame_height=h_img,
+        frame_width=orig_w,
+        frame_height=orig_h,
     )
 
 
@@ -1321,7 +1389,7 @@ def _safe_map_mad(frame_a: Frame, frame_b: Frame) -> float:
     return float(np.mean(diff))
 
 
-def _pan_map(runtime: Any, direction: str, hold_ms: int) -> None:
+def _pan_map(runtime: Any, direction: str, hold_ms: int, *, horizontal_scale: float = 1.0) -> None:
     """Pan the M-map via semantic GameKeys hold_key, Win32 VK fallback, or swipe."""
     hold_s = max(0.032, float(hold_ms) / 1000.0)
     action = _DIR_TO_ACTION.get(direction)
@@ -1348,7 +1416,7 @@ def _pan_map(runtime: Any, direction: str, hold_ms: int) -> None:
     swipe_coords = _SWIPE_BY_DIR.get(direction)
     swipe_fn = getattr(runtime, "swipe", None)
     if swipe_coords is not None and callable(swipe_fn):
-        x1, y1, x2, y2 = swipe_coords
+        x1, y1, x2, y2 = scale_swipe_x(swipe_coords, horizontal_scale)
         swipe_fn(x1, y1, x2, y2, duration_ms=max(180, int(hold_ms)), post_delay=0.05)
 
 
@@ -1366,7 +1434,8 @@ def _make_runtime_ocr_reader(
         ny = max(0, int(round(ry * 720.0 / max(1.0, float(h_img)))))
         nw = max(1, int(round(rw * 1280.0 / max(1.0, float(w_img)))))
         nh = max(1, int(round(rh * 720.0 / max(1.0, float(h_img)))))
-        results = runtime.ocr(roi=(nx, ny, nw, nh), frame=frame)
+        # 已换算到压缩帧的局部 ROI 必须 world 锚，避免 Runtime.ocr 默认 auto 二次偏移/扩框。
+        results = ocr_roi(runtime.ocr, roi=(nx, ny, nw, nh), frame=frame, anchor="world")
         if not results:
             return None
         texts: list[str] = []
@@ -1389,13 +1458,13 @@ def _make_runtime_ocr_reader(
 def _zoom_map_to_max(runtime: Any, *, clicks: int = 8) -> Frame | None:
     """点击 M 图左侧 `+` 按钮放大至最大平面倍率，消除星球曲面拱曲与边缘透视畸变。"""
     click_fn = getattr(runtime, "click", None)
-    if not callable(click_fn):
+    if not callable(click_fn) and not callable(getattr(runtime, "click_hud", None)):
         return None
     # 与 _flat_wasd._ZOOM_PLUS_CLICK = (0.036, 0.312) 对齐的 1280x720 归一化坐标 (46, 225)。
     for _ in range(max(1, int(clicks))):
         if getattr(runtime, "stopped", False):
             return None
-        click_fn(46, 225, post_delay=0.09)
+        click_hud(runtime, 46, 225, post_delay=0.09)
     if callable(getattr(runtime, "sleep", None)):
         runtime.sleep(0.22)
     return runtime.capture()
@@ -1420,6 +1489,7 @@ def locate_player_on_map_closed_loop(
     t0 = time.monotonic()
     max_steps = max(1, int(max_steps))
     ocr_reader = _make_runtime_ocr_reader(runtime) if (enable_ocr or bool(target_name)) else None
+    hs = clamp_hs(horizontal_scale_of(runtime))
 
     if ensure_map_open:
         frame0 = runtime.capture()
@@ -1468,10 +1538,12 @@ def locate_player_on_map_closed_loop(
 
             frame = runtime.capture()
             last_frame = frame
+            hs = clamp_hs(horizontal_scale_of(runtime))
             result = locate_map_player(
                 frame,
                 target_name=target_name,
                 ocr_reader=ocr_reader,
+                horizontal_scale=hs,
             )
             last_result = result
             if zoomed_to_max and result.state == MapPlayerLocateState.IN_VIEW and result.primary is not None:
@@ -1562,7 +1634,7 @@ def locate_player_on_map_closed_loop(
                 f"[map_player_locator] step={step + 1}/{max_steps} state={result.state.value} "
                 f"pan={direction}({key_label}) hold={hold_ms}ms reason={reason}"
             )
-            _pan_map(runtime, direction, hold_ms)
+            _pan_map(runtime, direction, hold_ms, horizontal_scale=hs)
             pan_steps += 1
             last_dir = direction
             if settle_s > 0.0:

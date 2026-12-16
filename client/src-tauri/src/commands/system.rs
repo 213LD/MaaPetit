@@ -43,6 +43,8 @@ pub fn cleanup_before_exit(app_handle: &tauri::AppHandle) {
             .map(Arc::as_ref),
     );
     super::overlay::close(app_handle);
+    // 托盘退出/重启显式带走悬浮小地图；隐藏主窗口到托盘的路径不会调用这里。
+    super::minimap::shutdown(app_handle);
     // 放在最后：正常退出期间锁必须一直有效，否则收尾那几百毫秒里的第二次启动会真的多开。
     release_single_instance_lock(app_handle);
 }

@@ -267,11 +267,20 @@ def transform_points(pts: Sequence[tuple[float, float]] | Frame, H: Frame) -> Fr
     return out.reshape(-1, 2).astype(np.float64)
 
 
-def _crop_center_gray(bgr: Frame, *, crop_ratio: float = 0.72) -> Frame:
+# 16:9 M 图视口条带（1120×398）的宽高比。21:9 自然比例条带在 1px=1 参考像素下同高但更宽，
+# 若按整条宽度取 72% 会让中心指纹随显示器比例漂移；按高度封顶宽高比后两种比例裁到同一物理区域。
+_STRIP_CENTER_MAX_ASPECT = 1120.0 / 398.0
+
+
+def _crop_center_gray(
+    bgr: Frame, *, crop_ratio: float = 0.72, max_aspect: float | None = None,
+) -> Frame:
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr
     h, w = gray.shape[:2]
     r = max(0.3, min(1.0, float(crop_ratio)))
     cw, ch = max(8, int(round(w * r))), max(8, int(round(h * r)))
+    if max_aspect is not None and ch > 0:
+        cw = min(cw, max(8, int(round(ch * float(max_aspect)))))
     x0, y0 = (w - cw) // 2, (h - ch) // 2
     return gray[y0 : y0 + ch, x0 : x0 + cw]
 
@@ -289,7 +298,7 @@ def compute_center_dhash(bgr: Frame, *, hash_size: int = 8) -> str:
     if bgr is None or getattr(bgr, "size", 0) == 0:
         raise ValueError("bgr must be non-empty")
     hs = max(4, int(hash_size))
-    center = _crop_center_gray(bgr, crop_ratio=0.72)
+    center = _crop_center_gray(bgr, crop_ratio=0.72, max_aspect=_STRIP_CENTER_MAX_ASPECT)
     small = cv2.resize(center, (hs + 1, hs), interpolation=cv2.INTER_AREA)
     diff = (small[:, 1:] > small[:, :-1]).reshape(-1)
     bits = 0
@@ -455,7 +464,7 @@ def match_existing_island_id(
     target_slug = slugify_planet_name(planet_name)
     has_distinct_name = bool(str(planet_name or "").strip()) and target_slug not in ("", "home", "island")
     query_dhash = compute_center_dhash(center_bgr)
-    query_center = _crop_center_gray(center_bgr, crop_ratio=0.72)
+    query_center = _crop_center_gray(center_bgr, crop_ratio=0.72, max_aspect=_STRIP_CENTER_MAX_ASPECT)
 
     best_id: str | None = None
     best_rank: float = -1.0
