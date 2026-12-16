@@ -348,8 +348,8 @@ export function DesktopSidebar() {
       {/* Top pinned flow entry + 3 semantic groups (expanded 180px / collapsed icon rail) */}
       {navContent(false, sidebarCollapsed)}
 
-      {/* Bottom 40px flush footer: 设置 (aligned with bottom 40px Logs bar; monochrome gear only) */}
-      <div className="relative z-[1] h-10 shrink-0 border-t border-border-chrome px-3 flex items-center">
+      {/* Match the collapsed log drawer: h-10 header plus the 1px top border. */}
+      <div className="relative z-[1] h-[calc(var(--spacing)*10+1px)] shrink-0 border-t border-border-chrome px-3 flex items-center">
         <button
           type="button"
           onClick={() => navigateRootPage('settings')}
