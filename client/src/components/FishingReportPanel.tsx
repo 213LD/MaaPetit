@@ -14,13 +14,21 @@ import i18n from '@/i18n';
 import { localizedCreatureName } from '@/utils/handbookCreatures';
 import { SelectDropdown } from './ui/SelectDropdown';
 import {
+  ArrowDownRight,
+  ArrowUpRight,
   CalendarDays,
   ChevronLeft,
   ChevronRight,
+  Clock3,
+  Coins,
   Download,
   Filter,
+  Fish,
+  Gauge,
   RefreshCw,
+  Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import { petitServerDayKey } from '@/stores/accountStateStore';
 import {
@@ -47,11 +55,56 @@ import {
   saveFishingProfitSettings,
   type FishingProfitSettings,
 } from '@/utils/fishingProfit';
-import { calculateCatchRatePct } from '@/utils/fishingStats';
+import {
+  calcCatchesPerHour,
+  formatDuration,
+  type FishingDayDoc,
+  type FishingDaySummary,
+  type FishingHourlyBucket,
+  type FishingLastCatch,
+  type FishingMode,
+  type FishingModeBucket,
+  type FishingSessionEntry,
+  type FishingStatsAccount,
+  type FishingStatsResponse,
+  type FishingTotals,
+} from '@/utils/fishingStats';
 import { findFishCreatureId } from '@/utils/handbookCreatures';
+import {
+  buildDailyTrendSeries,
+  buildFishingScopeSnapshot,
+  buildHourlySeries,
+  buildRecentDayKeys,
+  SCOPE_ORDER,
+  sumDaysCatches,
+  type FishingChartMetric,
+  type FishingTimeScope,
+} from '@/utils/fishingDashboard';
+import { FishAvatar } from './fishing/FishAvatar';
+import { FishingEmptyIllustration, FishingHeaderBackdrop, RarityStarPill } from './fishing/FishingCuteDecor';
+import { RadiantBadge } from './fishing/RadiantBadge';
+import { FishingQualityDonutCard } from './fishing/FishingQualityDonutCard';
+import { FishingSpeciesRankingCard } from './fishing/FishingSpeciesRankingCard';
+import { FishingTrendChart } from './fishing/FishingTrendChartCard';
 import { ConfirmDialog } from './ConfirmDialog';
 import { FishingProfitCard } from './FishingProfitCard';
 import { Segmented } from './ui/FeaturePage';
+
+export {
+  calcCatchesPerHour,
+  formatDuration,
+  RadiantBadge,
+  type FishingDayDoc,
+  type FishingDaySummary,
+  type FishingHourlyBucket,
+  type FishingLastCatch,
+  type FishingMode,
+  type FishingModeBucket,
+  type FishingSessionEntry,
+  type FishingStatsAccount,
+  type FishingStatsResponse,
+  type FishingTotals,
+};
 
 /** 鱼种标签单击后等待双击的窗口（毫秒），用于区分「单击看详情」与「双击筛选」。
  * Web 无法读取系统双击间隔，这是同一控件兼顾单击/双击的固定折中窗口。 */
@@ -61,146 +114,6 @@ const CreatureWorkbenchModal = lazy(async () => {
   const module = await import('./CreatureWorkbenchModal');
   return { default: module.CreatureWorkbenchModal };
 });
-
-export type FishingMode = 'spot' | 'coastal' | 'bazaar_bridge' | 'inland_lake' | 'assist';
-
-export interface FishingModeBucket {
-  sessions: number;
-  completed: number;
-  casts: number;
-  catches: number;
-  gold_catches: number;
-  purple_catches?: number;
-  gold_rarity_catches?: number;
-  radiant_catches?: number;
-  new_catches: number;
-  unidentified_catches: number;
-  eats: number;
-  escaped: number;
-  timeouts: number;
-  duration_secs: number;
-  last_run_at?: string | null;
-}
-
-export interface FishingHourlyBucket {
-  catches: number;
-  active_secs: number;
-}
-
-export interface FishingLastCatch {
-  time: string;
-  name: string;
-  rarity?: string | null;
-  radiant?: boolean;
-  cast_no?: number;
-}
-
-export interface FishingSessionEntry {
-  id: string;
-  session_id: string;
-  mode: FishingMode | string;
-  started_at: string;
-  updated_at?: string | null;
-  ended_at?: string | null;
-  duration_secs: number;
-  status: 'running' | 'completed' | 'stopped' | 'interrupted' | string;
-  stop_reason?: string;
-  casts: number;
-  catches: number;
-  gold_catches: number;
-  purple_catches?: number;
-  gold_rarity_catches?: number;
-  radiant_catches?: number;
-  new_catches: number;
-  unidentified_catches?: number;
-  eats: number;
-  escaped: number;
-  timeouts: number;
-  red_pauses?: number;
-  record_harvest?: boolean;
-  fish?: Record<string, number>;
-  fish_rarity?: Record<string, string>;
-  radiant_fish?: Record<string, number>;
-  hourly?: Record<string, FishingHourlyBucket>;
-  last_catch?: FishingLastCatch | null;
-  meta?: Record<string, unknown>;
-}
-
-export interface FishingDaySummary {
-  sessions?: number;
-  completed_sessions?: number;
-  casts?: number;
-  catches?: number;
-  gold_catches?: number;
-  purple_catches?: number;
-  gold_rarity_catches?: number;
-  radiant_catches?: number;
-  new_catches?: number;
-  unidentified_catches?: number;
-  eats?: number;
-  escaped?: number;
-  timeouts?: number;
-  duration_secs?: number;
-  by_mode?: Record<string, FishingModeBucket>;
-}
-
-export interface FishingDayDoc {
-  summary?: FishingDaySummary;
-  fish?: Record<string, number>;
-  fish_rarity?: Record<string, string>;
-  radiant_fish?: Record<string, number>;
-  hourly?: Record<string, FishingHourlyBucket>;
-  last_catch?: FishingLastCatch | null;
-  sessions?: FishingSessionEntry[];
-}
-
-export interface FishingTotals {
-  first_recorded_at?: string | null;
-  active_days: number;
-  total_sessions: number;
-  completed_sessions: number;
-  total_casts: number;
-  total_catches: number;
-  total_gold_catches: number;
-  total_purple_catches?: number;
-  total_gold_rarity_catches?: number;
-  total_radiant_catches?: number;
-  total_new_catches: number;
-  total_unidentified_catches: number;
-  total_eats: number;
-  total_escaped: number;
-  total_timeouts: number;
-  total_duration_secs: number;
-  best_catches_per_hour: number;
-  fish?: Record<
-    string,
-    {
-      count: number;
-      last_caught_at?: string | null;
-      rarity?: string | null;
-      radiant_count?: number;
-    }
-  >;
-  by_mode?: Record<string, FishingModeBucket>;
-}
-
-export function RadiantBadge({ count }: { count?: number }) {
-  if (count !== undefined && count <= 0) return null;
-  return (
-    <span
-      title={
-        count && count > 1
-          ? i18n.t('stats.fishing.radiant.titleCount', { n: count })
-          : i18n.t('stats.fishing.radiant.title')
-      }
-      className="mp-pill mp-pill-radiant shrink-0"
-    >
-      {count && count > 1
-        ? i18n.t('stats.fishing.radiant.badgeCount', { n: count })
-        : i18n.t('stats.fishing.radiant.badge')}
-    </span>
-  );
-}
 
 export function FishRarityBadge({
   rarity,
@@ -222,27 +135,6 @@ export function FishRarityBadge({
       {verbose ? meta.label : meta.short}
     </span>
   );
-}
-
-export interface FishingStatsAccount {
-  key: string;
-  uid?: string | null;
-  label: string;
-  days_count: number;
-  updated_at?: string | null;
-}
-
-export interface FishingStatsResponse {
-  selected_key: string;
-  accounts: FishingStatsAccount[];
-  stats: {
-    schema_version: number;
-    scope: string;
-    account_key: string;
-    updated_at?: string | null;
-    totals?: FishingTotals;
-    days: Record<string, FishingDayDoc>;
-  };
 }
 
 export const MODE_META: Record<
@@ -320,17 +212,6 @@ function isChineseUi(): boolean {
   return uiLanguage().toLowerCase().startsWith('zh');
 }
 
-export function formatDuration(seconds: number): string {
-  const safe = Math.max(0, Math.round(seconds));
-  if (safe < 60) return i18n.t('stats.fishing.duration.seconds', { n: safe });
-  const totalMinutes = Math.max(1, Math.round(safe / 60));
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-  if (hours === 0) return i18n.t('stats.fishing.duration.minutes', { n: minutes });
-  if (minutes === 0) return i18n.t('stats.fishing.duration.hours', { n: hours });
-  return i18n.t('stats.fishing.duration.hoursMinutes', { h: hours, m: minutes });
-}
-
 export function formatTimeOnly(iso?: string | null): string {
   if (!iso) return '--:--:--';
   const date = new Date(iso);
@@ -345,13 +226,9 @@ export function formatDateTime(iso?: string | null): string {
   return date.toLocaleString(uiLanguage(), { hour12: false });
 }
 
-export function calcCatchesPerHour(catches: number, durationSecs: number): number {
-  if (catches <= 0 || durationSecs < 30) return 0;
-  return Number((catches / (durationSecs / 3600)).toFixed(1));
-}
-
-type ChartMetric = 'catches' | 'rare' | 'duration' | 'rate';
+type ChartMetric = FishingChartMetric;
 type ModeFilter = 'all' | FishingMode;
+type LeftChartView = 'calendar' | 'trend' | 'hourly';
 
 /** Monday-first weekday headers in the active UI language (Chinese keeps 一…日). */
 function weekdayLabels(): string[] {
@@ -399,27 +276,6 @@ function dayRarityCounts(
     gold: Math.max(fromNames.gold, day.summary?.gold_rarity_catches ?? 0),
     purple: Math.max(fromNames.purple, day.summary?.purple_catches ?? 0),
   };
-}
-
-function dayMetricValue(
-  day: FishingDayDoc | undefined,
-  metric: ChartMetric,
-  fishFilter: string,
-  knownRarity: Record<string, string>,
-): number {
-  if (!day) return 0;
-  if (fishFilter !== 'all' && metric === 'catches') {
-    return day.fish?.[fishFilter] ?? 0;
-  }
-  const s = day.summary;
-  if (!s) return 0;
-  if (metric === 'catches') return s.catches ?? 0;
-  if (metric === 'rare') {
-    const rc = dayRarityCounts(day, knownRarity);
-    return rc.gold + rc.purple;
-  }
-  if (metric === 'duration') return Math.round((s.duration_secs ?? 0) / 60);
-  return calcCatchesPerHour(s.catches ?? 0, s.duration_secs ?? 0);
 }
 
 export function FishingReportPanel({
@@ -481,8 +337,10 @@ export function FishingReportPanel({
     if (onSelectedDayChange) onSelectedDayChange(next);
     else setInternalSelectedDay(next);
   };
-  const [leftView, setLeftView] = useState<'calendar' | 'trend'>('calendar');
+  const [timeScope, setTimeScope] = useState<FishingTimeScope>('month');
+  const [leftView, setLeftView] = useState<LeftChartView>('calendar');
   const [metric, setMetric] = useState<ChartMetric>('catches');
+  const [hourlyMetric, setHourlyMetric] = useState<'catches' | 'rate'>('catches');
   const [fishFilter, setFishFilter] = useState<string>('all');
   const [modeFilter, setModeFilter] = useState<ModeFilter>('all');
   const [profitScope, setProfitScope] = useState<'day' | 'month'>('day');
@@ -493,6 +351,7 @@ export function FishingReportPanel({
     loadFishingProfitSettings(),
   );
   const profitSettings = externalProfitSettings ?? localProfitSettings;
+  const TDash = (key: string, vars?: Record<string, unknown>) => t(`stats.fishing.dashboard.${key}`, vars);
 
   // ── 鱼种标签交互：单击看生物手册详情，双击切换 / 取消筛选 ──
   const speciesClickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -600,85 +459,11 @@ export function FishingReportPanel({
     }
   }, [availableSpecies, fishFilter, loading]);
 
-  const monthTotals = useMemo(() => {
-    let casts = 0;
-    let catches = 0;
-    let gold = 0;
-    let goldQuality = 0;
-    let purpleQuality = 0;
-    let radiant = 0;
-    let newCatches = 0;
-    let eats = 0;
-    let escaped = 0;
-    let timeouts = 0;
-    let durationSecs = 0;
-    let activeDays = 0;
-    let filteredFishTotal = 0;
-    const monthFish = new Map<string, number>();
-
-    for (const day of monthDays) {
-      const doc = daysMap[day];
-      if (!doc) continue;
-      const s = doc.summary ?? {};
-      const rc = dayRarityCounts(doc, knownFishRarity);
-      if ((s.sessions ?? doc.sessions?.length ?? 0) > 0) activeDays += 1;
-      casts += s.casts ?? 0;
-      catches += s.catches ?? 0;
-      gold += s.gold_catches ?? 0;
-      goldQuality += rc.gold;
-      purpleQuality += rc.purple;
-      radiant += s.radiant_catches ?? 0;
-      newCatches += s.new_catches ?? 0;
-      eats += s.eats ?? 0;
-      escaped += s.escaped ?? 0;
-      timeouts += s.timeouts ?? 0;
-      durationSecs += s.duration_secs ?? 0;
-      if (fishFilter !== 'all') {
-        filteredFishTotal += doc.fish?.[fishFilter] ?? 0;
-      }
-      for (const [fname, qty] of Object.entries(doc.fish ?? {})) {
-        if (qty > 0) monthFish.set(fname, (monthFish.get(fname) ?? 0) + qty);
-      }
-    }
-    const topSpecies = [...monthFish.entries()].sort(
-      (a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-CN'),
-    )[0];
-
-    return {
-      casts,
-      catches,
-      gold,
-      goldQuality,
-      purpleQuality,
-      radiant,
-      newCatches,
-      eats,
-      escaped,
-      timeouts,
-      durationSecs,
-      activeDays,
-      filteredFishTotal,
-      topSpecies,
-      catchRate: calculateCatchRatePct(catches, casts),
-      goldRate: catches > 0 ? Math.round((gold / catches) * 100) : 0,
-      cph: calcCatchesPerHour(catches, durationSecs),
-    };
-  }, [daysMap, fishFilter, knownFishRarity, monthDays]);
-
   const selectedDoc = daysMap[selectedDay];
   const hasSpotHistory = selectedDoc?.sessions?.some((session) => session.mode === 'spot') ?? false;
   useEffect(() => {
     if (!loading && modeFilter === 'spot' && !hasSpotHistory) setModeFilter('all');
   }, [loading, modeFilter, hasSpotHistory]);
-
-  const chartPeak = useMemo(() => {
-    let maxVal = 1;
-    for (const day of monthDays) {
-      const v = dayMetricValue(daysMap[day], metric, fishFilter, knownFishRarity);
-      if (v > maxVal) maxVal = v;
-    }
-    return maxVal;
-  }, [daysMap, fishFilter, knownFishRarity, metric, monthDays]);
 
   const calendarPeak = useMemo(() => {
     let maxVal = 1;
@@ -816,8 +601,99 @@ export function FishingReportPanel({
     selectedDoc,
   ]);
 
+  const scopeSnapshot = useMemo(
+    () =>
+      buildFishingScopeSnapshot({
+        scope: timeScope,
+        daysMap,
+        totals: data?.stats?.totals,
+        todayKey,
+        monthKey,
+        knownRarity: knownFishRarity,
+        fishFilter,
+        profitSettings,
+      }),
+    [data?.stats?.totals, daysMap, fishFilter, knownFishRarity, monthKey, profitSettings, timeScope, todayKey],
+  );
+
+  const scopeBadgeCounts = useMemo(() => {
+    const todayCatches = daysMap[todayKey]?.summary?.catches ?? 0;
+    const weekCatches = sumDaysCatches(daysMap, buildRecentDayKeys(todayKey, 7));
+    const monthCatches = sumDaysCatches(daysMap, monthDays);
+    const sessionCatches = scopeSnapshot.latestSession?.catches ?? 0;
+    const historyCatches = Math.max(
+      data?.stats?.totals?.total_catches ?? 0,
+      sumDaysCatches(daysMap, availableDayKeys),
+    );
+    return {
+      session: sessionCatches,
+      today: todayCatches,
+      week: weekCatches,
+      month: monthCatches,
+      history: historyCatches,
+    };
+  }, [
+    availableDayKeys,
+    data?.stats?.totals?.total_catches,
+    daysMap,
+    monthDays,
+    scopeSnapshot.latestSession?.catches,
+    todayKey,
+  ]);
+
+  const trendDayKeys = useMemo(() => {
+    if (timeScope === 'week') return scopeSnapshot.dayKeys;
+    if (timeScope === 'history') {
+      return availableDayKeys.length > 30 ? availableDayKeys.slice(-30) : availableDayKeys;
+    }
+    return monthDays;
+  }, [availableDayKeys, monthDays, scopeSnapshot.dayKeys, timeScope]);
+
+  const trendPoints = useMemo(
+    () => buildDailyTrendSeries(daysMap, trendDayKeys, metric, fishFilter, knownFishRarity),
+    [daysMap, fishFilter, knownFishRarity, metric, trendDayKeys],
+  );
+
+  const hourlyPoints = useMemo(
+    () => buildHourlySeries(scopeSnapshot.hourly),
+    [scopeSnapshot.hourly],
+  );
+
+  const bestScopeProfit = Math.max(
+    scopeSnapshot.profit.directWeighted,
+    scopeSnapshot.profit.soupStrategyWeighted,
+  );
+  const bestScopeProfitPerHour = Math.max(
+    scopeSnapshot.profit.directCoinsPerHour,
+    scopeSnapshot.profit.soupCoinsPerHour,
+  );
+  const scopeCatchesTitle =
+    fishFilter !== 'all'
+      ? timeScope === 'month'
+        ? T('cards.filteredSpecies', { name: fishName(fishFilter) })
+        : TDash('kpi.filteredCatchesTitle', { scope: TDash(`scope.${timeScope}`), name: fishName(fishFilter) })
+      : timeScope === 'month'
+        ? T('cards.monthCatches')
+        : TDash(`kpi.catchesTitle.${timeScope}`);
+  const filteredSpeciesRarity =
+    fishFilter !== 'all' ? getFishRarity(fishFilter, knownFishRarity[fishFilter]) : null;
+  const scopeComparisonLabel =
+    timeScope === 'session'
+      ? TDash('compare.vsSessionAvg')
+      : timeScope === 'today'
+        ? TDash('compare.vsYesterday')
+        : timeScope === 'week'
+          ? TDash('compare.vsPrevWeek')
+          : timeScope === 'month'
+            ? TDash('compare.vsPrevMonth')
+            : TDash('compare.allHistory');
+
   const activeProfitEstimate =
-    profitScope === 'day' ? selectedDayProfitEstimate : monthProfitEstimate;
+    profitScope === 'day'
+      ? selectedDayProfitEstimate
+      : timeScope === 'month'
+        ? monthProfitEstimate
+        : scopeSnapshot.profit;
   const activeProfitFilterHint = useMemo(() => {
     const parts: string[] = [];
     if (profitScope === 'day' && modeFilter !== 'all') {
@@ -831,8 +707,12 @@ export function FishingReportPanel({
   }, [fishFilter, modeFilter, profitScope, lang]);
 
   const activeHoverDay = hoverDay ?? selectedDay;
-  const activeHoverVal = dayMetricValue(daysMap[activeHoverDay], metric, fishFilter, knownFishRarity);
-  const activeHoverRarity = dayRarityCounts(daysMap[activeHoverDay], knownFishRarity);
+  const activeHoverDoc = daysMap[activeHoverDay];
+  const activeHoverCatches =
+    fishFilter !== 'all'
+      ? (activeHoverDoc?.fish?.[fishFilter] ?? 0)
+      : (activeHoverDoc?.summary?.catches ?? 0);
+  const activeHoverRarity = dayRarityCounts(activeHoverDoc, knownFishRarity);
 
   const clearTarget = useMemo(
     () => resolveClearAccountTarget(data, expectedAccountKey),
@@ -854,15 +734,6 @@ export function FishingReportPanel({
 
   const latestRecordedDay = availableDayKeys[availableDayKeys.length - 1];
   const hasAnyStats = availableDayKeys.length > 0;
-  const trendSummary = useMemo(() => {
-    const vals = monthDays
-      .map((day) => ({ day, val: dayMetricValue(daysMap[day], metric, fishFilter, knownFishRarity) }))
-      .filter((item) => item.val > 0);
-    if (!vals.length) return null;
-    const sum = vals.reduce((acc, item) => acc + item.val, 0);
-    const peak = vals.reduce((best, item) => (item.val > best.val ? item : best), vals[0]);
-    return { avg: Math.round((sum / vals.length) * 10) / 10, peak };
-  }, [monthDays, daysMap, metric, fishFilter, knownFishRarity]);
 
   return (
     <div className="flex flex-col gap-4 shrink-0 lg:min-h-0 lg:flex-1">
@@ -961,108 +832,281 @@ export function FishingReportPanel({
         </div>
       )}
 
-      {/* 本月核心指标卡片（4 张白卡，#107 焕彩为 0 常驻） */}
+      {/* 顶部时间范围筛选与对比条（含水波/鱼泡可爱装饰） */}
+      <section className="mp-card mp-fish-banner relative shrink-0 overflow-hidden px-4 py-3">
+        <FishingHeaderBackdrop />
+        <div className="relative z-10 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-sky-500/14 text-sky-600 ring-1 ring-sky-400/25 dark:bg-sky-400/16 dark:text-sky-300 dark:ring-sky-300/25">
+              <Fish className="h-4 w-4" aria-hidden="true" />
+            </span>
+            <div
+              role="group"
+              aria-label={TDash('scope.label')}
+              className="mp-segmented flex-wrap"
+            >
+              {SCOPE_ORDER.map((scopeKey) => {
+                const active = timeScope === scopeKey;
+                const badge = scopeBadgeCounts[scopeKey];
+                return (
+                  <button
+                    key={scopeKey}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      setTimeScope(scopeKey);
+                      if (scopeKey === 'today') {
+                        setMonthKey(todayKey.slice(0, 7));
+                        setSelectedDay(todayKey);
+                      } else if (scopeKey === 'session' && scopeSnapshot.latestSessionDay) {
+                        setMonthKey(scopeSnapshot.latestSessionDay.slice(0, 7));
+                        setSelectedDay(scopeSnapshot.latestSessionDay);
+                      }
+                    }}
+                    className={clsx(
+                      'mp-seg-item inline-flex items-center gap-1.5 tabular-nums',
+                      active && 'active',
+                    )}
+                  >
+                    <span>{TDash(`scope.${scopeKey}`)}</span>
+                    {badge > 0 && (
+                      <span
+                        className={clsx(
+                          'rounded-full px-1.5 py-0.2 text-[10px] leading-4',
+                          active
+                            ? 'bg-[var(--mp-accent-soft)] text-accent font-semibold'
+                            : 'bg-bg-panel text-text-muted',
+                        )}
+                      >
+                        {formatCompactCount(badge)}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+            {fishFilter !== 'all' && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/35 bg-[var(--mp-accent-soft)] pl-1.5 pr-2 py-0.5 font-medium text-accent">
+                <FishAvatar name={fishFilter} rarity={getFishRarity(fishFilter, knownFishRarity[fishFilter])} size={18} rounded />
+                <span>{fishName(fishFilter)}</span>
+                <button
+                  type="button"
+                  onClick={() => setFishFilter('all')}
+                  aria-label={T('detail.clearFishFilter')}
+                  className="ml-0.5 rounded-full p-0.5 hover:bg-accent/15"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            )}
+            {scopeSnapshot.comparison.hasBaseline ? (
+              <span
+                className={clsx(
+                  'mp-pill',
+                  scopeSnapshot.comparison.catchesDiff > 0
+                    ? 'mp-pill-ok'
+                    : scopeSnapshot.comparison.catchesDiff < 0
+                      ? 'mp-pill-warn'
+                      : 'mp-pill-neutral',
+                )}
+              >
+                {scopeSnapshot.comparison.catchesDiff > 0 && (
+                  <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                )}
+                {scopeSnapshot.comparison.catchesDiff < 0 && (
+                  <ArrowDownRight className="h-3 w-3" aria-hidden="true" />
+                )}
+                <span>
+                  {scopeSnapshot.comparison.catchesDeltaPct !== null
+                    ? TDash('compare.deltaPct', {
+                        base: scopeComparisonLabel,
+                        sign: scopeSnapshot.comparison.catchesDeltaPct > 0 ? '+' : '',
+                        pct: scopeSnapshot.comparison.catchesDeltaPct,
+                      })
+                    : TDash('compare.deltaCount', {
+                        base: scopeComparisonLabel,
+                        sign: scopeSnapshot.comparison.catchesDiff > 0 ? '+' : '',
+                        diff: num(scopeSnapshot.comparison.catchesDiff),
+                      })}
+                </span>
+              </span>
+            ) : (
+              <span className="mp-pill mp-pill-neutral">
+                <Sparkles className="h-3 w-3 text-accent" aria-hidden="true" />
+                <span>
+                  {timeScope === 'session' && scopeSnapshot.latestSession
+                    ? `${formatTimeOnly(scopeSnapshot.latestSession.started_at)} · ${MODE_META[scopeSnapshot.latestSession.mode as FishingMode]?.shortLabel ?? scopeSnapshot.latestSession.mode}`
+                    : timeScope === 'month'
+                      ? formatMonthLabel(monthKey)
+                      : timeScope === 'today'
+                        ? todayKey
+                        : timeScope === 'week'
+                          ? `${scopeSnapshot.dayKeys[0]?.slice(5) ?? ''} – ${scopeSnapshot.dayKeys[scopeSnapshot.dayKeys.length - 1]?.slice(5) ?? ''}`
+                          : TDash('compare.allHistory')}
+                </span>
+              </span>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* 顶部 4 张独立核心指标卡：渔获总数 / 钓鱼时长 / 每小时渔获 / 预计收益 */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 shrink-0">
-        <div className="mp-card p-4 flex flex-col gap-2">
-          <span className="text-xs font-medium text-text-muted">{T('cards.monthCatches')}</span>
-          <div className="text-2xl font-bold leading-7 tabular-nums text-text-primary flex items-baseline gap-1">
-            <span>{num(monthTotals.catches)}</span>
+        {/* 1. 渔获总数（按单鱼种筛选时同步切换为该鱼种数量与占比口径） */}
+        <div className="mp-card mp-fish-card mp-fish-kpi p-3.5 sm:p-4 flex flex-col justify-between gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-text-secondary truncate">{scopeCatchesTitle}</span>
+            {fishFilter !== 'all' && filteredSpeciesRarity ? (
+              <FishAvatar name={fishFilter} rarity={filteredSpeciesRarity} size={28} rounded />
+            ) : (
+              <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-sky-500/12 text-sky-600 dark:bg-sky-400/15 dark:text-sky-300">
+                <Fish className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+            )}
+          </div>
+          <div className="text-2xl font-bold leading-7 tabular-nums text-text-primary flex items-baseline gap-1.5">
+            <span>{num(fishFilter === 'all' ? scopeSnapshot.catches : scopeSnapshot.filteredFishTotal)}</span>
             <span className="text-[13px] font-medium text-text-secondary">{T('units.fish')}</span>
           </div>
-          <div className="flex flex-wrap items-center gap-x-1.5 text-xs text-text-muted tabular-nums">
-            <span className="font-semibold text-[#b45309] dark:text-amber-300">
-              {T('cards.gold', { n: num(monthTotals.goldQuality) })}
-            </span>
-            <span>·</span>
-            <span className="font-semibold text-[#7c3aed] dark:text-purple-300">
-              {T('cards.purple', { n: num(monthTotals.purpleQuality) })}
-            </span>
-            <span>·</span>
-            <span className="font-semibold text-[#c026d3] dark:text-fuchsia-300">
-              {T('cards.radiant', { n: num(monthTotals.radiant) })}
-            </span>
-            {monthTotals.gold > 0 && (
-              <>
-                <span>·</span>
-                <span>{T('cards.goldEdge', { n: monthTotals.gold })}</span>
-              </>
-            )}
-            {monthTotals.newCatches > 0 && (
-              <>
-                <span>·</span>
-                <span>{T('cards.newHandbook', { n: monthTotals.newCatches })}</span>
-              </>
-            )}
-          </div>
+          {fishFilter !== 'all' && filteredSpeciesRarity ? (
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-text-muted tabular-nums">
+              <RarityStarPill rarity={filteredSpeciesRarity} compact />
+              {scopeSnapshot.filteredRadiantTotal > 0 && (
+                <RadiantBadge count={scopeSnapshot.filteredRadiantTotal} />
+              )}
+              <span>
+                {TDash('kpi.filteredShareLine', {
+                  pct: scopeSnapshot.filteredSharePct,
+                  total: num(scopeSnapshot.catches),
+                })}
+              </span>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-text-muted tabular-nums">
+              <span className="font-semibold text-[#b45309] dark:text-amber-300">
+                {T('cards.gold', { n: num(scopeSnapshot.goldQuality) })}
+              </span>
+              <span>·</span>
+              <span className="font-semibold text-[#7c3aed] dark:text-purple-300">
+                {T('cards.purple', { n: num(scopeSnapshot.purpleQuality) })}
+              </span>
+              <span>·</span>
+              <span className="font-semibold text-[#c026d3] dark:text-fuchsia-300">
+                {T('cards.radiant', { n: num(scopeSnapshot.radiant) })}
+              </span>
+              {scopeSnapshot.goldEdge > 0 && (
+                <>
+                  <span>·</span>
+                  <span>{T('cards.goldEdge', { n: scopeSnapshot.goldEdge })}</span>
+                </>
+              )}
+              {scopeSnapshot.newCatches > 0 && (
+                <>
+                  <span>·</span>
+                  <span>{T('cards.newHandbook', { n: scopeSnapshot.newCatches })}</span>
+                </>
+              )}
+            </div>
+          )}
         </div>
 
-        <div className="mp-card p-3 sm:p-4 flex flex-col gap-2">
-          <span className="text-xs font-medium text-text-muted">{T('cards.durationTitle')}</span>
+        {/* 2. 钓鱼时长 */}
+        <div className="mp-card mp-fish-card mp-fish-kpi p-3.5 sm:p-4 flex flex-col justify-between gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-text-secondary truncate">{TDash('kpi.durationTitle')}</span>
+            <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-teal-500/12 text-teal-600 dark:bg-teal-400/15 dark:text-teal-300">
+              <Clock3 className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+          </div>
           <div className="text-lg sm:text-2xl font-bold leading-6 sm:leading-7 tabular-nums text-text-primary">
-            {formatDuration(monthTotals.durationSecs)}
+            {formatDuration(scopeSnapshot.durationSecs)}
           </div>
           <div className="text-xs text-text-muted tabular-nums">
-            {monthTotals.cph > 0
-              ? T('cards.rateLine', { cph: monthTotals.cph, days: monthTotals.activeDays })
-              : T('cards.activeLine', { days: monthTotals.activeDays, eats: monthTotals.eats })}
+            {scopeSnapshot.casts > 0
+              ? TDash('kpi.durationMetaWithCasts', {
+                  sessions: num(scopeSnapshot.sessions),
+                  rate: scopeSnapshot.catchRate,
+                  casts: num(scopeSnapshot.casts),
+                })
+              : T('cards.activeLine', { days: scopeSnapshot.activeDays, eats: scopeSnapshot.eats })}
           </div>
         </div>
 
-        <div className="mp-card p-4 flex flex-col gap-2">
-          <span className="text-xs font-medium text-text-muted">{T('cards.castsTitle')}</span>
-          <div className="text-2xl font-bold leading-7 tabular-nums text-text-primary flex items-baseline gap-1">
-            <span>{monthTotals.casts > 0 ? `${monthTotals.catchRate}%` : '0%'}</span>
-            <span className="text-[13px] font-medium text-text-secondary">
-              {T('cards.castsUnit', { n: num(monthTotals.casts) })}
+        {/* 3. 每小时渔获（效率） */}
+        <div className="mp-card mp-fish-card mp-fish-kpi p-3.5 sm:p-4 flex flex-col justify-between gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-text-secondary truncate">{TDash('kpi.cphTitle')}</span>
+            <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-purple-500/12 text-purple-600 dark:bg-purple-400/15 dark:text-purple-300">
+              <Gauge className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
           </div>
+          <div className="text-2xl font-bold leading-7 tabular-nums text-text-primary flex items-baseline gap-1.5">
+            <span>{scopeSnapshot.cph > 0 ? scopeSnapshot.cph : '0'}</span>
+            <span className="text-[13px] font-medium text-text-secondary">{TDash('kpi.cphUnit')}</span>
+          </div>
           <div className="text-xs text-text-muted tabular-nums">
-            {monthTotals.casts > 0
-              ? T('cards.escapeLine', { escaped: monthTotals.escaped, timeouts: monthTotals.timeouts })
+            {scopeSnapshot.casts > 0
+              ? T('cards.escapeLine', { escaped: scopeSnapshot.escaped, timeouts: scopeSnapshot.timeouts })
               : T('cards.noCasts')}
           </div>
         </div>
 
-        <div className="mp-card p-4 flex flex-col gap-2">
-          <span className="text-xs font-medium text-text-muted">
-            {fishFilter === 'all'
-              ? T('cards.topSpecies')
-              : T('cards.filteredSpecies', { name: fishName(fishFilter) })}
-          </span>
-          <div className="text-xl font-bold leading-7 tabular-nums text-text-primary truncate">
-            {fishFilter === 'all' ? (
-              monthTotals.topSpecies ? (
-                <span className="inline-flex items-center gap-1.5 min-w-0">
-                  <span className="truncate">{fishName(monthTotals.topSpecies[0])}</span>
-                  <span className="text-[13px] font-medium text-text-secondary shrink-0">
-                    {T('units.fishCount', { n: monthTotals.topSpecies[1] })}
-                  </span>
-                </span>
-              ) : (
-                <span className="text-base font-medium text-text-muted">{T('cards.noSpecies')}</span>
-              )
-            ) : (
-              <span className="inline-flex items-center gap-1.5">
-                <span>{num(monthTotals.filteredFishTotal)}</span>
-                <span className="text-[13px] font-medium text-text-secondary">{T('units.fish')}</span>
+        {/* 4. 预计收益 + 高频鱼种预览 */}
+        <div className="mp-card mp-fish-card mp-fish-kpi p-3.5 sm:p-4 flex flex-col justify-between gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-text-secondary truncate">{TDash('kpi.profitTitle')}</span>
+            <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-amber-500/14 text-amber-600 dark:bg-amber-400/16 dark:text-amber-300">
+              <Coins className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+          </div>
+          <div className="text-2xl font-bold leading-7 tabular-nums text-text-primary flex items-baseline gap-1.5">
+            <span>{scopeSnapshot.profit.pricedCount > 0 ? formatDough(bestScopeProfit) : '—'}</span>
+            {scopeSnapshot.profit.pricedCount > 0 && (
+              <span className="text-[13px] font-medium text-text-secondary">
+                {t('stats.fishing.profitCard.coins')}
               </span>
             )}
           </div>
-          <div className="text-xs text-text-muted tabular-nums">
-            {fishFilter === 'all'
-              ? T('cards.identifiedSpecies', { n: availableSpecies.length })
-              : T('cards.filterHint')}
+          <div className="flex items-center justify-between gap-2 text-xs text-text-muted tabular-nums min-w-0">
+            {scopeSnapshot.topSpecies ? (
+              <span className="inline-flex items-center gap-1.5 min-w-0">
+                <FishAvatar
+                  name={scopeSnapshot.topSpecies.name}
+                  rarity={scopeSnapshot.topSpecies.rarity}
+                  size={18}
+                  rounded
+                />
+                <span className="truncate font-medium text-text-secondary">
+                  {fishName(scopeSnapshot.topSpecies.name)}
+                </span>
+                <span className="shrink-0">×{num(scopeSnapshot.topSpecies.count)}</span>
+              </span>
+            ) : (
+              <span>{T('cards.noSpecies')}</span>
+            )}
+            {bestScopeProfitPerHour > 0 && (
+              <span className="shrink-0 font-semibold text-accent">
+                {t('stats.fishing.profitCard.perHour', { n: formatDough(bestScopeProfitPerHour) })}
+              </span>
+            )}
           </div>
         </div>
       </div>
 
-      {/* 空态：无任何本地记录时显示第八章虚线白框 + 快捷跳转 */}
+      {/* 空态：可爱星布谷地池塘插画 + 趣味引导文案 */}
       {!loading && !hasAnyStats ? (
-        <section className="flex-1 min-h-56 rounded-[8px] border border-dashed border-border-strong bg-bg-elevated flex flex-col items-center justify-center text-center gap-3 p-8">
-          <h2 className="text-base font-bold text-text-primary">{T('empty.title')}</h2>
-          <p className="text-[13px] leading-5 text-text-muted max-w-[440px]">
-            {T('empty.body')}
-          </p>
+        <section className="mp-card mp-fish-card mp-fish-empty flex-1 min-h-72 flex flex-col items-center justify-center text-center gap-3.5 p-8">
+          <FishingEmptyIllustration />
+          <div className="space-y-1.5 max-w-[460px]">
+            <h2 className="text-base font-bold text-text-primary text-balance">{T('empty.title')}</h2>
+            <p className="text-xs font-medium text-accent">{TDash('empty.cuteSubtitle')}</p>
+            <p className="text-[13px] leading-5 text-text-muted text-pretty">
+              {T('empty.body')}
+            </p>
+          </div>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
             {onNavigateFlows && (
               <button type="button" onClick={onNavigateFlows} className="mp-btn mp-btn-sm mp-btn-primary">
@@ -1078,12 +1122,232 @@ export function FishingReportPanel({
         </section>
       ) : (
         <>
-          {/* 收益估算卡片（当日 / 本月切换） */}
+          {/* 中部可视化图表区 Row 1：左侧 月历/趋势/时段效率图 + 右侧 品质与星级占比环形图 */}
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 shrink-0">
+            <section className="mp-card mp-fish-card xl:col-span-7 flex flex-col min-w-0">
+              <div className="mp-card-head flex-wrap">
+                <div className="flex items-center gap-2 min-w-0">
+                  <h2 className="mp-card-title truncate">
+                    {leftView === 'hourly'
+                      ? TDash('chart.hourlyTitle')
+                      : leftView === 'trend' && timeScope === 'week'
+                        ? TDash('chart.weekTrendTitle')
+                        : leftView === 'trend' && timeScope === 'history'
+                          ? TDash('chart.historyTrendTitle')
+                          : T('calendar.title', { month: formatMonthLabel(monthKey) })}
+                  </h2>
+                  <span className="hidden sm:inline text-xs text-text-muted shrink-0">
+                    {leftView === 'calendar'
+                      ? T('calendar.hintCalendar')
+                      : leftView === 'hourly'
+                        ? TDash('chart.hintHourly')
+                        : T('calendar.hintTrend')}
+                  </span>
+                </div>
+                <div className="mp-segmented shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setLeftView('calendar')}
+                    className={clsx('mp-seg-item', leftView === 'calendar' && 'active')}
+                  >
+                    {T('calendar.viewCalendar')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLeftView('trend')}
+                    className={clsx('mp-seg-item', leftView === 'trend' && 'active')}
+                  >
+                    {T('calendar.viewTrend')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLeftView('hourly')}
+                    className={clsx('mp-seg-item', leftView === 'hourly' && 'active')}
+                  >
+                    {TDash('chart.viewHourly')}
+                  </button>
+                </div>
+              </div>
+
+              {leftView === 'calendar' ? (
+                <div
+                  className="p-4 flex flex-col gap-2.5 flex-1 justify-between"
+                  onMouseLeave={() => setHoverDay(null)}
+                >
+                  <div className="space-y-1.5">
+                    <div className="grid grid-cols-7 gap-1 text-center text-xs font-medium text-text-muted">
+                      {weekdayLabels().map((wd, idx) => (
+                        <div key={idx} className="py-0.5">
+                          {wd}
+                        </div>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-7 gap-1.5">
+                      {Array.from({ length: leadingEmptyCells }).map((_, idx) => (
+                        <div key={`pad-${idx}`} className="h-[52px] rounded-xl bg-bg-canvas/45" />
+                      ))}
+                      {monthDays.map((day) => {
+                        const dayNum = Number(day.slice(8, 10));
+                        const doc = daysMap[day];
+                        const s = doc?.summary;
+                        const filteredQty = fishFilter !== 'all' ? (doc?.fish?.[fishFilter] ?? 0) : 0;
+                        const intensityRaw = fishFilter !== 'all' ? filteredQty : (s?.catches ?? 0);
+                        const hasActivity =
+                          fishFilter !== 'all'
+                            ? filteredQty > 0
+                            : (s?.sessions ?? doc?.sessions?.length ?? 0) > 0;
+                        const ratio = intensityRaw > 0 ? Math.min(1, intensityRaw / calendarPeak) : 0;
+                        const isSelected = day === selectedDay;
+                        const isToday = day === todayKey;
+                        const rc = dayRarityCounts(doc, knownFishRarity);
+                        const hasGoldFish = rc.gold > 0;
+                        const hasPurpleFish = rc.purple > 0;
+                        const hasRadiantFish = (s?.radiant_catches ?? 0) > 0;
+                        const hasGoldShadow = (s?.gold_catches ?? 0) > 0;
+                        return (
+                          <button
+                            key={day}
+                            type="button"
+                            onMouseEnter={() => setHoverDay(day)}
+                            onClick={() => setSelectedDay(day)}
+                            className={clsx(
+                              'relative flex h-[52px] flex-col justify-between rounded-xl border p-1.5 text-left transition-[border-color,background-color,transform] duration-150 overflow-hidden',
+                              isSelected
+                                ? 'border-accent bg-[var(--mp-accent-soft)] ring-1 ring-accent'
+                                : hasActivity
+                                  ? 'border-border bg-bg-canvas hover:border-accent/55 hover:-translate-y-[1px]'
+                                  : 'border-border/50 bg-bg-canvas/40 text-text-muted hover:bg-bg-hover/40',
+                            )}
+                            style={
+                              !isSelected && ratio > 0
+                                ? {
+                                    backgroundColor: `color-mix(in srgb, var(--color-accent) ${Math.round(8 + ratio * 18)}%, transparent)`,
+                                  }
+                                : undefined
+                            }
+                          >
+                            <div className="flex items-center justify-between gap-0.5 min-w-0">
+                              <span
+                                className={clsx(
+                                  'text-xs font-semibold tabular-nums leading-none shrink-0',
+                                  isToday ? 'text-accent' : 'text-text-primary',
+                                )}
+                              >
+                                {dayNum}
+                              </span>
+                              {(hasGoldFish || hasPurpleFish || hasRadiantFish || hasGoldShadow) && (
+                                <span className="inline-flex items-center gap-0.5 shrink-0">
+                                  {hasRadiantFish && (
+                                    <span
+                                      className="h-1.5 w-1.5 rounded-full bg-fuchsia-500"
+                                      title={T('calendar.dotRadiant', { n: s!.radiant_catches })}
+                                    />
+                                  )}
+                                  {(hasGoldFish || hasGoldShadow) && (
+                                    <span
+                                      className="h-1.5 w-1.5 rounded-full bg-amber-500"
+                                      title={
+                                        hasGoldFish
+                                          ? hasGoldShadow
+                                            ? T('calendar.dotGoldWithEdge', { n: rc.gold, edge: s!.gold_catches })
+                                            : T('calendar.dotGold', { n: rc.gold })
+                                          : T('calendar.dotEdge', { n: s!.gold_catches })
+                                      }
+                                    />
+                                  )}
+                                  {hasPurpleFish && (
+                                    <span
+                                      className="h-1.5 w-1.5 rounded-full bg-purple-500"
+                                      title={T('calendar.dotPurple', { n: rc.purple })}
+                                    />
+                                  )}
+                                </span>
+                              )}
+                            </div>
+                            <div className="truncate text-xs font-medium tabular-nums text-text-secondary leading-none">
+                              {fishFilter !== 'all'
+                                ? filteredQty > 0
+                                  ? `×${formatCompactCount(filteredQty)}`
+                                  : ''
+                                : (s?.catches ?? 0) > 0
+                                  ? formatCompactCount(s!.catches!)
+                                  : hasActivity
+                                    ? '·'
+                                    : ''}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* 日历底部悬停预览条 */}
+                  <div className="pt-2.5 border-t border-border flex flex-wrap items-center justify-between gap-2 text-xs text-text-secondary tabular-nums">
+                    <span className="font-semibold text-text-primary">{activeHoverDay}</span>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                      <span>{T('units.fishCount', { n: num(activeHoverCatches) })}</span>
+                      {activeHoverRarity.gold > 0 && (
+                        <span className="font-semibold text-[#b45309] dark:text-amber-300">
+                          {T('cards.gold', { n: activeHoverRarity.gold })}
+                        </span>
+                      )}
+                      {activeHoverRarity.purple > 0 && (
+                        <span className="font-semibold text-[#7c3aed] dark:text-purple-300">
+                          {T('cards.purple', { n: activeHoverRarity.purple })}
+                        </span>
+                      )}
+                      {(activeHoverDoc?.summary?.duration_secs ?? 0) > 0 && (
+                        <span className="text-text-muted">
+                          {formatDuration(activeHoverDoc!.summary!.duration_secs!)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <FishingTrendChart
+                  mode={leftView}
+                  trendPoints={trendPoints}
+                  hourlyPoints={hourlyPoints}
+                  metric={metric}
+                  onMetricChange={setMetric}
+                  selectedDay={selectedDay}
+                  onSelectDay={setSelectedDay}
+                  hourlyMetric={hourlyMetric}
+                  onHourlyMetricChange={setHourlyMetric}
+                />
+              )}
+            </section>
+
+            {/* 右侧：品质与星级占比环形图 */}
+            <FishingQualityDonutCard
+              className="xl:col-span-5"
+              gold={scopeSnapshot.goldQuality}
+              purple={scopeSnapshot.purpleQuality}
+              normal={scopeSnapshot.normalQuality}
+              radiant={scopeSnapshot.radiant}
+              totalCatches={scopeSnapshot.catches}
+              starWeights={profitSettings.starWeights}
+            />
+          </div>
+
+          {/* 中部可视化区 Row 2：鱼种捕获排行榜（全宽双列排布，鱼名与徽章舒展不截断） */}
+          <FishingSpeciesRankingCard
+            items={scopeSnapshot.ranking}
+            fishFilter={fishFilter}
+            profitSettings={profitSettings}
+            onSelectSpecies={(name, active, event) => handleSpeciesChipClick(name, active, event)}
+            onFilterSpecies={(name, active) => applyFishFilter(name, active)}
+          />
+
+          {/* 收益估算卡片（全宽三列排布，避免子卡窄屏折行） */}
           <FishingProfitCard
             title={
               profitScope === 'day'
                 ? T('profit.dayTitle', { day: selectedDay })
-                : T('profit.monthTitle', { month: formatMonthLabel(monthKey) })
+                : timeScope === 'month'
+                  ? T('profit.monthTitle', { month: formatMonthLabel(monthKey) })
+                  : TDash('profit.scopeTitle', { scope: TDash(`scope.${timeScope}`) })
             }
             subtitle={activeProfitFilterHint}
             headerAside={
@@ -1094,7 +1358,7 @@ export function FishingReportPanel({
                 options={
                   [
                     ['day', T('profit.scopeDay')],
-                    ['month', T('profit.scopeMonth')],
+                    ['month', timeScope === 'month' ? T('profit.scopeMonth') : TDash(`scope.${timeScope}`)],
                   ] as const
                 }
               />
@@ -1109,243 +1373,8 @@ export function FishingReportPanel({
             }
           />
 
-          {/* 第八章 stats-02 / stats-02b：440px 左卡（月历|趋势切换）+ 1fr 右卡（当日渔获明细）主从一屏联动 */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[440px_minmax(0,1fr)] shrink-0 lg:flex-1 lg:min-h-[420px]">
-          {/* 左卡：月历 / 趋势视图 */}
-          <section className="mp-card flex flex-col lg:min-h-0">
-            <div className="mp-card-head">
-              <div className="flex items-center gap-2 min-w-0">
-                <h2 className="mp-card-title truncate">{T('calendar.title', { month: formatMonthLabel(monthKey) })}</h2>
-                <span className="hidden sm:inline text-xs text-text-muted shrink-0">
-                  {leftView === 'calendar' ? T('calendar.hintCalendar') : T('calendar.hintTrend')}
-                </span>
-              </div>
-              <div className="mp-segmented shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setLeftView('calendar')}
-                  className={clsx('mp-seg-item', leftView === 'calendar' && 'active')}
-                >
-                  {T('calendar.viewCalendar')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLeftView('trend')}
-                  className={clsx('mp-seg-item', leftView === 'trend' && 'active')}
-                >
-                  {T('calendar.viewTrend')}
-                </button>
-              </div>
-            </div>
-
-            {leftView === 'calendar' ? (
-              <div className="p-4 flex flex-col gap-2 flex-1">
-                <div className="grid grid-cols-7 gap-1 text-center text-xs font-medium text-text-muted">
-                  {weekdayLabels().map((wd, idx) => (
-                    <div key={idx} className="py-1">
-                      {wd}
-                    </div>
-                  ))}
-                </div>
-                <div className="grid grid-cols-7 gap-1.5">
-                  {Array.from({ length: leadingEmptyCells }).map((_, idx) => (
-                    <div key={`pad-${idx}`} className="h-[52px] rounded-[4px] bg-bg-canvas/50" />
-                  ))}
-                  {monthDays.map((day) => {
-                    const dayNum = Number(day.slice(8, 10));
-                    const doc = daysMap[day];
-                    const s = doc?.summary;
-                    const filteredQty = fishFilter !== 'all' ? (doc?.fish?.[fishFilter] ?? 0) : 0;
-                    const intensityRaw = fishFilter !== 'all' ? filteredQty : (s?.catches ?? 0);
-                    const hasActivity =
-                      fishFilter !== 'all'
-                        ? filteredQty > 0
-                        : (s?.sessions ?? doc?.sessions?.length ?? 0) > 0;
-                    const ratio = intensityRaw > 0 ? Math.min(1, intensityRaw / calendarPeak) : 0;
-                    const isSelected = day === selectedDay;
-                    const isToday = day === todayKey;
-                    const rc = dayRarityCounts(doc, knownFishRarity);
-                    const hasGoldFish = rc.gold > 0;
-                    const hasPurpleFish = rc.purple > 0;
-                    const hasRadiantFish = (s?.radiant_catches ?? 0) > 0;
-                    const hasGoldShadow = (s?.gold_catches ?? 0) > 0;
-                    return (
-                      <button
-                        key={day}
-                        type="button"
-                        onClick={() => setSelectedDay(day)}
-                        className={clsx(
-                          'relative flex h-[52px] flex-col justify-between rounded-[4px] border p-1 sm:p-1.5 text-left transition-all overflow-hidden',
-                          isSelected
-                            ? 'border-accent bg-[var(--mp-accent-soft)] ring-1 ring-accent'
-                            : hasActivity
-                              ? 'border-border bg-bg-canvas hover:border-accent/50'
-                              : 'border-border/50 bg-bg-canvas/40 text-text-muted hover:bg-bg-hover/40',
-                        )}
-                        style={
-                          !isSelected && ratio > 0
-                            ? {
-                                backgroundColor: `color-mix(in srgb, var(--color-accent) ${Math.round(8 + ratio * 18)}%, transparent)`,
-                              }
-                            : undefined
-                        }
-                      >
-                        <div className="flex items-center justify-between gap-0.5 min-w-0">
-                          <span
-                            className={clsx(
-                              'text-xs font-semibold tabular-nums leading-none shrink-0',
-                              isToday ? 'text-accent' : 'text-text-primary',
-                            )}
-                          >
-                            {dayNum}
-                          </span>
-                          {(hasGoldFish || hasPurpleFish || hasRadiantFish || hasGoldShadow) && (
-                            <span className="inline-flex items-center gap-0.5 shrink-0">
-                              {hasRadiantFish && (
-                                <span
-                                  className="h-1 w-1 sm:h-1.5 sm:w-1.5 rounded-full bg-fuchsia-500"
-                                  title={T('calendar.dotRadiant', { n: s!.radiant_catches })}
-                                />
-                              )}
-                              {(hasGoldFish || hasGoldShadow) && (
-                                <span
-                                  className="h-1 w-1 sm:h-1.5 sm:w-1.5 rounded-full bg-amber-500"
-                                  title={
-                                    hasGoldFish
-                                      ? hasGoldShadow
-                                        ? T('calendar.dotGoldWithEdge', { n: rc.gold, edge: s!.gold_catches })
-                                        : T('calendar.dotGold', { n: rc.gold })
-                                      : T('calendar.dotEdge', { n: s!.gold_catches })
-                                  }
-                                />
-                              )}
-                              {hasPurpleFish && (
-                                <span
-                                  className="h-1 w-1 sm:h-1.5 sm:w-1.5 rounded-full bg-purple-500"
-                                  title={T('calendar.dotPurple', { n: rc.purple })}
-                                />
-                              )}
-                            </span>
-                          )}
-                        </div>
-                        <div className="truncate text-xs font-medium tabular-nums text-text-secondary leading-none">
-                          {fishFilter !== 'all'
-                            ? filteredQty > 0
-                              ? `×${formatCompactCount(filteredQty)}`
-                              : ''
-                            : (s?.catches ?? 0) > 0
-                              ? formatCompactCount(s!.catches!)
-                              : hasActivity
-                                ? '·'
-                                : ''}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : (
-              <div className="p-4 flex flex-col gap-3 flex-1 justify-between">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <Segmented
-                    label={T('trend.metricLabel')}
-                    value={metric}
-                    onChange={setMetric}
-                    options={
-                      [
-                        ['catches', T('trend.metrics.catches')],
-                        ['rare', T('trend.metrics.rare')],
-                        ['duration', T('trend.metrics.duration')],
-                        ['rate', T('trend.metrics.rate')],
-                      ] as const
-                    }
-                  />
-                  <span className="text-xs tabular-nums text-text-secondary">
-                    {activeHoverDay.slice(5)} ·{' '}
-                    <strong className="text-text-primary font-semibold">
-                      {metric === 'catches' && T('units.fishCount', { n: num(activeHoverVal) })}
-                      {metric === 'rare' &&
-                        `${T('units.fishCount', { n: num(activeHoverVal) })}${activeHoverVal > 0 ? T('trend.rareDetail', { gold: activeHoverRarity.gold, purple: activeHoverRarity.purple }) : ''}`}
-                      {metric === 'duration' && T('trend.minutes', { n: num(activeHoverVal) })}
-                      {metric === 'rate' && T('units.perHour', { n: activeHoverVal })}
-                    </strong>
-                  </span>
-                </div>
-
-                <div className="flex flex-col flex-1 justify-end gap-2">
-                  <div
-                    className="flex h-52 items-end gap-1 border-b border-border pt-4"
-                    onMouseLeave={() => setHoverDay(null)}
-                  >
-                    {monthDays.map((day) => {
-                      const val = dayMetricValue(daysMap[day], metric, fishFilter, knownFishRarity);
-                      const heightPct = val > 0 ? Math.max(4, Math.round((val / chartPeak) * 100)) : 0;
-                      const isSelected = day === selectedDay;
-                      const isHovered = day === hoverDay;
-                      return (
-                        <button
-                          key={day}
-                          type="button"
-                          onMouseEnter={() => setHoverDay(day)}
-                          onClick={() => setSelectedDay(day)}
-                          title={T('trend.barTitle', { day, value: num(val) })}
-                          className="group flex h-full min-w-0 flex-1 flex-col justify-end"
-                        >
-                          <div
-                            className={clsx(
-                              'w-full rounded-t-[4px] transition-all',
-                              metric === 'rare'
-                                ? isSelected
-                                  ? 'bg-purple-500'
-                                  : isHovered
-                                    ? 'bg-purple-500/80'
-                                    : val > 0
-                                      ? 'bg-purple-500/50 group-hover:bg-purple-500/75'
-                                      : 'bg-border/35'
-                                : isSelected
-                                  ? 'bg-accent'
-                                  : isHovered
-                                    ? 'bg-accent/80'
-                                    : val > 0
-                                      ? 'bg-accent/45 group-hover:bg-accent/70'
-                                      : 'bg-border/35',
-                            )}
-                            style={{ height: val > 0 ? `${heightPct}%` : '2px' }}
-                          />
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div className="flex gap-1 text-xs tabular-nums text-text-muted">
-                    {monthDays.map((day, idx) => {
-                      const dayNum = idx + 1;
-                      const show = dayNum === 1 || dayNum % 5 === 0 || dayNum === monthDays.length;
-                      return (
-                        <span key={day} className="min-w-0 flex-1 text-center">
-                          {show ? dayNum : ''}
-                        </span>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {trendSummary && (
-                  <div className="pt-3 border-t border-border flex items-center justify-between text-xs text-text-secondary tabular-nums">
-                    <span>
-                      {T('trend.avg')} <strong className="text-text-primary">{trendSummary.avg}</strong>
-                    </span>
-                    <span>
-                      {T('trend.peak')} <strong className="text-text-primary">{trendSummary.peak.val}</strong>
-                      {T('trend.peakDay', { day: trendSummary.peak.day.slice(5) })}
-                    </span>
-                  </div>
-                )}
-              </div>
-            )}
-          </section>
-
-          {/* 右卡：选中日渔获明细与流水 */}
-          <section className="mp-card flex flex-col min-h-0">
+          {/* 底部详细渔获记录区：选中日鱼种图文标签墙 + 单次钓鱼记录流水 */}
+          <section className="mp-card mp-fish-card flex flex-col min-h-0 shrink-0">
             <div className="mp-card-head flex-wrap">
               <h2 className="mp-card-title">{T('detail.title', { day: selectedDay })}</h2>
               <div className="mp-segmented w-full sm:w-auto max-w-full overflow-x-auto overflow-y-hidden overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden !gap-0.5 sm:!gap-[2px]">
@@ -1374,8 +1403,8 @@ export function FishingReportPanel({
               </div>
             </div>
 
-            <div className="p-4 flex-1 min-h-0 overflow-y-auto space-y-4">
-              {/* 鱼种筛选栏 */}
+            <div className="p-4 space-y-4">
+              {/* 鱼种筛选栏（带真实鱼类游戏素材图标） */}
               {availableSpecies.length > 0 && (
                 <div className="flex flex-wrap items-center gap-2">
                   <SelectDropdown
@@ -1386,10 +1415,21 @@ export function FishingReportPanel({
                       if (val !== 'all') setMetric('catches');
                     }}
                     align="start"
-                    minMenuWidth={200}
-                    className="min-w-[160px] max-w-60"
-                    triggerClassName="!h-8 !rounded-[8px] !border-border-strong !bg-bg-elevated !px-2.5 !text-xs !text-text-primary"
-                    triggerLeading={<Filter className="h-3.5 w-3.5 text-text-muted" />}
+                    minMenuWidth={220}
+                    className="min-w-[172px] max-w-64"
+                    triggerClassName="!h-8 !rounded-xl !border-border-strong !bg-bg-elevated !px-2.5 !text-xs !text-text-primary"
+                    triggerLeading={
+                      fishFilter !== 'all' ? (
+                        <FishAvatar
+                          name={fishFilter}
+                          rarity={getFishRarity(fishFilter, knownFishRarity[fishFilter])}
+                          size={18}
+                          rounded
+                        />
+                      ) : (
+                        <Filter className="h-3.5 w-3.5 text-text-muted" />
+                      )
+                    }
                     options={[
                       { value: 'all', label: T('detail.allSpecies') },
                       ...availableSpecies.map(([name, total]) => {
@@ -1403,7 +1443,12 @@ export function FishingReportPanel({
                         return {
                           value: name,
                           label: formatFishSelectOption(name, total, rarity, fishName(name)),
-                          leading: <span className={`inline-block h-2 w-2 rounded-full ${dotClass}`} />,
+                          leading: (
+                            <>
+                              <FishAvatar name={name} rarity={rarity} size={20} rounded />
+                              <span className={`inline-block h-2 w-2 rounded-full ${dotClass}`} />
+                            </>
+                          ),
                         };
                       }),
                     ]}
@@ -1420,9 +1465,9 @@ export function FishingReportPanel({
                 </div>
               )}
 
-              {/* 当日鱼种标签墙 */}
+              {/* 当日鱼种图文标签墙 */}
               {(selectedDayFish.length > 0 || (selectedDoc?.summary?.unidentified_catches ?? 0) > 0) && (
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-text-secondary">
                     <span>{T('detail.daySpecies')}</span>
                     {(selectedDayRarityCounts.gold > 0 ||
@@ -1477,30 +1522,31 @@ export function FishingReportPanel({
                           onClick={(event) => handleSpeciesChipClick(name, active, event)}
                           onDoubleClick={() => handleSpeciesChipDoubleClick(name, active)}
                           className={clsx(
-                            'inline-flex h-7 items-center gap-1.5 rounded-[4px] border px-2 text-xs font-medium tabular-nums transition-colors',
+                            'mp-fish-chip inline-flex h-9 items-center gap-1.5 rounded-xl border pl-1.5 pr-2.5 text-xs font-medium tabular-nums transition-[border-color,background-color,transform] duration-150',
                             rarity === 'gold'
                               ? clsx(
-                                  'border-[#f59e0b] bg-[#fef3c7] text-[#92400e] dark:border-amber-400/40 dark:bg-amber-500/15 dark:text-amber-200',
+                                  'border-amber-400/70 bg-[#fef3c7]/80 text-[#92400e] dark:border-amber-400/40 dark:bg-amber-500/15 dark:text-amber-200',
                                   active && 'ring-2 ring-accent ring-offset-1 ring-offset-bg-elevated font-semibold',
                                 )
                               : rarity === 'purple'
                                 ? clsx(
-                                    'border-[#a855f7] bg-[#f3e8ff] text-[#6b21a8] dark:border-purple-400/40 dark:bg-purple-500/18 dark:text-purple-200',
+                                    'border-purple-400/65 bg-[#f3e8ff]/80 text-[#6b21a8] dark:border-purple-400/40 dark:bg-purple-500/18 dark:text-purple-200',
                                     active && 'ring-2 ring-accent ring-offset-1 ring-offset-bg-elevated font-semibold',
                                   )
                                 : active
                                   ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold'
-                                  : 'border-border bg-bg-canvas text-text-primary hover:border-accent/50',
+                                  : 'border-border bg-bg-canvas/85 text-text-primary hover:border-accent/55',
                           )}
                         >
+                          <FishAvatar name={name} rarity={rarity} size={24} rounded />
                           <span>{fishName(name)}</span>
                           <RadiantBadge count={selectedDoc?.radiant_fish?.[name] ?? 0} />
-                          <strong className="font-semibold">×{num(qty)}</strong>
+                          <strong className="font-bold">×{num(qty)}</strong>
                         </button>
                       );
                     })}
                     {(selectedDoc?.summary?.unidentified_catches ?? 0) > 0 && (
-                      <span className="inline-flex h-7 items-center gap-1 rounded-[4px] border border-dashed border-border bg-bg-canvas px-2 text-xs tabular-nums text-text-muted">
+                      <span className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-dashed border-border bg-bg-canvas px-2.5 text-xs tabular-nums text-text-muted">
                         <span>{T('detail.unidentifiedName')}</span>
                         <span>×{selectedDoc!.summary!.unidentified_catches}</span>
                       </span>
@@ -1510,7 +1556,7 @@ export function FishingReportPanel({
               )}
 
               {/* 当日单次钓鱼会话流水 */}
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 <div className="flex items-center justify-between text-xs font-bold text-text-secondary">
                   <span>{T('sessions.title')}</span>
                   <span className="font-normal text-text-muted tabular-nums">
@@ -1521,7 +1567,7 @@ export function FishingReportPanel({
                 {loading && !data ? (
                   <div className="py-10 text-center text-xs text-text-muted">{T('sessions.loading')}</div>
                 ) : filteredSessions.length === 0 ? (
-                  <div className="rounded-[8px] border border-dashed border-border bg-bg-canvas px-4 py-8 text-center text-xs text-text-muted">
+                  <div className="rounded-xl border border-dashed border-border bg-bg-canvas/75 px-4 py-8 text-center text-xs text-text-muted">
                     <p>
                       {selectedDoc?.sessions?.length
                         ? T('sessions.noMatch')
@@ -1529,8 +1575,8 @@ export function FishingReportPanel({
                     </p>
                   </div>
                 ) : (
-                  <div className="space-y-2">
-                    {filteredSessions.map((session) => {
+                  <div className="space-y-2.5">
+                    {filteredSessions.map((session, sessionIdx) => {
                       const modeInfo = MODE_META[session.mode as FishingMode] ?? {
                         label: session.mode,
                         shortLabel: session.mode,
@@ -1573,8 +1619,8 @@ export function FishingReportPanel({
                         (session.status !== 'running' ? session.updated_at : null);
                       return (
                         <div
-                          key={session.id}
-                          className="rounded-[8px] border border-border bg-bg-canvas p-3 space-y-2 tabular-nums"
+                          key={session.id || `${session.started_at ?? 'session'}-${sessionIdx}`}
+                          className="rounded-xl border border-border bg-bg-canvas/85 p-3.5 space-y-2.5 tabular-nums transition-[border-color] duration-150 hover:border-border-strong"
                         >
                           <div className="flex flex-wrap items-center gap-2 text-[13px]">
                             <span className="font-mono text-xs text-text-muted">
@@ -1616,7 +1662,7 @@ export function FishingReportPanel({
                           </div>
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-secondary">
                             <span>{T('sessions.elapsed', { duration: formatDuration(session.duration_secs) })}</span>
-                            {cph > 0 && <span>{T('sessions.rate', { n: cph })}</span>}
+                            {cph > 0 && <span className="font-medium text-accent">{T('sessions.rate', { n: cph })}</span>}
                             {sessionProfit.pricedCount > 0 && (
                               <span
                                 className="font-semibold text-text-primary"
@@ -1686,14 +1732,15 @@ export function FishingReportPanel({
                                       handleSpeciesChipDoubleClick(name, fishFilter === name)
                                     }
                                     className={clsx(
-                                      'inline-flex h-6 items-center gap-1 rounded-[4px] border px-2 text-xs font-medium tabular-nums transition-colors',
+                                      'mp-fish-chip inline-flex h-7 items-center gap-1.5 rounded-lg border pl-1 pr-2 text-xs font-medium tabular-nums transition-[border-color,background-color,transform] duration-150',
                                       rarity === 'gold'
-                                        ? 'border-[#f59e0b] bg-[#fef3c7] text-[#92400e] dark:border-amber-400/40 dark:bg-amber-500/15 dark:text-amber-200'
+                                        ? 'border-amber-400/70 bg-[#fef3c7]/80 text-[#92400e] dark:border-amber-400/40 dark:bg-amber-500/15 dark:text-amber-200'
                                         : rarity === 'purple'
-                                          ? 'border-[#a855f7] bg-[#f3e8ff] text-[#6b21a8] dark:border-purple-400/40 dark:bg-purple-500/18 dark:text-purple-200'
-                                          : 'border-border bg-bg-elevated text-text-secondary hover:border-accent/45 hover:text-text-primary',
+                                          ? 'border-purple-400/65 bg-[#f3e8ff]/80 text-[#6b21a8] dark:border-purple-400/40 dark:bg-purple-500/18 dark:text-purple-200'
+                                          : 'border-border bg-bg-elevated text-text-secondary hover:border-accent/50 hover:text-text-primary',
                                     )}
                                   >
+                                    <FishAvatar name={name} rarity={rarity} size={18} rounded />
                                     <span>{fishName(name)}</span>
                                     <RadiantBadge count={session.radiant_fish?.[name] ?? 0} />
                                     <strong className="font-semibold">×{num(qty)}</strong>
@@ -1701,7 +1748,7 @@ export function FishingReportPanel({
                                 );
                               })}
                               {(session.unidentified_catches ?? 0) > 0 && (
-                                <span className="inline-flex h-6 items-center rounded-[4px] border border-dashed border-border bg-bg-elevated px-2 text-xs tabular-nums text-text-muted">
+                                <span className="inline-flex h-7 items-center rounded-lg border border-dashed border-border bg-bg-elevated px-2 text-xs tabular-nums text-text-muted">
                                   {T('sessions.unidentified', { n: session.unidentified_catches })}
                                 </span>
                               )}
@@ -1719,7 +1766,6 @@ export function FishingReportPanel({
               </p>
             </div>
           </section>
-          </div>
         </>
       )}
 

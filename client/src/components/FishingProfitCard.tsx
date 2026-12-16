@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import clsx from 'clsx';
-import { RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { Coins, PieChart, RotateCcw, SlidersHorizontal, Soup } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   DEFAULT_FISHING_PROFIT_SETTINGS,
@@ -104,7 +104,7 @@ export function FishingProfitCard({
   };
 
   return (
-    <section className={clsx('mp-card shrink-0', className)}>
+    <section className={clsx('mp-card mp-fish-card @container shrink-0', className)}>
       <div className="mp-card-head flex-wrap">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <h2 className="mp-card-title">{title}</h2>
@@ -132,7 +132,7 @@ export function FishingProfitCard({
       <div className="p-4 space-y-3">
         {/* 可折叠参数设置面板（Tier-2 嵌套表面 bg-bg-canvas） */}
         {settingsOpen && (
-          <div className="rounded-[8px] border border-border bg-bg-canvas p-3.5 space-y-3 text-xs">
+          <div className="rounded-xl border border-border bg-bg-canvas p-3.5 space-y-3 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border">
               <span className="font-semibold text-text-primary">{T('settingsTitle')}</span>
               <button type="button" onClick={handleReset} className="mp-btn mp-btn-sm mp-btn-ghost !h-7 !px-2 !text-xs">
@@ -285,17 +285,20 @@ export function FishingProfitCard({
         )}
 
         {!hasAnyPriced ? (
-          <div className="rounded-[8px] border border-dashed border-border bg-bg-canvas px-4 py-5 text-center text-xs text-text-muted">
+          <div className="rounded-xl border border-dashed border-border bg-bg-canvas/80 px-4 py-6 text-center text-xs text-text-muted">
             {emptyHint ?? T('defaultEmpty')}
           </div>
         ) : (
           <>
-            {/* 三列收益核心指标（遵循新版无冗余图标的扁平卡片风格） */}
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            {/* 三列收益核心指标（柔和圆角与清晰视觉层次，按容器宽度自适应避免挤压折行） */}
+            <div className="grid grid-cols-1 gap-3 @[720px]:grid-cols-3">
               {/* 1. 生鱼直卖估算 */}
-              <div className="rounded-[8px] border border-border bg-bg-canvas p-3.5 flex flex-col gap-1.5">
+              <div className="rounded-xl border border-border bg-bg-canvas/85 p-3.5 flex flex-col gap-1.5 transition-[border-color] duration-150 hover:border-border-strong">
                 <div className="flex items-center justify-between gap-2 text-xs text-text-muted tabular-nums">
-                  <span className="font-medium">{T('directTitle')}</span>
+                  <span className="inline-flex items-center gap-1.5 font-medium text-text-secondary shrink-0 whitespace-nowrap">
+                    <Coins className="h-3.5 w-3.5 text-amber-500 dark:text-amber-300 shrink-0" aria-hidden="true" />
+                    <span>{T('directTitle')}</span>
+                  </span>
                   <span>{T('totalCount', { n: num(estimate.pricedCount) })}</span>
                 </div>
                 <div className="text-2xl font-bold leading-7 tabular-nums text-text-primary flex items-baseline gap-1">
@@ -315,9 +318,12 @@ export function FishingProfitCard({
               </div>
 
               {/* 2. 时鱼汤加工方案估算 */}
-              <div className="rounded-[8px] border border-[var(--mp-selected-border)] bg-[var(--mp-accent-soft)] p-3.5 flex flex-col gap-1.5">
+              <div className="rounded-xl border border-[var(--mp-selected-border)] bg-[var(--mp-accent-soft)] p-3.5 flex flex-col gap-1.5">
                 <div className="flex items-center justify-between gap-2 text-xs text-text-secondary tabular-nums">
-                  <span className="font-semibold text-text-primary">{T('soupTitle')}</span>
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-text-primary shrink-0 whitespace-nowrap">
+                    <Soup className="h-3.5 w-3.5 text-accent shrink-0" aria-hidden="true" />
+                    <span>{T('soupTitle')}</span>
+                  </span>
                   <span className="truncate text-text-muted">
                     {scopeLabel} · {soupLabel}
                   </span>
@@ -348,15 +354,18 @@ export function FishingProfitCard({
               </div>
 
               {/* 3. 分品质收益构成 */}
-              <div className="rounded-[8px] border border-border bg-bg-canvas p-3.5 flex flex-col gap-2">
+              <div className="rounded-xl border border-border bg-bg-canvas/85 p-3.5 flex flex-col gap-2 transition-[border-color] duration-150 hover:border-border-strong">
                 <div className="flex items-center justify-between text-xs text-text-muted tabular-nums">
-                  <span className="font-medium">{T('breakdownTitle')}</span>
+                  <span className="inline-flex items-center gap-1.5 font-medium text-text-secondary">
+                    <PieChart className="h-3.5 w-3.5 text-purple-500 dark:text-purple-300 shrink-0" aria-hidden="true" />
+                    <span>{T('breakdownTitle')}</span>
+                  </span>
                   <span>100%</span>
                 </div>
                 <div className="flex h-2 overflow-hidden rounded-full bg-bg-panel" aria-hidden="true">
                   {goldShare > 0 && <div className="bg-amber-500" style={{ width: `${goldShare}%` }} />}
                   {purpleShare > 0 && <div className="bg-purple-500" style={{ width: `${purpleShare}%` }} />}
-                  {normalShare > 0 && <div className="bg-accent" style={{ width: `${normalShare}%` }} />}
+                  {normalShare > 0 && <div className="bg-sky-400" style={{ width: `${normalShare}%` }} />}
                 </div>
                 <div className="space-y-1 text-xs tabular-nums">
                   <div className="flex items-center justify-between gap-2">
