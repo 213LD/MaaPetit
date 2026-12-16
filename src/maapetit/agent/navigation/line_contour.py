@@ -22,6 +22,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+import heapq
 import math
 
 import cv2
@@ -44,12 +45,44 @@ _REAR_DEAD_END_MIN_PX: int = 900
 _MIN_FORWARD_REACH_PX: float = 52.0
 _MAX_ATTACH_DIST_PX: float = 380.0
 _PIVOT_BEARING_DEG: float = 58.0
+_PIVOT_GAIN_PX_PER_DEG: float = 6.5
+_PIVOT_MAX_DX: int = 300
+_PIVOT_MIN_DX: int = 40
 _STEER_DEADBAND_DEG: float = 4.5
 _TURNAROUND_STEP_DX: int = 180
 _TURNAROUND_MIN_DX: int = 1500
 _TURNAROUND_MAX_DX: int = 3800
 _TURNAROUND_LOCK_BEARING_DEG: float = 24.0
 _TURNAROUND_LOCK_REACH_PX: float = 135.0
+# Untrusted zone around the character (1280x720 px offsets from the player tile center), down to the
+# feet row. Hats, hair, wings, held items and shoes stick out of the tight sprite rectangle and the CV
+# line detector reads them as pale ribbon (issues #554, #598, #619: x -62..+59, up to 163 px above the
+# tile center in the reported screenshots). The sprite rectangle also cuts a line that runs beside the
+# body into a short fragment ending at the feet. Ribbon in here is never a target.
+_OUTFIT_ZONE_HALF_W_PX: float = 66.0
+_OUTFIT_ZONE_TOP_PX: float = 168.0
+# A forward component within this many quarter-res cells of the zone is the line passing the player.
+_OUTFIT_ZONE_ATTACH_CELLS: int = 6
+# Such a component must reach this far past the side of the zone, or past its top, to count as the
+# route rather than an outfit part poking out of it. Past the top it is the old dead-end reach: a route
+# ending closer than that straight ahead was already a dead end.
+_OUTFIT_ZONE_MIN_SIDE_EXTENT_PX: float = 16.0
+_OUTFIT_ZONE_MIN_TOP_EXTENT_PX: float = 52.0
+_OUTFIT_ZONE_MIN_SPAN_PX: float = 24.0
+# A line passing the player that reaches less far than this from the anchor ends here.
+_MIN_THROUGH_PLAYER_REACH_PX: float = 110.0
+# The first stretch past the zone gives the player's lateral offset only when it is this elongated.
+_LATERAL_FIT_MIN_ELONGATION: float = 6.0
+# A frontier farther round than this lies behind the player, on the leg already walked.
+_MAX_FRONTIER_BEARING_DEG: float = 100.0
+# A side arm level with the feet runs at least this far sideways; less is a staircase step just walked.
+_SIDE_ARM_MIN_RUN_PX: float = 100.0
+_SIDE_PREF_MIN_BEARING_DEG: float = 30.0
+_SIDE_PREF_PENALTY_DEG: float = 95.0
+# A sharp corner ahead: both look-ahead points lie on the next leg, at least this far apart across the screen,
+# and that leg slopes at most this much on screen (turns of ~60-120 deg).
+_CORNER_MIN_RUN_PX: float = 60.0
+_CORNER_MAX_SLOPE: float = 0.45
 
 
 @dataclass(frozen=True)
@@ -112,39 +145,162 @@ def _geodesic_bfs(comp_mask: npt.NDArray[np.bool_], sx: int, sy: int) -> tuple[n
     return dist_map, max_d
 
 
-def _sample_frontier_point(
+def _geodesic_multi_source(
+    walkable: npt.NDArray[np.bool_], sources: list[tuple[int, int, float]]
+) -> npt.NDArray[np.float32]:
+    """Geodesic distance over `walkable` cells from several walkable seeds, each starting at its own cost.
+
+    Unreached cells are `-1`. Runs on plain lists cropped to the walkable bounding box: per-cell numpy
+    scalar access would make this the slowest step of the planner.
+    """
+    sh, sw = walkable.shape
+    dist_map = np.full((sh, sw), -1.0, dtype=np.float32)
+    ys, xs = np.nonzero(walkable)
+    if ys.size == 0:
+        return dist_map
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    x0, x1 = int(xs.min()), int(xs.max()) + 1
+    bw, bh = x1 - x0, y1 - y0
+    walk = walkable[y0:y1, x0:x1].ravel().tolist()
+    dist = [-1.0] * (bw * bh)
+    best = [math.inf] * (bw * bh)
+    heap: list[tuple[float, int]] = []
+    for sx, sy, cost in sources:
+        if not (x0 <= sx < x1 and y0 <= sy < y1):
+            continue
+        i = (sy - y0) * bw + (sx - x0)
+        if walk[i] and cost < best[i]:
+            best[i] = float(cost)
+            heap.append((float(cost), i))
+    heapq.heapify(heap)
+    nbrs = (
+        (-1, 0, 1.0),
+        (1, 0, 1.0),
+        (0, -1, 1.0),
+        (0, 1, 1.0),
+        (-1, -1, 1.4142),
+        (1, -1, 1.4142),
+        (-1, 1, 1.4142),
+        (1, 1, 1.4142),
+    )
+    while heap:
+        cd, i = heapq.heappop(heap)
+        if dist[i] >= 0.0:
+            continue
+        dist[i] = cd
+        cy, cx = divmod(i, bw)
+        for dx, dy, wgt in nbrs:
+            nx, ny = cx + dx, cy + dy
+            if 0 <= nx < bw and 0 <= ny < bh:
+                j = ny * bw + nx
+                if walk[j] and dist[j] < 0.0:
+                    nd = cd + wgt
+                    if nd < best[j]:
+                        best[j] = nd
+                        heapq.heappush(heap, (nd, j))
+    dist_map[y0:y1, x0:x1] = np.asarray(dist, dtype=np.float32).reshape(bh, bw)
+    return dist_map
+
+
+def _ground_bearing_deg(tx: float, ty: float, player_xy: tuple[float, float]) -> float:
+    """Ground-plane bearing of screen point `(tx, ty)`: 0 straight ahead, ±90 level with the feet, beyond is behind."""
+    px, py = player_xy
+    return math.degrees(math.atan2(tx - px, (py - ty) / _FORESHORTENING_Y))
+
+
+@dataclass(frozen=True)
+class _Frontier:
+    x: float
+    y: float
+    bearing: float
+    score: float
+
+
+def _frontier_points(
     dist_map: npt.NDArray[np.float32],
-    max_d_cells: float,
+    region: npt.NDArray[np.bool_],
     arc_cells: float,
     *,
     player_xy: tuple[float, float],
     scale: int,
-) -> tuple[float, float, float]:
-    px, py = player_xy
-    target_cells = min(max_d_cells, max(0.0, arc_cells))
-    band = (dist_map >= max(0.0, target_cells - 2.5)) & (dist_map <= target_cells + 2.5)
-    if not np.any(band):
-        band = dist_map >= max(0.0, max_d_cells - 1.5)
+    preferred_side_sign: int = 0,
+) -> list[_Frontier]:
+    """Frontier clusters of `region` at geodesic distance `arc_cells` (or its far end), scored for selection.
 
-    # Disambiguate split wavefronts (e.g. T-junctions) by choosing the frontier cluster
-    # closest to straight ahead instead of averaging two opposite arms into empty grass.
-    band_u8 = band.astype(np.uint8) * 255
-    n_lbl, lbls, _, centroids = cv2.connectedComponentsWithStats(band_u8, connectivity=8)
-    best_xy: tuple[float, float] | None = None
-    best_bearing = 0.0
-    best_abs = 999.0
+    Clusters behind the player (the leg already walked) are dropped. Split wavefronts such as T-junctions
+    yield one cluster per arm, so a straight-ahead arm is never averaged with an opposite one.
+    """
+    reached = region & (dist_map >= 0.0)
+    if not np.any(reached):
+        return []
+    max_d = float(dist_map[reached].max())
+    target = min(max_d, max(0.0, arc_cells))
+    band = reached & (dist_map >= target - 2.5) & (dist_map <= target + 2.5)
+    if not np.any(band):
+        band = reached & (dist_map >= max_d - 1.5)
+    n_lbl, _, _, centroids = cv2.connectedComponentsWithStats(band.astype(np.uint8) * 255, connectivity=8)
+    out: list[_Frontier] = []
     for lbl in range(1, n_lbl):
         tx = float(centroids[lbl][0]) * scale
         ty = float(centroids[lbl][1]) * scale
-        bearing = math.degrees(math.atan2(tx - px, max(1.0, (py - ty) / _FORESHORTENING_Y)))
-        if abs(bearing) < best_abs:
-            best_abs = abs(bearing)
-            best_bearing = bearing
-            best_xy = (tx, ty)
+        bearing = _ground_bearing_deg(tx, ty, player_xy)
+        if abs(bearing) > _MAX_FRONTIER_BEARING_DEG:
+            continue
+        score = abs(bearing)
+        if (
+            preferred_side_sign != 0
+            and bearing * preferred_side_sign < 0.0
+            and abs(bearing) >= _SIDE_PREF_MIN_BEARING_DEG
+        ):
+            score += _SIDE_PREF_PENALTY_DEG
+        out.append(_Frontier(tx, ty, bearing, score))
+    return out
 
-    if best_xy is None:
-        return (px, max(0.0, py - 120.0), 0.0)
-    return (best_xy[0], best_xy[1], best_bearing)
+
+def _best_frontier(points: list[_Frontier]) -> _Frontier | None:
+    return min(points, key=lambda f: f.score) if points else None
+
+
+@dataclass(frozen=True)
+class _Trace:
+    near: _Frontier
+    far: _Frontier
+    seed_xy: tuple[float, float]
+    dist_to_line: float
+    reach_px: float
+    dead_end: bool
+
+
+def _lateral_offset_px(
+    dist_map: npt.NDArray[np.float32],
+    region: npt.NDArray[np.bool_],
+    min_d: float,
+    *,
+    player_xy: tuple[float, float],
+    scale: int,
+) -> float:
+    """How far the player stands off a line that passes through the zone.
+
+    A straight first stretch past the zone is extended back to the player (ground-plane perpendicular
+    distance). A bent one (corner, staircase) falls back to the old seed rule at its entry point.
+    """
+    ys, xs = np.where(region & (dist_map >= 0.0) & (dist_map <= min_d + 12.0))
+    px, py = player_xy
+    entry = int(np.argmin(dist_map[ys, xs]))
+    ex, ey = float(xs[entry] * scale), float(ys[entry] * scale)
+    fallback = abs(ex - px) if (ey <= py - 40.0 and abs(ex - px) <= 95.0) else math.hypot(
+        ex - px, max(0.0, ey - (py - 80.0))
+    )
+    if xs.size < 6:
+        return fallback
+    gx = (xs.astype(np.float64) + 0.5) * scale
+    gy = (ys.astype(np.float64) + 0.5) * scale / _FORESHORTENING_Y
+    cx, cy = float(gx.mean()), float(gy.mean())
+    evals, evecs = np.linalg.eigh(np.cov(np.stack([gx - cx, gy - cy])))
+    if evals[1] < _LATERAL_FIT_MIN_ELONGATION * max(float(evals[0]), 1.0):
+        return fallback
+    vx, vy = float(evecs[0, 1]), float(evecs[1, 1])
+    return abs((px - cx) * vy - (py / _FORESHORTENING_Y - cy) * vx)
 
 
 def _check_overshot_side_arm(
@@ -167,8 +323,17 @@ def _check_overshot_side_arm(
         return None
     left_arm = ribbon[y0:y1, max(0, px_s - 65) : max(0, px_s - 22)]
     right_arm = ribbon[y0:y1, min(sw, px_s + 22) : min(sw, px_s + 65)]
-    left_px = int(np.count_nonzero(left_arm)) * (scale * scale)
-    right_px = int(np.count_nonzero(right_arm)) * (scale * scale)
+
+    def _arm_px(arm: Frame) -> int:
+        # An arm runs sideways across the box; a short piece of the zigzag already walked (a staircase
+        # step behind the feet) only clips a corner of it and must not turn the player back onto it.
+        cols = np.flatnonzero(np.any(arm > 0, axis=0))
+        if cols.size == 0 or (int(cols[-1]) - int(cols[0]) + 1) * scale < _SIDE_ARM_MIN_RUN_PX:
+            return 0
+        return int(np.count_nonzero(arm)) * (scale * scale)
+
+    left_px = _arm_px(left_arm)
+    right_px = _arm_px(right_arm)
     if max(left_px, right_px) < 420:
         return None
     if preferred_side_sign < 0 and left_px >= 420:
@@ -318,12 +483,25 @@ def plan_white_line_contour_2d(
     rear_strip = ribbon[min(sh, py_s + 4) : min(sh, py_s + 60), max(0, px_s - 50) : min(sw, px_s + 50)]
     rear_px = int(np.count_nonzero(rear_strip)) * (scale * scale)
 
-    fwd = ribbon.copy()
+    oz_x0 = max(0, int(math.floor((px - _OUTFIT_ZONE_HALF_W_PX) / scale)))
+    oz_x1 = min(sw, int(math.ceil((px + _OUTFIT_ZONE_HALF_W_PX) / scale)))
+    oz_y0 = max(0, int(math.floor((py - _OUTFIT_ZONE_TOP_PX) / scale)))
+    oz_y1 = rear_y
+    trusted = ribbon.copy()
+    trusted[oz_y0:oz_y1, oz_x0:oz_x1] = 0
+
+    fwd = trusted.copy()
     fwd[rear_y:, :] = 0
-    # Clear tiny disconnected under-shoe stub right beneath feet so we always lock the true forward ribbon.
-    fwd[max(0, py_s - 2) : rear_y, max(0, px_s - 12) : min(sw, px_s + 12)] = 0
     num_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(fwd, connectivity=8)
 
+    attach = _OUTFIT_ZONE_ATTACH_CELLS
+    ring = np.zeros((sh, sw), dtype=bool)
+    ring[max(0, oz_y0 - attach) : oz_y1, max(0, oz_x0 - attach) : min(sw, oz_x1 + attach)] = True
+    ring[oz_y0:oz_y1, oz_x0:oz_x1] = False
+
+    attached: list[int] = []
+    # The line ahead ends just past the top of the zone: a dead end even right at the start of a route.
+    ends_ahead = False
     best_comp: int | None = None
     best_score = 1e9
     best_seed: tuple[int, int] | None = None
@@ -334,9 +512,20 @@ def plan_white_line_contour_2d(
         bw = int(stats[lbl, cv2.CC_STAT_WIDTH])
         bh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
         span = math.hypot(bw, bh) * scale
-        if area < 8 or span < 44.0:
+        if area < 4 or span < _OUTFIT_ZONE_MIN_SPAN_PX:
             continue
         ys, xs = np.where(labels == lbl)
+        if np.any(ring[ys, xs]):
+            # The line passes through the player: keep it unless it barely sticks out (an outfit part).
+            side_px = float(np.max(np.maximum(np.maximum(oz_x0 - xs, xs - (oz_x1 - 1)), 0))) * scale
+            top_px = float(np.max(np.maximum(oz_y0 - ys, 0))) * scale
+            if side_px >= _OUTFIT_ZONE_MIN_SIDE_EXTENT_PX or top_px >= _OUTFIT_ZONE_MIN_TOP_EXTENT_PX:
+                attached.append(lbl)
+            elif top_px >= _OUTFIT_ZONE_MIN_SIDE_EXTENT_PX:
+                ends_ahead = True
+            continue
+        if area < 8 or span < 44.0:
+            continue
         dists = np.hypot((xs - px_s) * scale, (ys - anchor_y_s) * scale)
         idx = int(np.argmin(dists))
         dmin = float(dists[idx])
@@ -354,7 +543,111 @@ def plan_white_line_contour_2d(
             best_seed = (int(xs[idx]), int(ys[idx]))
             best_seed_dist = dmin
 
-    if best_comp is None or best_seed is None:
+    traced: _Trace | None = None
+    if attached:
+        # Line passing through the player: seed it all around the zone at the straight-line cost from the
+        # anchor, so the pieces the zone cuts it into join up and the arm most straight ahead wins.
+        walk_cells = np.isin(labels, attached)
+        src_y, src_x = np.where(walk_cells & ring)
+        src_cost = np.hypot(src_x - px_s, src_y - anchor_y_s)
+        dist_map = _geodesic_multi_source(
+            walk_cells, [(int(x), int(y), float(c)) for x, y, c in zip(src_x, src_y, src_cost)]
+        )
+        near_pts: list[_Frontier] = []
+        regions: list[npt.NDArray[np.bool_]] = []
+        for lbl in attached:
+            region = labels == lbl
+            pts = _frontier_points(
+                dist_map,
+                region,
+                float(lookahead_px) / scale,
+                player_xy=(px, py),
+                scale=scale,
+                preferred_side_sign=preferred_side_sign,
+            )
+            near_pts.extend(pts)
+            regions.extend([region] * len(pts))
+        if near_pts:
+            pick = min(range(len(near_pts)), key=lambda i: near_pts[i].score)
+            near = near_pts[pick]
+            region = regions[pick]
+            far = _best_frontier(
+                _frontier_points(
+                    dist_map,
+                    region,
+                    float(preview_px) / scale,
+                    player_xy=(px, py),
+                    scale=scale,
+                    preferred_side_sign=preferred_side_sign,
+                )
+            )
+            d_reg = np.where(region & (dist_map >= 0.0), dist_map, np.inf)
+            entry = np.unravel_index(int(np.argmin(d_reg)), d_reg.shape)
+            min_d = float(d_reg[entry])
+            max_d = float(dist_map[region].max())
+            traced = _Trace(
+                near=near,
+                far=near if far is None else far,
+                seed_xy=(float(entry[1] * scale), float(entry[0] * scale)),
+                dist_to_line=_lateral_offset_px(dist_map, region, min_d, player_xy=(px, py), scale=scale),
+                reach_px=max_d * scale,
+                # The zone hides the line's first stretch, so measure what is left from the player.
+                dead_end=max_d * scale < _MIN_THROUGH_PLAYER_REACH_PX,
+            )
+
+    if traced is None and best_comp is not None and best_seed is not None:
+        comp_mask = labels == best_comp
+        sx, sy = best_seed
+        dist_map, max_d_cells = _geodesic_bfs(comp_mask, sx, sy)
+        seed_x = float(sx * scale)
+        seed_y = float(sy * scale)
+        # Discount vertical torso-occlusion gap when the line runs straight through the player.
+        torso_inline = seed_y <= py - 40.0 and abs(seed_x - px) <= 95.0
+        gap_credit = min(best_seed_dist, 140.0 if torso_inline else 90.0)
+        near_cells = max(28.0, float(lookahead_px) - gap_credit) / scale
+        far_cells = max(48.0, float(preview_px) - gap_credit) / scale
+        near_d = _best_frontier(
+            _frontier_points(
+                dist_map,
+                comp_mask,
+                near_cells,
+                player_xy=(px, py),
+                scale=scale,
+                preferred_side_sign=preferred_side_sign,
+            )
+        )
+        if near_d is not None:
+            far_d = _best_frontier(
+                _frontier_points(
+                    dist_map,
+                    comp_mask,
+                    far_cells,
+                    player_xy=(px, py),
+                    scale=scale,
+                    preferred_side_sign=preferred_side_sign,
+                )
+            )
+            raw = max_d_cells * scale
+            traced = _Trace(
+                near=near_d,
+                far=near_d if far_d is None else far_d,
+                seed_xy=(seed_x, seed_y),
+                dist_to_line=(
+                    abs(seed_x - px)
+                    if torso_inline
+                    else math.hypot(seed_x - px, max(0.0, seed_y - (py - 80.0)))
+                ),
+                # Total forward reach from the player's feet (counting the player-body occluded straight span).
+                reach_px=raw + (gap_credit if raw >= 40.0 else 0.0),
+                dead_end=raw < _MIN_FORWARD_REACH_PX,
+            )
+
+    if traced is None and ends_ahead and rear_px >= _REAR_DEAD_END_MIN_PX:
+        # The line runs on straight ahead and ends there: the character is on the route, not past a corner, so a
+        # leg crossing just behind is the one it came along (walking on along a short last leg after a corner).
+        # With no line under the feet the stub may be something pale (an outfit part): look beside and behind first.
+        return LineContour2DPlan(found=False, at_dead_end=True, rear_px=rear_px, mask_px=mask_px)
+    if traced is None:
         overshot = _check_overshot_side_arm(
             ribbon,
             px_s=px_s,
@@ -368,7 +661,7 @@ def plan_white_line_contour_2d(
         if overshot is not None:
             return overshot
         reacquire = _check_offtrack_reacquire(
-            ribbon,
+            trusted,
             px_s=px_s,
             py_s=py_s,
             scale=scale,
@@ -381,36 +674,12 @@ def plan_white_line_contour_2d(
             return reacquire
         return LineContour2DPlan(
             found=False,
-            at_dead_end=(rear_px >= _REAR_DEAD_END_MIN_PX),
+            at_dead_end=(rear_px >= _REAR_DEAD_END_MIN_PX or ends_ahead),
             rear_px=rear_px,
             mask_px=mask_px,
         )
 
-    comp_mask = labels == best_comp
-    sx, sy = best_seed
-    dist_map, max_d_cells = _geodesic_bfs(comp_mask, sx, sy)
-    raw_reach_px = max_d_cells * scale
-    seed_x = float(sx * scale)
-    seed_y = float(sy * scale)
-
-    # Discount vertical torso-occlusion gap when the line runs straight through the player.
-    torso_inline = seed_y <= py - 40.0 and abs(seed_x - px) <= 95.0
-    if torso_inline:
-        dist_to_line = abs(seed_x - px)
-        gap_credit = min(best_seed_dist, 140.0)
-    else:
-        dist_to_line = math.hypot(seed_x - px, max(0.0, seed_y - (py - 80.0)))
-        gap_credit = min(best_seed_dist, 90.0)
-
-    # Total forward reach from the player's feet (counting the player-body occluded straight span).
-    reach_px = raw_reach_px + (gap_credit if raw_reach_px >= 40.0 else 0.0)
-
-    near_cells = max(28.0, float(lookahead_px) - gap_credit) / scale
-    far_cells = max(48.0, float(preview_px) - gap_credit) / scale
-    tx, ty, b_near = _sample_frontier_point(dist_map, max_d_cells, near_cells, player_xy=(px, py), scale=scale)
-    ptx, pty, b_far = _sample_frontier_point(dist_map, max_d_cells, far_cells, player_xy=(px, py), scale=scale)
-
-    at_dead_end = raw_reach_px < _MIN_FORWARD_REACH_PX and rear_px >= _REAR_DEAD_END_MIN_PX
+    at_dead_end = traced.dead_end and rear_px >= _REAR_DEAD_END_MIN_PX
     if at_dead_end:
         # Even when a tiny (<52 px) corner stub remains ahead of the feet (e.g. after returning from
         # shore-approach fishing right at a 90° bend), check for a continuing lateral side arm before
@@ -431,25 +700,40 @@ def plan_white_line_contour_2d(
     return LineContour2DPlan(
         found=True,
         at_dead_end=at_dead_end,
-        bearing_deg=b_near,
-        preview_bearing_deg=b_far,
-        seed_xy=(seed_x, seed_y),
-        target_xy=(tx, ty),
-        preview_xy=(ptx, pty),
-        dist_to_line_px=dist_to_line,
-        reach_px=reach_px,
+        bearing_deg=traced.near.bearing,
+        preview_bearing_deg=traced.far.bearing,
+        seed_xy=traced.seed_xy,
+        target_xy=(traced.near.x, traced.near.y),
+        preview_xy=(traced.far.x, traced.far.y),
+        dist_to_line_px=traced.dist_to_line,
+        reach_px=traced.reach_px,
         rear_px=rear_px,
         mask_px=mask_px,
     )
 
 
-def white_line_steer_step(bearing_deg: float, last_bearing_deg: float) -> tuple[bool, int]:
-    """Pure Pursuit yaw steering law for white-line patrol: returns `(need_pivot, dx)`."""
+def white_line_pivot_dx(bearing_deg: float) -> int:
+    """Camera `dx` for one turn-in-place step toward `bearing_deg`.
+
+    Stays below one full correction per step for any likely mouse sensitivity (8-22 px/deg), so a camera
+    that is still settling when the next frame is grabbed does not make it overshoot.
+    """
+    b = float(bearing_deg)
+    dx = int(max(-_PIVOT_MAX_DX, min(_PIVOT_MAX_DX, round(b * _PIVOT_GAIN_PX_PER_DEG))))
+    if 0 < abs(dx) < _PIVOT_MIN_DX:
+        dx = _PIVOT_MIN_DX if dx > 0 else -_PIVOT_MIN_DX
+    return dx
+
+
+def white_line_steer_step(bearing_deg: float, last_bearing_deg: float, *, scale: float = 1.0) -> tuple[bool, int]:
+    """Pure Pursuit yaw steering law for white-line patrol: returns `(need_pivot, dx)`.
+
+    `scale` multiplies the walking gains, for a camera that needs more `dx` per degree than the most sensitive one.
+    """
     b = float(bearing_deg)
     prev = float(last_bearing_deg)
     if abs(b) > _PIVOT_BEARING_DEG:
-        dx = int(max(-260, min(260, round(b * 4.5))))
-        return (True, dx)
+        return (True, white_line_pivot_dx(b))
     if abs(b) <= _STEER_DEADBAND_DEG:
         return (False, 0)
     if prev * b < 0.0 and abs(prev) < 35.0:
@@ -458,8 +742,34 @@ def white_line_steer_step(bearing_deg: float, last_bearing_deg: float) -> tuple[
         gain, cap = 3.5, 195
     else:
         gain, cap = 2.5, 150
-    dx = int(max(-cap, min(cap, round(b * gain))))
+    s = max(1.0, float(scale))
+    dx = int(max(-cap * s, min(cap * s, round(b * gain * s))))
     return (False, dx if abs(dx) >= 12 else 0)
+
+
+def white_line_corner_ahead_px(plan: LineContour2DPlan, player_xy: tuple[float, float] | None = None) -> float | None:
+    """Screen px the character still has to walk straight on to reach a sharp corner, or `None` if none is ahead.
+
+    Once both look-ahead points are on the next leg and it runs across the screen, the corner is where the line
+    straight ahead of the feet meets that leg. Negative once the character has walked past it.
+    """
+    if not plan.found or plan.at_dead_end:
+        return None
+    px, py = (
+        (float(PLAYER_TILE_CENTER_XY[0]), float(PLAYER_TILE_CENTER_XY[1]))
+        if player_xy is None
+        else (float(player_xy[0]), float(player_xy[1]))
+    )
+    tx, ty = plan.target_xy
+    qx, qy = plan.preview_xy
+    run = qx - tx
+    # The far point lies farther out along the leg, on the side the near one is on (or the near one straight ahead).
+    if abs(run) < _CORNER_MIN_RUN_PX or (tx - px) * run < 0.0:
+        return None
+    slope = (qy - ty) / run
+    if abs(slope) > _CORNER_MAX_SLOPE:
+        return None
+    return py - (ty + (px - tx) * slope)
 
 
 def should_white_line_sprint(
