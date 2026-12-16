@@ -101,11 +101,11 @@ Apple Silicon Mac 可使用 **macOS 14+ 运行包**（`MaaPetit-v*-macos-aarch64
 
 - **使用文档**：[手册导览](docs/zh-cn/manual/README.md) · [快速开始](docs/zh-cn/manual/quick-start.md) · [连接与 HDR](docs/zh-cn/manual/connection.md) · [日常与寻路](docs/zh-cn/manual/features/daily.md) · [自动钓鱼](docs/zh-cn/manual/features/fishing.md) · [自动做菜](docs/zh-cn/manual/features/cooking.md) · [常驻辅助](docs/zh-cn/manual/features/resident-assist.md) · [规划工作台](docs/zh-cn/manual/features/workbenches.md) · [设置与更新](docs/zh-cn/manual/settings.md) · [AI 助手](docs/zh-cn/manual/ai-assistant.md) · [常见问题](docs/zh-cn/manual/faq.md)
 - **协议规范**：[协议总览](docs/zh-cn/protocol/README.md)（`interface.json` 任务配置、Pipeline 节点与模型约定、本地 stdio MCP 工具协议）
-- **开发文档**：[开发者导览](docs/zh-cn/develop/README.md) · [系统架构](docs/zh-cn/develop/architecture.md) · [本地构建与打包](docs/zh-cn/develop/build.md)
+- **开发文档**：[开发者导览](docs/zh-cn/develop/README.md) · [系统架构](docs/zh-cn/develop/architecture.md) · [本地构建与打包](docs/zh-cn/develop/build.md) · [参与贡献](docs/zh-cn/develop/contributing.md) · [功能永久不予实现声明](docs/zh-cn/develop/non-goals.md)
 
 ## 参与开发
 
-欢迎提交代码、分享实机截图与使用反馈。环境准备与构建流程见[本地构建与打包](docs/zh-cn/develop/build.md)，客户端与 Python Agent 协作方式见[系统架构](docs/zh-cn/develop/architecture.md)。
+欢迎提交代码、分享实机截图与使用反馈。提议或开发新功能前请先查阅[功能永久不予实现声明](docs/zh-cn/develop/non-goals.md)；环境准备与构建流程见[本地构建与打包](docs/zh-cn/develop/build.md)，客户端与 Python Agent 协作方式见[系统架构](docs/zh-cn/develop/architecture.md)。
 
 ## 交流与反馈
 

@@ -43,4 +43,5 @@ Architecture, build scripts, custom agent APIs, and pull request rules for contr
 - [Custom Agent Guide](develop/custom-agent.md): Writing custom Actions and Recognitions, cooperative pause/timeout control, 3D navigation, and `ort_ctypes` inference.
 - [Testing, CI & Release](develop/testing-and-ci.md): `pytest` suite, `scripts/release.py check`, GitHub Actions workflows, delta patches, and mirror sync.
 - [Contributing & PR Guide](develop/contributing.md): Branch workflow, commit format, scope rules, in-game verification, and `AGPL-3.0-only` licensing.
+- [Permanent Non-Goals Statement](develop/non-goals.md): Seven permanently out-of-scope features, technical red lines, and long-term project stance.
 - [Documentation Guidelines](develop/documentation-guidelines.md): Directory layout, bilingual parity, `docs/nav.json` maintenance, screenshot paths, and style rules.

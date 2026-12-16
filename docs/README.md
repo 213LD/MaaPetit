@@ -51,6 +51,7 @@ docs/
 │       ├── custom-agent.md                # Agent 扩展开发
 │       ├── testing-and-ci.md              # 测试、CI 与发布
 │       ├── contributing.md                # 参与贡献与 PR 指南
+│       ├── non-goals.md                   # 功能永久不予实现声明
 │       └── documentation-guidelines.md    # 文档编写规范
 └── en-us/                                 # English documentation (1:1 mirror of zh-cn/)
     ├── README.md

@@ -271,6 +271,15 @@
           }
         },
         {
+          "slug": "develop/non-goals",
+          "file": "develop/non-goals.md",
+          "title": { "zh-cn": "功能永久不予实现声明", "en-us": "Permanent Non-Goals Statement" },
+          "description": {
+            "zh-cn": "明确七项永久不予实现的功能红线、决策效力与项目长期维护立场。",
+            "en-us": "Seven permanently out-of-scope features, technical red lines, and long-term project stance."
+          }
+        },
+        {
           "slug": "develop/documentation-guidelines",
           "file": "develop/documentation-guidelines.md",
           "title": { "zh-cn": "文档编写规范", "en-us": "Documentation Guidelines" },

@@ -1,6 +1,6 @@
 # FAQ & Troubleshooting
 
-Solutions for the most common startup, window capture, simulated input, HDR, fishing, and update issues on Windows.
+Solutions for the most common startup, window capture, simulated input, HDR, fishing, and update issues on Windows. For features permanently excluded from MaaPetit (such as desktop virtualization, automated main-story progression, disabling auto-updates, or process memory access), see the [Permanent Non-Goals Statement](../develop/non-goals.md).
 
 ## "Framework load failed" or Missing/Outdated Runtime Warning
 

@@ -43,4 +43,5 @@
 - [Agent 扩展开发](develop/custom-agent.md)：新增自定义 Action / Recognition、协同任务控制、寻路伺服与 `ort_ctypes` 推理。
 - [测试、CI 与发布](develop/testing-and-ci.md)：`pytest` 单测套件、`release.py check`、GitHub Actions 与增量补丁发布流程。
 - [参与贡献与 PR 指南](develop/contributing.md)：分支协作、提交规范、改动边界、实机验证与 AGPL-3.0-only 许可要求。
+- [功能永久不予实现声明](develop/non-goals.md)：七项永久不予实现的功能红线、决策效力与长期维护立场。
 - [文档编写规范](develop/documentation-guidelines.md)：中英双语镜像、`nav.json` 维护、截图路径与去 AI 味写作要求。
