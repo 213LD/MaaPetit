@@ -3637,5 +3637,286 @@ class InlandLineModelSwitchTests(unittest.TestCase):
         self.assertTrue(any("自动回退" in line for line in rt_fb_v6.logs))
 
 
+class InlandPatrolOscillationRegressionTests(unittest.TestCase):
+    """Closed-loop regression guards for left-right head oscillation root causes."""
+
+    def test_high_sensitivity_mouse_corner_and_startup_converge_without_oscillation(self) -> None:
+        from maapetit.agent.navigation.line_contour import LineContour2DPlan
+
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        adapter = _PopupAdapterStub()
+
+        for ppd in (2.5, 3.0):
+            with self.subTest(ppd=ppd):
+                # 1. Closed-loop 90-deg corner at high mouse sensitivity (ppd < 3.25)
+                cam: list[int] = []
+                patrol = ilf._ContinuousLinePatrol(camera_move_fn=lambda _c, dx, _dy=0: cam.append(int(dx)))
+                rt = _PopupReplayRuntime(lambda: frame, lambda **_kw: [])
+                bearing = 75.0
+                pivots = 0
+                moved = False
+                for t in range(18):
+                    plan = LineContour2DPlan(
+                        found=True,
+                        at_dead_end=False,
+                        target_xy=(640.0 + bearing * 2.0, 260.0),
+                        preview_xy=(640.0 + bearing * 2.0, 160.0),
+                        bearing_deg=bearing,
+                        preview_bearing_deg=bearing,
+                        dist_to_line_px=12.0,
+                        reach_px=260.0,
+                    )
+                    sent = len(cam)
+                    status, _ = patrol.step(
+                        rt,  # type: ignore[arg-type]
+                        adapter,  # type: ignore[arg-type]
+                        frame,
+                        plan,
+                        now=float(t) * 0.25,
+                        align_camera=True,
+                        loop_at_end=True,
+                        has_fish_candidate=False,
+                        enable_sprint=False,
+                    )
+                    if status == "moved":
+                        moved = True
+                        break
+                    self.assertEqual(status, "pivoted")
+                    pivots += 1
+                    bearing -= sum(cam[sent:]) / ppd
+                self.assertTrue(moved, f"ppd={ppd} never exited pivoting (cam={cam})")
+                self.assertLessEqual(pivots, 12)
+                self.assertLessEqual(abs(bearing), 22.0)
+
+                # 2. Startup scan at high mouse sensitivity (ppd=2.5 / 3.0) converges quickly
+                start_cam: list[int] = []
+                state = {"bearing": 55.0}
+
+                def _startup_cam(_c: object, dx: int, dy: int = 0) -> None:
+                    if dx != 0 and dy == 0:
+                        start_cam.append(int(dx))
+                        state["bearing"] -= float(dx) / ppd
+
+                def _startup_plan(_f: np.ndarray) -> LineContour2DPlan:
+                    b = state["bearing"]
+                    return LineContour2DPlan(
+                        found=True,
+                        at_dead_end=False,
+                        target_xy=(640.0 + b * 2.0, 260.0),
+                        preview_xy=(640.0 + b * 2.0, 160.0),
+                        bearing_deg=b,
+                        preview_bearing_deg=b,
+                        dist_to_line_px=10.0,
+                        reach_px=220.0,
+                    )
+
+                patrol_s = ilf._ContinuousLinePatrol(plan_fn=_startup_plan, camera_move_fn=_startup_cam)
+                rt_s = _PopupReplayRuntime(lambda: frame, lambda **_kw: [])
+                with patch.object(ilf, "ensure_walk_mode", return_value=None):
+                    ok, reason, _, _ = patrol_s.startup(
+                        rt_s,  # type: ignore[arg-type]
+                        adapter,  # type: ignore[arg-type]
+                        align_camera=True,
+                    )
+                self.assertTrue(ok, f"startup failed at ppd={ppd}: reason={reason}")
+                self.assertLessEqual(len(start_cam), 8, f"startup oscillated at ppd={ppd}: cam={start_cam}")
+
+    def test_parallel_lines_near_dead_end_does_not_ping_pong(self) -> None:
+        from maapetit.agent.navigation.line_contour import plan_white_line_contour_2d
+
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        mask = np.zeros((720, 1280), dtype=np.uint8)
+        # Current leg passes under player (640, 450) and ends ~32px past outfit zone top (y=282 -> y=250).
+        mask[250:700, 632:648] = 255
+        # Parallel opposite-bank line 315px to the right (x=955), within _MAX_ATTACH_DIST_PX (380px).
+        mask[120:680, 947:963] = 255
+
+        plan = plan_white_line_contour_2d(frame, seg_white_line_mask=mask)
+        self.assertFalse(plan.found)
+        self.assertTrue(plan.at_dead_end)
+
+    def test_camera_calibration_ignores_synthetic_bearings_and_dist_jumps(self) -> None:
+        patrol = ilf._ContinuousLinePatrol()
+        # Synthetic ±92° / ±95° bearings from overshot/offtrack reacquire must be ignored.
+        for _ in range(5):
+            patrol._calibrate_camera((200, 92.0, 20.0, True), 75.0, 20.0)
+            patrol._calibrate_camera((200, 60.0, 20.0, True), -95.0, 20.0)
+        self.assertEqual(patrol._cam_px_per_deg_samples, [])
+
+        # U-bend target jump (dist jumps by >60px) must not pollute calibration.
+        for _ in range(5):
+            patrol._calibrate_camera((200, 50.0, 15.0, True), 38.0, 140.0)
+        self.assertEqual(patrol._cam_px_per_deg_samples, [])
+
+        # High-sensitivity valid standing turn (ppd=2.5, dx=50, turned=-20deg) IS accepted.
+        for _ in range(3):
+            patrol._calibrate_camera((50, 15.0, 12.0, True), -5.0, 14.0)
+        self.assertIsNotNone(patrol.cam_px_per_deg)
+        self.assertAlmostEqual(patrol.cam_px_per_deg or 0.0, 2.5, delta=0.1)
+
+    def test_missing_line_progressive_sweep_and_edge_flash_hysteresis_converge(self) -> None:
+        from maapetit.agent.navigation.line_contour import LineContour2DPlan
+
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        adapter = _PopupAdapterStub()
+        cam: list[int] = []
+        patrol = ilf._ContinuousLinePatrol(camera_move_fn=lambda _c, dx, _dy=0: cam.append(int(dx)))
+        rt = _PopupReplayRuntime(lambda: frame, lambda **_kw: [])
+
+        # 1. Verify progressive one-sided sector sweep (first two steps go same direction, not +110/-140 ping-pong)
+        empty = LineContour2DPlan(found=False, at_dead_end=False)
+        for t in range(3):
+            st, _ = patrol.step(
+                rt,  # type: ignore[arg-type]
+                adapter,  # type: ignore[arg-type]
+                frame,
+                empty,
+                now=float(t) * 0.25,
+                align_camera=True,
+                loop_at_end=True,
+                has_fish_candidate=False,
+                enable_sprint=False,
+            )
+            self.assertEqual(st, "pivoted")
+        self.assertEqual(len(cam), 3)
+        self.assertGreater(cam[0], 0)
+        self.assertGreater(cam[1], 0)
+        self.assertLess(cam[2], 0)
+
+        # 2. 3 empty + 1 noisy high-bearing edge flash must converge to `line_lost` instead of looping forever.
+        patrol2 = ilf._ContinuousLinePatrol(camera_move_fn=lambda _c, dx, _dy=0: None)
+        flash = LineContour2DPlan(
+            found=True,
+            at_dead_end=False,
+            target_xy=(980.0, 420.0),
+            preview_xy=(1020.0, 410.0),
+            bearing_deg=72.0,
+            preview_bearing_deg=75.0,
+            dist_to_line_px=260.0,
+            reach_px=90.0,
+        )
+        hit_lost = False
+        for t in range(30):
+            plan = flash if (t % 4 == 3) else empty
+            st, _ = patrol2.step(
+                rt,  # type: ignore[arg-type]
+                adapter,  # type: ignore[arg-type]
+                frame,
+                plan,
+                now=float(t) * 0.25,
+                align_camera=True,
+                loop_at_end=True,
+                has_fish_candidate=False,
+                enable_sprint=False,
+            )
+            if st == "line_lost":
+                hit_lost = True
+                break
+        self.assertTrue(hit_lost, "3-empty + 1-edge-flash loop never terminated as line_lost")
+
+    def test_smooth_turnaround_scales_with_measured_px_per_deg(self) -> None:
+        from maapetit.agent.navigation.line_contour import LineContour2DPlan, smooth_white_line_turnaround
+
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        adapter = _PopupAdapterStub()
+
+        for ppd in (4.0, 25.0):
+            with self.subTest(ppd=ppd):
+                state = {"angle": 0.0}
+                rt = _PopupReplayRuntime(lambda: frame, lambda **_kw: [])
+
+                def _cam(_c: object, dx: int, dy: int = 0) -> None:
+                    if dy == 0:
+                        state["angle"] += float(dx) / ppd
+
+                def _plan(_f: np.ndarray) -> LineContour2DPlan:
+                    # Reverse line lies at 180 deg (+/- 24 deg lock window).
+                    diff = ((180.0 - state["angle"] + 180.0) % 360.0) - 180.0
+                    if abs(diff) <= 45.0:
+                        return LineContour2DPlan(
+                            found=True,
+                            at_dead_end=False,
+                            target_xy=(640.0, 220.0),
+                            preview_xy=(640.0, 140.0),
+                            bearing_deg=diff,
+                            preview_bearing_deg=diff,
+                            dist_to_line_px=8.0,
+                            reach_px=240.0,
+                        )
+                    return LineContour2DPlan(found=False, at_dead_end=False)
+
+                ok = smooth_white_line_turnaround(
+                    rt,  # type: ignore[arg-type]
+                    adapter,  # type: ignore[arg-type]
+                    plan_fn=_plan,
+                    camera_move_fn=_cam,
+                    turn_sign=1,
+                    px_per_deg=ppd,
+                )
+                self.assertTrue(ok)
+                self.assertAlmostEqual(state["angle"], 180.0, delta=28.0)
+
+    def test_vitality_ocr_is_throttled_during_continuous_walking(self) -> None:
+        idle_frame = np.full((720, 1280, 3), 120, dtype=np.uint8)
+        find_calls = 0
+
+        rt = _PopupReplayRuntime(lambda: idle_frame, lambda **_kw: [])
+
+        def _find_text(*_a: object, **_kw: object) -> None:
+            nonlocal find_calls
+            find_calls += 1
+            return None
+
+        patrol = ilf._ContinuousLinePatrol()
+        patrol.walking = True
+        vision = _PopupVisionStub(idle_frames={id(idle_frame)})
+        counters = ilf._SessionCounters()
+        state = ilf._PatrolPopupState()
+
+        # 5 rapid patrol ticks within 0.5s while walking: vitality OCR runs only once!
+        mono = [100.0]
+        with (
+            patch.object(ilf.task_time, "monotonic", side_effect=lambda: mono[0]),
+            patch.object(rt, "find_text", side_effect=_find_text),
+        ):
+            for _ in range(5):
+                st, _ = ilf._guard_patrol_frame(
+                    rt,  # type: ignore[arg-type]
+                    _PopupAdapterStub(),  # type: ignore[arg-type]
+                    patrol,
+                    idle_frame,
+                    f_vision=vision,  # type: ignore[arg-type]
+                    fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+                    detector=_DummyDialogueDetector(),  # type: ignore[arg-type]
+                    net_guard=_DummyNetworkGuard(),  # type: ignore[arg-type]
+                    counters=counters,
+                    skip_zones=[],
+                    auto_eat=False,
+                    popup_state=state,
+                )
+                self.assertEqual(st, "ok")
+                mono[0] += 0.1
+            self.assertEqual(find_calls, 1)
+
+            # After VITALITY_OCR_INTERVAL_S elapses, it checks again.
+            mono[0] += ilf.VITALITY_OCR_INTERVAL_S + 0.1
+            st, _ = ilf._guard_patrol_frame(
+                rt,  # type: ignore[arg-type]
+                _PopupAdapterStub(),  # type: ignore[arg-type]
+                patrol,
+                idle_frame,
+                f_vision=vision,  # type: ignore[arg-type]
+                fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+                detector=_DummyDialogueDetector(),  # type: ignore[arg-type]
+                net_guard=_DummyNetworkGuard(),  # type: ignore[arg-type]
+                counters=counters,
+                skip_zones=[],
+                auto_eat=False,
+                popup_state=state,
+            )
+            self.assertEqual(st, "ok")
+            self.assertEqual(find_calls, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

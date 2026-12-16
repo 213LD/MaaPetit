@@ -45,15 +45,16 @@ _REAR_DEAD_END_MIN_PX: int = 900
 _MIN_FORWARD_REACH_PX: float = 52.0
 _MAX_ATTACH_DIST_PX: float = 380.0
 _PIVOT_BEARING_DEG: float = 58.0
-_PIVOT_GAIN_PX_PER_DEG: float = 6.5
+_PIVOT_GAIN_PX_PER_DEG: float = 5.0
 _PIVOT_MAX_DX: int = 300
 _PIVOT_MIN_DX: int = 40
 _STEER_DEADBAND_DEG: float = 4.5
 _TURNAROUND_STEP_DX: int = 180
-_TURNAROUND_MIN_DX: int = 1500
+_TURNAROUND_MIN_DX: int = 900
 _TURNAROUND_MAX_DX: int = 3800
 _TURNAROUND_LOCK_BEARING_DEG: float = 24.0
 _TURNAROUND_LOCK_REACH_PX: float = 135.0
+_ENDS_AHEAD_MAX_JUMP_DIST_PX: float = 130.0
 # Untrusted zone around the character (1280x720 px offsets from the player tile center), down to the
 # feet row. Hats, hair, wings, held items and shoes stick out of the tight sprite rectangle and the CV
 # line detector reads them as pale ribbon (issues #554, #598, #619: x -62..+59, up to 163 px above the
@@ -77,7 +78,7 @@ _LATERAL_FIT_MIN_ELONGATION: float = 6.0
 _MAX_FRONTIER_BEARING_DEG: float = 100.0
 # A side arm level with the feet runs at least this far sideways; less is a staircase step just walked.
 _SIDE_ARM_MIN_RUN_PX: float = 100.0
-_SIDE_PREF_MIN_BEARING_DEG: float = 30.0
+_SIDE_PREF_MIN_BEARING_DEG: float = 12.0
 _SIDE_PREF_PENALTY_DEG: float = 95.0
 # A sharp corner ahead: both look-ahead points lie on the next leg, at least this far apart across the screen,
 # and that leg slopes at most this much on screen (turns of ~60-120 deg).
@@ -595,6 +596,13 @@ def plan_white_line_contour_2d(
                 dead_end=max_d * scale < _MIN_THROUGH_PLAYER_REACH_PX,
             )
 
+    if traced is None and ends_ahead and rear_px >= _REAR_DEAD_END_MIN_PX:
+        # The line runs on straight ahead and ends here: do not let a distant parallel line across a narrow
+        # pond or U-bend hijack the planner into a left-right ping-pong loop. Only allow a nearby continuation
+        # (<= _ENDS_AHEAD_MAX_JUMP_DIST_PX) such as a small shadow gap on the same leg.
+        if best_comp is None or best_seed_dist > _ENDS_AHEAD_MAX_JUMP_DIST_PX:
+            return LineContour2DPlan(found=False, at_dead_end=True, rear_px=rear_px, mask_px=mask_px)
+
     if traced is None and best_comp is not None and best_seed is not None:
         comp_mask = labels == best_comp
         sx, sy = best_seed
@@ -817,18 +825,28 @@ def smooth_white_line_turnaround(
     plan_fn: Callable[[Frame], LineContour2DPlan] = plan_white_line_contour_2d,
     camera_move_fn: Callable[..., object] | None = None,
     turn_sign: int = 1,
+    px_per_deg: float | None = None,
 ) -> bool:
     """Smoothly rotate ~180° until the reverse white line locks straight ahead."""
     move_fn = _nav_ctrl.relative_camera if camera_move_fn is None else camera_move_fn
     sign = 1 if turn_sign >= 0 else -1
+    if px_per_deg is not None and float(px_per_deg) > 0.0:
+        ppd = float(px_per_deg)
+        step_abs = max(80, min(260, int(round(18.0 * ppd))))
+        min_dx = max(240, int(round(135.0 * ppd)))
+        max_dx = max(min_dx + step_abs * 2, int(round(260.0 * ppd)))
+    else:
+        step_abs = _TURNAROUND_STEP_DX
+        min_dx = _TURNAROUND_MIN_DX
+        max_dx = _TURNAROUND_MAX_DX
     total_dx = 0
     adapter.check()
-    while total_dx < _TURNAROUND_MAX_DX and not runtime.stopped:
-        step_dx = sign * _TURNAROUND_STEP_DX
+    while total_dx < max_dx and not runtime.stopped:
+        step_dx = sign * step_abs
         move_fn(runtime.controller, step_dx, 0)
         total_dx += abs(step_dx)
         runtime.sleep(0.055)
-        if total_dx < _TURNAROUND_MIN_DX:
+        if total_dx < min_dx:
             continue
         frame = runtime.capture()
         if frame is None:

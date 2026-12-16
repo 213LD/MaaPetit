@@ -219,8 +219,22 @@ PIVOT_SETTLE_S: float = 0.10
 STEER_REF_PX_PER_DEG: float = 8.0
 STEER_MAX_SCALE: float = 3.0
 CAM_CALIBRATION_MIN_SAMPLES: int = 3
-CAM_CALIBRATION_MIN_DX: int = 80
+CAM_CALIBRATION_MIN_DX: int = 40
 CAM_CALIBRATION_MIN_TURN_DEG: float = 2.0
+CAM_CALIBRATION_MIN_PX_PER_DEG: float = 1.5
+CAM_CALIBRATION_MAX_PX_PER_DEG: float = 60.0
+CAM_CALIBRATION_MAX_SYNTH_BEARING_DEG: float = 91.5
+CAM_CALIBRATION_MAX_DIST_JUMP_PX: float = 60.0
+PIVOT_DAMPED_MIN_DX: int = 12
+PIVOT_ESCAPE_FLIP_STREAK: int = 3
+PIVOT_ESCAPE_FLIP_MAX_BEARING_DEG: float = 22.0
+PIVOT_ESCAPE_MAX_TICKS: int = 10
+PIVOT_ESCAPE_MAX_BEARING_DEG: float = 35.0
+MISSING_LINE_RESET_STREAK: int = 2
+MISSING_LINE_STABLE_BEARING_DEG: float = 45.0
+MAX_NON_PROGRESS_SEARCH_TICKS: int = 16
+VITALITY_OCR_INTERVAL_S: float = 2.5
+_MISSING_SECTOR_SWEEP_STEPS: tuple[int, ...] = (1, 1, -3, -1, -1, 4, 1, 1, -5, -1)
 # Once the camera is measured, the second step of a turn in place covers most of the bearing left in one move,
 # and measured steps finish it closer to the line ahead: at ~20 px/deg the turn otherwise took 7 steps and ~3 s a
 # corner and set off ~5 deg short (issue #619). The first step stays the usual one, so a single frame that misreads
@@ -381,6 +395,7 @@ class _PatrolPopupState:
     hidden_hud_miss_streak: int = 0
     hidden_hud_diag_logged: bool = False
     retract_attempts: int = 0
+    next_vitality_check_at: float = -999.0
 
 
 @dataclass(frozen=True)
@@ -715,11 +730,17 @@ class _ContinuousLinePatrol:
         self._pivot_lock_ticks: int = 0
         self._pivot_cum_dx: int = 0
         self.pivoting: bool = False
-        # Last turn-in-place step: (dx, bearing before it, made standing still since the step before and not just
-        # after a pause).
-        self._last_pivot: tuple[int, float, bool] | None = None
+        # Last turn-in-place step: (dx, bearing before it, dist_to_line before it, made standing still since the step
+        # before and not just after a pause).
+        self._last_pivot: tuple[int, float, float, bool] | None = None
         self._cam_px_per_deg_samples: list[float] = []
         self._one_shot_done: bool = False
+        self._pivot_ticks: int = 0
+        self._pivot_flip_streak: int = 0
+        self._pivot_last_sign: int = 0
+        self._missing_recovery_streak: int = 0
+        self._missing_search_step: int = 0
+        self._non_progress_search_ticks: int = 0
         # Walking on to a corner: standing `W` speed, steps taken, the last tap (px ahead before it, seconds held,
         # when, made first after a pause), whether to leave this corner to the usual steering, and whether the
         # character stands at it.
@@ -754,22 +775,34 @@ class _ContinuousLinePatrol:
             return None
         return float(statistics.median(self._cam_px_per_deg_samples))
 
-    def _calibrate_camera(self, last_pivot: tuple[int, float, bool] | None, bearing_deg: float) -> None:
+    def _calibrate_camera(
+        self,
+        last_pivot: tuple[int, float, float, bool] | None,
+        bearing_deg: float,
+        dist_to_line_px: float = 0.0,
+    ) -> None:
         """Learn `cam_px_per_deg` from the bearing change after a turn in place (the character stood still).
 
         The first step after walking is left out: the character is still sliding on, which also moves the bearing. So
-        are a step from before a pause (fishing, a popup) and the first one after it.
+        are a step from before a pause (fishing, a popup), synthetic ±92°/±95° reacquire bearings, and U-bend target
+        jumps where `dist_to_line_px` shifts abruptly.
         """
         if last_pivot is None:
             return
-        dx, before, standing = last_pivot
+        dx, before, dist_before, standing = last_pivot
         if not standing:
             return
-        turned = float(bearing_deg) - before
-        if abs(dx) < CAM_CALIBRATION_MIN_DX or abs(turned) < CAM_CALIBRATION_MIN_TURN_DEG or dx * turned >= 0.0:
+        after = float(bearing_deg)
+        if abs(before) >= CAM_CALIBRATION_MAX_SYNTH_BEARING_DEG or abs(after) >= CAM_CALIBRATION_MAX_SYNTH_BEARING_DEG:
+            return
+        if abs(float(dist_to_line_px) - dist_before) > CAM_CALIBRATION_MAX_DIST_JUMP_PX:
+            return
+        turned = after - before
+        min_turn = max(CAM_CALIBRATION_MIN_TURN_DEG, 3.0 if abs(dx) < 80 else CAM_CALIBRATION_MIN_TURN_DEG)
+        if abs(dx) < CAM_CALIBRATION_MIN_DX or abs(turned) < min_turn or dx * turned >= 0.0:
             return
         sample = -dx / turned
-        if 4.0 <= sample <= 60.0:
+        if CAM_CALIBRATION_MIN_PX_PER_DEG <= sample <= CAM_CALIBRATION_MAX_PX_PER_DEG:
             self._cam_px_per_deg_samples = (self._cam_px_per_deg_samples + [sample])[-15:]
 
     def _steer_scale(self) -> float:
@@ -786,7 +819,12 @@ class _ContinuousLinePatrol:
         dx = int(round(float(bearing_deg) * PIVOT_ONE_SHOT_FRACTION * ppd))
         return max(-PIVOT_ONE_SHOT_PIECE_DX, min(PIVOT_ONE_SHOT_PIECE_DX, dx))
 
-    def _one_shot_dx(self, bearing_deg: float, yaw_dx: int, last_pivot: tuple[int, float, bool] | None) -> int | None:
+    def _one_shot_dx(
+        self,
+        bearing_deg: float,
+        yaw_dx: int,
+        last_pivot: tuple[int, float, float, bool] | None,
+    ) -> int | None:
         """Camera `dx` that turns most of `bearing_deg` at once, or `None` to take the usual step."""
         b = float(bearing_deg)
         ppd = self.cam_px_per_deg
@@ -993,16 +1031,33 @@ class _ContinuousLinePatrol:
                 else 1
             )
             self._pivot_lock_ticks = 0
+            prev_startup_bearing: float | None = None
+            startup_flips = 0
             while scanned < 24 and not runtime.stopped:
                 if plan.found and not plan.at_dead_end and abs(plan.bearing_deg) <= 22.0 and plan.reach_px >= 90.0:
                     break
                 if plan.found and not plan.at_dead_end:
-                    dx = int(max(-240, min(240, round(plan.bearing_deg * 8.5))))
-                    if self.pivot_lock_sign != 0 and abs(plan.bearing_deg) > 40.0 and dx * self.pivot_lock_sign < 0:
+                    if prev_startup_bearing is not None and prev_startup_bearing * plan.bearing_deg < 0.0:
+                        startup_flips += 1
+                    else:
+                        startup_flips = 0
+                    prev_startup_bearing = float(plan.bearing_deg)
+                    gain = self.cam_px_per_deg * 0.85 if self.cam_px_per_deg is not None else 5.0
+                    damp = 0.5 ** startup_flips
+                    dx = int(max(-240, min(240, round(plan.bearing_deg * gain * damp))))
+                    if (
+                        startup_flips == 0
+                        and self.pivot_lock_sign != 0
+                        and abs(plan.bearing_deg) > 40.0
+                        and dx * self.pivot_lock_sign < 0
+                    ):
                         dx = self.pivot_lock_sign * max(160, abs(dx))
-                    if abs(dx) < 30:
-                        dx = 30 if plan.bearing_deg >= 0.0 else -30
+                    min_step = PIVOT_DAMPED_MIN_DX if startup_flips > 0 else 24
+                    if abs(dx) < min_step:
+                        dx = min_step if plan.bearing_deg >= 0.0 else -min_step
                 else:
+                    prev_startup_bearing = None
+                    startup_flips = 0
                     dx = 210 * (self.pivot_lock_sign if self.pivot_lock_sign != 0 else 1)
                 self._cam(runtime.controller, dx, 0)
                 runtime.sleep(0.07)
@@ -1056,10 +1111,16 @@ class _ContinuousLinePatrol:
             self._reset_pivot_lock()
         if not self.pivoting:
             self._one_shot_done = False
+            self._pivot_ticks = 0
+            self._pivot_flip_streak = 0
+            self._pivot_last_sign = 0
         if plan.at_dead_end:
             self._corner_last_tap = None
             self._reset_pivot_lock()
             self.pivoting = False
+            self._pivot_ticks = 0
+            self._pivot_flip_streak = 0
+            self._pivot_last_sign = 0
             self.dead_end_ticks += 1
             self.straight_ticks = 0
             self.sync_sprint(runtime, adapter, frame, now, want=False)
@@ -1079,6 +1140,9 @@ class _ContinuousLinePatrol:
                 self.turnaround_streak += 1
                 self.dead_end_ticks = 0
                 self.missing_ticks = 0
+                self._missing_recovery_streak = 0
+                self._missing_search_step = 0
+                self._non_progress_search_ticks = 0
                 self.last_bearing_deg = 0.0
                 runtime.log("已到达白线终点，平滑旋转 180° 掉头沿白线往返巡逻。", detail=True)
                 # Past a corner the leg ahead is on the side of the bend; a plain end turns either way.
@@ -1088,6 +1152,7 @@ class _ContinuousLinePatrol:
                     plan_fn=self._plan_fn,
                     camera_move_fn=self._cam,
                     turn_sign=self.preferred_side_sign or 1,
+                    px_per_deg=self.cam_px_per_deg,
                 )
                 # Facing back now: the bend and the straight seen before are behind the character.
                 self.turn_hint_sign = 0
@@ -1102,7 +1167,12 @@ class _ContinuousLinePatrol:
             self._corner_last_tap = None
             self._reset_pivot_lock()
             self.pivoting = False
+            self._pivot_ticks = 0
+            self._pivot_flip_streak = 0
+            self._pivot_last_sign = 0
             self.missing_ticks += 1
+            self._missing_recovery_streak = 0
+            self._non_progress_search_ticks += 1
             self.straight_ticks = 0
             self.sync_sprint(runtime, adapter, frame, now, want=False)
             if self._last_seen_straight and self.missing_ticks <= BLIND_WALK_TICKS:
@@ -1110,28 +1180,54 @@ class _ContinuousLinePatrol:
                 self._pulse_forward(adapter, tick_s)
                 return ("moved", 26.0)
             self.stop_walk(adapter)
+            if self.missing_ticks > MAX_MISSING_LINE_TICKS or self._non_progress_search_ticks > MAX_NON_PROGRESS_SEARCH_TICKS:
+                return ("line_lost", 0.0)
             if align_camera and self.missing_ticks <= 10:
-                # Lost on a bend (overshot it): look round toward the bend. Lost on a straight: peek both ways.
+                # Lost on a bend (overshot it): look round toward the bend. Lost on a straight: progressive sector
+                # sweep instead of alternating left-right head shaking.
                 hint = self.preferred_side_sign
                 if hint != 0:
                     peek_dx = hint * SEARCH_STEP_DX
                 else:
-                    peek_dx = 110 if (self.missing_ticks % 2 == 1) else -140
+                    base_step = (
+                        max(90, min(240, int(round(18.0 * self.cam_px_per_deg))))
+                        if self.cam_px_per_deg is not None
+                        else 140
+                    )
+                    idx = min(self._missing_search_step, len(_MISSING_SECTOR_SWEEP_STEPS) - 1)
+                    peek_dx = _MISSING_SECTOR_SWEEP_STEPS[idx] * base_step
+                    self._missing_search_step += 1
                 self._cam(runtime.controller, peek_dx, 0)
                 runtime.sleep(0.07)
                 return ("pivoted", 0.0)
-            if self.missing_ticks > MAX_MISSING_LINE_TICKS:
-                return ("line_lost", 0.0)
             runtime.sleep(0.06)
             return ("pivoted", 0.0)
 
-        self.missing_ticks = 0
+        if self.missing_ticks > 0 or self._non_progress_search_ticks > 0:
+            if abs(plan.bearing_deg) <= MISSING_LINE_STABLE_BEARING_DEG:
+                self._missing_recovery_streak += 1
+                if self._missing_recovery_streak >= MISSING_LINE_RESET_STREAK:
+                    self.missing_ticks = 0
+                    self._missing_search_step = 0
+                else:
+                    self.missing_ticks = max(0, self.missing_ticks - 1)
+            else:
+                self._missing_recovery_streak = 0
+                self.missing_ticks = max(0, self.missing_ticks - 1)
+                self._non_progress_search_ticks += 1
+                if self._non_progress_search_ticks > MAX_NON_PROGRESS_SEARCH_TICKS:
+                    self.stop_walk(adapter)
+                    return ("line_lost", 0.0)
         if plan.reach_px >= 120.0:
             self.turnaround_streak = 0
         self._note_plan(plan)
-        self._calibrate_camera(last_pivot, plan.bearing_deg)
+        self._calibrate_camera(last_pivot, plan.bearing_deg, plan.dist_to_line_px)
         approach = self._approach_corner(runtime, adapter, frame, plan, now=now, align_camera=align_camera)
         if approach is not None:
+            self.missing_ticks = 0
+            self._missing_recovery_streak = 0
+            self._missing_search_step = 0
+            self._non_progress_search_ticks = 0
             return approach
 
         need_pivot, yaw_dx = white_line_steer_step(plan.bearing_deg, self.last_bearing_deg, scale=self._steer_scale())
@@ -1145,8 +1241,32 @@ class _ContinuousLinePatrol:
             if not align_camera:
                 self._reset_pivot_lock()
                 self.pivoting = False
+                self._pivot_ticks = 0
+                self._pivot_flip_streak = 0
+                self._pivot_last_sign = 0
                 self.stop_walk(adapter)
                 return ("corner_needs_camera", 0.0)
+            cur_sign = 1 if plan.bearing_deg >= 0.0 else -1
+            if self.pivoting and self._pivot_last_sign != 0 and cur_sign != self._pivot_last_sign:
+                self._pivot_flip_streak += 1
+            elif not self.pivoting:
+                self._pivot_ticks = 0
+                self._pivot_flip_streak = 0
+            self._pivot_ticks += 1
+            # Escape breaker: prevent infinite in-place oscillation if mouse sensitivity / lag causes a limit cycle.
+            if self.pivoting and (
+                (
+                    self._pivot_flip_streak >= PIVOT_ESCAPE_FLIP_STREAK
+                    and abs(plan.bearing_deg) <= PIVOT_ESCAPE_FLIP_MAX_BEARING_DEG
+                )
+                or (
+                    self._pivot_ticks >= PIVOT_ESCAPE_MAX_TICKS
+                    and abs(plan.bearing_deg) <= PIVOT_ESCAPE_MAX_BEARING_DEG
+                )
+            ):
+                need_pivot = False
+                yaw_dx = 0
+        if need_pivot:
             if self.pivot_lock_sign == 0:
                 self.pivot_lock_sign = 1 if plan.bearing_deg >= 0.0 else -1
                 self._pivot_lock_ticks = 0
@@ -1162,7 +1282,15 @@ class _ContinuousLinePatrol:
                     self.pivot_lock_sign = 1 if plan.bearing_deg >= 0.0 else -1
                     self._pivot_lock_ticks = 1
                     self._pivot_cum_dx = 0
-            one_shot_dx = self._one_shot_dx(plan.bearing_deg, yaw_dx, last_pivot)
+            if self._pivot_flip_streak > 0:
+                damp = 0.5 ** self._pivot_flip_streak
+                damped = int(round(yaw_dx * damp))
+                if abs(damped) < PIVOT_DAMPED_MIN_DX:
+                    damped = PIVOT_DAMPED_MIN_DX if yaw_dx >= 0 else -PIVOT_DAMPED_MIN_DX
+                yaw_dx = damped
+                one_shot_dx = None
+            else:
+                one_shot_dx = self._one_shot_dx(plan.bearing_deg, yaw_dx, last_pivot)
             if one_shot_dx is not None:
                 yaw_dx = one_shot_dx
             self._pivot_cum_dx += abs(yaw_dx)
@@ -1172,6 +1300,7 @@ class _ContinuousLinePatrol:
             # may still be settling where fishing left it.
             standing = self.pivoting and not self._after_pause
             self.pivoting = True
+            self._pivot_last_sign = 1 if plan.bearing_deg >= 0.0 else -1
             self.stop_walk(adapter)
             self.straight_ticks = 0
             self.sync_sprint(runtime, adapter, frame, now, want=False)
@@ -1180,11 +1309,18 @@ class _ContinuousLinePatrol:
                 self._turn_in_pieces(runtime, yaw_dx)
             else:
                 self._cam(runtime.controller, yaw_dx, 0)
-            self._last_pivot = (int(yaw_dx), float(plan.bearing_deg), standing)
+            self._last_pivot = (int(yaw_dx), float(plan.bearing_deg), float(plan.dist_to_line_px), standing)
             runtime.sleep(PIVOT_ONE_SHOT_SETTLE_S if one_shot_dx is not None else PIVOT_SETTLE_S)
             return ("pivoted", 0.0)
 
         self.pivoting = False
+        self._pivot_ticks = 0
+        self._pivot_flip_streak = 0
+        self._pivot_last_sign = 0
+        self.missing_ticks = 0
+        self._missing_recovery_streak = 0
+        self._missing_search_step = 0
+        self._non_progress_search_ticks = 0
         if abs(plan.bearing_deg) <= 38.0:
             self._reset_pivot_lock()
 
@@ -2280,18 +2416,21 @@ def _guard_patrol_frame(
         state.hidden_hud_miss_streak = 0
         state.hidden_hud_diag_logged = False
 
-    if (
-        runtime.find_text(
-            MULTIPLAYER_VITALITY_EXHAUSTED_KEYWORDS,
-            roi=CENTER_TOAST_ROI,
-            frame=frame,
-            ignore_case=True,
-        )
-        is not None
-    ):
-        counters.stop_reason = "联机生机值已耗尽"
-        runtime.log("检测到「联机生机值已耗尽」提示，鱼塘自动钓鱼安全停止。")
-        return ("stop", frame)
+    now_vitality = task_time.monotonic()
+    if (not patrol.walking) or now_vitality >= state.next_vitality_check_at:
+        state.next_vitality_check_at = now_vitality + VITALITY_OCR_INTERVAL_S
+        if (
+            runtime.find_text(
+                MULTIPLAYER_VITALITY_EXHAUSTED_KEYWORDS,
+                roi=CENTER_TOAST_ROI,
+                frame=frame,
+                ignore_case=True,
+            )
+            is not None
+        ):
+            counters.stop_reason = "联机生机值已耗尽"
+            runtime.log("检测到「联机生机值已耗尽」提示，鱼塘自动钓鱼安全停止。")
+            return ("stop", frame)
 
     # 与海岸巡逻一致，忽略进食动画尾部短暂重现的 0；抛竿时的体力不足提示仍正常处理。
     if task_time.monotonic() < counters.post_eat_grace_until:
