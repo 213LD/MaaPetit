@@ -32,7 +32,7 @@ from typing import overload
 import cv2
 import numpy as np
 
-from maapetit.agent.game_view import hud_roi, hud_x, panel_roi, panel_x
+from maapetit.agent.game_view import hud_roi, hud_x, panel_roi, panel_x, scale_vertical_roi
 from maapetit.agent.img_types import Frame, MaskBool
 from maapetit.agent.daily.runtime import RESOURCE
 from maapetit.agent.vision import anisotropic_scale
@@ -165,38 +165,43 @@ _PLUS_DIAG_MASK = (
 )
 
 # Left-arc annulus masks (excluding the top-right swap icon and bottom-right count badge),
-# cached per horizontal squeeze.
-_SLOT_MASK_CACHE: dict[float, tuple[int, MaskBool, MaskBool]] = {}
+# cached per (horizontal_scale, vertical_scale) squeeze.
+_SLOT_MASK_CACHE: dict[tuple[float, float], tuple[int, int, MaskBool, MaskBool]] = {}
 
 
-def _slot_masks(horizontal_scale: float) -> tuple[int, MaskBool, MaskBool]:
-    """Return slot patch half-width plus rim/background masks for the current squeeze.
+def _slot_masks(
+    horizontal_scale: float,
+    vertical_scale: float = 1.0,
+) -> tuple[int, int, MaskBool, MaskBool]:
+    """Return slot patch half-extents plus rim/background masks for the current squeeze.
 
     The ingredient column is edge-anchored, so on ultrawide its circular slots become
-    horizontal ellipses in the normalized frame: x offsets shrink by `horizontal_scale`
-    while y offsets stay at reference scale. The masks are evaluated in reference-pixel
-    space so the original rim/background thresholds remain valid.
+    horizontal ellipses (`horizontal_scale < 1`) and on 16:10 fullscreen they become
+    vertical ellipses (`vertical_scale < 1`) in the normalized 1280x720 frame. The masks
+    are evaluated in reference-pixel space so the original rim/background thresholds
+    remain valid across 16:9, 16:10, and 21:9.
     """
-    scale = min(1.0, max(0.4, float(horizontal_scale)))
-    cached = _SLOT_MASK_CACHE.get(scale)
+    sx = min(1.0, max(0.4, float(horizontal_scale)))
+    sy = min(1.0, max(0.5, float(vertical_scale)))
+    key = (sx, sy)
+    cached = _SLOT_MASK_CACHE.get(key)
     if cached is not None:
         return cached
-    half_width = (
-        SLOT_PATCH_RADIUS if scale >= 0.999 else max(1, int(np.ceil(35.0 * scale)))
-    )
+    half_width = SLOT_PATCH_RADIUS if sx >= 0.999 else max(1, int(np.ceil(35.0 * sx)))
+    half_height = SLOT_PATCH_RADIUS if sy >= 0.999 else max(1, int(np.ceil(35.0 * sy)))
     gy, gx = np.ogrid[
-        -SLOT_PATCH_RADIUS : SLOT_PATCH_RADIUS + 1,
+        -half_height : half_height + 1,
         -half_width : half_width + 1,
     ]
-    ref_x = gx if scale >= 0.999 else gx / scale
-    ref_y = gy
+    ref_x = gx if sx >= 0.999 else gx / sx
+    ref_y = gy if sy >= 0.999 else gy / sy
     dist = np.hypot(ref_x, ref_y)
     ang = np.degrees(np.arctan2(ref_y, ref_x))
     left_arc = (ang >= 100.0) | (ang <= -90.0)
     rim = (dist >= 32.0) & (dist <= 35.0) & left_arc
     bg = (dist >= 24.0) & (dist <= 29.0) & left_arc
-    cached = (half_width, rim, bg)
-    _SLOT_MASK_CACHE[scale] = cached
+    cached = (half_width, half_height, rim, bg)
+    _SLOT_MASK_CACHE[key] = cached
     return cached
 
 
@@ -313,13 +318,15 @@ class CookingVision:
         image_root: Path = RESOURCE / "image" / "exploration",
         *,
         horizontal_scale_fn: Callable[[], float] | None = None,
+        vertical_scale_fn: Callable[[], float] | None = None,
     ):
         self._image_root = image_root
         self._horizontal_scale_fn = horizontal_scale_fn
-        self._scaled_cache: dict[tuple[int, float], Frame] = {}
-        self._mask_cache: dict[tuple[int, float], Frame] = {}
-        self._title_cache: dict[float, _RewardTitleTemplates] = {}
-        self._skip_cache: dict[float, _SkipTemplates] = {}
+        self._vertical_scale_fn = vertical_scale_fn
+        self._scaled_cache: dict[tuple[int, float, float], Frame] = {}
+        self._mask_cache: dict[tuple[int, float, float], Frame] = {}
+        self._title_cache: dict[tuple[float, float], _RewardTitleTemplates] = {}
+        self._skip_cache: dict[tuple[float, float], _SkipTemplates] = {}
         self._skip: _SkipTemplates | None = None
         self._reward_title: _RewardTitleTemplates | None = None
         self._continue_gray: Frame | None = None
@@ -340,6 +347,15 @@ class CookingVision:
         except Exception:
             return 1.0
 
+    def vertical_scale(self) -> float:
+        """16:10 vertical squeeze of the frames this detector is fed."""
+        if self._vertical_scale_fn is None:
+            return 1.0
+        try:
+            return min(1.0, max(0.5, float(self._vertical_scale_fn())))
+        except Exception:
+            return 1.0
+
     @overload
     def _scaled(self, template: Frame) -> Frame: ...
 
@@ -347,16 +363,17 @@ class CookingVision:
     def _scaled(self, template: None) -> None: ...
 
     def _scaled(self, template: Frame | None) -> Frame | None:
-        """Narrow a template by the current horizontal squeeze (cached per scale)."""
+        """Resize a template by the current horizontal/vertical squeeze (cached per scale pair)."""
         if template is None:
             return None
-        scale = self.horizontal_scale()
-        if scale >= 0.999:
+        sx = self.horizontal_scale()
+        sy = self.vertical_scale()
+        if sx >= 0.999 and sy >= 0.999:
             return template
-        key = (id(template), scale)
+        key = (id(template), sx, sy)
         cached = self._scaled_cache.get(key)
         if cached is None:
-            cached = anisotropic_scale(template, scale_x=scale)
+            cached = anisotropic_scale(template, scale_x=sx, scale_y=sy)
             self._scaled_cache[key] = cached
         return cached
 
@@ -367,7 +384,7 @@ class CookingVision:
     def _scaled_mask(self, mask: None) -> None: ...
 
     def _scaled_mask(self, mask: Frame | None) -> Frame | None:
-        """Narrow a binary 0/255 mask in lockstep with its template.
+        """Resize a binary 0/255 mask in lockstep with its template.
 
         `cv2.matchTemplate(..., mask=...)` requires the mask and template to have exactly
         the same size. Nearest-neighbour keeps the mask binary instead of producing the
@@ -375,15 +392,17 @@ class CookingVision:
         """
         if mask is None:
             return None
-        scale = self.horizontal_scale()
-        if scale >= 0.999:
+        sx = self.horizontal_scale()
+        sy = self.vertical_scale()
+        if sx >= 0.999 and sy >= 0.999:
             return mask
-        key = (id(mask), scale)
+        key = (id(mask), sx, sy)
         cached = self._mask_cache.get(key)
         if cached is None:
-            width = max(1, round(mask.shape[1] * scale))
+            width = max(1, round(mask.shape[1] * sx))
+            height = max(1, round(mask.shape[0] * sy))
             cached = np.ascontiguousarray(
-                cv2.resize(mask, (width, mask.shape[0]), interpolation=cv2.INTER_NEAREST)
+                cv2.resize(mask, (width, height), interpolation=cv2.INTER_NEAREST)
             )
             self._mask_cache[key] = cached
         return cached
@@ -393,14 +412,16 @@ class CookingVision:
         return None if scaled is None else scaled.astype(bool)
 
     def _scaled_skip(self) -> _SkipTemplates | None:
-        """Skip templates *and their masks* re-baked for the current horizontal squeeze."""
+        """Skip templates *and their masks* re-baked for the current squeeze."""
         skip = self._skip
         if skip is None:
             return None
-        scale = self.horizontal_scale()
-        if scale >= 0.999:
+        sx = self.horizontal_scale()
+        sy = self.vertical_scale()
+        if sx >= 0.999 and sy >= 0.999:
             return skip
-        cached = self._skip_cache.get(scale)
+        key = (sx, sy)
+        cached = self._skip_cache.get(key)
         if cached is None:
             cached = _SkipTemplates(
                 esc_bgr=self._scaled(skip.esc_bgr),
@@ -410,36 +431,71 @@ class CookingVision:
                 icon_fill_mask=self._scaled_bool_mask(skip.icon_fill_mask),
                 icon_outline_mask=self._scaled_bool_mask(skip.icon_outline_mask),
             )
-            self._skip_cache[scale] = cached
+            self._skip_cache[key] = cached
         return cached
 
     def _scaled_reward_title(self) -> _RewardTitleTemplates | None:
-        """Reward-title templates re-baked for the current horizontal squeeze."""
+        """Reward-title templates re-baked for the current squeeze."""
         title = self._reward_title
         if title is None:
             return None
-        scale = self.horizontal_scale()
-        if scale >= 0.999:
+        sx = self.horizontal_scale()
+        sy = self.vertical_scale()
+        if sx >= 0.999 and sy >= 0.999:
             return title
-        cached = self._title_cache.get(scale)
+        key = (sx, sy)
+        cached = self._title_cache.get(key)
         if cached is None:
             cached = _RewardTitleTemplates(
-                title_gray=anisotropic_scale(title.title_gray, scale_x=scale),
+                title_gray=anisotropic_scale(title.title_gray, scale_x=sx, scale_y=sy),
                 char_slices=tuple(
-                    (round(offset * scale), anisotropic_scale(slice_gray, scale_x=scale))
+                    (round(offset * sx), anisotropic_scale(slice_gray, scale_x=sx, scale_y=sy))
                     for offset, slice_gray in title.char_slices
                 ),
             )
-            self._title_cache[scale] = cached
+            self._title_cache[key] = cached
         return cached
 
-    def panel_roi(self, roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
-        """Map a 1280x720 centred-panel ROI onto the squeezed frame."""
-        return panel_roi(roi, self.horizontal_scale())
+    def _vertical_union_roi(
+        self,
+        roi: tuple[int, int, int, int],
+        *,
+        anchors: tuple[int, ...],
+    ) -> tuple[int, int, int, int]:
+        """Widen a ROI vertically on 16:10 frames to cover its candidate vertical anchors."""
+        sy = self.vertical_scale()
+        if sy >= 0.999:
+            return roi
+        x, y, w, h = roi
+        top = y
+        bottom = y + h
+        for anchor_y in anchors:
+            _, ay, _, ah = scale_vertical_roi(roi, sy, anchor_y=anchor_y, pad_y=2)
+            top = min(top, ay)
+            bottom = max(bottom, ay + ah)
+        top = max(0, min(719, top))
+        bottom = max(top + 1, min(720, bottom))
+        return (x, top, w, bottom - top)
 
-    def hud_roi(self, roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    def panel_roi(
+        self,
+        roi: tuple[int, int, int, int],
+        *,
+        vertical_anchors: tuple[int, ...] = (),
+    ) -> tuple[int, int, int, int]:
+        """Map a 1280x720 centred-panel ROI onto the squeezed frame."""
+        mapped = panel_roi(roi, self.horizontal_scale())
+        return self._vertical_union_roi(mapped, anchors=vertical_anchors) if vertical_anchors else mapped
+
+    def hud_roi(
+        self,
+        roi: tuple[int, int, int, int],
+        *,
+        vertical_anchors: tuple[int, ...] = (),
+    ) -> tuple[int, int, int, int]:
         """Map a 1280x720 edge-anchored HUD ROI onto the squeezed frame."""
-        return hud_roi(roi, self.horizontal_scale())
+        mapped = hud_roi(roi, self.horizontal_scale())
+        return self._vertical_union_roi(mapped, anchors=vertical_anchors) if vertical_anchors else mapped
 
     def _load_image(self, filename: str, flags: int) -> Frame | None:
         path = self._image_root / filename
@@ -575,7 +631,7 @@ class CookingVision:
         if esc_bgr is None or icon_gray is None:
             return None
         scale = self.horizontal_scale()
-        rx, ry, rw, rh = self.hud_roi(SKIP_ROI)
+        rx, ry, rw, rh = self.hud_roi(SKIP_ROI, vertical_anchors=(0,))
         if frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
             return None
 
@@ -674,7 +730,7 @@ class CookingVision:
         title_tpl = self._scaled_reward_title()
         if title_tpl is None or frame.ndim != 3:
             return None
-        tx0, ty0, tw, th = self.panel_roi(REWARD_TITLE_ROI)
+        tx0, ty0, tw, th = self.panel_roi(REWARD_TITLE_ROI, vertical_anchors=(0, 360))
         if frame.shape[0] < ty0 + th or frame.shape[1] < tx0 + tw:
             return None
         title_match = self._match_reward_title(frame[ty0 : ty0 + th, tx0 : tx0 + tw], title_tpl)
@@ -686,8 +742,8 @@ class CookingVision:
         continue_gray = self._scaled(self._continue_gray)
         if title_tpl is None or continue_gray is None or frame.ndim != 3:
             return None
-        cx0, cy0, cw, ch = self.panel_roi(REWARD_CONTINUE_ROI)
-        tx0, ty0, tw, th = self.panel_roi(REWARD_TITLE_ROI)
+        cx0, cy0, cw, ch = self.panel_roi(REWARD_CONTINUE_ROI, vertical_anchors=(360, 720))
+        tx0, ty0, tw, th = self.panel_roi(REWARD_TITLE_ROI, vertical_anchors=(0, 360))
         if frame.shape[0] < max(cy0 + ch, ty0 + th) or frame.shape[1] < max(cx0 + cw, tx0 + tw):
             return None
 
@@ -723,7 +779,7 @@ class CookingVision:
             return None
         # The bottom-right cook controls keep their distance to the right screen edge;
         # treating them as a centred panel pushes the ROI ~160px left on 21:9.
-        rx, ry, rw, rh = self.hud_roi(COOK_START_BTN_ROI)
+        rx, ry, rw, rh = self.hud_roi(COOK_START_BTN_ROI, vertical_anchors=(720,))
         if frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
             return None
 
@@ -964,7 +1020,7 @@ class CookingVision:
         """Detect bottom-right `? 探索菜肴` button on unmastered recipe exploration screens."""
         if self._explore_btn_gray is None or frame.ndim != 3:
             return None
-        rx, ry, rw, rh = self.hud_roi(COOK_START_BTN_ROI)
+        rx, ry, rw, rh = self.hud_roi(COOK_START_BTN_ROI, vertical_anchors=(720,))
         if frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
             return None
 
@@ -1079,14 +1135,15 @@ class CookingVision:
             return SlotSafetyReport(slots=(), allowed=False, blocked_reason="no_slots", max_quality=tier)
 
         f = frame.astype(np.float32)
-        rad = SLOT_PATCH_RADIUS
-        scale = self.horizontal_scale()
-        half_width, rim_mask, bg_mask = _slot_masks(scale)
-        center_x_candidates = tuple(hud_x(x, scale) for x in SLOT_CENTER_X_CANDIDATES)
-        rim_sample_dx = max(1, round(34 * scale))
+        sx = self.horizontal_scale()
+        sy = self.vertical_scale()
+        half_width, half_height, rim_mask, bg_mask = _slot_masks(sx, sy)
+        center_x_candidates = tuple(hud_x(x, sx) for x in SLOT_CENTER_X_CANDIDATES)
+        rim_sample_dx = max(1, round(34 * sx))
+        nms_min_dy = max(1, round(SLOT_NMS_MIN_DY * sy))
         candidates: list[tuple[float, int, int]] = []
         for cy in range(SLOT_SCAN_Y_MIN, SLOT_SCAN_Y_MAX + 1, 2):
-            if cy - rad < 0 or cy + rad >= frame.shape[0]:
+            if cy - half_height < 0 or cy + half_height >= frame.shape[0]:
                 continue
             best_score = 0.0
             best_cx = center_x_candidates[0]
@@ -1097,7 +1154,7 @@ class CookingVision:
                 b0, g0, r0 = f[cy, sample_x]
                 if not (b0 > 195.0 and g0 > 215.0 and r0 > 220.0):
                     continue
-                patch = f[cy - rad : cy + rad + 1, cx - half_width : cx + half_width + 1]
+                patch = f[cy - half_height : cy + half_height + 1, cx - half_width : cx + half_width + 1]
                 rim_pts = patch[rim_mask]
                 rim_ok = float(((rim_pts[:, 0] > 200.0) & (rim_pts[:, 1] > 220.0) & (rim_pts[:, 2] > 225.0)).mean())
                 if rim_ok < SLOT_RIM_MIN_RATIO:
@@ -1112,17 +1169,17 @@ class CookingVision:
             if best_score >= SLOT_RIM_MIN_RATIO:
                 candidates.append((best_score, best_cx, cy))
 
-        # Non-maximum suppression vertically (slots are ~93px apart).
+        # Non-maximum suppression vertically (slots are ~93px apart at 16:9, ~84px at 16:10).
         candidates.sort(key=lambda item: item[0], reverse=True)
         picked: list[tuple[int, int]] = []
         for _, cx, cy in candidates:
-            if all(abs(cy - py) >= SLOT_NMS_MIN_DY for _, py in picked):
+            if all(abs(cy - py) >= nms_min_dy for _, py in picked):
                 picked.append((cx, cy))
         picked.sort(key=lambda item: item[1])
 
         inspected: list[IngredientSlotInspection] = []
         for cx, cy in picked:
-            patch = f[cy - rad : cy + rad + 1, cx - half_width : cx + half_width + 1]
+            patch = f[cy - half_height : cy + half_height + 1, cx - half_width : cx + half_width + 1]
             rarity = self._classify_slot_bg_pixels(patch[bg_mask])
             inspected.append(IngredientSlotInspection(rarity=rarity, center=(cx, cy)))
 
@@ -1138,13 +1195,20 @@ class CookingVision:
             return SlotSafetyReport(slots=tuple(inspected), allowed=False, blocked_reason="unknown_slot", max_quality=tier)
         return SlotSafetyReport(slots=tuple(inspected), allowed=True, blocked_reason="", max_quality=tier)
 
-    def _match_hq_modal_structure(self, frame: Frame) -> bool:
-        """Language-independent structural check for the centered high-quality confirm modal."""
-        f = frame.astype(np.float32)
-        px = lambda value: panel_x(value, self.horizontal_scale())  # noqa: E731
+    @staticmethod
+    def _check_hq_modal_bands(
+        f: Frame,
+        px: Callable[[int], int],
+        vertical_scale: float,
+    ) -> bool:
+        def py(value: int) -> int:
+            if vertical_scale >= 0.999:
+                return value
+            return max(0, min(720, round(360 + (value - 360) * vertical_scale)))
+
         # 1. Dark brown-grey header bar on left/right sides away from centered title text.
-        hdr_l = f[138:172, px(245):px(370)]
-        hdr_r = f[138:172, px(910):px(1035)]
+        hdr_l = f[py(138):py(172), px(245):px(370)]
+        hdr_r = f[py(138):py(172), px(910):px(1035)]
         hdr_ref = np.array((61.0, 65.0, 67.0), dtype=np.float32)
         hdr_l_ok = float((np.linalg.norm(hdr_l - hdr_ref, axis=2) <= 28.0).mean())
         hdr_r_ok = float((np.linalg.norm(hdr_r - hdr_ref, axis=2) <= 28.0).mean())
@@ -1152,7 +1216,7 @@ class CookingVision:
             return False
 
         # 2. Opaque cream modal body below the ingredient rows.
-        body = f[430:535, px(260):px(1020)]
+        body = f[py(430):py(535), px(260):px(1020)]
         cream_ref = np.array((212.0, 234.0, 236.0), dtype=np.float32)
         cream_ok = float((np.linalg.norm(body - cream_ref, axis=2) <= 28.0).mean())
         if cream_ok < 0.70:
@@ -1160,11 +1224,26 @@ class CookingVision:
 
         # 3. Dual dark pill buttons at the bottom of the modal (`取消` left, `开始烹饪` right).
         btn_ref = np.array((42.0, 46.0, 53.0), dtype=np.float32)
-        left_btn = f[570:605, px(435):px(620)]
-        right_btn = f[570:605, px(660):px(845)]
+        left_btn = f[py(570):py(605), px(435):px(620)]
+        right_btn = f[py(570):py(605), px(660):px(845)]
         left_ok = float((np.linalg.norm(left_btn - btn_ref, axis=2) <= 30.0).mean())
         right_ok = float((np.linalg.norm(right_btn - btn_ref, axis=2) <= 30.0).mean())
         return left_ok >= 0.55 and right_ok >= 0.55
+
+    def _match_hq_modal_scale(self, frame: Frame) -> float | None:
+        """Return the matched vertical scale for the centered high-quality confirm modal, or None."""
+        f = frame.astype(np.float32)
+        px = lambda value: panel_x(value, self.horizontal_scale())  # noqa: E731
+        sy = self.vertical_scale()
+        if self._check_hq_modal_bands(f, px, sy):
+            return sy
+        if sy < 0.999 and self._check_hq_modal_bands(f, px, 1.0):
+            return 1.0
+        return None
+
+    def _match_hq_modal_structure(self, frame: Frame) -> bool:
+        """Language-independent structural check for the centered high-quality confirm modal."""
+        return self._match_hq_modal_scale(frame) is not None
 
     def detect_high_quality_warning(
         self,
@@ -1180,7 +1259,7 @@ class CookingVision:
         scale = self.horizontal_scale()
         hq_title_gray = self._scaled(self._hq_title_gray)
         if hq_title_gray is not None:
-            tx, ty, tw, th = self.panel_roi(HQ_TITLE_ROI)
+            tx, ty, tw, th = self.panel_roi(HQ_TITLE_ROI, vertical_anchors=(360,))
             t_gray = cv2.cvtColor(frame[ty : ty + th, tx : tx + tw], cv2.COLOR_BGR2GRAY)
             title_cc, _, _ = self._safe_match_max(t_gray, hq_title_gray)
 
@@ -1189,7 +1268,7 @@ class CookingVision:
         confirm_point = HQ_CONFIRM_FALLBACK
         hq_cancel_gray = self._scaled(self._hq_cancel_gray)
         if hq_cancel_gray is not None:
-            cx, cy, cw, ch = self.panel_roi(HQ_CANCEL_ROI)
+            cx, cy, cw, ch = self.panel_roi(HQ_CANCEL_ROI, vertical_anchors=(360,))
             c_gray = cv2.cvtColor(frame[cy : cy + ch, cx : cx + cw], cv2.COLOR_BGR2GRAY)
             cancel_cc, lx, ly = self._safe_match_max(c_gray, hq_cancel_gray)
             if cancel_cc >= HQ_STRUCTURAL_CANCEL_CC:
@@ -1204,7 +1283,8 @@ class CookingVision:
                     int(cancel_point[1]),
                 )
 
-        structural = self._match_hq_modal_structure(frame)
+        structural_scale = self._match_hq_modal_scale(frame)
+        structural = structural_scale is not None
         matched = (
             (title_cc >= HQ_TITLE_CC_THRESHOLD and cancel_cc >= HQ_CANCEL_CC_THRESHOLD)
             or (structural and (title_cc >= HQ_STRUCTURAL_TITLE_CC or cancel_cc >= HQ_STRUCTURAL_CANCEL_CC))
@@ -1216,10 +1296,15 @@ class CookingVision:
         # Fallback points are calibrated 1280x720 panel coordinates; detected points are
         # already in the frame. Map only the fallbacks so every consumer gets frame-space
         # coordinates and `Runtime.click` stays correct.
+        fallback_y = (
+            round(360 + (HQ_CANCEL_FALLBACK[1] - 360) * structural_scale)
+            if structural_scale is not None and structural_scale < 0.999
+            else HQ_CANCEL_FALLBACK[1]
+        )
         if cancel_point is HQ_CANCEL_FALLBACK or cancel_point == HQ_CANCEL_FALLBACK:
-            cancel_point = (panel_x(HQ_CANCEL_FALLBACK[0], scale), HQ_CANCEL_FALLBACK[1])
+            cancel_point = (panel_x(HQ_CANCEL_FALLBACK[0], scale), fallback_y)
         if confirm_point is HQ_CONFIRM_FALLBACK or confirm_point == HQ_CONFIRM_FALLBACK:
-            confirm_point = (panel_x(HQ_CONFIRM_FALLBACK[0], scale), HQ_CONFIRM_FALLBACK[1])
+            confirm_point = (panel_x(HQ_CONFIRM_FALLBACK[0], scale), fallback_y)
 
         return HighQualityWarningHit(
             cancel_point=cancel_point,
@@ -1360,6 +1445,7 @@ class CookingSkipController:
             if allow_standalone_reward and self.is_menu_armed(now):
                 rew_hit = self._vision.detect_reward(frame)
                 if rew_hit is not None:
+                    self._reward_fade_since = None
                     return CookingStepDecision(
                         "esc",
                         "reward",
@@ -1367,6 +1453,22 @@ class CookingSkipController:
                         primary_score=rew_hit.primary_score,
                         secondary_score=rew_hit.secondary_score,
                     )
+                title_score = self._vision.detect_reward_title(frame)
+                if title_score is not None:
+                    if self._reward_fade_since is None:
+                        self._reward_fade_since = now
+                    if (now - self._reward_fade_since) < self.reward_fade_hold:
+                        return CookingStepDecision("none", "reward_fade", primary_score=title_score)
+                    return CookingStepDecision(
+                        "esc",
+                        "reward",
+                        cooldown=self.reward_cooldown,
+                        primary_score=title_score,
+                        secondary_score=0.0,
+                    )
+                self._reward_fade_since = None
+            else:
+                self._reward_fade_since = None
             return CookingStepDecision("none", "idle")
 
         if now > self._armed_until:

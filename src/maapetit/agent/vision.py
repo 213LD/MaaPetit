@@ -95,16 +95,29 @@ def clear_template_cache():
     _decode.cache_clear()
 
 
-def anisotropic_scale(image: Frame, scale: float = 1.0, scale_x: float = 1.0) -> Frame:
-    """Resize a template by `scale` on both axes and by `scale_x` horizontally only.
+def anisotropic_scale(
+    image: Frame,
+    scale: float = 1.0,
+    scale_x: float = 1.0,
+    scale_y: float = 1.0,
+) -> Frame:
+    """Resize a template by `scale` on both axes, `scale_x` horizontally, and `scale_y` vertically.
 
-    Used to bake the ultrawide horizontal squeeze into 1280x720-calibrated templates.
+    Used to bake ultrawide horizontal squeeze (`scale_x < 1`) or 16:10 vertical squeeze
+    (`scale_y < 1`) into 1280x720-calibrated templates.
     """
-    if abs(scale - 1.0) < 1e-6 and abs(scale_x - 1.0) < 1e-6:
+    if abs(scale - 1.0) < 1e-6 and abs(scale_x - 1.0) < 1e-6 and abs(scale_y - 1.0) < 1e-6:
         return image
     height, width = image.shape[:2]
-    target = (max(1, round(width * scale * scale_x)), max(1, round(height * scale)))
+    target = (
+        max(1, round(width * scale * scale_x)),
+        max(1, round(height * scale * scale_y)),
+    )
     if target == (width, height):
         return image
-    interpolation = cv2.INTER_AREA if scale < 1.0 or scale_x < 1.0 else cv2.INTER_CUBIC
+    interpolation = (
+        cv2.INTER_AREA
+        if scale < 1.0 or scale_x < 1.0 or scale_y < 1.0
+        else cv2.INTER_CUBIC
+    )
     return np.ascontiguousarray(cv2.resize(image, target, interpolation=interpolation))

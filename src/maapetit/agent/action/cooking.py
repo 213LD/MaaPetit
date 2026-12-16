@@ -337,6 +337,7 @@ def run_auto_cook_loop(
 
     # Wait briefly for the cooking screen (or clear a leftover cutscene/reward if started mid-cook).
     start_deadline = task_time.monotonic() + max(0.2, start_wait_sec)
+    hard_start_deadline = start_deadline + 12.0
     preflight_ctrl = CookingSkipController(
         vision,
         require_menu_gate=False,
@@ -368,10 +369,13 @@ def run_auto_cook_loop(
             allow_standalone_reward=True,
             check_menu_guards=False,
         )
+        step_sleep = poll_sec
+        deadline_now = now
         if decision.action == "esc":
             if now >= next_esc_at:
                 if decision.kind == "stage2" and preflight_screenshot.try_capture(runtime, frame):
                     start_deadline = max(start_deadline, task_time.monotonic() + 4.0)
+                    hard_start_deadline = max(hard_start_deadline, start_deadline + 12.0)
                     continue
                 if decision.kind == "skip":
                     runtime.press_key(VK_ESCAPE, post_delay=0.08)
@@ -383,17 +387,16 @@ def run_auto_cook_loop(
                 preflight_ctrl.on_acted(decision, now_done)
                 next_esc_at = now_done + decision.cooldown
                 if decision.kind != "stage2":
-                    start_deadline = max(start_deadline, now_done + 4.0)
-            runtime.sleep(min(poll_sec, STAGE2_POLL_INTERVAL_SEC) if preflight_ctrl.phase == "stage2" else poll_sec)
-            continue
-        if decision.kind in ("reward_fade", "reward_closing"):
-            runtime.sleep(min(poll_sec, STAGE2_POLL_INTERVAL_SEC) if decision.kind == "reward_fade" else poll_sec)
-            continue
+                    start_deadline = min(hard_start_deadline, max(start_deadline, now_done + 4.0))
+                deadline_now = now_done
+            step_sleep = min(poll_sec, STAGE2_POLL_INTERVAL_SEC) if preflight_ctrl.phase == "stage2" else poll_sec
+        elif decision.kind in ("reward_fade", "reward_closing"):
+            step_sleep = min(poll_sec, STAGE2_POLL_INTERVAL_SEC) if decision.kind == "reward_fade" else poll_sec
 
-        if now >= start_deadline:
+        if deadline_now >= start_deadline:
             runtime.log("未检测到烹饪界面与「开始烹饪」按钮，请先在灶台打开烹饪界面并选好菜谱后再启动。")
             return AutoCookResult(False, rounds, "cooking_ui_not_found", hq_cancels, esc_presses)
-        runtime.sleep(poll_sec)
+        runtime.sleep(step_sleep)
 
     while not runtime.stopped:
         if max_rounds > 0 and rounds >= max_rounds:
@@ -541,7 +544,9 @@ def run_auto_cook_loop(
 
         # ---- Layer 2: Post-click HQ warning modal handling & round progression ----
         click_started = task_time.monotonic()
-        round_deadline = click_started + max(post_click_timeout_sec, round_clear_timeout_sec)
+        round_budget_sec = max(post_click_timeout_sec, round_clear_timeout_sec)
+        round_deadline = click_started + round_budget_sec
+        hard_round_deadline = round_deadline + 12.0
         click_retries = 0
         hq_confirm_attempts = 0
         next_hq_confirm_at = 0.0
@@ -549,14 +554,16 @@ def run_auto_cook_loop(
         disabled_since: float | None = None
         left_main_screen = False
         seen_cook_overlay = False
+        # AutoCook already clicked `开始烹饪` on a verified cooking screen and is bounded
+        # by `round_deadline`, so keep Stage 1/3 detection armed for the full round instead
+        # of expiring after the resident-assist 8s menu gate window.
         skip_ctrl = CookingSkipController(
             vision,
-            require_menu_gate=True,
+            require_menu_gate=False,
             skip_cooldown=SKIP_COOLDOWN_SEC,
             stage2_cooldown=STAGE2_COOLDOWN_SEC,
             reward_cooldown=REWARD_COOLDOWN_SEC,
         )
-        skip_ctrl.arm_from_cook_menu(click_started)
         next_esc_at = 0.0
         round_screenshot = _MiracleFeastScreenshot(miracle_feast_screenshot_dir, mask_uid=miracle_feast_screenshot_mask_uid)
         round_finished = False
@@ -595,9 +602,9 @@ def run_auto_cook_loop(
                     click_started = now_done
                     round_deadline = max(
                         round_deadline,
-                        now_done + max(post_click_timeout_sec, round_clear_timeout_sec),
+                        now_done + round_budget_sec,
                     )
-                    skip_ctrl.arm_from_cook_menu(now_done)
+                    hard_round_deadline = max(hard_round_deadline, round_deadline + 12.0)
                     next_hq_confirm_at = now_done + max(0.0, hq_confirm_retry_sec)
                     continue
                 hq_cancels += 1
@@ -620,6 +627,8 @@ def run_auto_cook_loop(
                 round_finished = True
                 break
 
+            step_sleep = poll_sec
+            deadline_now = now
             # Stage 1 Esc skip -> Stage 2 rapid clicks -> Stage 3 reward dismissal.
             if btn is None:
                 disabled_streak = 0
@@ -637,7 +646,9 @@ def run_auto_cook_loop(
                     seen_cook_overlay = True
                     if now >= next_esc_at:
                         if decision.kind == "stage2" and round_screenshot.try_capture(runtime, frame):
-                            round_deadline = max(round_deadline, task_time.monotonic() + 10.0)
+                            screenshot_deadline = task_time.monotonic() + 10.0
+                            round_deadline = max(round_deadline, screenshot_deadline)
+                            hard_round_deadline = max(hard_round_deadline, round_deadline + 12.0)
                             continue
                         if decision.kind == "skip":
                             runtime.press_key(VK_ESCAPE, post_delay=0.08)
@@ -653,23 +664,20 @@ def run_auto_cook_loop(
                         skip_ctrl.on_acted(decision, now_done)
                         next_esc_at = now_done + decision.cooldown
                         if decision.kind != "stage2":
-                            round_deadline = max(round_deadline, now_done + 10.0)
+                            round_deadline = min(hard_round_deadline, max(round_deadline, now_done + 10.0))
+                        deadline_now = now_done
                     step_sleep = (
                         min(poll_sec, STAGE2_POLL_INTERVAL_SEC)
                         if skip_ctrl.phase == "stage2"
                         else poll_sec
                     )
-                    runtime.sleep(step_sleep)
-                    continue
-                if decision.kind in ("reward_fade", "reward_closing"):
+                elif decision.kind in ("reward_fade", "reward_closing"):
                     seen_cook_overlay = True
                     step_sleep = (
                         min(poll_sec, STAGE2_POLL_INTERVAL_SEC)
                         if decision.kind == "reward_fade"
                         else poll_sec
                     )
-                    runtime.sleep(step_sleep)
-                    continue
             else:
                 # Still sitting on the main screen without leaving.
                 if not btn.enabled:
@@ -718,7 +726,7 @@ def run_auto_cook_loop(
                         aborted = True
                         break
 
-            if now >= round_deadline:
+            if deadline_now >= round_deadline:
                 stop_reason = "round_timeout"
                 runtime.log(f"等待本轮烹饪结算超时（已完成 {rounds} 轮），自动做菜安全停止。")
                 aborted = True
@@ -730,7 +738,7 @@ def run_auto_cook_loop(
                 aborted = True
                 break
 
-            runtime.sleep(poll_sec)
+            runtime.sleep(step_sleep)
 
         if aborted or not round_finished:
             break
@@ -771,7 +779,10 @@ class AutoCookAction(CustomAction):
                 screenshot_dir = directory if directory.is_absolute() else data_directory(app_root()) / directory
             except (ValueError, RuntimeError) as exc:
                 runtime.log(f"奇迹盛宴截图目录无效，继续烹饪（{type(exc).__name__}）。")
-        vision = CookingVision(horizontal_scale_fn=lambda: runtime.capture_horizontal_scale)
+        vision = CookingVision(
+            horizontal_scale_fn=lambda: runtime.capture_horizontal_scale,
+            vertical_scale_fn=lambda: runtime.capture_vertical_scale,
+        )
         result = run_auto_cook_loop(
             runtime,
             vision,

@@ -1732,6 +1732,7 @@ class Exploration(Runtime):
             cook_continue_pt = SAFE_CONTINUE_CLICK
             self._cooking_vision = CookingVision(
                 horizontal_scale_fn=lambda: self.capture_horizontal_scale,
+                vertical_scale_fn=lambda: self.capture_vertical_scale,
             )
             if not self._cooking_vision.ready:
                 self.log("缺少辅助做菜识别模板（resource/image/exploration/cook_*.png），辅助做菜将跳过。")
