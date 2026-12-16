@@ -834,6 +834,39 @@ class TestExplorationAutoEatGuard(unittest.TestCase):
         self.assertGreaterEqual(keys_z[1], 2.1)
         self.assertLess(keys_z[1], 3.8)
 
+    def test_resident_eat_does_not_consume_lingering_toast_twice(self) -> None:
+        # #725: the food slot stays visible while Tab disappears during the animation.
+        # A hidden HUD cannot establish that the original toast has cleared.
+        for duration in (3.2, 7.0):
+            with self.subTest(duration=duration):
+                keys, _ = self._run_assist_case(
+                    tab_fn=lambda t: t < 0.8 or t >= 3.0,
+                    food_fn=lambda t, _: FoodStatus(
+                        True, False, True, low_stamina_toast=(t < 0.8 or 3.0 <= t < duration),
+                    ),
+                    stop_at=7.8,
+                )
+                self.assertEqual(keys, [0.6])
+
+    def test_resident_eat_toast_still_allows_one_explicit_rejection_retry(self) -> None:
+        keys, _ = self._run_assist_case(
+            tab_fn=lambda _: True,
+            food_fn=lambda *_: FoodStatus(True, False, True, low_stamina_toast=True),
+            rejected_fn=lambda t: t >= 0.7,
+            stop_at=5.5,
+        )
+        self.assertEqual(len(keys), 2, keys)
+        self.assertLess(keys[1] - keys[0], 0.4)
+
+    def test_resident_eat_toast_does_not_suppress_zero_hunger(self) -> None:
+        keys, _ = self._run_assist_case(
+            tab_fn=lambda _: True,
+            food_fn=lambda t, _: FoodStatus(True, t >= 2.0, True, low_stamina_toast=t < 2.0),
+            stop_at=3.0,
+        )
+        self.assertEqual(len(keys), 2, keys)
+        self.assertGreaterEqual(keys[1], 2.0)
+
     def test_low_stamina_toast_fade_does_not_confirm_eating(self) -> None:
         def food_fn(t, _pressed):
             return FoodStatus(

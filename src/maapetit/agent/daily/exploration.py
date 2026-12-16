@@ -1957,6 +1957,7 @@ class Exploration(Runtime):
         eat_confirmed_at = 0.0
         eat_pending_verify = False
         eat_started_from_zero = False
+        eat_toast_consumed = False
         eat_retry_armed = False
         bag_guard = FoodBagGuard() if auto_eat_on else None
         bag_backoff = FoodBagBackoff() if auto_eat_on else None
@@ -2444,7 +2445,7 @@ class Exploration(Runtime):
 
                 def _check_auto_eat(*, force_schedule_mark: bool = False) -> bool:
                     nonlocal eats, eat_stall_streak, eat_pending_verify, eat_started_from_zero, eat_retry_armed
-                    nonlocal last_eat_at, eat_confirmed_at, eat_cooldown_until, bag_guard
+                    nonlocal last_eat_at, eat_confirmed_at, eat_cooldown_until, bag_guard, eat_toast_consumed
                     nonlocal recovered_polls
                     if self._food_vision is None or bag_backoff is None or frame_cache.eat_checked:
                         return frame_cache.eat_blocks_stamina_tools
@@ -2469,6 +2470,7 @@ class Exploration(Runtime):
                             )
                             if bag_guard.should_close(visible, now_e):
                                 if bag_guard.presses == 1:
+                                    eat_toast_consumed = False  # 确认误开背包，保留原有退避补按。
                                     bag_backoff.record(self)
                                     recovered_polls = 0
                                 eat_retry_armed = False
@@ -2518,13 +2520,18 @@ class Exploration(Runtime):
                                 recovered_polls = recovered_polls + 1 if recovered else 0
                                 if recovered_polls >= 2:
                                     bag_backoff.reset()
+                            # 同一条力气不足提示可能比进食动画更长。仅在可操作的 HUD 上
+                            # 确认提示消失后才接收下一条；零饥饿时视觉层会跳过提示检测。
+                            if hud_clear and food_st.hud_visible and not food_st.hunger_zero and not food_st.low_stamina_toast:
+                                eat_toast_consumed = False
+                            should_eat = food_st.should_eat and (food_st.hunger_zero or not eat_toast_consumed)
                             # Only a new rejection shortly after our own Z can bypass the cooldown.
                             # A lingering toast must not turn a retry into another immediate retry.
                             if now_e - last_eat_at >= self.AUTO_EAT_GUARD:
                                 eat_retry_armed = False
                             rejected = (
                                 hud_clear and food_st.hud_visible and food_st.food_configured
-                                and (food_st.should_eat or eat_retry_armed)
+                                and (should_eat or eat_retry_armed)
                                 and self._food_vision.eat_rejected(frame)
                             )
                             fast_retry = rejected and eat_retry_armed and now_e - last_eat_at >= 0.15
@@ -2560,7 +2567,7 @@ class Exploration(Runtime):
                                         and (now_e - eat_confirmed_at) < self.AUTO_EAT_GUARD
                                     )
                                     frame_cache.set_eat_blocked(in_eat_anim)
-                            if food_st.should_eat or fast_retry:
+                            if should_eat or fast_retry:
                                 # 使用工具（浇水/挥网/抛竿/做菜）或打开任意界面（Tab 隐藏/地图/来电）时
                                 # 直接跳过，既不盲按 Z 也不累加 eat_stall_streak 落入长冷却。
                                 if not hud_clear or eat_pending_verify or bag_backoff.paused:
@@ -2573,6 +2580,8 @@ class Exploration(Runtime):
                                         bag_guard = FoodBagGuard()
                                         eat_pending_verify = True
                                         eat_started_from_zero = food_st.hunger_zero
+                                        if food_st.low_stamina_toast:
+                                            eat_toast_consumed = True
                                         eat_retry_armed = not rejected
                                         eat_cooldown_until = last_eat_at + self.AUTO_EAT_RETRY_COOLDOWN
                                         schedule.cooldowns["auto_eat"] = (
