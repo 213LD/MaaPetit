@@ -552,6 +552,8 @@ fn ensure_tracker_running(app: &AppHandle) {
         .spawn(move || {
             let mut last_ignore: Option<bool> = None;
             let mut tick: u32 = 0;
+            #[cfg(windows)]
+            let mut z_order = super::z_order::Tracker::default();
 
             while !stop_flag.load(Ordering::Acquire) {
                 let Some(window) = app_handle.get_webview_window(OVERLAY_WINDOW_LABEL) else {
@@ -578,6 +580,9 @@ fn ensure_tracker_running(app: &AppHandle) {
                 if tick.is_multiple_of(4) && !dragging {
                     reposition_overlay_window(&window, false);
                 }
+
+                #[cfg(windows)]
+                z_order.update(&window, !hidden_by_min && !dragging);
 
                 // 每 ~55ms 更新智能鼠标穿透状态：
                 // - mouse_guard 激活期间强制穿透，绝不拦截后台/前台模拟点击；

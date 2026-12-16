@@ -140,6 +140,8 @@ fn ensure_coordinator_running(app: &AppHandle) {
             let mut applied_capture = None;
             let mut last_ignore: Option<bool> = None;
             let mut tick: u32 = 0;
+            #[cfg(windows)]
+            let mut z_order = super::super::z_order::Tracker::default();
 
             loop {
                 let existing = app_handle.get_webview_window(OVERLAY_WINDOW_LABEL);
@@ -198,6 +200,11 @@ fn ensure_coordinator_running(app: &AppHandle) {
 
                 if cursor_dirty {
                     last_ignore = None;
+                }
+
+                #[cfg(windows)]
+                if let Some(window) = live_window.as_ref() {
+                    z_order.update(window, can_poll_cursor && !dragging);
                 }
 
                 if can_poll_cursor {

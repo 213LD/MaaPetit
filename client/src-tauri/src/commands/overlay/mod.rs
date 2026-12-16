@@ -10,6 +10,8 @@
 
 pub(super) mod debug;
 pub(super) mod fishing;
+#[cfg(windows)]
+mod z_order;
 
 pub(crate) fn close(app: &AppHandle) {
     destroy_fishing_overlay(app);
