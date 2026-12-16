@@ -1352,7 +1352,7 @@ export function FishingReportPanel({
           <section className="mp-card flex flex-col min-h-0">
             <div className="mp-card-head flex-wrap">
               <h2 className="mp-card-title">{T('detail.title', { day: selectedDay })}</h2>
-              <div className="mp-segmented w-full sm:w-auto max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden !gap-0.5 sm:!gap-[2px]">
+              <div className="mp-segmented w-full sm:w-auto max-w-full overflow-x-auto overflow-y-hidden overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden !gap-0.5 sm:!gap-[2px]">
                 {(
                   [
                     ['all', T('detail.allModes')],

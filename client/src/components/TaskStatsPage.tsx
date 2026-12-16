@@ -735,7 +735,7 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
         <div
           role="tablist"
           aria-label={t('stats.page.reportKinds.label')}
-          className="inline-flex items-center gap-1 rounded-[9px] border border-border bg-bg-canvas p-0.5 shadow-[var(--mp-shadow-ctrl)]"
+          className="inline-flex max-w-full items-center gap-1 overflow-x-auto overflow-y-hidden overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden rounded-[9px] border border-border bg-bg-canvas p-0.5 shadow-[var(--mp-shadow-ctrl)]"
         >
           {(
             [

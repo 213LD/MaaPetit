@@ -537,7 +537,7 @@ export function TabBar() {
   return (
     <div className="flex shrink-0 items-center h-12 bg-bg-secondary border-b border-border select-none">
       {/* 标签页区域 */}
-      <div id="tab-bar-area" className="min-w-0 flex-1 flex items-center h-full overflow-x-auto">
+      <div id="tab-bar-area" className="min-w-0 flex-1 flex items-center h-full overflow-x-auto overflow-y-hidden overscroll-contain">
         <DndContext
           sensors={dndSensors}
           collisionDetection={closestCenter}

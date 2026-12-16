@@ -138,17 +138,7 @@ export function computeTabRailScrollLeftForItem({
   return current;
 }
 
-/** Translate vertical mouse-wheel deltas into horizontal scroll offsets when the rail overflows. */
-export function computeTabRailWheelScrollDelta(
-  deltaX: number,
-  deltaY: number,
-  deltaMode: number,
-): number {
-  if (deltaY === 0) return 0;
-  if (deltaX !== 0 && Math.abs(deltaX) >= Math.abs(deltaY)) return 0;
-  const scale = deltaMode === 1 ? 24 : deltaMode === 2 ? 160 : 1;
-  return deltaY * scale;
-}
+export { computeTabRailWheelScrollDelta } from '@/utils/tabBarWheelScroll';
 
 export interface FlowTabCloseState {
   openInstanceCount: number;
@@ -521,27 +511,6 @@ export function DesktopMainWorkspace() {
       setQuickPickOpen(false);
     }
   }, [railOverflow, quickPickOpen]);
-
-  // Support vertical mouse-wheel scrolling along the horizontal flow tab rail
-  useEffect(() => {
-    if (isMobile || instances.length === 0) return;
-    const el = tabRailRef.current;
-    if (!el) return;
-    const onWheel = (event: WheelEvent) => {
-      const maxScroll = el.scrollWidth - el.clientWidth;
-      if (maxScroll <= 1) return;
-      const delta = computeTabRailWheelScrollDelta(event.deltaX, event.deltaY, event.deltaMode);
-      if (delta === 0) return;
-      event.preventDefault();
-      const nextScrollLeft = Math.max(0, Math.min(maxScroll, el.scrollLeft + delta));
-      if (nextScrollLeft !== el.scrollLeft) {
-        el.scrollLeft = nextScrollLeft;
-        updateRailFade();
-      }
-    };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
-  }, [isMobile, instances.length, updateRailFade]);
 
   // Ensure a flow tab (and its close button) scrolls fully into view inside the rail
   const scrollTabIntoView = useCallback(

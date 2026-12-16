@@ -298,6 +298,8 @@ html.dark .mp-page-header {
   height: 56px;
   min-width: 0;
   overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior: contain;
   scrollbar-width: none;
 }
 .mp-tabs::-webkit-scrollbar {
@@ -659,6 +661,8 @@ html.dark .mp-select-trigger:hover:not(:disabled) {
   gap: 4px;
   min-width: 0;
   overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior: contain;
   scrollbar-width: none;
 }
 .mp-rail-scroll.mp-flow-rail-scroll {

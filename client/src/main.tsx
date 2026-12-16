@@ -8,6 +8,7 @@ import { FishingOverlayApp } from './components/FishingOverlayApp';
 import MinimapOverlay from './windows/MinimapOverlay';
 import { DebugOverlayApp } from './components/DebugOverlayApp';
 import { installAutoTruncateTitle } from './utils/autoTruncateTitle';
+import { installTabBarWheelScroll } from './utils/tabBarWheelScroll';
 import './i18n';
 import { useTranslation } from 'react-i18next';
 import './index.css';
@@ -61,6 +62,7 @@ if (isFishingOverlay) {
   document.documentElement.classList.add('minimap-transparent');
 } else if (!isDebugOverlay) {
   installAutoTruncateTitle();
+  installTabBarWheelScroll();
 }
 
 function BrowserSession() {
