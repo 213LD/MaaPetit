@@ -532,9 +532,59 @@ fn window_origin_px(window: &WebviewWindow) -> Result<(i32, i32), String> {
     Ok((outer.x, outer.y))
 }
 
+#[cfg(any(windows, test))]
+fn matches_game_window(class_name: &str, title: &str) -> bool {
+    if !matches!(class_name, "UnityWndClass" | "UnrealWindow") {
+        return false;
+    }
+    let title = title.trim();
+    if title == "星布谷地" {
+        return true;
+    }
+    // 与 interface.json 的 Petit\s*Planet 一致，仅允许两个单词之间出现可选空白。
+    let Some((first, rest)) = title.split_at_checked("Petit".len()) else {
+        return false;
+    };
+    first.eq_ignore_ascii_case("Petit") && rest.trim_start().eq_ignore_ascii_case("Planet")
+}
+
+#[cfg(test)]
+mod game_window_tests {
+    use super::matches_game_window;
+
+    #[test]
+    fn accepts_domestic_and_international_game_titles() {
+        for class in ["UnityWndClass", "UnrealWindow"] {
+            for title in [
+                "星布谷地",
+                "PetitPlanet",
+                "Petit Planet",
+                "  PETIT \t planet  ",
+                "petitplanet",
+            ] {
+                assert!(matches_game_window(class, title), "{class}: {title:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_unrelated_windows_and_partial_titles() {
+        assert!(!matches_game_window("OtherWindow", "PetitPlanet"));
+        for title in [
+            "",
+            "Petit",
+            "PetitPlanet Launcher",
+            "Pe titPlanet",
+            "星布谷地启动器",
+        ] {
+            assert!(!matches_game_window("UnityWndClass", title), "{title:?}");
+        }
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod win32_overlay {
-    use super::ScreenRect;
+    use super::{matches_game_window, ScreenRect};
     use std::ffi::c_void;
     use tauri::WebviewWindow;
 
@@ -634,19 +684,6 @@ mod win32_overlay {
         pub hwnd: usize,
         pub minimized: bool,
         pub client_rect: Option<ScreenRect>,
-    }
-
-    fn matches_game_window(class_name: &str, title: &str) -> bool {
-        if class_name != "UnityWndClass" && class_name != "UnrealWindow" {
-            return false;
-        }
-        let trimmed = title.trim();
-        if trimmed == "星布谷地" {
-            return true;
-        }
-        let words: Vec<_> = trimmed.split_whitespace().collect();
-        let compact = words.join(" ");
-        compact.eq_ignore_ascii_case("Petit Planet")
     }
 
     unsafe extern "system" fn find_game_window_cb(hwnd: *mut c_void, lparam: isize) -> i32 {
