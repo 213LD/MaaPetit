@@ -522,6 +522,23 @@ class Runtime:
             self.sleep(post_delay)
         return succeeded
 
+    def scroll_in_place(self, x: int, y: int, *, dy: int, steps: int) -> bool:
+        """Keep the Win32 pointer on the map. Seize post_scroll can move it to (0, 0)."""
+        from maapetit.agent.navigation.controller import Win32ForegroundInput
+
+        adapter = self._foreground_input()
+        if not isinstance(adapter, Win32ForegroundInput) or self.stopped or not self.move(x, y):
+            return False
+        self.sleep(.1)
+        for _ in range(steps):
+            point = self.cursor_position()
+            if self.stopped or point is None or max(abs(point[0] - x), abs(point[1] - y)) > 5:
+                return False
+            if not adapter.wheel_tick(dy):
+                return False
+            self.sleep(.075)
+        return True
+
     def scroll(
         self,
         x: int,

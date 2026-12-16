@@ -1655,6 +1655,10 @@ class Win32ForegroundInput(ForegroundInput):
             self.buttons.discard(button)
             raise NavigationError("鼠标动作输入失败。")
 
+    def wheel_tick(self, delta: int) -> bool:
+        """Send only MOUSEEVENTF_WHEEL so the pointer stays over the hovered map."""
+        return self.poll_input_focus() and send_mouse(self.user32, 0x0800, data=delta)
+
     def _relative_move_fallback(self, dx: int, dy: int) -> bool:
         return send_mouse(self.user32, 0x0001, dx=dx, dy=dy)
 

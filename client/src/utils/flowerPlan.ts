@@ -19,7 +19,7 @@ export const FLOWER_PLAN_KEY = 'maapetit-flower-plan-v1';
 export const CUSTOM_GARDEN_MIN_SIZE = 3;
 export const CUSTOM_GARDEN_MAX_SIZE = 16;
 export const MAX_MAX_FLOWER_COUNT = 300;
-export const MAX_PLACEMENT_SIDE = 13;
+export const MAX_PLACEMENT_SIDE = 15;
 
 export function exceedsPlacementLimit(rows: number, cols: number) {
   return rows > MAX_PLACEMENT_SIDE || cols > MAX_PLACEMENT_SIDE;
