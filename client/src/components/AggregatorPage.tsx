@@ -10,15 +10,31 @@ import { useIsMobile, useMediaQuery } from '@/hooks/useIsMobile';
 import { MobileNavTrigger } from './shell/MobileNavTrigger';
 import { MobileSheet } from './shell/MobileSheet';
 import { aggregatorFetch, aggregatorMutate, aggregatorWindowKey, getAggregatorClientToken, getAggregatorIdentity, getAggregatorIdentityStore, getAggregatorOwnerTokens, setAggregatorOwnerToken, getHiddenConsignmentIds, setConsignmentHidden, parseCropsData, type CropPrice } from '@/services/aggregatorService';
-import type { AggregatorChannel, AggregatorFetchRequest, AggregatorItem, AggregatorMutateRequest, WantedOffersData } from '@/types/aggregator';
+import type { AggregatorChannel, AggregatorFetchRequest, AggregatorFetchResponse, AggregatorItem, AggregatorListData, AggregatorMutateRequest, WantedOffersData } from '@/types/aggregator';
 import { AGGREGATOR_CHANNELS, CHANNEL_ENDPOINT_MAP, CHANNEL_OWNER_ENDPOINT, CHANNEL_SITE_URLS, FEATURED_FLOWER_TYPES, PAGE_SIZE_OPTIONS, buildAggregatorPageView, isLocalSearchChannel, formatCountdownHMS, formatItemTimestamp, getItemAuthorName, getItemAuthorUid, getItemStarCode, getItemLikes, getItemOfferCount, getItemDisplayPrice, nextChannelResetMs, loadSavedViewMode, saveViewMode, copyTextToClipboard, openExternalUrl, getMyWantedOfferIds, setMyWantedOfferId, validateIdentityInput, type AggregatorViewMode, type LocalItemOrder } from './aggregator/aggregatorUtils';
 import { AggregatorDialog, Field, inputClass, buttonClass, primaryClass } from './aggregator/AggregatorDialog';
 import { IdentityDialog, IdentityFields, IdentitySwitcher, PublishDialog } from './aggregator/AggregatorForms';
 import { MyPostsDialog } from './aggregator/MyPostsDialog';
-import { LOCAL_SEARCH_PAGE_LIMIT, useAggregatorFeed, responseBelongsToWindow } from './aggregator/useAggregatorFeed';
+import { LOCAL_SEARCH_MAX_PAGES, LOCAL_SEARCH_PAGE_LIMIT, SHOP_FILTER_MAX_PAGES, useAggregatorFeed, responseBelongsToWindow } from './aggregator/useAggregatorFeed';
 import { resolveAggregatorItemIcons } from './aggregator/aggregatorIcons';
 import { AggregatorItemVisual } from './aggregator/AggregatorItemVisual';
-import { catalogTagLabel, marketItemName } from './aggregator/aggregatorLocale';
+import { catalogAttributeLabel, catalogTagLabel, marketItemName } from './aggregator/aggregatorLocale';
+import { AggregatorShopFilterBar } from './aggregator/AggregatorShopFilterBar';
+import {
+  clearShopFilterGroup,
+  collectAggregatorShopFacets,
+  CORE_SHOP_CATEGORIES,
+  EMPTY_SHOP_FACETS,
+  EMPTY_SHOP_FILTERS,
+  extractShopItemMetadata,
+  formatShopClassificationBadge,
+  hasActiveShopFilters,
+  removeShopFilterChip,
+  SHOP_COLOR_SWATCHES,
+  toggleShopFilterValue,
+  type AggregatorShopFilters,
+  type ShopFilterGroupKey,
+} from './aggregator/aggregatorShopFilters';
 import { isAggregatorFavorite, loadAggregatorFavorites, MAX_FAVORITES, toggleAggregatorFavorite } from './aggregator/aggregatorFavorites';
 import { aggregatorLikeKey, loadAggregatorLikes, optimisticAggregatorLikeCount, rollbackAggregatorLikeCount, saveAggregatorLikes, setAggregatorLikeState } from './aggregator/aggregatorLikes';
 import { AggregatorItemSubscriptionsPanel } from './aggregator/AggregatorItemSubscriptionsPanel';
@@ -82,6 +98,8 @@ export default function AggregatorPage() {
   const [channel, setChannel] = useState<AggregatorChannel>('shop'), [search, setSearch] = useState(''), [debounced, setDebounced] = useState('');
   const [serverSearchFallback, setServerSearchFallback] = useState(false);
   const [page, setPage] = useState(1), [limit, setLimit] = useState(24), [crop, setCrop] = useState(''), [flower, setFlower] = useState(''), [habitat, setHabitat] = useState(false), [order, setOrder] = useState<'asc' | 'desc'>('desc');
+  const [shopFilters, setShopFilters] = useState<AggregatorShopFilters>(EMPTY_SHOP_FILTERS);
+  const [shopFilterOpen, setShopFilterOpen] = useState(false);
   const [view, setView] = useState<AggregatorViewMode>(loadSavedViewMode), [hiddenIds, setHiddenIds] = useState(getHiddenConsignmentIds), [offerIds, setOfferIds] = useState(getMyWantedOfferIds);
   const initialPanel = useOptionalShell()?.aggregatorInitialPanel;
   const [favorites, setFavorites] = useState(loadAggregatorFavorites), [activePanel, setActivePanel] = useState<AggregatorPanel>(isDesktopRuntime && initialPanel ? initialPanel : 'channel');
@@ -117,9 +135,12 @@ export default function AggregatorPage() {
   const localPinyinSearch = isPinyinSearchQuery(debounced) && !serverSearchFallback;
   const hasServerSearch = ['shop', 'consignment', 'wanted'].includes(channel);
   const habitatLocalPinyin = channel === 'shop' && habitat && localPinyinSearch;
-  const localSearchPaginated = localSearchActive || habitatLocalPinyin;
+  const hasShopFilters = channel === 'shop' && hasActiveShopFilters(shopFilters);
+  const shopAggregatedFilter = channel === 'shop' && (hasShopFilters || shopFilterOpen);
+  const aggregateAllPages = localSearchActive || shopAggregatedFilter;
+  const localSearchPaginated = localSearchActive || habitatLocalPinyin || shopAggregatedFilter;
   const fetchPage = localSearchPaginated ? 1 : page;
-  const fetchLimit = localSearchActive ? LOCAL_SEARCH_PAGE_LIMIT : habitatLocalPinyin ? 50 : limit;
+  const fetchLimit = aggregateAllPages ? LOCAL_SEARCH_PAGE_LIMIT : habitatLocalPinyin ? 50 : limit;
   const sendServerSearch = hasServerSearch && !localPinyinSearch;
   const fetchSearch = sendServerSearch ? debounced : '';
   const query = useMemo<AggregatorFetchRequest>(() => ({
@@ -131,29 +152,103 @@ export default function AggregatorPage() {
     ...(channel === 'vegetable_price' ? { crop, sort: 'price' as const, order } : {}),
     ...(channel === 'featured_flower' ? { flower } : {}),
   }), [channel, fetchPage, fetchLimit, sendServerSearch, fetchSearch, habitat, crop, order, flower]);
-  const feed = useAggregatorFeed(query, { aggregateAllPages: localSearchActive });
-  const response = feed.response && feed.responseMatchesRequest !== false && feed.response.endpoint === query.endpoint && (!localSearchActive || feed.aggregated === true) && responseBelongsToWindow(feed.response, feed.now) ? feed.response : null;
+  const feed = useAggregatorFeed(query, {
+    aggregateAllPages,
+    maxPages: localSearchActive ? LOCAL_SEARCH_MAX_PAGES : SHOP_FILTER_MAX_PAGES,
+    preserveSearch: shopAggregatedFilter && sendServerSearch,
+  });
+  const response = feed.response && feed.responseMatchesRequest !== false && feed.response.endpoint === query.endpoint && (!aggregateAllPages || feed.aggregated === true) && responseBelongsToWindow(feed.response, feed.now) ? feed.response : null;
+  const shopScopeKey = `${channel}|${debounced}|${habitat ? '1' : '0'}`;
+  const [shopSnapshot, setShopSnapshot] = useState<{
+    scopeKey: string;
+    response: AggregatorFetchResponse<AggregatorListData> | null;
+    items: AggregatorItem[];
+    aggregated: boolean;
+  }>({ scopeKey: '', response: null, items: [], aggregated: false });
+  const keepShopDisplayDuringScan = channel === 'shop'
+    && !response
+    && !hasShopFilters
+    && !feed.error
+    && !feed.reset
+    && shopSnapshot.scopeKey === shopScopeKey
+    && shopSnapshot.response !== null
+    && responseBelongsToWindow(shopSnapshot.response, feed.now);
+  const displayResponse = response ?? (keepShopDisplayDuringScan ? shopSnapshot.response : null);
+  const effectiveLocalSearchPaginated = keepShopDisplayDuringScan ? shopSnapshot.aggregated : localSearchPaginated;
   const hiddenSet = useMemo(() => new Set(hiddenIds), [hiddenIds]);
   const clientSearch = localSearchActive ? (search.trim() || debounced) : localPinyinSearch ? debounced : '';
-  const { items, listings, total, totalPages, page: effectivePage } = useMemo(
-    () => buildAggregatorPageView(channel, response, {
+  const { baseItems, items, listings, total, totalPages, page: effectivePage } = useMemo(
+    () => buildAggregatorPageView(channel, displayResponse, {
       search: clientSearch,
+      shopFilters: channel === 'shop' ? shopFilters : undefined,
       hiddenConsignmentIds: hiddenSet,
       localOrder,
       page,
       limit,
-      localSearchPaginated,
+      localSearchPaginated: effectiveLocalSearchPaginated,
       now: feed.now,
     }),
-    [channel, response, clientSearch, hiddenSet, localOrder, page, limit, localSearchPaginated, feed.now],
+    [channel, displayResponse, clientSearch, shopFilters, hiddenSet, localOrder, page, limit, effectiveLocalSearchPaginated, feed.now],
   );
+  useEffect(() => {
+    if (channel !== 'shop') {
+      setShopSnapshot(prev => (prev.scopeKey === '' && prev.response === null && prev.items.length === 0
+        ? prev
+        : { scopeKey: '', response: null, items: [], aggregated: false }));
+      return;
+    }
+    if (response) {
+      setShopSnapshot({ scopeKey: shopScopeKey, response, items: baseItems, aggregated: Boolean(feed.aggregated) });
+    } else {
+      setShopSnapshot(prev => (prev.scopeKey === shopScopeKey
+        ? prev
+        : { scopeKey: shopScopeKey, response: null, items: [], aggregated: false }));
+    }
+  }, [channel, shopScopeKey, response, baseItems, feed.aggregated]);
+  const facetSourceItems = channel === 'shop'
+    ? (response ? baseItems : shopSnapshot.scopeKey === shopScopeKey ? shopSnapshot.items : [])
+    : [];
+  const pruneSourceItems = channel === 'shop' && response && (!shopAggregatedFilter || feed.aggregated)
+    ? baseItems
+    : [];
+  const shopFacets = useMemo(
+    () => (channel === 'shop'
+      ? collectAggregatorShopFacets(facetSourceItems, shopFilters, {
+        defaultCategories: !debounced && !habitat && !(response && feed.aggregated) ? CORE_SHOP_CATEGORIES : undefined,
+      })
+      : EMPTY_SHOP_FACETS),
+    [channel, facetSourceItems, shopFilters, debounced, habitat, response, feed.aggregated],
+  );
+  const shopScannedCount = response?.data.items?.length ?? 0;
+  const shopUpstreamTotal = Number(response?.data.pagination?.upstreamTotal ?? response?.data.pagination?.total ?? shopScannedCount);
+  const toggleShopFilter = (group: ShopFilterGroupKey, value: string) => {
+    const normalized = value.trim();
+    if (!normalized) return;
+    if (group === 'categories' && !shopFilters.categories.includes(normalized)) {
+      setShopFilterOpen(true);
+    }
+    setShopFilters(current => toggleShopFilterValue(current, group, normalized, pruneSourceItems));
+    setPage(1);
+  };
+  const clearShopGroup = (group: ShopFilterGroupKey) => {
+    setShopFilters(current => clearShopFilterGroup(current, group, pruneSourceItems));
+    setPage(1);
+  };
+  const removeShopChip = (group: ShopFilterGroupKey, value: string) => {
+    setShopFilters(current => removeShopFilterChip(current, group, value, pruneSourceItems));
+    setPage(1);
+  };
+  const clearShopFiltersOnly = () => {
+    setShopFilters(EMPTY_SHOP_FILTERS);
+    setPage(1);
+  };
   useEffect(() => { if (response && page > totalPages) setPage(totalPages); }, [response, page, totalPages]);
   const owners = getAggregatorOwnerTokens(CHANNEL_OWNER_ENDPOINT[channel], feed.now);
   const cooldown = Math.max(0, Math.ceil(((response?.cooldownUntil ?? 0) - feed.now) / 1000));
   const nextReset = nextChannelResetMs(channel, feed.now);
   const switchChannel = (next: AggregatorChannel) => {
     if (next === channel) { setActivePanel('channel'); return; }
-    cancelSearchDebounce(); setChannel(next); setActivePanel('channel'); setPage(1); setSearch(''); setDebounced(''); setServerSearchFallback(false); setCrop(''); setFlower(''); setLocalOrder('recent'); setOverlay(null);
+    cancelSearchDebounce(); setChannel(next); setActivePanel('channel'); setPage(1); setSearch(''); setDebounced(''); setServerSearchFallback(false); setCrop(''); setFlower(''); setShopFilters(EMPTY_SHOP_FILTERS); setShopFilterOpen(false); setLocalOrder('recent'); setOverlay(null);
   };
   const updateSearch = (value: string) => { setSearch(value); setServerSearchFallback(false); if (localSearchActive) setPage(1); };
   useEffect(() => {
@@ -195,7 +290,7 @@ export default function AggregatorPage() {
     }));
   };
   const searchFavoriteInShop = (itemName: string) => {
-    cancelSearchDebounce(); setChannel('shop'); setActivePanel('channel'); setPage(1); setSearch(itemName); setDebounced(itemName); setServerSearchFallback(false); setCrop(''); setFlower(''); setHabitat(false); setLocalOrder('recent');
+    cancelSearchDebounce(); setChannel('shop'); setActivePanel('channel'); setPage(1); setSearch(itemName); setDebounced(itemName); setServerSearchFallback(false); setCrop(''); setFlower(''); setHabitat(false); setShopFilters(EMPTY_SHOP_FILTERS); setShopFilterOpen(false); setLocalOrder('recent');
   };
   const activateTabAt = (index: number) => {
     const favoritesIndex = AGGREGATOR_CHANNELS.length;
@@ -348,6 +443,16 @@ export default function AggregatorPage() {
     const note = meaningfulNote(item);
     const displayPrice = channel !== 'vegetable_price' ? getItemDisplayPrice(item) : null;
     const shopTags = channel === 'shop' ? [item.catalog_category, item.catalog_quality].filter(Boolean) : [];
+    const shopMeta = channel === 'shop' ? extractShopItemMetadata(item) : null;
+    const classificationParts = shopMeta ? formatShopClassificationBadge(shopMeta) : [];
+    const classificationText = shopMeta && classificationParts.length > 0
+      ? classificationParts
+        .map((part, idx) => catalogAttributeLabel(idx === 0 && shopMeta.subcategory ? 'subcategories' : 'itemTypes', part, t))
+        .join(' · ')
+      : '';
+    const hasShopAttrs = Boolean(
+      shopMeta && (shopMeta.colors.length > 0 || shopMeta.materials.length > 0 || shopMeta.styles.length > 0),
+    );
     return <>
       {crops && <div className="flex flex-wrap items-center gap-[5px] min-w-0">{crops.map(price => {
         const singleCard = mode === 'card' && crops.length === 1;
@@ -357,7 +462,56 @@ export default function AggregatorPage() {
         {displayPrice !== null && <span className="inline-flex items-center gap-1 h-6 px-2 rounded-[4px] border border-[var(--mp-selected-border)] bg-[var(--mp-accent-soft)] text-[11.5px] tabular-nums"><span className="text-text-secondary">{t('aggregator.price')}</span><strong className="text-[13px] font-bold text-accent">{displayPrice}</strong><span className="text-[11px] text-text-muted">{t('aggregator.currency')}</span></span>}
         <span className="inline-flex items-center gap-1 h-6 px-2 rounded-[4px] border border-border bg-bg-canvas text-[11.5px] text-text-secondary tabular-nums">{t('aggregator.quantity')}: <strong className="font-semibold text-text-primary">{String(item.item_count ?? 1)}</strong></span>
         {shopTags.map((tag, index) => <span key={index} className="inline-flex items-center h-6 rounded-[4px] border border-border bg-bg-canvas px-2 text-[11.5px] text-text-secondary">{catalogTagLabel(String(tag), t)}</span>)}
+        {classificationText && <span className="inline-flex items-center h-6 rounded-[4px] border border-border bg-bg-canvas px-2 text-[11.5px] text-text-secondary">{classificationText}</span>}
       </div>}
+      {hasShopAttrs && shopMeta && (
+        <div data-shop-item-attrs="true" className="flex flex-wrap items-center gap-1 min-w-0">
+          {shopMeta.colors.map(color => {
+            const active = shopFilters.colors.includes(color);
+            const swatch = SHOP_COLOR_SWATCHES[color];
+            return (
+              <button
+                key={`c:${color}`}
+                type="button"
+                aria-pressed={active}
+                onClick={() => toggleShopFilter('colors', color)}
+                className={`inline-flex items-center gap-1 h-5 px-1.5 rounded-[4px] border text-[11px] transition-colors cursor-pointer ${active ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-medium' : 'border-border/80 bg-bg-canvas text-text-muted hover:text-text-primary hover:border-border-strong'}`}
+              >
+                {swatch && <span aria-hidden="true" className={`w-2 h-2 rounded-full shrink-0 ${color === '白色' || color === '银色' ? 'ring-1 ring-border-strong' : 'ring-1 ring-black/15 dark:ring-white/20'}`} style={{ background: swatch }} />}
+                <span>{catalogAttributeLabel('colors', color, t)}</span>
+              </button>
+            );
+          })}
+          {shopMeta.materials.map(material => {
+            const active = shopFilters.materials.includes(material);
+            return (
+              <button
+                key={`m:${material}`}
+                type="button"
+                aria-pressed={active}
+                onClick={() => toggleShopFilter('materials', material)}
+                className={`inline-flex items-center h-5 px-1.5 rounded-[4px] border text-[11px] transition-colors cursor-pointer ${active ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-medium' : 'border-border/80 bg-bg-canvas text-text-muted hover:text-text-primary hover:border-border-strong'}`}
+              >
+                {catalogAttributeLabel('materials', material, t)}
+              </button>
+            );
+          })}
+          {shopMeta.styles.map(style => {
+            const active = shopFilters.styles.includes(style);
+            return (
+              <button
+                key={`s:${style}`}
+                type="button"
+                aria-pressed={active}
+                onClick={() => toggleShopFilter('styles', style)}
+                className={`inline-flex items-center h-5 px-1.5 rounded-[4px] border text-[11px] transition-colors cursor-pointer ${active ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-medium' : 'border-border/80 bg-bg-canvas text-text-muted hover:text-text-primary hover:border-border-strong'}`}
+              >
+                {catalogAttributeLabel('styles', style, t)}
+              </button>
+            );
+          })}
+        </div>
+      )}
       {note && <p className="text-xs leading-relaxed text-text-muted whitespace-pre-wrap break-words line-clamp-2 lg:line-clamp-3" title={note}>{note}</p>}
     </>;
   };
@@ -384,8 +538,8 @@ export default function AggregatorPage() {
   const listingActions = (records: AggregatorItem[], showCompletedInline = true) => channel === 'vegetable_price'
     ? <div className="space-y-1.5">{records.map((record, index) => <div key={String(record.id)} data-vegetable-record={String(record.id)} className={`flex flex-wrap items-center justify-between gap-1.5 ${index > 0 ? 'pt-1.5 border-t border-dashed border-border/70' : ''}`}>{records.length > 1 && <span className="text-xs font-medium text-text-secondary truncate max-w-[140px]">{parseCropsData(record.crops_data).map(price => localName(price.crop)).join(' / ') || String(record.related_name ?? record.title ?? '')}</span>}{itemActions(record, showCompletedInline)}</div>)}</div>
     : itemActions(records[0], showCompletedInline);
-  const clearAllFilters = () => { applySearchImmediate(''); setServerSearchFallback(false); setCrop(''); setFlower(''); setHabitat(false); };
-  const hasActiveFilters = Boolean(search.trim() || debounced.trim() || crop || flower || habitat);
+  const clearAllFilters = () => { applySearchImmediate(''); setServerSearchFallback(false); setCrop(''); setFlower(''); setHabitat(false); setShopFilters(EMPTY_SHOP_FILTERS); };
+  const hasActiveFilters = Boolean(search.trim() || debounced.trim() || crop || flower || habitat || hasShopFilters);
 
   return <section className="aggregator-surface flex-1 min-h-0 flex flex-col w-full bg-bg-canvas text-text-primary overflow-hidden" aria-label={t('aggregator.tabTitle')} data-testid="aggregator-page">
     <header className="mp-page-header">
@@ -520,6 +674,25 @@ export default function AggregatorPage() {
       </div>
       )}
 
+      {channel === 'shop' && (
+        <AggregatorShopFilterBar
+          filters={shopFilters}
+          facets={shopFacets}
+          expanded={shopFilterOpen}
+          isMobile={isMobile}
+          loading={shopAggregatedFilter && (feed.loading || !feed.aggregated)}
+          aggregated={Boolean(response && feed.aggregated)}
+          scannedCount={shopScannedCount}
+          upstreamTotal={shopUpstreamTotal}
+          matchedCount={total}
+          onToggleExpanded={() => setShopFilterOpen(open => !open)}
+          onToggleTag={toggleShopFilter}
+          onClearGroup={clearShopGroup}
+          onRemoveChip={removeShopChip}
+          onClearAll={clearShopFiltersOnly}
+        />
+      )}
+
       {localPinyinSearch && !localSearchActive && <div role="note" className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-[8px] border border-border bg-bg-elevated text-xs text-text-secondary">
         <span>{habitatLocalPinyin ? t('aggregator.pinyinSearchHabitatHint') : t('aggregator.pinyinSearchPageHint')}</span>
         {hasServerSearch && !habitatLocalPinyin && <button type="button" className="mp-btn mp-btn-sm mp-btn-ghost shrink-0" onClick={() => { setPage(1); setServerSearchFallback(true); }}>{t('aggregator.searchTextFallback')}</button>}
@@ -552,7 +725,7 @@ export default function AggregatorPage() {
         </div>
       )}
 
-      {(feed.loading || (localSearchActive && !feed.aggregated && !feed.error && !feed.reset)) && !response ? <div className="grid grid-cols-[repeat(auto-fill,minmax(min(285px,100%),1fr))] gap-4 content-start items-stretch" aria-label={t('common.loading')}>{Array.from({ length: 9 }, (_, i) => <div key={i} className="mp-card !rounded-[10px] py-3.5 px-4 h-44 animate-pulse space-y-3"><div className="h-4 w-2/3 rounded bg-bg-panel" /><div className="h-7 rounded bg-bg-panel" /><div className="h-3 w-1/2 rounded bg-bg-panel" /><div className="h-6 w-1/3 rounded bg-bg-panel" /></div>)}</div>
+      {(feed.loading || (aggregateAllPages && !feed.aggregated && !feed.error && !feed.reset)) && !displayResponse ? <div className="grid grid-cols-[repeat(auto-fill,minmax(min(285px,100%),1fr))] gap-4 content-start items-stretch" aria-label={t('common.loading')}>{Array.from({ length: 9 }, (_, i) => <div key={i} className="mp-card !rounded-[10px] py-3.5 px-4 h-44 animate-pulse space-y-3"><div className="h-4 w-2/3 rounded bg-bg-panel" /><div className="h-7 rounded bg-bg-panel" /><div className="h-3 w-1/2 rounded bg-bg-panel" /><div className="h-6 w-1/3 rounded bg-bg-panel" /></div>)}</div>
         : !items.length ? (
           feed.error && !response ? (
             <section className="flex-1 min-h-56 rounded-[8px] border border-dashed border-error/40 bg-bg-elevated flex flex-col items-center justify-center text-center gap-3 p-8">

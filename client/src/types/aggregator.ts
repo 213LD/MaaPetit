@@ -23,12 +23,16 @@ export interface AggregatorCacheStatus {
   backoffUntil: number | null; totalUpstreamRequests: number;
   totalCacheHits: number; totalNotModifiedHits: number;
 }
-export interface AggregatorPagination { page: number; limit: number; total: number; totalPages?: number }
+export interface AggregatorPagination { page: number; limit: number; total: number; totalPages?: number; upstreamTotal?: number }
 /** Unknown upstream columns remain optional; UI should use guarded fallbacks. */
 export interface AggregatorItem {
   id: string | number; star_code?: string; author_name?: string; author_uid?: string;
   item_name?: string; item_count?: number; price?: number | string | null; notes?: string | null;
-  catalog_price?: number | string | null; catalog_category?: string | null; catalog_quality?: string | null;
+  catalog_price?: number | string | null; catalog_category?: string | null;
+  catalog_subcategory?: string | null; catalog_item_type?: string | null;
+  catalog_style?: string | null; catalog_color?: string | null; catalog_colors?: string | null;
+  catalog_material?: string | null; catalog_materials?: string | null;
+  catalog_set?: string | null; catalog_quality?: string | null;
   description?: string; crops_data?: string; related_name?: string; related_value?: string | number;
   flower?: string; created_at?: string; published_at?: string;
   [key: string]: unknown;

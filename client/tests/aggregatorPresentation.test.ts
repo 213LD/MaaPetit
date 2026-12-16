@@ -59,6 +59,33 @@ describe('F-02 catalog price and metadata', () => {
     expect(getItemDisplayPrice({ id: 1, price: '100', catalog_price: 540 })).toBe(100);
     for (const item of [{ id: 1 }, { id: 1, price: null }, { id: 1, price: '' }, { id: 1, price: ' ' }, { id: 1, price: 'NaN' }]) expect(getItemDisplayPrice(item)).toBeNull();
   });
+  it('renders the shop multi-condition filter bar and item attribute chips only on the shop channel', () => {
+    fixture.channel = 'shop';
+    fixture.response = response('shop_items', [{
+      id: 'item-1',
+      item_name: '冬日雪宴发饰',
+      catalog_category: '服饰',
+      catalog_subcategory: '饰品',
+      catalog_item_type: '头饰',
+      catalog_colors: '|蓝色|粉色|',
+      catalog_materials: '|布艺|',
+      catalog_style: '浪漫',
+      catalog_quality: '紫色',
+    }]);
+    const shopHtml = renderToStaticMarkup(createElement(AggregatorPage));
+    expect(shopHtml).toContain('data-testid="aggregator-shop-filter-bar"');
+    expect(shopHtml).toContain('aggregator.catalogCategory.clothing');
+    expect(shopHtml).toContain('data-shop-item-attrs="true"');
+    expect(shopHtml).toContain('aggregator.catalogColor.blue');
+    expect(shopHtml).toContain('aggregator.catalogColor.pink');
+    expect(shopHtml).toContain('aggregator.catalogMaterial.fabric');
+    expect(shopHtml).toContain('aggregator.catalogStyle.romantic');
+
+    fixture.channel = 'wanted';
+    fixture.response = response('wanted_items', [{ id: 'w-1', item_name: '求购木材' }]);
+    const wantedHtml = renderToStaticMarkup(createElement(AggregatorPage));
+    expect(wantedHtml).not.toContain('data-testid="aggregator-shop-filter-bar"');
+  });
 });
 describe('F-03 player grouping retains all original interactions', () => {
   const rows = [{ id: 'a', author_uid: '123456789', star_code: 'AB12CD34', crops_data: '小麦:24', likes: 2 }, { id: 'b', author_uid: '123456789', star_code: 'AB12CD34', crops_data: '辣椒:19', likes: 3 }, { id: 'c', star_code: 'CD34EF56', crops_data: '水稻:6' }];

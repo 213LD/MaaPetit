@@ -23,6 +23,11 @@ import type {
 } from '@/types/aggregator';
 import { isTauri } from '@/utils/paths';
 import { matchesPinyinQuery } from '@/utils/pinyinSearch';
+import {
+  filterAggregatorShopItems,
+  hasActiveShopFilters,
+  type AggregatorShopFilters,
+} from './aggregatorShopFilters';
 
 /** Price listings store their crop names separately from other aggregator items. */
 export function getVegetableReportTarget(item: AggregatorItem, fallback: string): string {
@@ -275,6 +280,7 @@ export interface AggregatorListing {
 }
 
 export interface AggregatorPageView {
+  baseItems: AggregatorItem[];
   items: AggregatorItem[];
   listings: AggregatorListing[];
   total: number;
@@ -320,6 +326,13 @@ export function filterClientItems(
         getItemAuthorName(item),
         getItemAuthorUid(item),
         typeof item.catalog_category === 'string' ? item.catalog_category : '',
+        typeof item.catalog_subcategory === 'string' ? item.catalog_subcategory : '',
+        typeof item.catalog_item_type === 'string' ? item.catalog_item_type : '',
+        typeof item.catalog_style === 'string' ? item.catalog_style : '',
+        typeof item.catalog_colors === 'string' ? item.catalog_colors : '',
+        typeof item.catalog_color === 'string' ? item.catalog_color : '',
+        typeof item.catalog_materials === 'string' ? item.catalog_materials : '',
+        typeof item.catalog_material === 'string' ? item.catalog_material : '',
         typeof item.catalog_quality === 'string' ? item.catalog_quality : '',
         typeof item.flower === 'string' ? item.flower : '',
         typeof item.crops_data === 'string' ? item.crops_data : '',
@@ -347,6 +360,7 @@ export function buildAggregatorPageView(
   response: AggregatorFetchResponse<AggregatorListData> | null,
   options: {
     search?: string;
+    shopFilters?: AggregatorShopFilters;
     hiddenConsignmentIds?: ReadonlySet<string>;
     localOrder: LocalItemOrder;
     page: number;
@@ -357,11 +371,14 @@ export function buildAggregatorPageView(
 ): AggregatorPageView {
   const safeLimit = Math.max(1, Math.trunc(options.limit) || 24);
   const rawItems = response?.data.items ?? [];
-  const filteredItems = filterClientItems(channel, rawItems, {
+  const baseItems = filterClientItems(channel, rawItems, {
     search: options.search,
     hiddenConsignmentIds: options.hiddenConsignmentIds,
     now: options.now,
   });
+  const filteredItems = channel === 'shop' && options.shopFilters && hasActiveShopFilters(options.shopFilters)
+    ? filterAggregatorShopItems(baseItems, options.shopFilters)
+    : baseItems;
   const orderedItems = channel === 'vegetable_price'
     ? filteredItems
     : sortClientItems(filteredItems, options.localOrder);
@@ -385,6 +402,7 @@ export function buildAggregatorPageView(
     const start = (page - 1) * safeLimit;
     const listings = allListings.slice(start, start + safeLimit);
     return {
+      baseItems,
       items: listings.flatMap((entry) => entry.records),
       listings,
       total: orderedItems.length,
@@ -397,6 +415,7 @@ export function buildAggregatorPageView(
   const totalPages = Math.max(1, Math.ceil(total / safeLimit));
   const page = Math.max(1, Math.min(Math.trunc(options.page) || 1, totalPages));
   return {
+    baseItems,
     items: orderedItems,
     listings: allListings,
     total,

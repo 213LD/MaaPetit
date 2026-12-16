@@ -283,4 +283,55 @@ describe('#261 cross-page aggregation for local-search channels', () => {
     expect(feed.response).toBeNull();
     expect(feed.aggregated).toBe(false);
   });
+
+  it('respects maxPages cap and preserves search query when preserveSearch is enabled for shop filtering', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(Date.parse('2026-12-16T10:00:00+08:00'));
+    vi.stubGlobal('window', { setTimeout, clearTimeout, setInterval, clearInterval });
+    vi.stubGlobal('document', { visibilityState: 'visible', addEventListener: vi.fn(), removeEventListener: vi.fn() });
+
+    network.fetch.mockImplementation(async (req: AggregatorFetchRequest) => {
+      const p = req.page ?? 1;
+      return {
+        endpoint: req.endpoint,
+        cacheKey: `${req.endpoint}:${p}`,
+        source: 'network_fresh',
+        stale: false,
+        degradedReason: null,
+        fetchedAt: Date.now(),
+        expiresAt: Date.now() + 120_000,
+        cooldownUntil: 0,
+        etag: null,
+        upstreamStatus: 200,
+        windowKey: aggregatorWindowKey(req.endpoint),
+        data: {
+          items: [{ id: `s-${p}`, item_name: `冬日发饰-${p}`, catalog_category: '服饰' }],
+          pagination: { page: p, limit: 50, total: 1000, totalPages: 20 },
+        },
+      } as AggregatorFetchResponse<AggregatorListData>;
+    });
+    network.clear.mockResolvedValue({});
+    network.status.mockResolvedValue({});
+
+    const request: AggregatorFetchRequest = { endpoint: 'shop_items', page: 1, limit: LOCAL_SEARCH_PAGE_LIMIT, search: '冬日' };
+    let feed!: ReturnType<typeof useAggregatorFeed>;
+    harness.render = () => {
+      harness.begin();
+      feed = useAggregatorFeed(request, { aggregateAllPages: true, maxPages: 3, preserveSearch: true });
+      harness.flush();
+    };
+
+    harness.render();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const shopCalls = network.fetch.mock.calls.filter(c => c[0].endpoint === 'shop_items');
+    expect(shopCalls.map(c => ({ page: c[0].page, search: c[0].search }))).toEqual([
+      { page: 1, search: '冬日' },
+      { page: 2, search: '冬日' },
+      { page: 3, search: '冬日' },
+    ]);
+    expect(feed.aggregated).toBe(true);
+    expect(feed.response?.data.items.map(i => i.id)).toEqual(['s-1', 's-2', 's-3']);
+    expect(feed.response?.data.pagination.upstreamTotal).toBe(1000);
+  });
 });

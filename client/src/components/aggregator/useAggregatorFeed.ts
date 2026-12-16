@@ -5,10 +5,15 @@ import { scheduleResetReload } from './resetScheduler';
 
 export const LOCAL_SEARCH_PAGE_LIMIT = 50;
 export const LOCAL_SEARCH_MAX_PAGES = 20;
+export const SHOP_FILTER_MAX_PAGES = 6;
 
 export interface UseAggregatorFeedOptions {
-  /** Aggregate all upstream pages (using cached page size 50) for client-side search & re-pagination. */
+  /** Aggregate upstream pages (using cached page size 50) for client-side search/filtering & re-pagination. */
   aggregateAllPages?: boolean;
+  /** Upper bound on upstream pages scanned when `aggregateAllPages` is enabled. */
+  maxPages?: number;
+  /** Keep `request.search` when scanning pages (for server-searchable endpoints combined with client filters). */
+  preserveSearch?: boolean;
 }
 
 export function responseBelongsToWindow(response: AggregatorFetchResponse, now: number) {
@@ -19,8 +24,12 @@ async function fetchAggregatedPages(
   request: AggregatorFetchRequest,
   forceRefresh: boolean,
   isCancelled: () => boolean,
+  maxPages: number,
+  preserveSearch: boolean,
 ): Promise<AggregatorFetchResponse<AggregatorListData> | null> {
-  const { page: _ignoredPage, limit: _ignoredLimit, search: _ignoredSearch, ...base } = request;
+  const safeMaxPages = Math.max(1, Math.trunc(maxPages) || LOCAL_SEARCH_MAX_PAGES);
+  const { page: _ignoredPage, limit: _ignoredLimit, search: requestSearch, ...rest } = request;
+  const base = preserveSearch && requestSearch ? { ...rest, search: requestSearch } : rest;
   const first = await aggregatorFetch<AggregatorListData>({
     ...base,
     page: 1,
@@ -44,7 +53,7 @@ async function fetchAggregatedPages(
       ? Math.ceil(reportedTotal / effectivePageSize)
       : 1;
   let targetPages = Math.min(
-    LOCAL_SEARCH_MAX_PAGES,
+    safeMaxPages,
     Math.max(1, inferredPages, first.data?.hasMore ? 2 : 1),
   );
 
@@ -81,13 +90,13 @@ async function fetchAggregatedPages(
     const nextReportedLimit = Number(next.data?.pagination?.limit ?? 0);
     const nextPageSize = nextReportedLimit > 0 ? nextReportedLimit : effectivePageSize;
     if (nextReportedPages > targetPages) {
-      targetPages = Math.min(LOCAL_SEARCH_MAX_PAGES, nextReportedPages);
+      targetPages = Math.min(safeMaxPages, nextReportedPages);
     } else if (nextReportedTotal > 0) {
       const pagesFromTotal = Math.ceil(nextReportedTotal / nextPageSize);
       if (pagesFromTotal > targetPages) {
-        targetPages = Math.min(LOCAL_SEARCH_MAX_PAGES, pagesFromTotal);
+        targetPages = Math.min(safeMaxPages, pagesFromTotal);
       }
-    } else if (next.data?.hasMore && currentPage === targetPages && targetPages < LOCAL_SEARCH_MAX_PAGES) {
+    } else if (next.data?.hasMore && currentPage === targetPages && targetPages < safeMaxPages) {
       targetPages = currentPage + 1;
     }
 
@@ -121,6 +130,7 @@ async function fetchAggregatedPages(
         limit: LOCAL_SEARCH_PAGE_LIMIT,
         total: items.length,
         totalPages: 1,
+        upstreamTotal: Number.isFinite(reportedTotal) ? Math.max(items.length, reportedTotal) : items.length,
       },
     },
   };
@@ -128,10 +138,12 @@ async function fetchAggregatedPages(
 
 export function useAggregatorFeed(request: AggregatorFetchRequest, options: UseAggregatorFeedOptions = {}) {
   const aggregateAllPages = Boolean(options.aggregateAllPages);
+  const maxPages = options.maxPages ?? LOCAL_SEARCH_MAX_PAGES;
+  const preserveSearch = Boolean(options.preserveSearch);
   const [response, setResponse] = useState<AggregatorFetchResponse<AggregatorListData> | null>(null);
   const [responseAggregated, setResponseAggregated] = useState(false);
   const [responseRequestKey, setResponseRequestKey] = useState('');
-  const requestKey = JSON.stringify({ request, aggregateAllPages });
+  const requestKey = JSON.stringify({ request, aggregateAllPages, maxPages, preserveSearch });
   const [loading, setLoading] = useState(true), [error, setError] = useState(''), [reset, setReset] = useState(false);
   const [now, setNow] = useState(Date.now()), [visible, setVisible] = useState(() => document.visibilityState !== 'hidden');
   const [status, setStatus] = useState<AggregatorCacheStatus | null>(null), [crops, setCrops] = useState<string[]>([]);
@@ -145,6 +157,8 @@ export function useAggregatorFeed(request: AggregatorFetchRequest, options: UseA
   current.current = response;
   const latestRequest = useRef(request); latestRequest.current = request;
   const latestAggregate = useRef(aggregateAllPages); latestAggregate.current = aggregateAllPages;
+  const latestMaxPages = useRef(maxPages); latestMaxPages.current = maxPages;
+  const latestPreserveSearch = useRef(preserveSearch); latestPreserveSearch.current = preserveSearch;
   useEffect(() => { alive.current = true; return () => { alive.current = false; sequence.current++; }; }, []);
   useEffect(() => {
     if (lastMetadataEndpoint.current !== request.endpoint) {
@@ -164,12 +178,27 @@ export function useAggregatorFeed(request: AggregatorFetchRequest, options: UseA
     return () => { cancelled = true; };
   }, [request.endpoint, visible, metadataReset]);
   const load = useCallback(async (forceRefresh = false) => {
-    if (!alive.current || latestRequest.current !== request || latestAggregate.current !== aggregateAllPages || document.visibilityState === 'hidden' || pendingReset.current?.endpoint === request.endpoint) return;
+    if (
+      !alive.current
+      || latestRequest.current !== request
+      || latestAggregate.current !== aggregateAllPages
+      || latestMaxPages.current !== maxPages
+      || latestPreserveSearch.current !== preserveSearch
+      || document.visibilityState === 'hidden'
+      || pendingReset.current?.endpoint === request.endpoint
+    ) return;
     const id = ++sequence.current; inFlight.current = true; setLoading(true); setError('');
-    const isCancelled = () => !alive.current || latestRequest.current !== request || latestAggregate.current !== aggregateAllPages || id !== sequence.current;
+    const isCancelled = () => (
+      !alive.current
+      || latestRequest.current !== request
+      || latestAggregate.current !== aggregateAllPages
+      || latestMaxPages.current !== maxPages
+      || latestPreserveSearch.current !== preserveSearch
+      || id !== sequence.current
+    );
     try {
       const r = aggregateAllPages
-        ? await fetchAggregatedPages(request, forceRefresh, isCancelled)
+        ? await fetchAggregatedPages(request, forceRefresh, isCancelled, maxPages, preserveSearch)
         : await aggregatorFetch<AggregatorListData>({ ...request, forceRefresh });
       if (!r || isCancelled() || !responseBelongsToWindow(r, Date.now())) return;
       setResponse(r); setResponseAggregated(aggregateAllPages); setResponseRequestKey(requestKey); setReset(false); resetEndpoint.current = null; current.current = r;
@@ -177,7 +206,7 @@ export function useAggregatorFeed(request: AggregatorFetchRequest, options: UseA
     } catch (cause) {
       if (alive.current && id === sequence.current) { setError(cause instanceof Error ? cause.message : String(cause)); }
     } finally { if (alive.current && id === sequence.current) { inFlight.current = false; setLoading(false); } }
-  }, [request, aggregateAllPages, requestKey]);
+  }, [request, aggregateAllPages, maxPages, preserveSearch, requestKey]);
   useEffect(() => {
     const visibility = () => { setVisible(document.visibilityState !== 'hidden'); setNow(Date.now()); };
     document.addEventListener('visibilitychange', visibility);
