@@ -26,7 +26,11 @@ from typing import Callable, Literal
 import numpy as np
 
 from maapetit.agent import debug_hud
-from maapetit.agent.cast_aim_calibration import CastAimGainStore
+from maapetit.agent.cast_aim_calibration import (
+    CAST_AIM_GAIN_MAX,
+    CAST_AIM_GAIN_MIN,
+    CastAimGainStore,
+)
 from maapetit.agent.cast_aim_local_gain import CastAimLocalGainTable
 from maapetit.agent.coastal_vision import (
     AimResult,
@@ -200,7 +204,7 @@ class _CastAimReticleServo:
                 return None
             candidate = self._gain_candidate.pop(axis, None)
             observed = sent / delta
-            if not 0.35 <= observed <= 12.0:
+            if not CAST_AIM_GAIN_MIN <= observed <= CAST_AIM_GAIN_MAX:
                 return None
             # Reject delayed input and travel clipped at the cast boundary independently
             # per axis. Retain the motion history for clamp detection.
@@ -224,7 +228,10 @@ class _CastAimReticleServo:
                 # corrections instead of requiring either to agree with that move.
                 scale = self._vertical_scale if axis else 1.0
                 normalized = observed * scale
-                if abs(sent) >= 120 and 0.5 <= normalized <= 10.0:
+                if (
+                    abs(sent) >= 120
+                    and CAST_AIM_GAIN_MIN <= normalized <= CAST_AIM_GAIN_MAX
+                ):
                     confirmed = self._tracker.confirm_correction_gain(axis, normalized)
                     if confirmed is not None:
                         # High ratios near the cast boundary can be transient. Once
@@ -248,7 +255,10 @@ class _CastAimReticleServo:
             self.gain_y = gy if gy is not None else self.gain_y
             self.calibrated = True
             self._tracker.record_reticle_gain(
-                self.gain_x, self.gain_y * self._vertical_scale, observed=(gx is not None, gy is not None),
+                self.gain_x,
+                self.gain_y * self._vertical_scale,
+                observed=(gx is not None, gy is not None),
+                max_gain=CAST_AIM_GAIN_MAX,
             )
 
     def response(self, ret: CastReticle) -> tuple[float, float, float] | None:
@@ -298,7 +308,15 @@ class _CastAimReticleServo:
         if motion_sample is None:
             return False
         sent_dx, sent_dy, drx, dry = motion_sample
-        return math.hypot(sent_dx, sent_dy) >= 90.0 and math.hypot(drx, dry) < 6.0
+        expected = math.hypot(
+            sent_dx / max(self.gain_x, 0.1),
+            sent_dy / max(self.gain_y, 0.1),
+        )
+        actual = math.hypot(drx, dry)
+        # At high sensitivity a small, legitimate correction can be only 2-5 px.
+        # Only call it clamped when this command should have moved much farther
+        # and the observed travel is clearly below that expectation.
+        return expected >= 6.0 and actual < expected * 0.5
 
     def has_motion_sample(self, ret: CastReticle) -> bool:
         return self._history.motion_sample(ret) is not None
@@ -1029,6 +1047,7 @@ def aim_and_cast_reticle_v2(
                     seed.x,
                     seed.y,
                     observed=(seed.observed_x, seed.observed_y),
+                    max_gain=CAST_AIM_GAIN_MAX,
                 )
                 runtime.log(f"独立瞄准已加载{seed.source}倍率：{active_tracker.reticle_gain}。", detail=True)
     local_query: Callable[[float, float], tuple[float, float] | None] | None = None
@@ -1070,5 +1089,5 @@ def aim_and_cast_reticle_v2(
             if result is None:
                 active_tracker.abort_aim_session()
             else:
-                active_tracker.finish_flick(runtime, result)
+                active_tracker.finish_flick(runtime, result, max_gain=CAST_AIM_GAIN_MAX)
     return result

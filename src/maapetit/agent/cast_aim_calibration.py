@@ -17,6 +17,11 @@ from maapetit.agent.flick_calibration import FlickCalibration
 from maapetit.paths import app_root
 
 CastAimMode = Literal["coastal", "pond"]
+# Mouse counts per reticle screen pixel depend on the player's DPI, in-game
+# sensitivity and display scaling. The legacy flick cache stays capped at 10,
+# but the independent entry must accept high-DPI setups too.
+CAST_AIM_GAIN_MIN = 0.5
+CAST_AIM_GAIN_MAX = 40.0
 
 
 class AimGainCache(Protocol):
@@ -115,7 +120,10 @@ class CastAimGainStore:
             if not isinstance(needs_local, bool):
                 needs_local = True
             for value in (x, y):
-                if value is not None and (type(value) not in (int, float) or not 0.5 <= float(value) <= 10.0):
+                if value is not None and (
+                    type(value) not in (int, float)
+                    or not CAST_AIM_GAIN_MIN <= float(value) <= CAST_AIM_GAIN_MAX
+                ):
                     return None
             if x is None and y is None:
                 return None
@@ -186,9 +194,9 @@ class CastAimGainStore:
         y = float(gain[1]) if observed[1] else previous[1]
         observed_x = bool(observed[0]) or (previous[0] is not None and previous_observed[0])
         observed_y = bool(observed[1]) or (previous[1] is not None and previous_observed[1])
-        if x is not None and not (0.5 <= x <= 10.0):
+        if x is not None and not (CAST_AIM_GAIN_MIN <= x <= CAST_AIM_GAIN_MAX):
             return False
-        if y is not None and not (0.5 <= y <= 10.0):
+        if y is not None and not (CAST_AIM_GAIN_MIN <= y <= CAST_AIM_GAIN_MAX):
             return False
         if x is None and y is None:
             return False

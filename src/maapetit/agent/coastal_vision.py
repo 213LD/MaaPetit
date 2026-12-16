@@ -461,7 +461,13 @@ class CoastalAdaptiveTracker:
                 self._flick_cache = flick_cache
         self._flick_trial = FlickTrial({k: v.copy() for k, v in self._correction_gain.items()})
 
-    def finish_flick(self, runtime: RuntimeProtocol, result: AimResult) -> None:
+    def finish_flick(
+        self,
+        runtime: RuntimeProtocol,
+        result: AimResult,
+        *,
+        max_gain: float = 10.0,
+    ) -> None:
         trial, self._flick_trial = self._flick_trial, None
         if trial is None:
             return
@@ -487,7 +493,7 @@ class CoastalAdaptiveTracker:
             self._gain_history.accept(0, x, before[0]) if x is not None else before[0],
             self._gain_history.accept(1, y, before[1]) if y is not None else before[1],
         )
-        self.record_reticle_gain(*stable, observed=observed)
+        self.record_reticle_gain(*stable, observed=observed, max_gain=max_gain)
         runtime.log(f"{self._aim_log_label}稳定倍率：{before} → {stable}，本竿纠偏 {trial.corrections} 次。", detail=True)
         if cache is not None and not cache.save(stable, observed):
             runtime.log(
@@ -629,12 +635,18 @@ class CoastalAdaptiveTracker:
         return (gain.x, gain.y) if gain is not None else None
 
     def record_reticle_gain(
-        self, gain_x: float, gain_y: float, *, observed: tuple[bool, bool] = (True, True),
+        self,
+        gain_x: float,
+        gain_y: float,
+        *,
+        observed: tuple[bool, bool] = (True, True),
+        max_gain: float = 10.0,
     ) -> None:
         """Persist bounded horizontal/vertical reticle gain across casts."""
+        ceiling = max(0.5, float(max_gain))
         gain = _ReticleGain(
-            x=round(max(0.5, min(10.0, float(gain_x))), 4),
-            y=round(max(0.5, min(10.0, float(gain_y))), 4),
+            x=round(max(0.5, min(ceiling, float(gain_x))), 4),
+            y=round(max(0.5, min(ceiling, float(gain_y))), 4),
         )
         if self._flick_trial is not None:
             # The servo already owns the live correction. Do not publish it yet.

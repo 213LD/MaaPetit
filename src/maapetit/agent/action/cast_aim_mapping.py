@@ -19,6 +19,8 @@ from maa.custom_action import CustomAction
 
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.cast_aim_calibration import (
+    CAST_AIM_GAIN_MAX,
+    CAST_AIM_GAIN_MIN,
     CastAimGainStore,
     normalize_cast_aim_mode,
 )
@@ -109,12 +111,14 @@ def _calibration_failure_message(
         valid_x = sum(
             1
             for sample in result.samples
-            if sample.gain_x is not None and 0.5 <= sample.gain_x <= 10.0
+            if sample.gain_x is not None
+            and CAST_AIM_GAIN_MIN <= sample.gain_x <= CAST_AIM_GAIN_MAX
         )
         valid_y = sum(
             1
             for sample in result.samples
-            if sample.gain_y is not None and 0.5 <= sample.gain_y <= 10.0
+            if sample.gain_y is not None
+            and CAST_AIM_GAIN_MIN <= sample.gain_y <= CAST_AIM_GAIN_MAX
         )
         return (
             "抛竿标定失败：未获得完整的 X/Y 轴有效位移"
@@ -151,6 +155,7 @@ def _seed_tracker_from_store(
             seed.x,
             seed.y,
             observed=(seed.observed_x, seed.observed_y),
+            max_gain=CAST_AIM_GAIN_MAX,
         )
 
 

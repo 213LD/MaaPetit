@@ -15,6 +15,8 @@ import os
 from pathlib import Path
 import tempfile
 
+from maapetit.agent.cast_aim_calibration import CAST_AIM_GAIN_MAX, CAST_AIM_GAIN_MIN
+
 CACHE_VERSION = 1
 OBSERVER_VERSION = "cast_reticle_v1"
 MAX_QUERY_RADIUS_PX = 320.0
@@ -82,7 +84,10 @@ class CastAimLocalGainTable:
                 gx, gy = float(raw["mouse_per_screen_px_x"]), float(raw["mouse_per_screen_px_y"])
                 if not (0.0 <= x <= 1280.0 and 0.0 <= y <= 720.0):
                     return False
-                if not (0.5 <= gx <= 10.0 and 0.5 <= gy <= 10.0):
+                if not (
+                    CAST_AIM_GAIN_MIN <= gx <= CAST_AIM_GAIN_MAX
+                    and CAST_AIM_GAIN_MIN <= gy <= CAST_AIM_GAIN_MAX
+                ):
                     return False
                 samples = int(raw.get("samples", 1))
                 if samples < 1:
@@ -128,7 +133,10 @@ class CastAimLocalGainTable:
         for point in points:
             if not (0.0 <= point.x <= 1280.0 and 0.0 <= point.y <= 720.0):
                 return False
-            if not (0.5 <= point.mouse_per_screen_px_x <= 10.0 and 0.5 <= point.mouse_per_screen_px_y <= 10.0):
+            if not (
+                CAST_AIM_GAIN_MIN <= point.mouse_per_screen_px_x <= CAST_AIM_GAIN_MAX
+                and CAST_AIM_GAIN_MIN <= point.mouse_per_screen_px_y <= CAST_AIM_GAIN_MAX
+            ):
                 return False
             if not (0.0 <= point.confidence <= 1.0) or point.samples < 1:
                 return False

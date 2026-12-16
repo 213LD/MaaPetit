@@ -99,6 +99,25 @@ class CastAimLocalGainTests(TestCase):
             self.assertAlmostEqual(loaded[1], 4.6, delta=0.02)  # type: ignore[index]
             self.assertIsNone(table.query(1200, 700))
 
+    def test_local_table_accepts_high_dpi_gain(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "local.json"
+            table = CastAimLocalGainTable("coastal", (1280, 720), path=path)
+            self.assertTrue(
+                table.save(
+                    (
+                        LocalGainPoint(500, 400, 20.0, 25.0),
+                        LocalGainPoint(700, 400, 22.0, 28.0),
+                    )
+                )
+            )
+            self.assertTrue(table.load())
+
+    def test_independent_tracker_accepts_high_dpi_gain(self) -> None:
+        tracker = cv_mod.CoastalAdaptiveTracker()
+        tracker.record_reticle_gain(20.0, 25.0, max_gain=40.0)
+        self.assertEqual(tracker.reticle_gain, (20.0, 25.0))
+
     def test_local_table_requires_minimum_coverage(self) -> None:
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "local.json"
@@ -133,6 +152,21 @@ class CastAimLocalGainTests(TestCase):
         self.assertTrue(local_used)
         self.assertGreater(abs(local_delta[0]), abs(direct_delta[0]))
         self.assertFalse(servo._used_local)
+
+    def test_clamp_detection_uses_expected_travel_for_high_gain(self) -> None:
+        high_tracker = cv_mod.CoastalAdaptiveTracker()
+        high_tracker.record_reticle_gain(20.0, 20.0, max_gain=40.0)
+        high_servo = entry_mod._CastAimReticleServo(high_tracker, 1.0)
+        before = cv_mod.CastReticle("miss", 500, 340, 0.9, 0.4, 8, 50)
+        after = cv_mod.CastReticle("miss", 504, 340, 0.9, 0.4, 8, 50)
+        high_servo._history.record(before, (90, 0))
+        self.assertFalse(high_servo.is_clamped(after))
+
+        low_tracker = cv_mod.CoastalAdaptiveTracker()
+        low_tracker.record_reticle_gain(4.0, 4.0)
+        low_servo = entry_mod._CastAimReticleServo(low_tracker, 1.0)
+        low_servo._history.record(before, (90, 0))
+        self.assertTrue(low_servo.is_clamped(after))
 
     def test_direct_fraction_cap_limits_first_move(self) -> None:
         tracker = cv_mod.CoastalAdaptiveTracker()
@@ -178,13 +212,29 @@ class MappingDiagnosticTests(TestCase):
 
     def test_analysis_ignores_out_of_range_gain_samples(self) -> None:
         samples = [
-            diagnostic_mod.MappingSample(500, 300, 80, 0, 20, 0, 0.2, 15.0),
+            diagnostic_mod.MappingSample(500, 300, 80, 0, 20, 0, 0.2, 50.0),
             diagnostic_mod.MappingSample(500, 300, 80, 0, 20, 0, 4.0, 4.0),
             diagnostic_mod.MappingSample(800, 300, 80, 0, 20, 0, 6.0, 6.0),
         ]
         gx, gy, _needs_local = diagnostic_mod.analyze_samples(samples)
         self.assertEqual(gx, 5.0)
         self.assertEqual(gy, 5.0)
+
+    def test_analysis_accepts_high_dpi_gain_samples(self) -> None:
+        samples = [
+            diagnostic_mod.MappingSample(500, 300, 80, 0, 4, 0, 20.0, 20.0),
+            diagnostic_mod.MappingSample(800, 300, 80, 0, 4, 0, 20.0, 20.0),
+        ]
+        gx, gy, _needs_local = diagnostic_mod.analyze_samples(samples)
+        self.assertEqual(gx, 20.0)
+        self.assertEqual(gy, 20.0)
+
+    def test_gain_cache_accepts_high_dpi_gain(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "coastal.json"
+            store = CastAimGainStore("coastal", (1280, 720), path=path)
+            self.assertTrue(store.save((20.0, 30.0)))
+            self.assertEqual(store.load(), (20.0, 30.0))
 
     def test_diagnostic_result_collects_local_points_without_writing(self) -> None:
         samples = [
@@ -593,6 +643,46 @@ class MappingDiagnosticTests(TestCase):
         self.assertGreater(moves[0][0], 0)
         self.assertTrue(result.samples)
 
+    def test_small_probe_retries_with_larger_step_for_high_gain(self) -> None:
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        x, y = 640.0, 300.0
+
+        def move(_controller, dx, dy, humanize=False):
+            nonlocal x, y
+            x += dx / 40.0
+            y += dy / 40.0
+            return True
+
+        def detect(*_args, **_kwargs):
+            return cv_mod.CastReticle("miss", x, y, 0.9, 0.4, 8, 50)
+
+        rt = SimpleNamespace(
+            stopped=False,
+            controller=object(),
+            capture_vertical_scale=1.0,
+            capture=lambda: frame,
+            sleep=lambda _seconds: None,
+            log=lambda *a, **kw: None,
+        )
+        with (
+            patch.object(diagnostic_mod, "set_left_hold"),
+            patch.object(diagnostic_mod, "relative_camera", side_effect=move),
+            patch.object(diagnostic_mod, "detect_runtime_reticle", side_effect=detect),
+            patch.object(diagnostic_mod, "_execute_cancel_pull"),
+        ):
+            result = diagnostic_mod.run_input_mapping_diagnostic(
+                rt,
+                SimpleNamespace(release=lambda: None, check=lambda: None),
+                SimpleNamespace(detect_cast_reticle=lambda *a, **kw: detect()),
+                target_points=((640, 300),),
+                ocean_side="right",
+                step_px=80,
+            )
+        self.assertFalse(result.cancelled)
+        self.assertAlmostEqual(result.global_gain_x or 0.0, 40.0, places=3)
+        self.assertAlmostEqual(result.global_gain_y or 0.0, 40.0, places=3)
+        self.assertTrue(any(sample.sent_dx == 160 for sample in result.samples))
+
     def test_missing_initial_reticle_searches_toward_ocean(self) -> None:
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
         x = 569.0
@@ -723,7 +813,7 @@ class MappingDiagnosticTests(TestCase):
     def test_local_points_drop_out_of_range_axes(self) -> None:
         samples = (
             diagnostic_mod.MappingSample(100, 100, 80, 0, 10.0, 0.0, 6.0, None),
-            diagnostic_mod.MappingSample(100, 100, 0, 80, 0.0, 5.0, None, 12.0),
+            diagnostic_mod.MappingSample(100, 100, 0, 80, 0.0, 5.0, None, 60.0),
             diagnostic_mod.MappingSample(200, 200, 80, 0, 10.0, 0.0, 6.0, None),
             diagnostic_mod.MappingSample(200, 200, 0, 80, 0.0, 5.0, None, 2.0),
         )
