@@ -23,6 +23,7 @@ import {
   CalendarCheck,
   Compass,
   BookOpen,
+  ExternalLink,
   Store,
   Ticket,
   Sparkles,
@@ -71,6 +72,7 @@ import { isMxuSpecialTask, getMxuSpecialTask, findMxuOptionByKey } from '@/types
 import { isPretaskName, getPretaskItem, buildPretaskDef } from '@/types/pretasks';
 import { getInterfaceLangKey } from '@/i18n';
 import { stripInlineRichText } from '@/utils/richText';
+import { getTaskDocsPath, openDocsPage } from '@/utils/docsLinks';
 import clsx from 'clsx';
 import { loggers } from '@/utils/logger';
 import { isPasswordInput } from '@/utils/passwordOptionValues';
@@ -2127,6 +2129,7 @@ export function TaskDetailPanel({
     ? t(taskDef?.label || task.taskName)
     : resolveI18nText(taskDef?.label, langKey) || task.taskName;
   const displayName = task.customName || originalLabel;
+  const taskDocsPath = getTaskDocsPath(task.taskName);
   const hasOptions = Boolean(taskDef?.option && taskDef.option.length > 0);
   const hasDescription = Boolean(rawDescription);
   const canEditOptions =
@@ -2223,22 +2226,35 @@ export function TaskDetailPanel({
             </div>
           </div>
 
-          {hasDescription && (
+          <div className="shrink-0 flex items-center gap-1">
             <button
               type="button"
-              onClick={() => setDescOpen((prev) => !prev)}
-              aria-expanded={descOpen}
-              className="shrink-0 inline-flex items-center gap-1 text-[13px] font-medium text-text-secondary hover:text-text-primary px-2 py-1 rounded-[6px] hover:bg-bg-hover transition-colors"
+              data-testid="task-detail-docs-link"
+              onClick={() => void openDocsPage(taskDocsPath, language)}
+              title={t('docs.openTutorialHint', '在文档中心查看对应教程')}
+              className="inline-flex items-center gap-1 text-[13px] font-medium text-text-secondary hover:text-text-primary px-2 py-1 rounded-[6px] hover:bg-bg-hover transition-colors"
             >
-              <span>{t('taskItem.usageGuide', '使用说明')}</span>
-              <ChevronDown
-                className={clsx(
-                  'w-3.5 h-3.5 transition-transform duration-150',
-                  descOpen && 'rotate-180',
-                )}
-              />
+              <BookOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{t('docs.tutorial', '教程文档')}</span>
+              <ExternalLink className="w-3 h-3 opacity-70 shrink-0" aria-hidden="true" />
             </button>
-          )}
+            {hasDescription && (
+              <button
+                type="button"
+                onClick={() => setDescOpen((prev) => !prev)}
+                aria-expanded={descOpen}
+                className="inline-flex items-center gap-1 text-[13px] font-medium text-text-secondary hover:text-text-primary px-2 py-1 rounded-[6px] hover:bg-bg-hover transition-colors"
+              >
+                <span>{t('taskItem.usageGuide', '使用说明')}</span>
+                <ChevronDown
+                  className={clsx(
+                    'w-3.5 h-3.5 transition-transform duration-150',
+                    descOpen && 'rotate-180',
+                  )}
+                />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Collapsible description disclosure */}

@@ -3907,4 +3907,13 @@ export default {
     partialSaved: '{{size}}개 탭 동기화 완료: {{matched}}개 매칭 (신규 {{added}}개)',
     savedWithUnmatched: '{{matched}}개 저장 완료 (신규 {{added}}개), {{unmatched}}개는 매칭되지 않았습니다',
   },
+  docs: {
+    center: '문서 센터',
+    openCenterHint: '브라우저에서 온라인 문서 센터 열기',
+    tutorial: '가이드',
+    openTutorialHint: '문서 센터에서 해당 가이드 보기',
+    faq: '자주 묻는 질문',
+    openFaqHint: '문서 센터에서 FAQ 및 문제 해결 가이드 보기',
+    openFailed: '문서 링크를 열지 못했습니다',
+  },
 };

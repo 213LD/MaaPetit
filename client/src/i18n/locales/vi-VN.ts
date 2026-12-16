@@ -3945,4 +3945,13 @@ export default {
       officialReleases: 'Trang phát hành chính thức',
     },
   },
+  docs: {
+    center: 'Trung tâm tài liệu',
+    openCenterHint: 'Mở trung tâm tài liệu trực tuyến trong trình duyệt',
+    tutorial: 'Hướng dẫn',
+    openTutorialHint: 'Mở hướng dẫn tương ứng trong trung tâm tài liệu',
+    faq: 'Câu hỏi thường gặp',
+    openFaqHint: 'Mở phần Câu hỏi thường gặp trong trung tâm tài liệu',
+    openFailed: 'Không thể mở liên kết tài liệu',
+  },
 };

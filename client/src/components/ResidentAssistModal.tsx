@@ -9,6 +9,7 @@ import {
   ClipboardList,
   Compass,
   CookingPot,
+  ExternalLink,
   Fish,
   Footprints,
   Gift,
@@ -36,6 +37,7 @@ import {
   type ExplorationFeature,
 } from '@/types/exploration';
 import { SwitchTrack } from './ui/SwitchTrack';
+import { openDocsPage } from '@/utils/docsLinks';
 
 export interface AssistItemMeta {
   key: ExplorationFeature;
@@ -106,6 +108,7 @@ export function ResidentAssistModal({
   variant = 'modal',
 }: ResidentAssistModalProps) {
   const { t } = useTranslation();
+  const language = useAppStore((state) => state.language);
   const explorationSettings = useAppStore((state) => state.explorationSettings);
   const pickupModeOption = useAppStore((state) => state.globalOptionValues.AssistPickupMode);
   const pickupMode: PickupMode =
@@ -235,6 +238,17 @@ export function ResidentAssistModal({
       </div>
 
       <div className="mp-page-header-right">
+        <button
+          type="button"
+          data-testid="resident-assist-docs-link"
+          onClick={() => void openDocsPage('manual/features/resident-assist/', language)}
+          title={t('docs.openTutorialHint', '在文档中心查看对应教程')}
+          className="mp-btn mp-btn-sm mp-header-action"
+        >
+          <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+          <span className="mp-header-action-label">{t('docs.tutorial', '教程文档')}</span>
+          <ExternalLink className="h-3 w-3 opacity-70 mp-header-action-label" aria-hidden="true" />
+        </button>
         <button
           type="button"
           onClick={handleResetDefaults}

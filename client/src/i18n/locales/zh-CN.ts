@@ -3889,4 +3889,13 @@ export default {
     partialSaved: '已同步 {{size}} 个标签页，共匹配 {{matched}} 项（新增 {{added}} 项）',
     savedWithUnmatched: '已保存 {{matched}} 项（新增 {{added}} 项），另有 {{unmatched}} 项未能匹配',
   },
+  docs: {
+    center: '文档中心',
+    openCenterHint: '在浏览器中打开在线文档中心',
+    tutorial: '教程文档',
+    openTutorialHint: '在文档中心查看对应教程',
+    faq: '常见问题',
+    openFaqHint: '在文档中心查看常见问题与排查指南',
+    openFailed: '打开文档链接失败',
+  },
 };

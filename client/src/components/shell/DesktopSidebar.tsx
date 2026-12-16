@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 import {
+  BookOpen,
+  ExternalLink,
   Images,
   PanelLeftClose,
   PanelLeftOpen,
@@ -17,6 +19,7 @@ import { nextDailyResetCountdown } from '@/stores/accountStateStore';
 import type { PageView } from '@/stores/types';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { isTauri } from '@/utils/paths';
+import { openDocsPage } from '@/utils/docsLinks';
 import { useModalFocusTrap } from '@/components/ui/Modal';
 import { SelectionIndicator } from '@/components/ui/SelectionIndicator';
 import { useShell } from './ShellContext';
@@ -92,10 +95,11 @@ export function DesktopSidebar() {
   const [now, setNow] = useState(() => Date.now());
   const closeDrawer = useCallback(() => setMobileDrawerOpen(false), [setMobileDrawerOpen]);
 
-  const { currentPage, instances } = useAppStore(
+  const { currentPage, instances, language } = useAppStore(
     useShallow((state) => ({
       currentPage: state.currentPage,
       instances: state.instances,
+      language: state.language,
     })),
   );
 
@@ -249,6 +253,43 @@ export function DesktopSidebar() {
         <div className="space-y-1">
           {visibleTools.map((item) => renderNavItem(item, mobileRow, collapsed))}
         </div>
+      </div>
+
+      {/* External shortcut: 文档中心 */}
+      <div className="mt-auto pt-2">
+        <button
+          type="button"
+          data-testid={mobileRow ? 'mobile-sidebar-docs-entry' : 'sidebar-docs-entry'}
+          onClick={() => {
+            if (mobileRow) closeDrawer();
+            void openDocsPage('', language);
+          }}
+          title={
+            collapsed
+              ? t('docs.center', '文档中心')
+              : t('docs.openCenterHint', '在浏览器中打开在线文档中心')
+          }
+          aria-label={collapsed ? t('docs.center', '文档中心') : undefined}
+          className={clsx(
+            'w-full rounded-[8px] flex items-center text-[13px] transition-colors select-none text-left focus-visible:outline-2 focus-visible:outline-accent text-text-secondary hover:bg-bg-hover hover:text-text-primary font-medium',
+            mobileRow ? 'h-10' : 'h-8',
+            collapsed ? 'justify-center px-0' : 'gap-2 px-2',
+          )}
+        >
+          <BookOpen
+            className="w-[17px] h-[17px] shrink-0 text-text-muted"
+            strokeWidth={1.8}
+            aria-hidden="true"
+          />
+          <span className={collapsed ? 'sr-only' : 'flex-1 min-w-0 truncate'}>
+            {t('docs.center', '文档中心')}
+          </span>
+          <ExternalLink
+            className={clsx('w-3 h-3 shrink-0 text-text-muted/75', collapsed && 'hidden')}
+            strokeWidth={1.8}
+            aria-hidden="true"
+          />
+        </button>
       </div>
     </nav>
   );

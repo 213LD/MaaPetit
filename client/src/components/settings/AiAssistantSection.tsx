@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, Copy } from 'lucide-react';
+import { BookOpen, Check, Copy, ExternalLink } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAppStore } from '@/stores/appStore';
 import { SwitchButton } from '@/components/FormControls';
 import { HelpTip } from '@/components/ui/HelpTip';
 import { isTauri } from '@/utils/paths';
+import { openDocsPage } from '@/utils/docsLinks';
 
 export function buildAiAssistantPaths(
   basePath: string,
@@ -75,6 +76,7 @@ function CopyBlock({
 export function AiAssistantSection() {
   const { t } = useTranslation();
   const basePath = useAppStore((state) => state.basePath);
+  const language = useAppStore((state) => state.language);
   const [allowWrite, setAllowWrite] = useState(false);
   if (!isTauri()) return null;
 
@@ -89,9 +91,22 @@ export function AiAssistantSection() {
 
   return (
     <section id="section-ai-assistant" className="space-y-4">
-      <div className="inline-flex items-center gap-1">
-        <h2 className="text-base font-bold text-text-primary">{t('aiAssistantSection.title')}</h2>
-        <HelpTip alwaysVisible content={t('aiAssistantSection.description')} />
+      <div className="flex items-center justify-between gap-3">
+        <div className="inline-flex items-center gap-1">
+          <h2 className="text-base font-bold text-text-primary">{t('aiAssistantSection.title')}</h2>
+          <HelpTip alwaysVisible content={t('aiAssistantSection.description')} />
+        </div>
+        <button
+          type="button"
+          data-testid="ai-assistant-docs-link"
+          onClick={() => void openDocsPage('manual/ai-assistant/', language)}
+          title={t('docs.openTutorialHint', '在文档中心查看对应教程')}
+          className="mp-btn mp-btn-sm shrink-0"
+        >
+          <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>{t('docs.tutorial', '教程文档')}</span>
+          <ExternalLink className="w-3 h-3 opacity-70" aria-hidden="true" />
+        </button>
       </div>
 
       <div className="mp-card">

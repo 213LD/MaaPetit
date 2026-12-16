@@ -3959,4 +3959,13 @@ export default {
     partialSaved: 'Synced {{size}} tabs: {{matched}} matched ({{added}} added)',
     savedWithUnmatched: 'Saved {{matched}} matched entries ({{added}} added); {{unmatched}} entries could not be matched',
   },
+  docs: {
+    center: 'Docs Center',
+    openCenterHint: 'Open the online documentation center in your browser',
+    tutorial: 'Guide',
+    openTutorialHint: 'Open the matching guide in the documentation center',
+    faq: 'FAQ',
+    openFaqHint: 'Open the FAQ and troubleshooting guide in the documentation center',
+    openFailed: 'Failed to open documentation link',
+  },
 };

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Archive, ExternalLink, RefreshCw } from 'lucide-react';
+import { Archive, BookOpen, ExternalLink, RefreshCw } from 'lucide-react';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { toast } from 'sonner';
 import { useAppStore } from '@/stores/appStore';
@@ -10,6 +10,7 @@ import { apiGet } from '@/utils/backendApi';
 import { invoke } from '@tauri-apps/api/core';
 import { archiveRadius, type FailureFeedback } from '@/utils/taskFailureFeedback';
 import { isTauri } from '@/utils/paths';
+import { openDocsPage } from '@/utils/docsLinks';
 import { useExportLogs } from '@/utils/useExportLogs';
 import { IntegritySupportNotice } from '@/components/shell/IntegrityNotice';
 import { ExportLogsModal } from './ExportLogsModal';
@@ -30,6 +31,7 @@ async function readFailureNodes(failure?: FailureFeedback): Promise<FeedbackNode
 
 export function FeedbackSection({ failure }: { failure?: FailureFeedback }) {
   const { t } = useTranslation();
+  const language = useAppStore((state) => state.language);
   const desktop = isTauri();
   const { exportModal, handleExportLogs, closeExportModal, openExportedFile } = useExportLogs();
   const [draft, setDraft] = useState<FeedbackDraft>(() => ({
@@ -81,12 +83,25 @@ export function FeedbackSection({ failure }: { failure?: FailureFeedback }) {
     <section id="section-feedback" className="space-y-4">
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-base font-bold text-text-primary">{t('feedback.title')}</h2>
-        {!failure && (
-          <button type="button" className="mp-btn mp-btn-sm" disabled={!snapshot}
-            onClick={() => setSnapshot(null)}>
-            <RefreshCw size={14} />{t('feedback.refresh')}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            data-testid="feedback-faq-docs-link"
+            className="mp-btn mp-btn-sm"
+            title={t('docs.openFaqHint', '在文档中心查看常见问题与排查指南')}
+            onClick={() => void openDocsPage('manual/faq/', language)}
+          >
+            <BookOpen size={14} aria-hidden="true" />
+            <span>{t('docs.faq', '常见问题')}</span>
+            <ExternalLink size={12} className="opacity-70" aria-hidden="true" />
           </button>
-        )}
+          {!failure && (
+            <button type="button" className="mp-btn mp-btn-sm" disabled={!snapshot}
+              onClick={() => setSnapshot(null)}>
+              <RefreshCw size={14} />{t('feedback.refresh')}
+            </button>
+          )}
+        </div>
       </div>
       <IntegritySupportNotice />
       {failure && (

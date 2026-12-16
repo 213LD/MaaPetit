@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Loader2, ExternalLink, ScrollText, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { BookOpen, Loader2, ExternalLink, ScrollText, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useIntegrityStore, isIntegrityWarningStatus } from '@/stores/integrityStore';
 import { getIntegrityBadgeLabel, getIntegrityWarningText } from '@/components/shell/IntegrityNotice';
 import clsx from 'clsx';
@@ -12,6 +12,7 @@ import { ChangelogModal } from '../ChangelogModal';
 import { ManualWelcomeDialog } from '@/components/WelcomeDialog';
 import { getInterfaceLangKey } from '@/i18n';
 import { isTauri, loggers } from '@/utils';
+import { buildDocsUrl } from '@/utils/docsLinks';
 import {
   resolveContent,
   loadIconAsDataUrl,
@@ -60,6 +61,7 @@ export function AboutSection() {
     resolveI18nText(projectInterface?.label, translations) || projectInterface?.name || 'MXU';
   const officialRepositoryUrl = 'https://github.com/architect9331/MaaPetit';
   const repositoryUrl = projectInterface?.github || officialRepositoryUrl;
+  const docsCenterUrl = buildDocsUrl('', language);
   //   const version = projectInterface?.version || '0.1.0';
 
   // 解析内容（支持文件路径、URL、国际化）
@@ -164,6 +166,19 @@ export function AboutSection() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={docsCenterUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="open-docs-from-about"
+              title={t('docs.openCenterHint', '在浏览器中打开在线文档中心')}
+              onClick={(event) => handleOpenExternalLink(event, docsCenterUrl)}
+              className="mp-btn mp-btn-sm"
+            >
+              <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{t('docs.center', '文档中心')}</span>
+              <ExternalLink className="w-3 h-3 opacity-70" aria-hidden="true" />
+            </a>
             <button
               type="button"
               data-testid="open-changelog-from-about"

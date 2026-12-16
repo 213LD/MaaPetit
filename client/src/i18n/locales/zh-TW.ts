@@ -3874,4 +3874,13 @@ export default {
     partialSaved: '已同步 {{size}} 個分頁，共比對 {{matched}} 項（新增 {{added}} 項）',
     savedWithUnmatched: '已儲存 {{matched}} 項（新增 {{added}} 項），另有 {{unmatched}} 項未能比對',
   },
+  docs: {
+    center: '文件中心',
+    openCenterHint: '在瀏覽器中開啟線上文件中心',
+    tutorial: '教學文件',
+    openTutorialHint: '在文件中心檢視對應教學',
+    faq: '常見問題',
+    openFaqHint: '在文件中心檢視常見問題與排查指南',
+    openFailed: '開啟文件連結失敗',
+  },
 };

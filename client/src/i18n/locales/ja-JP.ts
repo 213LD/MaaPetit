@@ -3919,4 +3919,13 @@ export default {
     partialSaved: '{{size}} タブを同期しました：{{matched}} 件一致（新規 {{added}} 件）',
     savedWithUnmatched: '{{matched}} 件を保存しました（新規 {{added}} 件）。{{unmatched}} 件は未一致でした',
   },
+  docs: {
+    center: 'ドキュメント',
+    openCenterHint: 'オンラインドキュメントセンターをブラウザで開く',
+    tutorial: 'ガイド',
+    openTutorialHint: 'ドキュメントセンターで該当ガイドを開く',
+    faq: 'よくある質問',
+    openFaqHint: 'ドキュメントセンターで FAQ・トラブルシューティングを開く',
+    openFailed: 'ドキュメントリンクを開けませんでした',
+  },
 };
