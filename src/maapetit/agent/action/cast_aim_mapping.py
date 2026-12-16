@@ -35,6 +35,7 @@ from maapetit.agent.coastal_vision import (
 )
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.fishing_vision import FishingVision, ensure_fishing_rod_equipped
+from maapetit.agent.fishing_shared import FishingModeConfig, pitch_to_top_down
 from maapetit.agent.game_view import DisplayProfile
 from maapetit.agent.navigation.controller import ForegroundInput
 from maapetit.agent.registration import agent_action
@@ -44,6 +45,8 @@ from maapetit.agent.task_control import TaskStopped
 # Player screen center is ~(640, 420).  When no explicit target points are
 # supplied, the diagnostic measures the reachable cast fan and samples at safe
 # midpoints inside it instead of assuming a full-screen rectangle.
+
+_CALIBRATION_VIEW_CONFIG = FishingModeConfig(mode_label="抛竿标定")
 
 
 def _target_points(raw: object) -> tuple[tuple[float, float], ...] | None:
@@ -103,7 +106,21 @@ def _calibration_failure_message(
     if not result.samples:
         return "抛竿标定失败：没有采集到有效样本，请确认准星可见后重试。"
     if result.global_gain_x is None or result.global_gain_y is None:
-        return "抛竿标定失败：样本不足，无法计算完整双轴倍率。"
+        valid_x = sum(
+            1
+            for sample in result.samples
+            if sample.gain_x is not None and 0.5 <= sample.gain_x <= 10.0
+        )
+        valid_y = sum(
+            1
+            for sample in result.samples
+            if sample.gain_y is not None and 0.5 <= sample.gain_y <= 10.0
+        )
+        return (
+            "抛竿标定失败：未获得完整的 X/Y 轴有效位移"
+            f"（有效样本 X={valid_x}，Y={valid_y}），"
+            "请保持最俯视视角、准星清晰可见后重试。"
+        )
     if not saved:
         return "抛竿标定失败：标定缓存写入失败，请检查配置目录权限或磁盘空间。"
     return "抛竿标定失败，未写入有效倍率。"
@@ -195,8 +212,16 @@ def run_cast_aim_calibration(
         return CastAimCalibrationRun(False, False)
     runtime.log(
         "请站在河边/鱼塘边，选择没有红色地面或红砖的区域进行标定；"
-        "标定期间请勿移动鼠标，等待标定完成；完成后将自动继续已添加的后续任务。"
+        "标定期间请勿移动鼠标，开始时会自动锁定最俯视视角；"
+        "标定完成后将自动继续已添加的后续任务。"
     )
+    # The production cast always fits in the top-down camera.  Measuring the
+    # reticle in the third-person default view gives a different vertical gain
+    # and a skewed reachable fan, so lock the same view before probing.
+    pitch_to_top_down(runtime, adapter, _CALIBRATION_VIEW_CONFIG)
+    if runtime.stopped:
+        return CastAimCalibrationRun(False, False)
+    runtime.log("已自动锁定最俯视视角，开始测量准星映射。", detail=True)
 
     seed = store.load_seed()
     navigation_gain = (seed.x, seed.y) if seed is not None else None

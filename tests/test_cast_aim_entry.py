@@ -1112,6 +1112,74 @@ class ClearCastAimCacheTests(TestCase):
 
 
 class CastAimMappingActionTests(TestCase):
+    def setUp(self) -> None:
+        pitch = patch.object(action_mod, "pitch_to_top_down")
+        self.addCleanup(pitch.stop)
+        pitch.start()
+
+    def test_calibration_locks_top_down_before_measuring(self) -> None:
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        events: list[str] = []
+
+        class FakeRuntime:
+            def __init__(self) -> None:
+                self.frame_viewport = None
+                self.stopped = False
+
+            def capture(self):
+                self.frame_viewport = SimpleNamespace(content_size=(1280, 720))
+                return frame
+
+            def log(self, *args, **kwargs) -> None:
+                pass
+
+        def pitch(*_args, **_kwargs) -> None:
+            events.append("pitch")
+
+        def diagnostic(*_args, **_kwargs):
+            events.append("diagnostic")
+            return diagnostic_mod._result(
+                [],
+                "coastal",
+                (1280, 720),
+                None,
+                False,
+                "",
+            )
+
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, {"MAAPETIT_DATA_DIR": tmp}):
+            with (
+                patch.object(action_mod, "ensure_fishing_rod_equipped", return_value=True),
+                patch.object(action_mod, "pitch_to_top_down", side_effect=pitch),
+                patch.object(
+                    action_mod,
+                    "run_input_mapping_diagnostic",
+                    side_effect=diagnostic,
+                ),
+            ):
+                action_mod.run_cast_aim_calibration(
+                    FakeRuntime(),
+                    SimpleNamespace(),
+                    SimpleNamespace(),
+                    SimpleNamespace(),
+                    mode="coastal",
+                )
+        self.assertEqual(events, ["pitch", "diagnostic"])
+
+    def test_failure_message_reports_valid_axis_counts(self) -> None:
+        result = diagnostic_mod._result(
+            [
+                diagnostic_mod.MappingSample(500, 300, 80, 0, 20, 0, 4.0, None),
+            ],
+            "coastal",
+            (1280, 720),
+            None,
+            False,
+            "",
+        )
+        message = action_mod._calibration_failure_message(result, False)
+        self.assertIn("有效样本 X=1，Y=0", message)
+
     def test_existing_cache_skips_calibration_and_seeds_tracker(self) -> None:
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
 
@@ -2014,6 +2082,7 @@ class IndependentCastAimEntryTests(TestCase):
         with TemporaryDirectory() as tmp, patch.dict(os.environ, {"MAAPETIT_DATA_DIR": tmp}):
             with (
                 patch.object(action_mod, "ensure_fishing_rod_equipped", return_value=True),
+                patch.object(action_mod, "pitch_to_top_down"),
                 patch.object(
                     action_mod,
                     "run_input_mapping_diagnostic",
