@@ -1,0 +1,74 @@
+name: Build macOS ARM64 Package
+description: Prepare runtime, verify macOS adapters, build desktop client, package DMG/ZIP, and upload artifact.
+
+inputs:
+  cache-prefix:
+    description: Rust cache prefix key scoped to the macOS runner version.
+    required: true
+  deployment-target:
+    description: Minimum macOS deployment target matching LSMinimumSystemVersion.
+    required: false
+    default: '14.0'
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v6
+      with:
+        python-version-file: .python-version
+    - uses: pnpm/action-setup@v4
+      with:
+        package_json_file: client/package.json
+    - uses: actions/setup-node@v6
+      with:
+        node-version-file: .node-version
+        cache: pnpm
+        cache-dependency-path: client/pnpm-lock.yaml
+    - name: Install pinned build tools
+      shell: bash
+      run: |
+        test "$(uname -m)" = arm64
+        rustup show
+        pnpm --dir client install --frozen-lockfile
+    - uses: actions/cache@v5
+      with:
+        path: .build/downloads
+        key: runtime-downloads-macos-v1-${{ hashFiles('build/runtime.macos.lock.json') }}
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: client/src-tauri
+        prefix-key: ${{ inputs.cache-prefix }}
+        cache-on-failure: false
+    - name: Prepare native runtime
+      shell: bash
+      run: python scripts/release_macos.py prepare
+    - name: Verify platform adapters
+      shell: bash
+      env:
+        MAAFW_BINARY_PATH: ${{ github.workspace }}/.build/macos/runtime/maafw
+        PYTHONPATH: ${{ github.workspace }}/scripts:${{ github.workspace }}/src
+      run: |
+        .build/macos/runtime/python/bin/python3 -B -m unittest discover -s tests -p 'test_macos_input.py' -q
+        .build/macos/runtime/python/bin/python3 -B -m unittest discover -s tests -p 'test_macos_host.py' -q
+        .build/macos/runtime/python/bin/python3 -B -m unittest discover -s tests -p 'test_macos_packaging.py' -q
+        .build/macos/runtime/python/bin/python3 -B -m unittest tests.test_optimize_onnx_models.InlandSegmenterModelParityTest -q
+        MAAPETIT_ORT_DISABLE_COREML=1 .build/macos/runtime/python/bin/python3 -B -m unittest tests.test_optimize_onnx_models.InlandSegmenterModelParityTest -q
+    - name: Build desktop client
+      shell: bash
+      working-directory: client
+      env:
+        CARGO_INCREMENTAL: '0'
+        MACOSX_DEPLOYMENT_TARGET: ${{ inputs.deployment-target }}
+      run: pnpm run build:app
+    - name: Package and verify macOS application
+      shell: bash
+      run: python scripts/release_macos.py package
+    - uses: actions/upload-artifact@v6
+      with:
+        name: MaaPetit-macOS-ARM64
+        path: |
+          artifacts/macos/*.dmg
+          artifacts/macos/*.zip
+          artifacts/macos/*-SHA256SUMS.txt
+        if-no-files-found: error
+        retention-days: 14

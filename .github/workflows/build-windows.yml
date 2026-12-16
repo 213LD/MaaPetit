@@ -200,11 +200,74 @@ jobs:
       release_tag: v${{ needs.prepare.outputs.version }}
 
   macos:
-    needs: [prepare, publish]
-    if: needs.prepare.outputs.should_build == 'true' && needs.publish.outputs.published == 'true'
+    needs: prepare
+    if: needs.prepare.outputs.should_build == 'true'
     permissions:
       contents: write
+      actions: write
     uses: ./.github/workflows/build-macos.yml
     with:
       ref: ${{ needs.prepare.outputs.sha }}
       release_tag: v${{ needs.prepare.outputs.version }}
+      publish_release: false
+
+  macos-publish:
+    name: Attach macOS ARM64 packages to GitHub Release
+    needs: [prepare, publish, macos]
+    if: >-
+      !cancelled() &&
+      needs.prepare.outputs.should_build == 'true' &&
+      needs.publish.outputs.published == 'true' &&
+      needs.macos.result != 'cancelled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Download macOS ARM64 artifact
+        if: needs.macos.outputs.primary_built == 'true' || needs.macos.outputs.fallback_built == 'true'
+        uses: actions/download-artifact@v7
+        with:
+          name: MaaPetit-macOS-ARM64
+          path: artifacts
+      - name: Upload macOS packages to GitHub Release
+        if: needs.macos.outputs.primary_built == 'true' || needs.macos.outputs.fallback_built == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: v${{ needs.prepare.outputs.version }}
+        run: |
+          ls -lh artifacts/
+          gh release upload "$RELEASE_TAG" \
+            artifacts/MaaPetit-*-macos-aarch64.dmg \
+            artifacts/MaaPetit-*-macos-aarch64.zip \
+            artifacts/MaaPetit-*-macos-aarch64-SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --clobber
+      - name: Schedule delayed macOS retry when both runner pools are exhausted
+        if: >-
+          needs.macos.result == 'failure' &&
+          needs.macos.outputs.primary_built != 'true' &&
+          needs.macos.outputs.fallback_built != 'true' &&
+          needs.macos.outputs.primary_acquired != 'true' &&
+          needs.macos.outputs.fallback_acquired != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_REF: ${{ needs.prepare.outputs.sha }}
+          RELEASE_TAG: v${{ needs.prepare.outputs.version }}
+        run: |
+          echo "::warning::Both macos-15 and macos-26 failed to acquire a hosted runner during release $RELEASE_TAG. Sleeping 300s before dispatching standalone macOS build (attempt 2/3) for ref $TARGET_REF."
+          sleep 300
+          gh workflow run build-macos.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref "$GITHUB_REF_NAME" \
+            -f "ref=$TARGET_REF" \
+            -f "release_tag=$RELEASE_TAG" \
+            -f "attempt=2"
+      - name: Fail when macOS build errored after acquiring a runner
+        if: >-
+          needs.macos.outputs.primary_built != 'true' &&
+          needs.macos.outputs.fallback_built != 'true' &&
+          (needs.macos.outputs.primary_acquired == 'true' || needs.macos.outputs.fallback_acquired == 'true')
+        run: |
+          echo "::error::macOS ARM64 build failed after acquiring a runner; inspect the macOS build logs instead of retrying automatically."
+          exit 1

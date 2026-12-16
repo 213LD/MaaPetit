@@ -6,6 +6,7 @@ on:
       ref:
         required: false
         type: string
+        default: ''
       release_tag:
         required: false
         type: string
@@ -14,17 +15,49 @@ on:
         required: false
         type: boolean
         default: false
+      publish_release:
+        required: false
+        type: boolean
+        default: true
+      attempt:
+        required: false
+        type: string
+        default: '1'
+    outputs:
+      primary_acquired:
+        description: 'Whether the primary macOS runner (macos-15) was acquired.'
+        value: ${{ jobs.build-primary.outputs.acquired }}
+      primary_built:
+        description: 'Whether the primary macOS job built and uploaded the artifact.'
+        value: ${{ jobs.build-primary.outputs.built }}
+      fallback_acquired:
+        description: 'Whether the fallback macOS runner (macos-26) was acquired.'
+        value: ${{ jobs.build-fallback.outputs.acquired }}
+      fallback_built:
+        description: 'Whether the fallback macOS job built and uploaded the artifact.'
+        value: ${{ jobs.build-fallback.outputs.built }}
   workflow_dispatch:
     inputs:
-      release_tag:
-        description: 'Optional GitHub Release tag (e.g. v0.2.6-beta.6) to attach macOS ARM64 packages. Leave blank for artifact only.'
+      ref:
+        description: 'Optional Git commit SHA or ref to build (leave blank for current branch).'
         required: false
+        type: string
+        default: ''
+      release_tag:
+        description: 'Optional GitHub Release tag (e.g. v0.2.6-beta.7) to attach macOS ARM64 packages. Leave blank for artifact only.'
+        required: false
+        type: string
         default: ''
       create_release:
         description: 'If release_tag does not exist yet, create a GitHub prerelease for it.'
         required: false
         type: boolean
         default: false
+      attempt:
+        description: 'Internal retry attempt counter (1-3). Leave as 1 for manual runs.'
+        required: false
+        type: string
+        default: '1'
 
 permissions:
   contents: read
@@ -34,73 +67,62 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Build macOS ARM64 App & DMG
+  build-primary:
+    name: Build macOS ARM64 App & DMG (macos-15)
     runs-on: macos-15
     timeout-minutes: 60
+    outputs:
+      acquired: ${{ steps.runner.outputs.acquired }}
+      built: ${{ steps.done.outputs.built }}
     steps:
+      - name: Mark runner acquired
+        id: runner
+        run: echo "acquired=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: ./.github/actions/build-macos-arm64
         with:
-          python-version-file: .python-version
-      - uses: pnpm/action-setup@v4
+          cache-prefix: macos-15-arm64-v1
+      - name: Mark artifact ready
+        id: done
+        run: echo "built=true" >> "$GITHUB_OUTPUT"
+
+  build-fallback:
+    name: Build macOS ARM64 App & DMG (macos-26 fallback)
+    needs: [build-primary]
+    if: >-
+      !cancelled() &&
+      needs.build-primary.result == 'failure' &&
+      needs.build-primary.outputs.acquired != 'true'
+    runs-on: macos-26
+    timeout-minutes: 60
+    outputs:
+      acquired: ${{ steps.runner.outputs.acquired }}
+      built: ${{ steps.done.outputs.built }}
+    steps:
+      - name: Mark runner acquired
+        id: runner
+        run: echo "acquired=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
         with:
-          package_json_file: client/package.json
-      - uses: actions/setup-node@v6
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/build-macos-arm64
         with:
-          node-version-file: .node-version
-          cache: pnpm
-          cache-dependency-path: client/pnpm-lock.yaml
-      - name: Install pinned build tools
-        run: |
-          test "$(uname -m)" = arm64
-          rustup show
-          pnpm --dir client install --frozen-lockfile
-      - uses: actions/cache@v5
-        with:
-          path: .build/downloads
-          key: runtime-downloads-macos-v1-${{ hashFiles('build/runtime.macos.lock.json') }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: client/src-tauri
-          prefix-key: macos-arm64-v1
-          cache-on-failure: false
-      - name: Prepare native runtime
-        run: python scripts/release_macos.py prepare
-      - name: Verify platform adapters
-        env:
-          MAAFW_BINARY_PATH: ${{ github.workspace }}/.build/macos/runtime/maafw
-          PYTHONPATH: ${{ github.workspace }}/scripts:${{ github.workspace }}/src
-        run: |
-          .build/macos/runtime/python/bin/python3 -B -m unittest discover -s tests -p 'test_macos_input.py' -q
-          .build/macos/runtime/python/bin/python3 -B -m unittest discover -s tests -p 'test_macos_host.py' -q
-          .build/macos/runtime/python/bin/python3 -B -m unittest discover -s tests -p 'test_macos_packaging.py' -q
-          .build/macos/runtime/python/bin/python3 -B -m unittest tests.test_optimize_onnx_models.InlandSegmenterModelParityTest -q
-          MAAPETIT_ORT_DISABLE_COREML=1 .build/macos/runtime/python/bin/python3 -B -m unittest tests.test_optimize_onnx_models.InlandSegmenterModelParityTest -q
-      - name: Build desktop client
-        working-directory: client
-        env:
-          CARGO_INCREMENTAL: '0'
-        run: pnpm run build:app
-      - name: Package and verify macOS application
-        run: python scripts/release_macos.py package
-      - uses: actions/upload-artifact@v6
-        with:
-          name: MaaPetit-macOS-ARM64
-          path: |
-            artifacts/macos/*.dmg
-            artifacts/macos/*.zip
-            artifacts/macos/*-SHA256SUMS.txt
-          if-no-files-found: error
-          retention-days: 14
+          cache-prefix: macos-26-arm64-v1
+      - name: Mark artifact ready
+        id: done
+        run: echo "built=true" >> "$GITHUB_OUTPUT"
 
   publish:
     name: Attach macOS ARM64 packages to GitHub Release
-    needs: [build]
+    needs: [build-primary, build-fallback]
     if: >-
+      !cancelled() &&
+      (needs.build-primary.outputs.built == 'true' || needs.build-fallback.outputs.built == 'true') &&
+      format('{0}', inputs.publish_release) != 'false' &&
       inputs.release_tag != '' &&
       (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
     runs-on: ubuntu-24.04
@@ -117,6 +139,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           CREATE_RELEASE: ${{ inputs.create_release }}
+          TARGET_REF: ${{ inputs.ref || github.sha }}
         run: |
           ls -lh artifacts/
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -131,7 +154,7 @@ jobs:
               artifacts/MaaPetit-*-macos-aarch64.zip \
               artifacts/MaaPetit-*-macos-aarch64-SHA256SUMS.txt \
               --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" \
+              --target "$TARGET_REF" \
               --prerelease \
               --title "MaaPetit $RELEASE_TAG (macOS ARM64 Preview)" \
               --notes "Apple Silicon macOS 原生运行包（DMG / ZIP）。"
@@ -139,3 +162,52 @@ jobs:
             echo "::error::Release $RELEASE_TAG does not exist yet. Wait for Build Windows x64 to publish it, or set create_release=true."
             exit 1
           fi
+
+  retry:
+    name: Schedule delayed macOS runner retry
+    needs: [build-primary, build-fallback]
+    if: >-
+      !cancelled() &&
+      format('{0}', inputs.publish_release) != 'false' &&
+      needs.build-primary.result == 'failure' &&
+      needs.build-primary.outputs.acquired != 'true' &&
+      needs.build-fallback.result == 'failure' &&
+      needs.build-fallback.outputs.acquired != 'true' &&
+      (inputs.attempt == '' || inputs.attempt == '1' || inputs.attempt == '2') &&
+      (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: write
+    steps:
+      - name: Wait and dispatch next attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT_ATTEMPT: ${{ inputs.attempt || '1' }}
+          TARGET_REF: ${{ inputs.ref || github.sha }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          CREATE_RELEASE: ${{ inputs.create_release }}
+        run: |
+          if [ "$CURRENT_ATTEMPT" = "1" ]; then
+            next_attempt=2
+          elif [ "$CURRENT_ATTEMPT" = "2" ]; then
+            next_attempt=3
+          else
+            echo "::error::Exhausted macOS runner retry attempts (current=$CURRENT_ATTEMPT)."
+            exit 1
+          fi
+          echo "::warning::Both macos-15 and macos-26 failed to acquire a hosted runner (attempt $CURRENT_ATTEMPT/3). Sleeping 300s before dispatching attempt $next_attempt/3 for ref $TARGET_REF."
+          sleep 300
+          args=(
+            --repo "$GITHUB_REPOSITORY"
+            --ref "$GITHUB_REF_NAME"
+            -f "ref=$TARGET_REF"
+            -f "attempt=$next_attempt"
+          )
+          if [ -n "$RELEASE_TAG" ]; then
+            args+=(-f "release_tag=$RELEASE_TAG")
+          fi
+          if [ "$CREATE_RELEASE" = "true" ]; then
+            args+=(-f "create_release=true")
+          fi
+          gh workflow run build-macos.yml "${args[@]}"

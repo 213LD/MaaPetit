@@ -68,6 +68,47 @@ class TestMacPackaging(unittest.TestCase):
         self.assertRegex(bundle_version, r"^\d+\.\d+\.\d+$")
         self.assertNotIn("package.json", bundle_version)
 
+    def test_macos_release_workflows_wire_fallback_retry_and_parallel_build(self):
+        macos_wf = (ROOT / ".github/workflows/build-macos.yml").read_text(encoding="utf-8")
+        windows_wf = (ROOT / ".github/workflows/build-windows.yml").read_text(encoding="utf-8")
+        build_action = (ROOT / ".github/actions/build-macos-arm64/action.yml").read_text(encoding="utf-8")
+
+        # Shared composite action pins minimum deployment target matching Info.plist (14.0)
+        self.assertIn("MACOSX_DEPLOYMENT_TARGET", build_action)
+        self.assertIn("default: '14.0'", build_action)
+        self.assertIn("MaaPetit-macOS-ARM64", build_action)
+
+        # build-macos.yml: primary macos-15 -> fallback macos-26 only when runner was not acquired
+        self.assertIn("runs-on: macos-15", macos_wf)
+        self.assertIn("runs-on: macos-26", macos_wf)
+        self.assertIn('echo "acquired=true" >> "$GITHUB_OUTPUT"', macos_wf)
+        self.assertIn("needs.build-primary.outputs.acquired != 'true'", macos_wf)
+        self.assertIn("needs.build-fallback.outputs.acquired != 'true'", macos_wf)
+        self.assertIn("gh workflow run build-macos.yml", macos_wf)
+        self.assertIn("primary_built:", macos_wf)
+        self.assertIn("fallback_built:", macos_wf)
+        # In reusable workflows called from workflow_dispatch callers (build-windows.yml),
+        # github.event_name is still 'workflow_dispatch', so gating must check publish_release directly.
+        self.assertEqual(macos_wf.count("format('{0}', inputs.publish_release) != 'false'"), 2)
+        self.assertNotIn("github.event_name == 'workflow_dispatch'", macos_wf)
+
+        # build-windows.yml: macos builds in parallel with Windows (needs: prepare),
+        # grants permissions required by reusable workflow, and defers upload to macos-publish
+        macos_job = re.search(r"(?ms)^  macos:\n(.*?)(?=^  \S|\Z)", windows_wf)
+        self.assertIsNotNone(macos_job)
+        assert macos_job is not None
+        self.assertIn("needs: prepare", macos_job.group(1))
+        self.assertIn("publish_release: false", macos_job.group(1))
+        self.assertIn("contents: write", macos_job.group(1))
+        self.assertIn("actions: write", macos_job.group(1))
+
+        macos_publish = re.search(r"(?ms)^  macos-publish:\n(.*?)(?=^  \S|\Z)", windows_wf)
+        self.assertIsNotNone(macos_publish)
+        assert macos_publish is not None
+        self.assertIn("needs: [prepare, publish, macos]", macos_publish.group(1))
+        self.assertIn("gh release upload", macos_publish.group(1))
+        self.assertIn("gh workflow run build-macos.yml", macos_publish.group(1))
+
 
 if __name__ == "__main__":
     unittest.main()
