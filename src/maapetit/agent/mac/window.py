@@ -118,6 +118,26 @@ def on_screen(window_id: int) -> bool:
 GAME_WINDOW_MAX_LAYER = 30
 
 
+def _is_chrome_overlay(item: dict[str, Any], owner_pid: int, owner_rect: dict[str, Any]) -> bool:
+    """Ignore tiny same-process layer-0 chrome windows (e.g. macOS 26+ traffic-light child windows)."""
+    if int(item.get("kCGWindowOwnerPID", 0)) != owner_pid:
+        return False
+    if int(item.get("kCGWindowLayer", 0)) != 0:
+        return False
+    if not owner_rect:
+        return False
+    ox, oy = float(owner_rect.get("X", 0)), float(owner_rect.get("Y", 0))
+    ow, oh = float(owner_rect.get("Width", 0)), float(owner_rect.get("Height", 0))
+    if ow <= 0 or oh <= 0:
+        return False
+    rect = item.get("kCGWindowBounds") or {}
+    w, h = float(rect.get("Width", 0)), float(rect.get("Height", 0))
+    if w <= 0 or h <= 0 or w > 120 or h > 40:
+        return False
+    x, y = float(rect.get("X", 0)), float(rect.get("Y", 0))
+    return (ox - 2 <= x and oy - 2 <= y and x + w <= ox + ow + 2 and y + h <= oy + oh + 2)
+
+
 def foreground(window_id: int) -> bool:
     """Require both keyboard ownership and the selected game window on top.
 
@@ -136,7 +156,10 @@ def foreground(window_id: int) -> bool:
     owner_layer = int(info.get("kCGWindowLayer", 0))
     if owner_pid != front_pid or not (0 <= owner_layer <= GAME_WINDOW_MAX_LAYER):
         return False
+    owner_rect = info.get("kCGWindowBounds") or {}
     for item in windows_above(window_id):
+        if _is_chrome_overlay(item, owner_pid, owner_rect):
+            continue
         layer = int(item.get("kCGWindowLayer", 0))
         pid = int(item.get("kCGWindowOwnerPID", 0))
         if layer == 0 or (pid == front_pid and 0 < layer <= GAME_WINDOW_MAX_LAYER):
