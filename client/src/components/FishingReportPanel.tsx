@@ -47,7 +47,6 @@ import {
   saveFishingProfitSettings,
   type FishingProfitSettings,
 } from '@/utils/fishingProfit';
-import { reconcileStaleRunningDays } from '@/utils/fishingSessionStatus';
 import { calculateCatchRatePct } from '@/utils/fishingStats';
 import { findFishCreatureId } from '@/utils/handbookCreatures';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -466,10 +465,7 @@ export function FishingReportPanel({
   const fishName = (name: string) => localizedCreatureName(name, lang);
   const T = (key: string, vars?: Record<string, unknown>) => t(`stats.fishing.panel.${key}`, vars);
   const todayKey = petitServerDayKey();
-  const daysMap = useMemo(
-    () => reconcileStaleRunningDays(data?.stats?.days),
-    [data?.stats?.days],
-  );
+  const daysMap = useMemo(() => data?.stats?.days ?? {}, [data?.stats?.days]);
   const availableDayKeys = useMemo(() => Object.keys(daysMap).sort(), [daysMap]);
 
   const [internalMonthKey, setInternalMonthKey] = useState<string>(() => todayKey.slice(0, 7));

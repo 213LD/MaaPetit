@@ -180,7 +180,7 @@ describe('fishingOverlayStats', () => {
     expect(vm.lastCatch?.name).toBe('沙丁鱼');
   });
 
-  it('treats an older unclosed running session as interrupted once a newer session exists', () => {
+  it('preserves the host\'s status for a live session older than a completed session', () => {
     const now = new Date('2026-12-10T14:00:00+08:00');
     const mock: FishingStatsResponse = {
       selected_key: 'default',
@@ -195,8 +195,8 @@ describe('fishingOverlayStats', () => {
             fish: { 沙丁鱼: 38 },
             sessions: [
               {
-                id: 's-crash',
-                session_id: 's-crash',
+                id: 's-ongoing',
+                session_id: 's-ongoing',
                 mode: 'spot',
                 started_at: '2026-12-10T09:00:00+08:00',
                 updated_at: '2026-12-10T09:15:00+08:00',
@@ -234,6 +234,8 @@ describe('fishingOverlayStats', () => {
     };
 
     const vm = buildFishingOverlayViewModel(mock, now);
-    expect(vm.isLiveSession).toBe(false);
+    expect(vm.isLiveSession).toBe(true);
+    mock.stats.days['2026-12-10'].sessions![0].status = 'interrupted';
+    expect(buildFishingOverlayViewModel(mock, now).isLiveSession).toBe(false);
   });
 });

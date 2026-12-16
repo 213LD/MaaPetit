@@ -21,6 +21,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import re
@@ -868,48 +869,49 @@ def _reconcile_running_sessions(
     *,
     active_session_key: tuple[str, str] | None = None,
 ) -> set[str]:
-    """Ensure at most one active `running` session exists across all ledger days.
+    """Reconcile sessions within each host run, or the legacy unowned group.
 
-    When `active_session_key` (`(day_key, session_id)`) is provided for an active
-    `running` upsert, every other `running` session across all days is converted
-    to `interrupted`. Otherwise (finished upsert or ledger merge), any `running`
-    session that is not the single chronologically newest session in the ledger
-    is converted to `interrupted`.
-
-    Returns the set of `day_key`s whose session list was mutated.
+    A shared account ledger can contain live sessions from multiple instances.
+    Owned sessions stay isolated. A newer session can supersede an
+    unowned session, whose liveness cannot be verified.
     """
-    candidates: list[tuple[str, int, dict[Any, Any]]] = []
-    for raw_day_key in sorted(days.keys()):
-        day_doc = days.get(raw_day_key)
-        if not isinstance(day_doc, dict):
+    candidates: dict[str | None, list[tuple[str, int, dict[Any, Any]]]] = {}
+    for day_key, day_doc in days.items():
+        if not isinstance(day_doc, dict) or not isinstance(day_doc.get("sessions"), list):
             continue
-        sessions = day_doc.get("sessions")
-        if not isinstance(sessions, list):
-            continue
-        for idx, entry in enumerate(sessions):
-            if isinstance(entry, dict):
-                candidates.append((raw_day_key, idx, entry))
-
-    if not candidates:
-        return set()
-
-    newest_day_key, newest_idx, _ = max(
-        candidates,
-        key=lambda item: _session_order_key(item[0], item[1], item[2]),
-    )
+        for idx, entry in enumerate(day_doc["sessions"]):
+            if not isinstance(entry, dict):
+                continue
+            meta = entry.get("meta")
+            run_id = meta.get("maa_run_id") if isinstance(meta, dict) else None
+            owner = run_id if isinstance(run_id, str) and run_id else None
+            candidates.setdefault(owner, []).append((day_key, idx, entry))
 
     touched_days: set[str] = set()
-    for cur_day_key, idx, entry in candidates:
-        if str(entry.get("status") or "") != "running":
-            continue
+    def order(item: tuple[str, int, dict[Any, Any]]) -> tuple[int, float, str, int]:
+        return _session_order_key(*item)
+
+    latest_owned = max(
+        (item for owner, group in candidates.items() if owner is not None for item in group),
+        key=order,
+        default=None,
+    )
+    for owner, group in candidates.items():
+        newest = max(group, key=order)
         if active_session_key is not None:
-            cur_sid = str(entry.get("session_id") or "")
-            if (cur_day_key, cur_sid) == active_session_key:
-                continue
-        elif (cur_day_key, idx) == (newest_day_key, newest_idx):
-            continue
-        _mark_session_interrupted(entry)
-        touched_days.add(cur_day_key)
+            newest = next(
+                (
+                    item for item in group
+                    if (item[0], str(item[2].get("session_id") or "")) == active_session_key
+                ),
+                newest,
+            )
+        if owner is None and latest_owned is not None and order(latest_owned) > order(newest):
+            newest = latest_owned
+        for day_key, idx, entry in group:
+            if (day_key, idx) != newest[:2] and entry.get("status") == "running":
+                _mark_session_interrupted(entry)
+                touched_days.add(day_key)
     return touched_days
 
 
@@ -1500,6 +1502,18 @@ def try_upsert_fishing_session(**kwargs) -> bool:
         return False
 
 
+def _run_plan_id() -> str | None:
+    """The host starts a fresh Agent for the task group and supplies its run ID."""
+    try:
+        plan = json.loads(os.environ.get("PI_MAAPETIT_RUN_PLAN", "null"))
+    except ValueError:
+        return None
+    if not isinstance(plan, dict) or plan.get("schema_version") != 1:
+        return None
+    run_id = plan.get("id")
+    return run_id if isinstance(run_id, str) and run_id else None
+
+
 class FishingSessionTracker:
     """Incremental live tracker for a single fishing session (active or resident assist)."""
 
@@ -1517,6 +1531,9 @@ class FishingSessionTracker:
         self.mode = mode if mode in VALID_MODES else "spot"
         self.record_harvest = bool(record_harvest)
         self.meta: dict[str, Any] = dict(meta or {})
+        native_id = self.meta.pop("maa_task_id", None)
+        self._native_id = native_id if type(native_id) is int and native_id > 0 else None
+        self._run_id = _run_plan_id() if self._native_id is not None else None
         self.root = root
         self.account_key = normalize_account_key(account_key)
         self._account_resolver = ResidentAccountResolver(root=root)
@@ -1966,6 +1983,18 @@ class FishingSessionTracker:
             self._flush_current(force=True, advance_hourly=False)
         return changed
 
+    def _ledger_meta(self) -> dict[str, Any]:
+        # Action diagnostics can change during a session. The host identity
+        # belongs to the tracker and must survive every ledger update.
+        details = _sanitize_meta(self.meta)
+        details.pop("maa_run_id", None)
+        details.pop("maa_task_id", None)
+        return {
+            "maa_run_id": self._run_id,
+            "maa_task_id": self._native_id,
+            **details,
+        }
+
     def _flush_current(
         self,
         *,
@@ -2008,7 +2037,7 @@ class FishingSessionTracker:
             radiant_fish=self.radiant_fish,
             hourly=self._build_hourly_snapshot(),
             last_catch=self.last_catch,
-            meta=self.meta,
+            meta=self._ledger_meta(),
             ended_at=ended_at,
             root=self.root,
             account_key=self.account_key,

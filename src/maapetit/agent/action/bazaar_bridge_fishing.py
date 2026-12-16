@@ -1274,7 +1274,7 @@ class BazaarBridgeFishingAction(CustomAction):
                 if loop_outcome.is_radiant:
                     stats_tracker.note_catch_radiant(loop_outcome.name)
                 if loop_outcome.is_new:
-                    stats_tracker.new_catches += 1
+                    stats_tracker.note_new_catch()
                 stats_tracker.note_last_catch(
                     loop_outcome.name,
                     rarity=loop_outcome.rarity,
@@ -1553,7 +1553,10 @@ class BazaarBridgeFishingAction(CustomAction):
         stats_tracker = FishingSessionTracker(
             "bazaar_bridge",
             record_harvest=record_harvest,
-            meta={"avoid_competition": avoid_competition},
+            meta={
+                "avoid_competition": avoid_competition,
+                "maa_task_id": getattr(getattr(argv, "task_detail", None), "task_id", None),
+            },
             clock=active_clock(),
         )
 

@@ -6,7 +6,7 @@ import inspect
 import json
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from maa.custom_action import CustomAction
 import numpy as np
@@ -633,6 +633,9 @@ class FishingSharedTests(unittest.TestCase):
             def note_catch_radiant(self, _name) -> None:
                 pass
 
+            def note_new_catch(self) -> None:
+                self.new_catches += 1
+
             def note_last_catch(self, name, **kw) -> None:
                 self.last_catches.append((name, kw))
 
@@ -782,7 +785,7 @@ class FishingSharedTests(unittest.TestCase):
         harvest_counts: Counter[str] = Counter()
         synced: list[dict] = []
         stats_tracker = SimpleNamespace(
-            new_catches=0,
+            note_new_catch=Mock(),
             try_detect_account=lambda *_a, **_kw: "default",
             note_catch_rarity=lambda *_a, **_kw: None,
             note_catch_radiant=lambda *_a, **_kw: None,
@@ -829,7 +832,7 @@ class FishingSharedTests(unittest.TestCase):
 
         self.assertEqual(spot_res, bf_mod.SpotStopped(catches=1, casts=1, eats=0))
         self.assertEqual(dict(harvest_counts), {"月光鱼": 1})
-        self.assertEqual(stats_tracker.new_catches, 1)
+        stats_tracker.note_new_catch.assert_called_once_with()
         self.assertEqual(len(synced), 1)
         self.assertEqual(dict(synced[0]["fish"]), {"月光鱼": 1})
 
@@ -870,7 +873,7 @@ class FishingSharedTests(unittest.TestCase):
         )
         rt = _FakeRuntime([dummy_frame])
         stats_tracker = SimpleNamespace(
-            new_catches=0, try_detect_account=lambda *_a, **_kw: "default",
+            note_new_catch=Mock(), try_detect_account=lambda *_a, **_kw: "default",
             note_catch_rarity=lambda *_a, **_kw: None, note_catch_radiant=lambda *_a, **_kw: None,
             note_last_catch=lambda *_a, **_kw: None, sync=lambda **_kw: None, flush=lambda *_a, **_kw: None,
         )

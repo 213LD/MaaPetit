@@ -358,6 +358,47 @@ impl TaskGroup {
     pub fn ids(&self) -> &[i64] {
         &self.jobs.ids
     }
+    /// Resolve a selected task against this reservation and native task status.
+    pub fn running_task_id(&self, selected: &str) -> Option<i64> {
+        let ids: Vec<_> = {
+            let instances = self.reservation.state.instances.lock().ok()?;
+            let runtime = instances.get(&self.reservation.instance)?;
+            let run = runtime.active_run.as_ref()?;
+            if run.id != self.reservation.id {
+                return None;
+            }
+            runtime
+                .task_run_state
+                .mappings
+                .iter()
+                .filter_map(|(id, key)| (key == selected).then_some(*id))
+                .collect()
+        };
+        let mut running = None;
+        for id in ids {
+            if matches!(
+                TaskStatus::query(&self.jobs.tasker, id).ok()?,
+                TaskStatus::Running
+            ) && running.replace(id).is_some()
+            {
+                return None;
+            }
+        }
+        running
+    }
+
+    /// Resolve native entries while the group still owns its tasker.
+    pub fn ids_for_entries(&self, entries: &[&str]) -> Option<Vec<i64>> {
+        let mut ids = Vec::new();
+        for &id in self.ids() {
+            let detail = self.jobs.tasker.get_task_detail(id).ok()??;
+            if entries.contains(&detail.entry.as_str()) {
+                ids.push(id);
+            }
+        }
+        Some(ids)
+    }
+
     /// Includes failed submissions, which have no native ID.
     pub fn expected(&self) -> usize {
         self.jobs.expected
@@ -367,9 +408,7 @@ impl TaskGroup {
         self.jobs
             .ids
             .iter()
-            .map(|id| {
-                TaskStatus::query(&self.jobs.tasker, *id).unwrap_or(TaskStatus::Failed)
-            })
+            .map(|id| TaskStatus::query(&self.jobs.tasker, *id).unwrap_or(TaskStatus::Failed))
             .collect()
     }
     /// The stop signal is scoped to the original group.

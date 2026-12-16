@@ -62,6 +62,11 @@ impl FishingMode {
     }
 }
 
+struct FishingEvidence {
+    run: String,
+    tasks: Vec<i64>,
+}
+
 #[derive(Clone, Copy)]
 enum Report {
     Final(Outcome),
@@ -75,6 +80,7 @@ pub(super) struct Summary {
     end: i64,
     trigger: Trigger,
     result: Report,
+    fishing: Option<FishingEvidence>,
     passed: usize,
     expected: usize,
     failed: Box<[usize]>,
@@ -96,6 +102,7 @@ impl From<&Record> for Summary {
             end: record.finished_at,
             trigger: record.run.trigger,
             result: Report::Final(record.outcome),
+            fishing: None,
             passed: record
                 .tasks
                 .iter()
@@ -109,17 +116,55 @@ impl From<&Record> for Summary {
 
 impl Summary {
     /// A progress timer belongs to one running fishing task.
-    pub(super) fn progress(mode: FishingMode, start: i64, run: &crate::history::Run) -> Self {
+    pub(super) fn progress(
+        mode: FishingMode,
+        start: i64,
+        run: &crate::history::Run,
+        task: Option<i64>,
+    ) -> Self {
         Self {
             start,
             end: chrono::Utc::now().timestamp_millis(),
             trigger: run.trigger,
             weixin: run.weixin.clone(),
             result: Report::Progress(mode),
+            fishing: task.map(|task| FishingEvidence {
+                run: run.id().into(),
+                tasks: vec![task],
+            }),
             passed: 0,
             expected: 0,
             failed: Box::default(),
         }
+    }
+
+    pub(super) fn final_fishing(&mut self, record: &Record, group: &maapetit_maa::TaskGroup) {
+        if group.expected() != group.ids().len() {
+            return;
+        }
+        let tasks = group.ids_for_entries(&[
+            "MaaPetit_CoastalFishing",
+            "MaaPetit_InlandLakeFishing",
+            "MaaPetit_BazaarBridgeFishing",
+        ]);
+        self.fishing = tasks
+            .filter(|tasks| !tasks.is_empty())
+            .map(|tasks| FishingEvidence {
+                run: record.run.id().into(),
+                tasks,
+            });
+    }
+
+    async fn fishing_totals(&self, root: &std::path::Path, delivery: &Value) -> Option<(u64, u64)> {
+        if delivery["includeFishingStats"] == false {
+            return None;
+        }
+        let evidence = self.fishing.as_ref()?;
+        let mode = match self.result {
+            Report::Progress(mode) => Some(mode.journal()),
+            Report::Final(_) => None,
+        };
+        maapetit_account::fishing_report_totals(root, &evidence.run, &evidence.tasks, mode).await
     }
 
     fn enabled(&self, delivery: &Value) -> bool {
@@ -184,24 +229,12 @@ impl Summary {
                 self.failed
             ));
         }
-        if delivery["includeFishingStats"] != false {
-            if let Ok(stats) = maapetit_account::get_fishing_stats(None).await {
-                if let Some((casts, catches)) = fishing(
-                    &stats,
-                    self.start,
-                    self.end,
-                    match self.result {
-                        Report::Progress(mode) => Some(mode),
-                        Report::Final(_) => None,
-                    },
-                ) {
-                    body.push_str(&format!(
-                        "\n{} {casts} · {} {catches}",
-                        label("抛竿", "Casts"),
-                        label("渔获", "Catches")
-                    ));
-                }
-            }
+        if let Some((casts, catches)) = self.fishing_totals(config.data(), delivery).await {
+            body.push_str(&format!(
+                "\n{} {casts} · {} {catches}",
+                label("抛竿", "Casts"),
+                label("渔获", "Catches")
+            ));
         }
         send(
             notification,
@@ -320,43 +353,6 @@ pub(super) async fn radiant(
     }
 }
 
-/// The journal records seconds. An overlapped session may span midnight.
-fn fishing(
-    stats: &Value,
-    start: i64,
-    end: i64,
-    progress: Option<FishingMode>,
-) -> Option<(u64, u64)> {
-    let parse = |v: &Value| {
-        chrono::DateTime::parse_from_rfc3339(v.as_str()?)
-            .ok()
-            .map(|d| d.timestamp_millis())
-    };
-    let mut totals = None;
-    for day in stats["stats"]["days"].as_object()?.values() {
-        for session in items(&day["sessions"]) {
-            if (session["status"] == "running") != progress.is_some()
-                || progress.is_some_and(|mode| session["mode"] != mode.journal())
-            {
-                continue;
-            }
-            let Some(first) = parse(&session["started_at"]) else {
-                continue;
-            };
-            let last = parse(&session["ended_at"])
-                .or_else(|| parse(&session["updated_at"]))
-                .unwrap_or(first);
-            if first > end || last < start.div_euclid(1000) * 1000 {
-                continue;
-            }
-            let (casts, catches) = totals.get_or_insert((0u64, 0u64));
-            *casts = casts.checked_add(session["casts"].as_u64()?)?;
-            *catches = catches.checked_add(session["catches"].as_u64()?)?;
-        }
-    }
-    totals
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -471,27 +467,125 @@ mod tests {
         }
     }
 
-    #[test]
-    fn journal_separates_progress_from_completion_and_skips_old_sessions() {
-        let stats = json!({"stats":{"days":{"day":{"sessions":[
-            {"started_at":"1970-01-01T00:00:01Z","casts":99,"catches":10},
-            {"started_at":"1970-01-01T00:00:02Z","casts":2,"catches":1},
-            {"started_at":"1970-01-01T00:00:03Z","casts":4,"catches":3,"mode":"coastal","status":"running"},
-            {"started_at":"1970-01-01T00:00:03Z","casts":8,"catches":5,"mode":"inland_lake","status":"running"}
-        ]}}}});
-        let mut task = json!({"taskName":"fishing_inland_lake","optionValues":{
-            "InlandLakeFishing_IntervalNotify":{"value":true},
-            "InlandLakeFishing_IntervalMinutes":{"values":{"minutes":"12"}}
-        }});
-        let (mode, interval) = FishingMode::interval(&task).unwrap();
-        assert_eq!(interval.as_secs(), 720);
-        assert_eq!(fishing(&stats, 2999, 3500, Some(mode)), Some((8, 5)));
-        task["optionValues"]["InlandLakeFishing_IntervalNotify"]["value"] = json!(false);
-        assert!(FishingMode::interval(&task).is_none());
-        assert_eq!(fishing(&stats, 2999, 3500, None), Some((2, 1)));
+    #[tokio::test]
+    async fn final_webhook_uses_owned_counts_and_still_sends_without_statistics() {
+        use axum::{routing::post, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let router = Router::new().route(
+            "/",
+            post(move |Json(message): Json<Value>| async move {
+                tx.send(message).await.unwrap();
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let ledger = root.join("config/fishing_stats");
+        std::fs::create_dir_all(ledger.join("CN")).unwrap();
+        std::fs::File::create(ledger.join("store.lock")).unwrap();
+        let journal = |run, casts| {
+            json!({
+                "schema_version": 1,
+                "days": {"today":{"sessions":[{
+                    "session_id": "segment", "mode":"coastal", "status":"completed",
+                    "casts":casts, "catches":1, "meta":{"maa_run_id":run,"maa_task_id":7}
+                }]}}
+            })
+        };
+        std::fs::write(
+            ledger.join("default.json"),
+            journal("other-run", 999).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            ledger.join("CN/123456789.json"),
+            journal("owned-run", 3).to_string(),
+        )
+        .unwrap();
+
+        let config = AppConfigState::open(&root, &root);
+        let record = Run::new("one", Trigger::Manual).finish(Err(Outcome::Completed));
+        let mut revision = 0;
+        let mut main_report = None;
+        for (run, include, busy, counts) in [
+            ("owned-run", true, false, Some("Casts 3 · Catches 1")),
+            ("missing-run", true, false, None),
+            ("owned-run", false, false, None),
+            ("owned-run", true, true, None),
+        ] {
+            let lock = busy.then(|| {
+                let lock = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(ledger.join("store.lock"))
+                    .unwrap();
+                lock.lock().unwrap();
+                lock
+            });
+            revision = config
+                .commit(
+                    revision,
+                    json!({
+                        "version":"1.0", "instances":[], "settings":{
+                            "language":"en-US",
+                            "externalNotification":{
+                                "delivery":{"enable":true,"includeFishingStats":include},
+                                "configs":[{"type":"customWebhook","id":"local","url":url,
+                                    "body":r#"{"title":"{title}","text":"{content}"}"#}]
+                            }
+                        }
+                    }),
+                )
+                .unwrap();
+            let mut report = Summary::from(&record);
+            report.weixin = None;
+            report.fishing = Some(FishingEvidence {
+                run: run.into(),
+                tasks: vec![7],
+            });
+            report.send(&config).await;
+            let message = rx.try_recv().unwrap();
+            drop(lock);
+            assert_eq!(message["title"], "MaaPetit · Manual · Completed");
+            let mut lines = message["text"].as_str().unwrap().lines();
+            let main = lines.next().unwrap();
+            assert!(main.starts_with("Duration "));
+            assert_eq!(main, &*main_report.get_or_insert_with(|| main.to_owned()));
+            assert_eq!(lines.next(), counts);
+            assert!(lines.next().is_none());
+        }
+
+        server.abort();
+        assert!(rx.try_recv().is_err());
+        drop(config);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn missing_evidence_and_disabled_statistics_leave_the_report_enabled() {
+        let record = Run::new("one", Trigger::Manual).finish(Err(Outcome::Completed));
+        let mut report = Summary::from(&record);
+        let delivery = json!({"enable":true});
+        assert!(report.enabled(&delivery));
         assert_eq!(
-            fishing(&stats, 2999, 3500, Some(FishingMode::Coastal)),
-            Some((4, 3))
+            report
+                .fishing_totals(std::path::Path::new(""), &delivery)
+                .await,
+            None
+        );
+        report.fishing = Some(FishingEvidence {
+            run: "test".into(),
+            tasks: vec![41],
+        });
+        let delivery = json!({"enable":true,"includeFishingStats":false});
+        assert!(report.enabled(&delivery));
+        assert_eq!(
+            report
+                .fishing_totals(std::path::Path::new(""), &delivery)
+                .await,
+            None
         );
     }
 }

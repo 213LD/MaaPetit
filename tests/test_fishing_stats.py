@@ -608,6 +608,33 @@ class CatchOcrFilteringTests(unittest.TestCase):
 
 
 class FishingStatsLedgerTests(unittest.TestCase):
+    def test_tracker_persists_host_run_only_with_a_native_task_id(self) -> None:
+        cases = [
+            ('{"schema_version":1,"id":"run-a"}', 7, "run-a"),
+            ('{"schema_version":1,"id":"run-b"}', 7, "run-b"),
+            ('{"schema_version":1,"id":"run-a"}', None, None),
+            ('{"schema_version":2,"id":"run-a"}', 7, None),
+            ('malformed', 7, None),
+        ]
+        for plan, native_id, expected in cases:
+            with self.subTest(plan=plan, native_id=native_id), tempfile.TemporaryDirectory() as directory:
+                with patch.dict("os.environ", {"PI_MAAPETIT_RUN_PLAN": plan, "PI_MAAPETIT_FISHING_STATS": "1"}):
+                    tracker = fs_mod.FishingSessionTracker(
+                        "coastal", root=Path(directory),
+                        meta={"maa_task_id": native_id, "maa_run_id": "untrusted"},
+                    )
+                    tracker.sync(casts=1)
+                    self.assertTrue(tracker.flush(force=True))
+                    tracker.sync(meta={f"diagnostic_{i}": i for i in range(24)})
+                    self.assertTrue(tracker.finish(meta={
+                        " maa_task_id ": 99,
+                        "maa_run_id": "foreign-run",
+                    }))
+                ledger = json.loads(fs_mod.stats_path(Path(directory), "default").read_text(encoding="utf-8"))
+                [entry] = ledger["days"][tracker.day_key]["sessions"]
+                self.assertEqual(entry.get("meta", {}).get("maa_run_id"), expected)
+                self.assertEqual(entry.get("meta", {}).get("maa_task_id"), native_id)
+
     def test_live_upsert_and_totals_recomputation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1666,6 +1693,37 @@ class FishingStatsLegacyMigrationTests(unittest.TestCase):
 
 
 class StaleRunningSessionReconciliationTests(unittest.TestCase):
+    def test_new_host_session_interrupts_stale_unowned_assist(self) -> None:
+        stale = {"mode": "assist", "status": "running", "started_at": "2026-12-16T09:00:00+08:00"}
+        hosted = {
+            "session_id": "hosted", "mode": "coastal", "status": "running",
+            "started_at": "2026-12-16T10:00:00+08:00", "meta": {"maa_run_id": "run-a"},
+        }
+        days = {"2026-12-16": {"sessions": [stale, hosted]}}
+        self.assertEqual(
+            fs_mod._reconcile_running_sessions(days, active_session_key=("2026-12-16", "hosted")),
+            {"2026-12-16"},
+        )
+        self.assertEqual(stale["status"], "interrupted")
+        self.assertEqual(stale["ended_at"], stale["started_at"])
+        self.assertEqual(hosted["status"], "running")
+
+    def test_concurrent_run_flushes_keep_both_sessions_running(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for run in ("run-a", "run-b"):
+                plan = json.dumps({"schema_version": 1, "id": run})
+                with patch.dict("os.environ", {"PI_MAAPETIT_RUN_PLAN": plan, "PI_MAAPETIT_FISHING_STATS": "1"}):
+                    tracker = fs_mod.FishingSessionTracker("coastal", root=root, meta={"maa_task_id": 7})
+                    tracker.sync(casts=1)
+                    self.assertTrue(tracker.flush(force=True))
+            ledger = json.loads(fs_mod.stats_path(root, "default").read_text(encoding="utf-8"))
+            entries = [entry for day in ledger["days"].values() for entry in day["sessions"]]
+            self.assertEqual({entry["meta"]["maa_run_id"]: entry["status"] for entry in entries}, {
+                "run-a": "running",
+                "run-b": "running",
+            })
+
     def test_new_running_session_marks_same_day_stale_running_interrupted(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -2218,7 +2276,7 @@ class FishingStatsGameDayRolloverTests(unittest.TestCase):
                 current_dt[0] = datetime(2026, 12, 15, 6, 0, 10, tzinfo=tz)
                 tracker.note_catch_rarity("彩虹仙女龙鱼", "gold")
                 tracker.note_catch_radiant("彩虹仙女龙鱼")
-                tracker.new_catches += 1
+                tracker.note_new_catch()
                 tracker.note_last_catch("彩虹仙女龙鱼", rarity="gold", is_radiant=True, cast_no=501)
                 tracker.sync(
                     casts=501,

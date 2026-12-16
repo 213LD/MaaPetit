@@ -57,6 +57,10 @@ pub struct Record {
 }
 
 impl Run {
+    pub(super) fn id(&self) -> &str {
+        &self.id.0
+    }
+
     pub(crate) fn new(instance: &str, trigger: Trigger) -> Self {
         Self {
             id: RunId(uuid::Uuid::new_v4().to_string()),
