@@ -11,6 +11,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { archiveRadius, type FailureFeedback } from '@/utils/taskFailureFeedback';
 import { isTauri } from '@/utils/paths';
 import { useExportLogs } from '@/utils/useExportLogs';
+import { IntegritySupportNotice } from '@/components/shell/IntegrityNotice';
 import { ExportLogsModal } from './ExportLogsModal';
 import { FeedbackScreenshots } from './FeedbackScreenshots';
 
@@ -87,6 +88,7 @@ export function FeedbackSection({ failure }: { failure?: FailureFeedback }) {
           </button>
         )}
       </div>
+      <IntegritySupportNotice />
       {failure && (
         <div className="mp-card p-3 text-[13px] leading-5">
           <strong className={failure.startedAt ? 'text-text-primary' : 'text-warning'}>

@@ -304,6 +304,12 @@ pub(super) fn preserve_trace(mut log: sentry::protocol::Log) -> Option<sentry::p
     {
         log.trace_id = Some(trace_id);
     }
+    if let Some((status, reason)) = super::current_integrity_tags() {
+        log.attributes
+            .insert("integrity.status".into(), status.into());
+        log.attributes
+            .insert("integrity.reason".into(), reason.into());
+    }
     Some(log)
 }
 

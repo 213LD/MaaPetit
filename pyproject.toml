@@ -30,10 +30,10 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["scripts"]
+pythonpath = ["scripts", "build"]
 
 [tool.ty.environment]
-extra-paths = ["scripts"]
+extra-paths = ["scripts", "build"]
 # CI 与主运行环境为 Windows，固定目标平台避免 Linux/macOS 本地运行 ty check 时对 Win32 API 报误报
 python-platform = "win32"
 

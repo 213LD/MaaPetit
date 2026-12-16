@@ -92,31 +92,59 @@ jobs:
         with:
           path: .build/downloads
           key: runtime-downloads-v1-${{ runner.os }}-${{ hashFiles('build/runtime.lock.json') }}
+      - name: Validate prebuilt desktop client cache
+        id: client-cache-check
+        shell: pwsh
+        run: |
+          $usable = 'false'
+          if ('${{ steps.client-cache.outputs.cache-hit }}' -eq 'true') {
+            $check = uv run --no-project python -c "import sys; sys.path.insert(0, 'scripts'); import release
+          try:
+              release.validate_client_cache(release.ROOT / '.build/client-cache')
+              print('true')
+          except Exception as exc:
+              print(f'false:{exc}')
+          "
+            if ($LASTEXITCODE -eq 0 -and "$check".Trim() -eq 'true') {
+              $usable = 'true'
+            } else {
+              Write-Warning "Client cache is unusable ($check); will rebuild the desktop client from source."
+              $global:LASTEXITCODE = 0
+            }
+          }
+          "usable=$usable" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
       - uses: pnpm/action-setup@v4
-        if: steps.client-cache.outputs.cache-hit != 'true'
+        if: steps.client-cache-check.outputs.usable != 'true'
         with:
           package_json_file: client/package.json
       - uses: actions/setup-node@v6
-        if: steps.client-cache.outputs.cache-hit != 'true'
+        if: steps.client-cache-check.outputs.usable != 'true'
         with:
           node-version-file: .node-version
           cache: pnpm
           cache-dependency-path: client/pnpm-lock.yaml
       - name: Install pinned Rust toolchain
-        if: steps.client-cache.outputs.cache-hit != 'true'
+        if: steps.client-cache-check.outputs.usable != 'true'
         shell: pwsh
         run: rustup show
       - name: Restore Rust compilation cache
-        if: steps.client-cache.outputs.cache-hit != 'true'
+        if: steps.client-cache-check.outputs.usable != 'true'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: client/src-tauri
           prefix-key: v1-rust
           cache-on-failure: false
-      - name: Build and verify release packages
+      - name: Build Windows desktop client
+        if: steps.client-cache-check.outputs.usable != 'true'
         shell: pwsh
         env:
           CARGO_INCREMENTAL: '0'
+        run: ./scripts/build.ps1 -Action Build
+      - name: Package and verify release packages
+        shell: pwsh
+        env:
+          INTEGRITY_SIGNING_KEY: ${{ secrets.INTEGRITY_SIGNING_KEY }}
+          MAAPETIT_REQUIRE_INTEGRITY_SIGNATURE: ${{ !github.event.repository.fork && '1' || '0' }}
         run: |
           $compiler = uv run --no-project python -c "import sys; sys.path.insert(0, 'scripts'); import release; print(release.find_makensis() or '')"
           if ($compiler) {
@@ -125,7 +153,12 @@ jobs:
           } else {
             Write-Warning 'NSIS 3 makensis.exe is unavailable; Auto mode will skip the optional setup package.'
           }
-          ./scripts/build.ps1 -Action Package -InstallerMode Auto -ClientCache .build/client-cache -SaveClientCache .build/client-cache
+          if ('${{ steps.client-cache-check.outputs.usable }}' -eq 'true') {
+            uv run --no-project python scripts/release.py package --installer auto --client-cache .build/client-cache
+          } else {
+            uv run --no-project python scripts/release.py package --installer auto --save-client-cache .build/client-cache
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Release packaging failed' }
       - uses: actions/upload-artifact@v6
         with:
           name: MaaPetit-Windows-x64
@@ -187,7 +220,9 @@ jobs:
     with:
       ref: ${{ needs.prepare.outputs.sha }}
       tag: v${{ needs.prepare.outputs.version }}
-    secrets: inherit
+    secrets:
+      SOURCEFORGE_SSH_KEY: ${{ secrets.SOURCEFORGE_SSH_KEY }}
+      SOURCEFORGE_KNOWN_HOSTS: ${{ secrets.SOURCEFORGE_KNOWN_HOSTS }}
 
   linux:
     needs: [prepare, publish]
@@ -198,6 +233,8 @@ jobs:
     with:
       ref: ${{ needs.prepare.outputs.sha }}
       release_tag: v${{ needs.prepare.outputs.version }}
+    secrets:
+      INTEGRITY_SIGNING_KEY: ${{ secrets.INTEGRITY_SIGNING_KEY }}
 
   macos:
     needs: prepare
@@ -210,6 +247,8 @@ jobs:
       ref: ${{ needs.prepare.outputs.sha }}
       release_tag: v${{ needs.prepare.outputs.version }}
       publish_release: false
+    secrets:
+      INTEGRITY_SIGNING_KEY: ${{ secrets.INTEGRITY_SIGNING_KEY }}
 
   macos-publish:
     name: Attach macOS ARM64 packages to GitHub Release

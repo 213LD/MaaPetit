@@ -271,6 +271,11 @@ pub fn end_update_install(state: &MaaState) -> Result<(), String> {
     Ok(())
 }
 
+/// 检查当前是否正处于更新安装阶段（供非阻断完整性复检跳过更新期）。
+pub fn is_update_installing(state: &MaaState) -> bool {
+    state.installing.lock().map(|guard| *guard).unwrap_or(false)
+}
+
 pub fn verify_update_restart(state: &MaaState) -> Result<(), String> {
     let installing = state.installing.lock().map_err(|e| e.to_string())?;
     if !*installing {

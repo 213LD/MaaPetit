@@ -109,6 +109,13 @@ class TestMacPackaging(unittest.TestCase):
         self.assertIn("gh release upload", macos_publish.group(1))
         self.assertIn("gh workflow run build-macos.yml", macos_publish.group(1))
 
+        # Integrity signing wiring stays intact across composite action, primary/fallback pools, and caller
+        self.assertIn("INTEGRITY_SIGNING_KEY", build_action)
+        self.assertIn("MAAPETIT_REQUIRE_INTEGRITY_SIGNATURE", build_action)
+        self.assertEqual(macos_wf.count("integrity-signing-key:"), 2)
+        self.assertEqual(macos_wf.count("require-integrity-signature:"), 2)
+        self.assertIn("INTEGRITY_SIGNING_KEY", macos_job.group(1))
+
 
 if __name__ == "__main__":
     unittest.main()

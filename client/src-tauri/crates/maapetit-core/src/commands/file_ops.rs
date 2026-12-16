@@ -1367,6 +1367,7 @@ fn export_logs_blocking(
 
     let added = archive.added;
     let environment = collect_export_environment(autostart_suffix.as_deref());
+    let integrity = crate::integrity::run_full_check_and_update();
     let manifest = build_export_manifest(
         &now,
         added,
@@ -1374,6 +1375,7 @@ fn export_logs_blocking(
         &omitted,
         &environment,
         client_context.as_ref(),
+        Some(&integrity),
     );
     archive
         .finish(&manifest)
@@ -1451,6 +1453,7 @@ fn build_export_manifest(
     omitted: &[ExportEntry],
     environment: &ExportEnvironment,
     client_context: Option<&ExportClientContext>,
+    integrity: Option<&crate::integrity::IntegrityReport>,
 ) -> String {
     use std::fmt::Write as _;
 
@@ -1506,6 +1509,10 @@ fn build_export_manifest(
                 }
             }
         }
+    }
+
+    if let Some(report) = integrity {
+        text.push_str(&crate::integrity::format_manifest_section(report));
     }
 
     let _ = write!(
@@ -1591,6 +1598,7 @@ mod export_manifest_tests {
             &[],
             &sample_environment(),
             Some(&sample_context()),
+            None,
         );
 
         assert!(text.contains("OS: windows Windows 11"));
@@ -1616,6 +1624,7 @@ mod export_manifest_tests {
             &[],
             &sample_environment(),
             None,
+            None,
         );
 
         assert!(!text.contains("[Client context]"));
@@ -1639,6 +1648,7 @@ mod export_manifest_tests {
             &[],
             &sample_environment(),
             Some(&context),
+            None,
         );
 
         assert!(text.contains("Locale: zh-CN Included files: 999"));
@@ -1646,6 +1656,19 @@ mod export_manifest_tests {
         assert!(!text.contains("zh-CN\nIncluded files"));
         let longest = text.lines().map(|line| line.chars().count()).max().unwrap_or(0);
         assert!(longest <= MAX_MANIFEST_FIELD_CHARS + 20);
+    }
+
+    #[test]
+    fn manifest_includes_integrity_section() {
+        let report: crate::integrity::IntegrityReport = serde_json::from_value(serde_json::json!({
+            "status": "official_modified", "reason": "files_tampered", "mode": "full",
+            "checkedAt": "2026-12-16T00:00:00Z", "modifiedCount": 1, "missingCount": 0, "extraCount": 0,
+            "modifiedFiles": ["tasks/daily.json"], "missingFiles": [], "extraFiles": []
+        })).unwrap();
+        let text = build_export_manifest(&chrono::Local::now(), 0, &[], &[], &sample_environment(), None, Some(&report));
+        assert!(text.contains("[Integrity]") && text.contains("Status: official_modified"));
+        assert!(text.contains("Reason: files_tampered") && text.contains("Changes: modified=1, missing=0, extra=0"));
+        assert!(text.contains("- tasks/daily.json"));
     }
 }
 

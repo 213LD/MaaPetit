@@ -2,6 +2,7 @@ import { useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loader2, FolderOpen, Copy, Check } from 'lucide-react';
 import { DialogFrame } from '@/components/ui/DialogFrame';
+import { IntegritySupportNotice } from '@/components/shell/IntegrityNotice';
 
 type ExportStatus = 'exporting' | 'success' | 'error';
 
@@ -78,6 +79,7 @@ export function ExportLogsModal({
 
       {status === 'success' && (
         <div className="space-y-3">
+          <IntegritySupportNotice />
           <p className="text-xs leading-5 text-text-secondary">{t('debug.exportLogsHint')}</p>
           {zipPath && (
             <div className="flex items-center justify-between gap-2 rounded-[8px] border border-border bg-bg-panel px-3 py-2">

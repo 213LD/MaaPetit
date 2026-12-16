@@ -79,3 +79,25 @@ pub(super) async fn draw(
         .map(Json)
         .map_err(|_| StatusCode::CONFLICT)
 }
+
+/// Return the latest cached integrity report, running an initial Fast check if not yet populated.
+pub(super) async fn integrity() -> Result<Json<maapetit_core::integrity::IntegrityReport>, StatusCode> {
+    if let Some(report) = maapetit_core::integrity::IntegrityState::shared().cached() {
+        return Ok(Json(report));
+    }
+    tokio::task::spawn_blocking(maapetit_core::integrity::get_or_check_fast_runtime)
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+/// Run an explicit Full integrity check and notify connected clients if the outcome changed.
+pub(super) async fn recheck_integrity(
+    State(state): State<WebState>,
+) -> Result<Json<maapetit_core::integrity::IntegrityReport>, StatusCode> {
+    let events = state.events.clone();
+    tokio::task::spawn_blocking(move || maapetit_core::integrity::run_explicit_recheck(&events))
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}

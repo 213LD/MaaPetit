@@ -131,7 +131,18 @@ class InstallerPackagingTests(unittest.TestCase):
         for mode, compiler in (("auto", None), ("skip", None), ("auto", Path("fake.exe")), ("required", Path("fake.exe"))):
             with self.subTest(mode=mode, compiler=compiler), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
+                (root / "client").mkdir()
+                (root / "client/package.json").write_text('{"version":"2.7.1"}', encoding="utf-8")
                 stage = self.stage(root)
+                for rel, data in {
+                    "python/Lib/site-packages/maapetit/__init__.py": b"",
+                    "tasks/main.json": b"{}",
+                    "options/Runtime.json": b"{}",
+                    "resource/pipeline/core.json": b"{}",
+                }.items():
+                    p = stage / rel
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_bytes(data)
                 executable = root / 'mxu.exe'
                 executable.write_bytes(b'MZ-fixture-client')
                 (root / 'maapetitd.exe').write_bytes(b'MZ-fixture-daemon')
@@ -686,7 +697,8 @@ class InstallerPackagingTests(unittest.TestCase):
             for suffix in ('-setup.exe', '-win-x86_64.zip', '.patch.zip'):
                 self.assertIn(suffix, notes)
         workflow = (ROOT / '.github/workflows/build-windows.yml').read_text()
-        self.assertIn('-InstallerMode Auto', workflow)
+        self.assertIn('--installer auto', workflow)
+        self.assertNotIn('--installer required', workflow)
         self.assertNotIn('-InstallerMode Required', workflow)
         chinese_build = (ROOT / 'docs/zh-cn/develop/build.md').read_text(encoding='utf-8')
         english_build = (ROOT / 'docs/en-us/develop/build.md').read_text(encoding='utf-8')

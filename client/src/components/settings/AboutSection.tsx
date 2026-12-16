@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Loader2, ExternalLink, ScrollText } from 'lucide-react';
+import { Loader2, ExternalLink, ScrollText, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { useIntegrityStore, isIntegrityWarningStatus } from '@/stores/integrityStore';
+import { getIntegrityBadgeLabel, getIntegrityWarningText } from '@/components/shell/IntegrityNotice';
 import clsx from 'clsx';
 import { openUrl } from '@tauri-apps/plugin-opener';
 
@@ -26,6 +28,10 @@ interface ResolvedContent {
 
 export function AboutSection() {
   const { t } = useTranslation();
+  const integrityReport = useIntegrityStore((s) => s.report);
+  const integrityLoading = useIntegrityStore((s) => s.loading);
+  const integrityError = useIntegrityStore((s) => s.error);
+  const recheckIntegrity = useIntegrityStore((s) => s.recheck);
   const { projectInterface, interfaceTranslations, basePath, language } = useAppStore(
     useShallow((state) => ({
       projectInterface: state.projectInterface,
@@ -196,6 +202,50 @@ export function AboutSection() {
             </a>
           </div>
         </div>
+      </div>
+
+      {/* 客户端完整性校验状态 */}
+      <div className="rounded-[8px] border border-border bg-bg-panel px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
+        <div className="flex items-center gap-2.5 min-w-0">
+          {!integrityReport ? (
+            integrityError && !integrityLoading ? (
+              <ShieldAlert className="w-4 h-4 text-text-muted shrink-0" aria-hidden="true" />
+            ) : (
+              <Loader2 className="w-4 h-4 text-text-muted animate-spin shrink-0" aria-hidden="true" />
+            )
+          ) : isIntegrityWarningStatus(integrityReport.status) ? (
+            <ShieldAlert className="w-4 h-4 text-warning shrink-0" aria-hidden="true" />
+          ) : (
+            <ShieldCheck className="w-4 h-4 text-success shrink-0" aria-hidden="true" />
+          )}
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-text-primary">
+              {integrityReport?.status === 'official_clean'
+                ? t('integrity.status.officialClean')
+                : integrityReport?.status === 'dev_build'
+                  ? t('integrity.status.devBuild')
+                  : integrityReport && isIntegrityWarningStatus(integrityReport.status)
+                    ? getIntegrityBadgeLabel(t, integrityReport)
+                    : integrityError && !integrityLoading
+                      ? t('integrity.status.unavailable')
+                      : t('integrity.status.checking')}
+            </div>
+            {integrityReport && isIntegrityWarningStatus(integrityReport.status) && (
+              <div className="text-[11px] leading-4 text-text-secondary">
+                {getIntegrityWarningText(t, integrityReport)}
+              </div>
+            )}
+          </div>
+        </div>
+        <button
+          type="button"
+          disabled={integrityLoading}
+          onClick={() => void recheckIntegrity()}
+          className="mp-btn mp-btn-sm shrink-0"
+        >
+          <RefreshCw className={clsx('w-3.5 h-3.5', integrityLoading && 'animate-spin')} aria-hidden="true" />
+          <span>{t('integrity.dialog.recheck')}</span>
+        </button>
       </div>
 
       {/* 免费开源防骗声明（统一 1px 细边框，禁左侧 4px 粗彩条） */}

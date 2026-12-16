@@ -161,6 +161,10 @@ impl Runner {
         if maa::is_running(&self.maa, id)? {
             return Err("实例正在运行".into());
         }
+        maapetit_core::integrity::trigger_fast_recheck_async(
+            self.events.clone(),
+            maa::is_update_installing(&self.maa),
+        );
         maa::TaskGroup::submit(permit, self.events.clone(), plan.0).await
     }
 
@@ -420,6 +424,10 @@ pub async fn begin_manual_until<F: std::future::Future<Output = ()> + Send + 'st
         };
         let result = match prepared {
             Some(prepared) => {
+                maapetit_core::integrity::trigger_fast_recheck_async(
+                    runner.events.clone(),
+                    maa::is_update_installing(&runner.maa),
+                );
                 let result =
                     maa::TaskGroup::submit(permit, runner.events.clone(), prepared.request).await;
                 let _ = prepared.reply.send(

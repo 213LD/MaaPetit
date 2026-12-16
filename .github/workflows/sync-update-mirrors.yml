@@ -9,6 +9,11 @@ on:
       tag:
         required: false
         type: string
+    secrets:
+      SOURCEFORGE_SSH_KEY:
+        required: false
+      SOURCEFORGE_KNOWN_HOSTS:
+        required: false
   workflow_dispatch:
     inputs:
       tag:

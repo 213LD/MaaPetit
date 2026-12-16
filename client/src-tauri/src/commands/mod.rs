@@ -98,6 +98,8 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         core_bridge::check_exe_path,
         core_bridge::set_executable,
         core_bridge::export_logs,
+        core_bridge::get_integrity_status,
+        core_bridge::recheck_integrity,
         // 状态查询命令
         core_bridge::maa_get_instance_state,
         core_bridge::maa_get_all_states,

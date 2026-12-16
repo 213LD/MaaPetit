@@ -194,6 +194,11 @@ async fn serve_until_shutdown(
     aggregator: Arc<AggregatorState>,
     web_settings: WebSettings,
 ) -> Result<bool, String> {
+    let integrity_events = events.clone();
+    tokio::task::spawn_blocking(move || {
+        let report = runtime::integrity::run_startup_check(&integrity_events);
+        log::info!("Daemon startup integrity check: {}", report.summary());
+    });
     let result = async {
         let startup = maapetit_app::schedule::startup(&app_config.snapshot().value,false,None);
         let clock=maapetit_app::unattended(app_config.clone(),maa_state.clone(),events.clone(),startup,||{});

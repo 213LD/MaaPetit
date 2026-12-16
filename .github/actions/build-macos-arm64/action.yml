@@ -9,6 +9,14 @@ inputs:
     description: Minimum macOS deployment target matching LSMinimumSystemVersion.
     required: false
     default: '14.0'
+  integrity-signing-key:
+    description: Optional Ed25519 signing key PEM for integrity-manifest.json.
+    required: false
+    default: ''
+  require-integrity-signature:
+    description: Set to '1' to fail packaging when integrity signing key is missing.
+    required: false
+    default: '0'
 
 runs:
   using: composite
@@ -62,6 +70,9 @@ runs:
       run: pnpm run build:app
     - name: Package and verify macOS application
       shell: bash
+      env:
+        INTEGRITY_SIGNING_KEY: ${{ inputs.integrity-signing-key }}
+        MAAPETIT_REQUIRE_INTEGRITY_SIGNATURE: ${{ inputs.require-integrity-signature }}
       run: python scripts/release_macos.py package
     - uses: actions/upload-artifact@v6
       with:

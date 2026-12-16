@@ -1,5 +1,6 @@
 //! Host integration and lifecycle for desktop and daemon.
 mod commands;
+pub mod integrity;
 pub mod single_instance;
 
 pub use commands::file_ops::{

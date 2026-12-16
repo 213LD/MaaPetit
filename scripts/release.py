@@ -594,7 +594,7 @@ def staged_release_files(stage_dir: Path) -> list[Path]:
         and p.relative_to(stage_root).parts[0].lower() not in {"debug", "debug_exports", "cache", "config", "logs"}
         and "__pycache__" not in p.relative_to(stage_root).parts
         and p.resolve().is_relative_to(stage_root)
-        and p.suffix.lower() not in GENERATED_SUFFIXES
+        and p.suffix.lower() != ".pdb"
         and not is_local_helper(p, root=stage_root)
     )
 
@@ -694,7 +694,9 @@ def installer_from_input(input_path: Path, output: Path | None = None) -> Path:
 
 
 def package(executable: Path, *, client_cache: Path | None = None, save_cache: Path | None = None,
-            installer_mode: Literal["auto", "required", "skip"] = "auto"):
+            installer_mode: Literal["auto", "required", "skip"] = "auto",
+            signing_key_pem: str | None = None) -> None:
+    signing_key = signing_key_pem if signing_key_pem is not None else os.environ.get("INTEGRITY_SIGNING_KEY", "")
     if installer_mode not in {"auto", "required", "skip"}:
         raise ValueError("Invalid installer mode")
     compiler = None if installer_mode == "skip" else find_makensis()
@@ -720,8 +722,24 @@ def package(executable: Path, *, client_cache: Path | None = None, save_cache: P
             if save_cache is not None:
                 save_client_cache(save_cache, executable, stage / "licenses/dependencies")
                 print(f"Saved prebuilt desktop client cache: {save_cache}", flush=True)
+        _build_dir = str(ROOT / "build")
+        if _build_dir not in sys.path:
+            sys.path.insert(0, _build_dir)
+        import integrity_manifest as gim
+        manifest_path, _ = gim.generate_and_sign(
+            stage,
+            platform="windows-x86_64",
+            version=version,
+            client_version=expected_client_version(ROOT),
+            signing_key_pem=signing_key,
+        )
         # Runtime checks produce logs; only selected release files enter the archive.
         release_files = staged_release_files(stage)
+        stage_resolved = stage.resolve()
+        gim.assert_archive_covers_manifest(
+            manifest_path,
+            (p.relative_to(stage_resolved).as_posix() for p in release_files),
+        )
         out = ROOT / "artifacts"
         binary_zip = out / f"MaaPetit-v{version}-win-x86_64.zip"
         source_zip = out / f"MaaPetit-v{version}-source.zip"
@@ -776,11 +794,13 @@ def main():
     elif args.command == "installer":
         print(f"Installer: {installer_from_input(args.input, args.output)}", flush=True)
     else:
+        signing_key = os.environ.pop("INTEGRITY_SIGNING_KEY", "")
         package(
             args.executable.resolve(),
             client_cache=args.client_cache.resolve() if args.client_cache else None,
             save_cache=args.save_client_cache.resolve() if args.save_client_cache else None,
             installer_mode=args.installer,
+            signing_key_pem=signing_key,
         )
 
 

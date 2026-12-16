@@ -14,6 +14,9 @@ on:
         required: false
         type: boolean
         default: false
+    secrets:
+      INTEGRITY_SIGNING_KEY:
+        required: false
   workflow_dispatch:
     inputs:
       release_tag:
@@ -98,6 +101,9 @@ jobs:
           ls -lh client/src-tauri/target/release/mxu
 
       - name: Package and verify portable Linux tar.gz
+        env:
+          INTEGRITY_SIGNING_KEY: ${{ secrets.INTEGRITY_SIGNING_KEY }}
+          MAAPETIT_REQUIRE_INTEGRITY_SIGNATURE: ${{ (inputs.release_tag != '' && !github.event.repository.fork) && '1' || '0' }}
         run: |
           uv run --no-project python scripts/package_linux.py package
           ls -lh artifacts/

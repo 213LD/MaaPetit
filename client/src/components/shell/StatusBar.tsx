@@ -18,6 +18,7 @@ import { isTauri } from '@/utils/paths';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { useShell } from './ShellContext';
 import { WindowPinControl } from './WindowPinControl';
+import { IntegrityBadge } from './IntegrityNotice';
 
 const LazyUpdatePanel = lazy(async () => {
   const module = await import('@/components/UpdatePanel');
@@ -190,7 +191,7 @@ export function StatusBar() {
           onClick={(e) => toggleConnectPopover(e.currentTarget)}
           aria-expanded={connectPopoverOpen}
           className={clsx(
-            'mp-conn-pill min-w-0 max-w-[calc(100%-48px)] !h-7',
+            'mp-conn-pill min-w-0 !h-7',
             connectionPill.className,
           )}
           title={connectionTitle}
@@ -206,15 +207,18 @@ export function StatusBar() {
           )}
         </button>
 
-        <button
-          type="button"
-          onClick={() => setTheme(isDark ? 'light' : 'dark')}
-          aria-label={isDark ? t('settings.themeLight', '浅色模式') : t('settings.themeDark', '深色模式')}
-          title={isDark ? t('settings.themeLight', '浅色模式') : t('settings.themeDark', '深色模式')}
-          className="w-7 h-7 rounded-[6px] border border-border-strong bg-bg-elevated inline-flex items-center justify-center text-text-secondary hover:bg-bg-hover hover:text-text-primary transition-colors shrink-0"
-        >
-          {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <IntegrityBadge compact />
+          <button
+            type="button"
+            onClick={() => setTheme(isDark ? 'light' : 'dark')}
+            aria-label={isDark ? t('settings.themeLight', '浅色模式') : t('settings.themeDark', '深色模式')}
+            title={isDark ? t('settings.themeLight', '浅色模式') : t('settings.themeDark', '深色模式')}
+            className="w-7 h-7 rounded-[6px] border border-border-strong bg-bg-elevated inline-flex items-center justify-center text-text-secondary hover:bg-bg-hover hover:text-text-primary transition-colors shrink-0"
+          >
+            {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+          </button>
+        </div>
       </footer>
     );
   }
@@ -285,6 +289,7 @@ export function StatusBar() {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <IntegrityBadge />
           {tauriRuntime && updateState !== 'hidden' && (
             <>
               <button

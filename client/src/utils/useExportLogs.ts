@@ -6,6 +6,7 @@ import {
   toExportClientContext,
 } from '@/utils/diagnosticContext';
 import { useAppStore } from '@/stores/appStore';
+import { useIntegrityStore } from '@/stores/integrityStore';
 
 export type ExportStatus = 'idle' | 'exporting' | 'success' | 'error';
 
@@ -23,11 +24,13 @@ export async function exportDiagnosticLogs() {
   await flushFileLogs(1500);
   const clientContext = toExportClientContext(await collectRuntimeDiagnosticContext());
   const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<string>('export_logs', {
+  const zipPath = await invoke<string>('export_logs', {
     projectName: projectInterface?.name,
     projectVersion: projectInterface?.version,
     clientContext,
   });
+  void useIntegrityStore.getState().refresh();
+  return zipPath;
 }
 
 export function useExportLogs() {

@@ -104,6 +104,12 @@
 - IPC　`send_external_notifications`、`send_external_notifications_v2`、`test_external_notification`、`test_external_notification_v2`、`qq_bind_start`、`qq_bind_poll`
 - HTTP　`POST /notifications/test`、`POST /notifications/qq/start`、`POST /notifications/qq/poll`
 
+### 完整性校验
+
+- IPC　get_integrity_status、recheck_integrity
+- HTTP　GET /diagnostics/integrity、POST /diagnostics/integrity/recheck
+- 事件　integrity-changed（Fast/Full 结果语义变化时推送；前端通过 get_integrity_status 拉取最新报告）
+
 ### 存储与日志
 
 浏览器打开或刷新时读取宿主已有的日志。手动清空实例日志会影响共享缓冲区，其他客户端已经显示的记录可能保留到下次刷新。

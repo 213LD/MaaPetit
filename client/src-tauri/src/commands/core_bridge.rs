@@ -717,6 +717,26 @@ pub async fn export_logs(
 }
 
 #[tauri::command]
+pub async fn get_integrity_status() -> Result<runtime::integrity::IntegrityReport, String> {
+    if let Some(report) = runtime::integrity::IntegrityState::shared().cached() {
+        return Ok(report);
+    }
+    tokio::task::spawn_blocking(runtime::integrity::get_or_check_fast_runtime)
+        .await
+        .map_err(|e| format!("完整性校验执行失败: {e}"))
+}
+
+#[tauri::command]
+pub async fn recheck_integrity(
+    events: State<'_, Arc<EventBus>>,
+) -> Result<runtime::integrity::IntegrityReport, String> {
+    let events = Arc::clone(events.inner());
+    tokio::task::spawn_blocking(move || runtime::integrity::run_explicit_recheck(&events))
+        .await
+        .map_err(|e| format!("完整性校验执行失败: {e}"))
+}
+
+#[tauri::command]
 pub async fn trim_log_budgets(
     state: State<'_, Arc<MaaState>>,
     exclude_file_name: Option<String>,

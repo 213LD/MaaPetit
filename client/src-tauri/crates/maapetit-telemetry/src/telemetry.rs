@@ -18,6 +18,8 @@
 mod hardware;
 mod lifecycle;
 mod logs;
+#[cfg(test)]
+mod tests;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -52,6 +54,8 @@ static DIAGNOSTICS_CONSENT_EPOCH: AtomicU64 = AtomicU64::new(0);
 static ROUTE_TELEMETRY_ENABLED: AtomicBool = AtomicBool::new(true);
 /// 匿名机器 ID（计算一次后复用，同时作为 Sentry user.id）。
 static MACHINE_ID: OnceLock<String> = OnceLock::new();
+/// 最新完整性校验结果（status, reason），用于给遥测事件与日志打标签。
+static INTEGRITY_TAGS: Mutex<Option<(String, String)>> = Mutex::new(None);
 /// 进行中的运行遥测状态，按 instance_id 索引。
 static RUNS: Mutex<BTreeMap<String, RunState>> = Mutex::new(BTreeMap::new());
 /// 每次有运行或任务开始时递增。失败截图补采只允许在创建快照的 epoch
@@ -657,6 +661,7 @@ fn do_init(config: &TelemetryInitConfig) {
         .traces_sample_rate(traces_sample_rate)
         // 任务失败日志走 Sentry Logs；截图附件使用独立采样率。
         .enable_logs(true)
+        .before_send(attach_integrity_tags_to_event)
         .before_send_log(logs::preserve_trace)
         // 隐私：不采集用户 IP、请求头等 PII
         .send_default_pii(false)
@@ -690,6 +695,10 @@ fn configure_scope(config: &TelemetryInitConfig) {
         scope.set_tag("app.name", config.app_name.clone());
         scope.set_tag("app.version", config.app_version.clone());
         scope.set_tag("mxu.version", config.mxu_version.clone());
+        if let Some((status, reason)) = current_integrity_tags() {
+            scope.set_tag("integrity.status", status);
+            scope.set_tag("integrity.reason", reason);
+        }
 
         let mut map: BTreeMap<String, sentry::protocol::Value> = BTreeMap::new();
         map.insert("cpu".into(), hw.cpu.clone().into());
@@ -1928,7 +1937,42 @@ fn finish_run(instance_id: &str, forced_status: Option<SpanStatus>) {
             for (key, value) in tags {
                 scope.set_tag(&key, value);
             }
+            if let Some((status, reason)) = current_integrity_tags() {
+                scope.set_tag("integrity.status", status);
+                scope.set_tag("integrity.reason", reason);
+            }
         },
         || transaction.finish(),
     );
+}
+
+/// 记录并同步最新的完整性校验标签到 Sentry 全局 scope（复用 `IntegrityStatus`/`IntegrityReason` 原值）。
+pub fn set_integrity_tags(status: &str, reason: &str) {
+    {
+        let mut slot = INTEGRITY_TAGS.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = Some((status.to_string(), reason.to_string()));
+    }
+    sentry::Hub::run(sentry::Hub::main(), || {
+        sentry::configure_scope(|scope| {
+            scope.set_tag("integrity.status", status);
+            scope.set_tag("integrity.reason", reason);
+        });
+    });
+}
+
+fn current_integrity_tags() -> Option<(String, String)> {
+    INTEGRITY_TAGS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+fn attach_integrity_tags_to_event(
+    mut event: sentry::protocol::Event<'static>,
+) -> Option<sentry::protocol::Event<'static>> {
+    if let Some((status, reason)) = current_integrity_tags() {
+        event.tags.insert("integrity.status".into(), status);
+        event.tags.insert("integrity.reason".into(), reason);
+    }
+    Some(event)
 }

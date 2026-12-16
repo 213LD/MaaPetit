@@ -515,6 +515,8 @@ protected_routes! {
     post "/storage/usage" => diagnostics::usage,
     post "/storage/cleanup" => diagnostics::cleanup,
     post "/storage/logs" => diagnostics::logs,
+    get "/diagnostics/integrity" => diagnostics::integrity,
+    post "/diagnostics/integrity/recheck" => diagnostics::recheck_integrity,
     get "/updates" => updates::check,
     post "/updates/proxy" => updates::proxy,
     post "/updates/install" => updates::install,
