@@ -436,9 +436,16 @@ def _uniform_titlebar(band: Frame) -> bool:
     height, width = band.shape[:2]
     if height < 8 or width < 64:
         return False
-    # Sample the middle 50% width to skip left-aligned traffic lights and title text.
-    mid = band[:, width // 4 : (width * 3) // 4, :3].astype(np.float32)
-    return float(mid.std(axis=1).mean()) < 8.0 and float(mid.std(axis=(0, 1)).mean()) < 12.0
+    # Trim top border highlight and bottom separator/blend rows, then sample left/right
+    # blank shoulders (15%-35% and 65%-85%) to skip traffic-light buttons, centered
+    # macOS window titles (e.g. "Petit Planet" / "星布谷地"), and right-edge controls.
+    inner = band[2 : height - 2, :, :3]
+    x1, x2 = round(width * 0.15), round(width * 0.35)
+    x3, x4 = round(width * 0.65), round(width * 0.85)
+    if x2 <= x1 or x4 <= x3:
+        return False
+    shoulders = np.concatenate((inner[:, x1:x2], inner[:, x3:x4]), axis=1).astype(np.float32)
+    return float(shoulders.std(axis=1).mean()) < 8.0 and float(shoulders.std(axis=(0, 1)).mean()) < 12.0
 
 
 def parse_game_frame(
@@ -468,13 +475,13 @@ def parse_game_frame(
 
     # Windowed 16:9 capture that includes a top OS titlebar (e.g. macOS
     # ScreenCaptureKit includes the 28-32pt titlebar, turning 1280x720 into
-    # 1280x748/1280x752 -> 1232x720/1226x720). Strip the titlebar so both visual
-    # normalization and `to_capture()` click coordinates align with the client area.
-    if 0.935 <= ratio_dev <= 0.985:
+    # 1280x748/1280x752 -> 1232x720/1226x720). Keep the lower bound strictly above
+    # the 16:10 tolerance band (0.90 + 0.04 = 0.94) so 16:10 frames are never touched.
+    if 0.945 <= ratio_dev <= 0.985:
         inner_height = round(content_width * 9 / 16)
         top = height - inner_height
         content = frame[:, left:right] if right else frame
-        if 8 <= top <= round(height * 0.08) and _uniform_titlebar(content[: max(1, top - 1)]):
+        if 8 <= top <= round(height * 0.08) and _uniform_titlebar(content[:top]):
             return (GameViewport(size, top, inner_height, left, content_width), frame)
 
     # Native 16:9 (windowed or a borderless 16:9 render). Keep the raw frame and the

@@ -354,6 +354,12 @@ class TestMacFocus(TestCase):
             "kCGWindowLayer": 0,
             "kCGWindowBounds": {"X": 379.0, "Y": 187.0, "Width": 66.0, "Height": 20.0},
         }
+        elevated_child = {
+            "kCGWindowNumber": 904,
+            "kCGWindowOwnerPID": 42,
+            "kCGWindowLayer": 3,
+            "kCGWindowBounds": {"X": 379.0, "Y": 187.0, "Width": 66.0, "Height": 20.0},
+        }
         with mock.patch("maapetit.agent.mac.window.frontmost_pid", return_value=42), \
              mock.patch("maapetit.agent.mac.window.window_info", return_value=game_info):
             with mock.patch("maapetit.agent.mac.window.windows_above", return_value=[chrome_child]):
@@ -361,6 +367,18 @@ class TestMacFocus(TestCase):
             with mock.patch("maapetit.agent.mac.window.windows_above", return_value=[chrome_child, sibling_dialog]):
                 self.assertFalse(mac_window.foreground(791))
             with mock.patch("maapetit.agent.mac.window.windows_above", return_value=[other_app]):
+                self.assertFalse(mac_window.foreground(791))
+            with mock.patch("maapetit.agent.mac.window.windows_above", return_value=[elevated_child]):
+                self.assertFalse(mac_window.foreground(791))
+
+        # Missing or empty owner bounds must fail closed rather than ignoring overlays.
+        for bad_bounds in (None, {}, {"X": 0.0, "Y": 0.0, "Width": 0.0, "Height": 752.0}):
+            bad_info = {"kCGWindowOwnerPID": 42, "kCGWindowLayer": 0, "kCGWindowIsOnscreen": True}
+            if bad_bounds is not None:
+                bad_info["kCGWindowBounds"] = bad_bounds
+            with mock.patch("maapetit.agent.mac.window.frontmost_pid", return_value=42), \
+                 mock.patch("maapetit.agent.mac.window.window_info", return_value=bad_info), \
+                 mock.patch("maapetit.agent.mac.window.windows_above", return_value=[chrome_child]):
                 self.assertFalse(mac_window.foreground(791))
 
 
