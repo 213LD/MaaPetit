@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -619,6 +620,121 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
                     stats_tracker=tracker,
                 )
 
+    def test_independent_strategy_missing_cache_fails_before_aim(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -4, -1)}
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        world.frame_viewport = SimpleNamespace(content_size=(1280, 720))
+        with (
+            tempfile.TemporaryDirectory() as cache_dir,
+            patch.dict(os.environ, {"MAAPETIT_DATA_DIR": cache_dir}),
+            patch(
+                "maapetit.agent.cast_aim_entry.aim_and_cast_reticle_v2"
+            ) as independent_aim,
+        ):
+            res = self._run_world(
+                world,
+                params={
+                    "route_end_mode": "stop",
+                    "max_grid_steps": 10,
+                    "no_catch_stop_minutes": 0,
+                    "cast_strategy": "independent_reticle",
+                },
+                fish_detector_fn=lambda _frame: [],
+                aim_side_effect=lambda *_a, **_kw: self.fail(
+                    "independent aim must not run without a cache"
+                ),
+            )
+        self.assertFalse(res.succeeded)
+        self.assertEqual(res.stop_reason, "cast_aim_calibration_missing")
+        independent_aim.assert_not_called()
+
+    def test_independent_strategy_with_cache_dispatches_v2(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -5, -1)}
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        world.frame_viewport = SimpleNamespace(content_size=(1280, 720))
+        calls: list[dict[str, object]] = []
+        caught = [False]
+
+        def detect_fish(_frame) -> list[FishShadow]:
+            if caught[0]:
+                return []
+            if -2.5 <= world.wy <= -0.8:
+                return [
+                    FishShadow(
+                        cx=360.0, cy=360.0, area_px=950, peak_contrast=72.0,
+                        box=(330, 340, 60, 40), dist_to_player=286.0,
+                        is_gold=False, source="ai_fish",
+                    )
+                ]
+            return []
+
+        def fake_v2(*_args, **kwargs) -> AimResult:
+            calls.append(kwargs)
+            return AimResult("hit_cast", world.capture(), drop_xy=(360, 360))
+
+        def fake_reel(*_args, **_kwargs):
+            caught[0] = True
+            return CastCaught(name="鲤鱼", rarity="blue")
+
+        with (
+            tempfile.TemporaryDirectory() as cache_dir,
+            patch.dict(os.environ, {"MAAPETIT_DATA_DIR": cache_dir}),
+            patch(
+                "maapetit.agent.cast_aim_entry.aim_and_cast_reticle_v2",
+                side_effect=fake_v2,
+            ),
+        ):
+            root = Path(cache_dir) / "config" / "cast_aim_v2"
+            root.mkdir(parents=True)
+            (root / "pond-1280x720.json").write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "observer": "cast_reticle_v1",
+                        "mode": "pond",
+                        "content_size": [1280, 720],
+                        "x": 4.0,
+                        "y": 4.0,
+                        "observed": [True, True],
+                        "needs_local": False,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            result = self._run_world(
+                world,
+                params={
+                    "route_end_mode": "stop",
+                    "max_grid_steps": 40,
+                    "no_catch_stop_minutes": 0,
+                    "approach_shore": False,
+                    "cast_strategy": "independent_reticle",
+                },
+                fish_detector_fn=detect_fish,
+                aim_side_effect=lambda *_a, **_kw: self.fail(
+                    "legacy aim must not run for the independent strategy"
+                ),
+                reel_side_effect=fake_reel,
+            )
+        self.assertTrue(result.succeeded)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["calibration_mode"], "pond")
+        self.assertTrue(calls[0]["direct_first_move"])
+
     def test_follows_l_shaped_white_line_fishes_both_legs_and_stops_at_end(self) -> None:
         cells = {
             **{(0, y): "path" for y in range(0, -6, -1)},
@@ -898,7 +1014,10 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
                                            (200 ** 2 + (y - 420) ** 2) ** 0.5)]
 
                     def aim(*_args, initial_target, **_kw):
-                        self.assertEqual(_kw["direct_first_move"], strategy == "flick_cast")
+                        self.assertEqual(
+                            _kw["direct_first_move"],
+                            strategy in ("flick_cast", "independent_reticle"),
+                        )
                         aimed.append(initial_target)
                         if len(aimed) == 1 or second_result == "cancelled":
                             return AimResult("cancelled", world.capture(), cancel_reason="out_of_range")

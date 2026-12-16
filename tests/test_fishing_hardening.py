@@ -5,6 +5,7 @@ from collections import Counter
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -1304,6 +1305,98 @@ class TestManualStopSummary(unittest.TestCase):
             self.summaries, ["海岸巡逻自动钓鱼已停止：共抛竿 2 次，完成收竿 2 次；渔获统计：沙丁鱼 ×2。"]
         )
 
+    def test_coastal_independent_strategy_with_cache_dispatches_v2(self) -> None:
+        fish = FishShadow(640.0, 300.0, 500, 40.0, (620, 285, 40, 30), 150.0)
+        no_sea = np.zeros((720, 1280), dtype=np.uint8)
+        action = cf_mod.CoastalFishingAction()
+        action._finish_cast_and_reel = self._finish_cast
+        calls: list[dict[str, object]] = []
+        self.runtime.frame_viewport = SimpleNamespace(content_size=(1280, 720))
+
+        def fake_v2(*_args, **kwargs) -> cv_mod.AimResult:
+            calls.append(kwargs)
+            return cv_mod.AimResult("hit_cast", self.frame, (640, 300))
+
+        with tempfile.TemporaryDirectory() as cache_dir, patch.dict(
+            os.environ, {"MAAPETIT_DATA_DIR": cache_dir}
+        ):
+            root = Path(cache_dir) / "config" / "cast_aim_v2"
+            root.mkdir(parents=True)
+            (root / "coastal-1280x720.json").write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "observer": "cast_reticle_v1",
+                        "mode": "coastal",
+                        "content_size": [1280, 720],
+                        "x": 4.0,
+                        "y": 4.0,
+                        "observed": [True, True],
+                        "needs_local": False,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with patch(
+                "maapetit.agent.cast_aim_entry.aim_and_cast_reticle_v2",
+                side_effect=fake_v2,
+            ):
+                self._run_until_stopped(
+                    cf_mod,
+                    action,
+                    {"cast_strategy": "independent_reticle"},
+                    pitch_to_top_down=lambda *_a, **_kw: None,
+                    segment_open_ocean=lambda *_a, **_kw: no_sea,
+                    segment_coastal_scene=lambda *_a, **_kw: (no_sea, no_sea),
+                    detect_ocean_side=lambda *_a, **_kw: "left",
+                    detect_fish_shadows=lambda *_a, **_kw: [fish],
+                    aim_and_cast_reticle=lambda *_a, **_kw: self.fail(
+                        "legacy aim must not run for the independent strategy"
+                    ),
+                )
+        self.assertTrue(calls)
+        self.assertEqual(calls[0]["calibration_mode"], "coastal")
+
+    def test_coastal_independent_strategy_without_cache_stops(self) -> None:
+        fish = FishShadow(640.0, 300.0, 500, 40.0, (620, 285, 40, 30), 150.0)
+        no_sea = np.zeros((720, 1280), dtype=np.uint8)
+        action = cf_mod.CoastalFishingAction()
+        self.runtime.frame_viewport = SimpleNamespace(content_size=(1280, 720))
+        stubs = {
+            "Runtime": lambda _context: self.runtime,
+            "FishingVision": lambda **_kw: SimpleNamespace(
+                bite_ready=True, tool_tab_ready=True, rod_action_ready=False,
+                is_tool_visible=lambda *_a, **_k: True,
+            ),
+            "CoastalVision": lambda: SimpleNamespace(reticle_ready=True),
+            "DialogueDetector": lambda **_kw: SimpleNamespace(detect=lambda _frame: None),
+            "FoodVision": lambda **_kw: SimpleNamespace(ready=False),
+            "CoastalSampleCollector": lambda **_kw: SimpleNamespace(
+                submit=lambda *_a, **_k: None,
+                maybe_capture_lighting_shift=lambda _frame: None,
+            ),
+            "ensure_fishing_rod_equipped": lambda *_a, **_kw: True,
+            "pitch_to_top_down": lambda *_a, **_kw: None,
+            "segment_open_ocean": lambda *_a, **_kw: no_sea,
+            "segment_coastal_scene": lambda *_a, **_kw: (no_sea, no_sea),
+            "detect_ocean_side": lambda *_a, **_kw: "left",
+            "detect_fish_shadows": lambda *_a, **_kw: [fish],
+            "aim_and_cast_reticle": lambda *_a, **_kw: self.fail(
+                "legacy aim must not run for the independent strategy"
+            ),
+        }
+        argv = SimpleNamespace(
+            node_name="test",
+            custom_action_param=json.dumps({"cast_strategy": "independent_reticle"}),
+        )
+        with (
+            tempfile.TemporaryDirectory() as cache_dir,
+            patch.dict(os.environ, {"MAAPETIT_DATA_DIR": cache_dir}),
+            patch.multiple(cf_mod, **stubs),
+            patch("maapetit.agent.navigation.controller.relative_camera", return_value=True),
+        ):
+            self.assertFalse(action.run(object(), argv))
+
     def test_coastal_range_retry_center_recheck(self) -> None:
         self._check_coastal_range_retry("center_recheck")
 
@@ -1338,7 +1431,10 @@ class TestManualStopSummary(unittest.TestCase):
             return (closer if target == closer else verified, -65)
 
         def aim(*_a, initial_target, **_kw):
-            self.assertEqual(_kw["direct_first_move"], strategy == "flick_cast")
+            self.assertEqual(
+                _kw["direct_first_move"],
+                strategy in ("flick_cast", "independent_reticle"),
+            )
             aimed.append(initial_target)
             if len(aimed) <= 2:
                 return cv_mod.AimResult("cancelled", self.frame, cancel_reason="out_of_range")

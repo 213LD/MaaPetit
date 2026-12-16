@@ -3147,6 +3147,9 @@ class CoastalFishingAction(CustomAction):
             warn_if_invalid_scheduled_footprints_time(runtime, footprints_state)
         target_quality = normalize_fish_target_quality(params.get("target_quality", "all"))
         cast_strategy = resolve_coastal_cast_strategy(params.get("cast_strategy"))
+        independent_tracker = (
+            CoastalAdaptiveTracker() if cast_strategy.aim_engine == "independent" else None
+        )
         desired_offset_px = max(-40.0, min(260.0, float(params.get("coast_offset_px", 45.0))))
         auto_recover = not patrol_only and params.get("auto_recover") is True
         allow_start_map_return = not auto_recover and not legacy_steering and bool(params.get("allow_start_map_return", False))
@@ -3650,6 +3653,18 @@ class CoastalFishingAction(CustomAction):
             ocean_side: str = detected_side
             ever_saw_coast = True
             sampler.submit(matched_startup_frame, "startup_ocean", meta={"frame_kind": "startup", "ocean_side": ocean_side})
+            if independent_tracker is not None and not patrol_only:
+                from maapetit.agent.action.cast_aim_mapping import cast_aim_cache_ready
+
+                viewport = getattr(runtime, "frame_viewport", None)
+                content_size = getattr(viewport, "content_size", None)
+                if not cast_aim_cache_ready("coastal", content_size):
+                    stop_reason = "缺少抛竿标定文件"
+                    runtime.log(
+                        "当前没有海岸抛竿标定文件，请在「实验性任务」中手动添加并运行"
+                        "「抛竿标定（海岸）」任务。"
+                    )
+                    return False
             side_cn = "左侧" if ocean_side == "left" else "右侧"
             runtime.log(f"已锁定最俯视视角，检测到海面位于画面{side_cn}，开始沿海岸线巡逻。", detail=True)
             last_loop_at = task_time.monotonic()
@@ -4244,27 +4259,54 @@ class CoastalFishingAction(CustomAction):
                                         )
                                         post_catch_wait_count += 1
                                         last_catch_at = None
-                                    if cast_strategy.direct_first_move:
+                                    if cast_strategy.direct_first_move and cast_strategy.aim_engine != "independent":
                                         adaptive_tracker.begin_flick(runtime, "coastal")
                                     with timed("cast"):
-                                        aim_res = aim_and_cast_reticle(
-                                            runtime,
-                                            adapter,
-                                            coastal_vision,
-                                            fishing_vision,
-                                            mode="strict",
-                                            initial_target=best_fish,
-                                            ocean_side=ocean_side,
-                                            target_quality=target_quality,
-                                            tracker=adaptive_tracker,
-                                            abort_check=lambda _frame, _ret: stop_ctrl.timed_stop(),
-                                            verify_fish_before_release=cast_strategy.verify_fish_before_release,
-                                            predictive_lead=cast_strategy.predictive_lead,
-                                            direct_first_move=cast_strategy.direct_first_move,
-                                        )
-                                    if cast_strategy.direct_first_move:
+                                        if cast_strategy.aim_engine == "independent":
+                                            from maapetit.agent.cast_aim_entry import aim_and_cast_reticle_v2
+
+                                            aim_res = aim_and_cast_reticle_v2(
+                                                runtime,
+                                                adapter,
+                                                coastal_vision,
+                                                fishing_vision,
+                                                mode="strict",
+                                                initial_target=best_fish,
+                                                ocean_side=ocean_side,
+                                                target_quality=target_quality,
+                                                abort_check=lambda _frame, _ret: stop_ctrl.timed_stop(),
+                                                verify_fish_before_release=cast_strategy.verify_fish_before_release,
+                                                predictive_lead=cast_strategy.predictive_lead,
+                                                direct_first_move=cast_strategy.direct_first_move,
+                                                calibration_mode="coastal",
+                                                session_tracker=independent_tracker,
+                                            )
+                                        else:
+                                            aim_res = aim_and_cast_reticle(
+                                                runtime,
+                                                adapter,
+                                                coastal_vision,
+                                                fishing_vision,
+                                                mode="strict",
+                                                initial_target=best_fish,
+                                                ocean_side=ocean_side,
+                                                target_quality=target_quality,
+                                                tracker=adaptive_tracker,
+                                                abort_check=lambda _frame, _ret: stop_ctrl.timed_stop(),
+                                                verify_fish_before_release=cast_strategy.verify_fish_before_release,
+                                                predictive_lead=cast_strategy.predictive_lead,
+                                                direct_first_move=cast_strategy.direct_first_move,
+                                            )
+                                    if cast_strategy.direct_first_move and cast_strategy.aim_engine != "independent":
                                         adaptive_tracker.finish_flick(runtime, aim_res)
                                     if aim_res.status == "stopped" or runtime.stopped:
+                                        return False
+                                    if aim_res.status == "calibration_missing":
+                                        stop_reason = "缺少抛竿标定文件"
+                                        runtime.log(
+                                            "当前分辨率没有完整的独立抛竿标定，请在实验性任务中"
+                                            "重新运行对应的抛竿标定任务。"
+                                        )
                                         return False
                                     if aim_res.status == "cancelled" and aim_res.cancel_reason in ("duration_reached", "no_catch_reached"):
                                         loop_outcome = CastDurationReached()
@@ -5696,6 +5738,8 @@ class CoastalFishingAction(CustomAction):
                     t_stop_reason = "stamina_exhausted"
                 elif "鱼竿" in stop_reason or "钓竿" in stop_reason:
                     t_stop_reason = "rod_equip_failed"
+                elif stop_reason == "缺少抛竿标定文件":
+                    t_stop_reason = "cast_aim_calibration_missing"
                 elif "海岸" in stop_reason or "海域" in stop_reason:
                     t_stop_reason = "ocean_not_found"
                 elif stop_reason:

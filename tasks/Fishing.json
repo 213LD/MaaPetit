@@ -483,6 +483,17 @@
               }
             }
           }
+        },
+        {
+          "name": "independent_reticle",
+          "label": "$option.CoastalFishing_CastStrategy.case.independent_reticle",
+          "pipeline_override": {
+            "MaaPetit_CoastalFishing": {
+              "custom_action_param": {
+                "cast_strategy": "independent_reticle"
+              }
+            }
+          }
         }
       ]
     },
@@ -930,6 +941,17 @@
             "MaaPetit_InlandLakeFishing": {
               "custom_action_param": {
                 "cast_strategy": "flick_cast"
+              }
+            }
+          }
+        },
+        {
+          "name": "independent_reticle",
+          "label": "$option.CoastalFishing_CastStrategy.case.independent_reticle",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "cast_strategy": "independent_reticle"
               }
             }
           }
@@ -1644,6 +1666,54 @@
       ],
       "option": [
         "Inspect_Tag"
+      ]
+    },
+    {
+      "name": "cast_aim_calibration_coastal",
+      "label": "$task.cast_aim_calibration_coastal.label",
+      "description": "$task.cast_aim_calibration_coastal.description",
+      "group": [
+        "experimental"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_CastAimCalibrationCoastal",
+      "controller": [
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal",
+        "petit_macos"
+      ]
+    },
+    {
+      "name": "cast_aim_calibration_pond",
+      "label": "$task.cast_aim_calibration_pond.label",
+      "description": "$task.cast_aim_calibration_pond.description",
+      "group": [
+        "experimental"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_CastAimCalibrationPond",
+      "controller": [
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal",
+        "petit_macos"
+      ]
+    },
+    {
+      "name": "clear_cast_aim_cache",
+      "label": "$task.clear_cast_aim_cache.label",
+      "description": "$task.clear_cast_aim_cache.description",
+      "group": [
+        "experimental"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_ClearCastAimCache",
+      "controller": [
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal",
+        "petit_macos"
       ]
     }
   ]

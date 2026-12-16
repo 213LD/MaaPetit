@@ -453,7 +453,10 @@ class TestCoastalCastStrategyOption(unittest.TestCase):
         self.assertEqual(DEFAULT_COASTAL_CAST_STRATEGY, "center_recheck")
         self.assertIn("flick_cast", COASTAL_CAST_STRATEGY_SPECS)
         self.assertIn("center_recheck", COASTAL_CAST_STRATEGY_SPECS)
-        self.assertEqual(list(COASTAL_CAST_STRATEGY_SPECS), ["center_recheck", "flick_cast"])
+        self.assertEqual(
+            list(COASTAL_CAST_STRATEGY_SPECS),
+            ["center_recheck", "flick_cast", "independent_reticle"],
+        )
 
         self.assertEqual(normalize_coastal_cast_strategy(None), "center_recheck")
         self.assertEqual(normalize_coastal_cast_strategy(""), "center_recheck")
@@ -471,6 +474,12 @@ class TestCoastalCastStrategyOption(unittest.TestCase):
         self.assertFalse(recheck.direct_first_move)
         self.assertTrue(recheck.verify_fish_before_release)
         self.assertFalse(recheck.predictive_lead)
+
+        independent = resolve_coastal_cast_strategy("independent_reticle")
+        self.assertEqual(independent.aim_engine, "independent")
+        self.assertTrue(independent.direct_first_move)
+        self.assertTrue(independent.verify_fish_before_release)
+        self.assertFalse(independent.predictive_lead)
 
         # Previously saved Classic selections fall back to the stable default.
         self.assertEqual(resolve_coastal_cast_strategy("classic"), recheck)
