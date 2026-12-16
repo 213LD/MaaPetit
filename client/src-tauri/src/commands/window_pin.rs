@@ -355,6 +355,23 @@ fn stop_tracker_locked(st: &mut PinState) {
     }
 }
 
+/// 退出时清理自身登记的停止标志，并判断是否已被新线程接管或重新开启置顶。
+///
+/// 快速「取消置顶 → 重新置顶」时，新的 `sync_window_pin(enabled = true)` 可能已完成
+/// `apply_window_state`（恢复 `WS_EX_TOPMOST`）但尚未在 `ensure_tracker_running` 登记
+/// 新的 `tracker_stop`；只要当前 `st.options.enabled` 为 `true`，退出中的旧线程就不能
+/// 执行兜底清理，否则会把刚恢复的置顶位与样式误清掉。
+fn finish_tracker_locked(st: &mut PinState, thread_flag: &Arc<AtomicBool>) -> bool {
+    let replaced = match st.tracker_stop.as_ref() {
+        Some(current) if !Arc::ptr_eq(current, thread_flag) => true,
+        _ => {
+            st.tracker_stop = None;
+            false
+        }
+    };
+    replaced || st.options.enabled
+}
+
 fn ensure_tracker_running(app: &AppHandle) {
     let stop_flag = {
         let mut st = state_lock().lock().unwrap();
@@ -379,6 +396,9 @@ fn ensure_tracker_running(app: &AppHandle) {
     std::thread::Builder::new()
         .name("maapetit-window-pin".into())
         .spawn(move || {
+            #[cfg(windows)]
+            let mut z_order = super::overlay::z_order::Tracker::default();
+
             while !thread_flag.load(Ordering::Acquire) {
                 let Some(window) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) else {
                     break;
@@ -402,27 +422,28 @@ fn ensure_tracker_running(app: &AppHandle) {
                 // 因此不会产生闪烁；一旦被外部覆盖，这里会立刻把两位补回去。
                 win32_pin::apply_appearance(&window, ignore, opacity);
 
+                // 任务启动或焦点切回游戏时，若游戏窗口抢占或残留置顶层级，自动无激活恢复主窗口置顶 (#594)。
+                #[cfg(windows)]
+                if !thread_flag.load(Ordering::Acquire) {
+                    z_order.update(&window, true);
+                }
+
                 std::thread::sleep(Duration::from_millis(TRACKER_POLL_MS));
             }
 
-            // 退出时先把自己登记的 stop 标志清掉，否则下次置顶会以为「已经有线程在跑」而不再启动。
-            // 顺带判断是否已被新线程接管：快速「取消置顶 → 再置顶」时旧线程可能晚于新线程退出，
-            // 这时再去改样式会把它刚设好的状态冲掉，所以交给新线程，自己只清标志。
+            // 退出时清理自身标志；若已被新线程接管或配置已重新启用置顶，则跳过兜底清理，
+            // 避免快速「取消置顶 → 再置顶」时旧线程把刚恢复的置顶位与样式冲掉。
             let superseded = {
                 let mut st = state_lock().lock().unwrap();
-                match st.tracker_stop.as_ref() {
-                    Some(current) if !Arc::ptr_eq(current, &thread_flag) => true,
-                    _ => {
-                        st.tracker_stop = None;
-                        false
-                    }
-                }
+                finish_tracker_locked(&mut st, &thread_flag)
             };
 
-            // 兜底解除穿透，避免窗口被永久锁死（取消置顶、窗口销毁时都走这里）。
+            // 兜底解除穿透与置顶，避免窗口被永久锁死或与取消置顶产生竞态（取消置顶、窗口销毁时都走这里）。
             if !superseded {
                 if let Some(window) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) {
                     win32_pin::apply_appearance(&window, false, MAX_OPACITY);
+                    #[cfg(windows)]
+                    win32_pin::set_topmost(&window, false);
                 }
             }
         })
@@ -433,12 +454,16 @@ fn ensure_tracker_running(app: &AppHandle) {
 #[tauri::command]
 pub fn sync_window_pin(app: AppHandle, options: WindowPinOptions) -> Result<(), String> {
     let options = options.normalized();
-    // 只写状态，线程的启停统一交给 `ensure_tracker_running`（它也会处理取消置顶的情况）。
+    // 取消置顶时在锁内提前置位并摘除 tracker_stop，避免跟踪线程在 apply_window_state 解除置顶后再补一轮；
+    // 启用时的线程拉起与复用统一交给 ensure_tracker_running。
     // 顺便取出上一次的 `enabled`，用来跳过与置顶无关的重复 Win32 调用。
     let enabled_changed = {
         let mut st = state_lock().lock().unwrap();
         let changed = st.options.enabled != options.enabled;
         st.options = options;
+        if !options.enabled {
+            stop_tracker_locked(&mut st);
+        }
         changed
     };
 
@@ -547,5 +572,40 @@ mod tests {
         // 越界值不能变成负数或溢出
         assert_eq!(alpha_byte(-3.0), 0);
         assert_eq!(alpha_byte(9.0), 255);
+    }
+
+    #[test]
+    fn tracker_exit_skips_cleanup_when_re_enabled_before_new_tracker_registers() {
+        let old_flag = Arc::new(AtomicBool::new(false));
+        let mut st = PinState {
+            options: WindowPinOptions {
+                enabled: true,
+                opacity: 0.8,
+                click_through: true,
+            },
+            tracker_stop: Some(old_flag.clone()),
+        };
+
+        // 取消置顶后正常退出：允许执行兜底清理，并清空标志。
+        st.options.enabled = false;
+        stop_tracker_locked(&mut st);
+        assert!(old_flag.load(Ordering::Acquire));
+        assert!(!finish_tracker_locked(&mut st, &old_flag));
+        assert!(st.tracker_stop.is_none());
+
+        // 快速「取消置顶 → 重新置顶」：新调用已将 enabled 设为 true，尚未登记新 tracker_stop，
+        // 旧线程退出必须判定为 superseded，跳过兜底清理。
+        st.options.enabled = true;
+        assert!(finish_tracker_locked(&mut st, &old_flag));
+        assert!(st.tracker_stop.is_none());
+
+        // 新线程已登记新的 tracker_stop：旧线程退出不得覆盖新标志且必须跳过清理。
+        let new_flag = Arc::new(AtomicBool::new(false));
+        st.tracker_stop = Some(new_flag.clone());
+        assert!(finish_tracker_locked(&mut st, &old_flag));
+        assert!(st
+            .tracker_stop
+            .as_ref()
+            .is_some_and(|cur| Arc::ptr_eq(cur, &new_flag)));
     }
 }
