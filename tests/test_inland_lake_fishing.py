@@ -3444,11 +3444,12 @@ class InlandLineModelSwitchTests(unittest.TestCase):
     def test_normalize_inland_line_model(self) -> None:
         from maapetit.agent.inland_ai import normalize_inland_line_model
 
-        self.assertEqual(normalize_inland_line_model(None), "v6")
-        self.assertEqual(normalize_inland_line_model(""), "v6")
-        self.assertEqual(normalize_inland_line_model("v6"), "v6")
+        self.assertEqual(normalize_inland_line_model(None), "v7")
+        self.assertEqual(normalize_inland_line_model(""), "v7")
+        self.assertEqual(normalize_inland_line_model("v7"), "v7")
+        self.assertEqual(normalize_inland_line_model("V6"), "v6")
         self.assertEqual(normalize_inland_line_model("V4"), "v4")
-        self.assertEqual(normalize_inland_line_model("unknown"), "v6")
+        self.assertEqual(normalize_inland_line_model("unknown"), "v7")
 
     def test_plan_white_line_contour_fuse_cv_flag(self) -> None:
         from maapetit.agent.navigation import line_contour as lc
@@ -3599,13 +3600,13 @@ class InlandLineModelSwitchTests(unittest.TestCase):
         self.assertIn("seg_ms_p50", m)
         self.assertIn("seg_ms_p95", m)
 
-        # Fallback to v6 when v4 is unavailable
-        fake_v6 = _FakeSeg("onnxruntime")
+        # Fallback to v7 when v4 or v6 is unavailable
+        fake_v7 = _FakeSeg("onnxruntime")
         rt_fb = _MinimalRuntime()
         with patch.object(
             ilf,
             "get_inland_segmenter",
-            side_effect=lambda model="v6": fake_v6 if model == "v6" else None,
+            side_effect=lambda model="v7": fake_v7 if model == "v7" else None,
         ):
             seg, active_model, backend = ilf._resolve_inland_segmenter(
                 "v4",
@@ -3613,10 +3614,27 @@ class InlandLineModelSwitchTests(unittest.TestCase):
                 fish_detector_fn=None,
                 runtime=rt_fb,  # type: ignore[arg-type]
             )
-        self.assertIs(seg, fake_v6)
-        self.assertEqual(active_model, "v4_fallback_v6")
+        self.assertIs(seg, fake_v7)
+        self.assertEqual(active_model, "v4_fallback_v7")
         self.assertEqual(backend, "onnxruntime")
         self.assertTrue(any("自动回退" in line for line in rt_fb.logs))
+
+        rt_fb_v6 = _MinimalRuntime()
+        with patch.object(
+            ilf,
+            "get_inland_segmenter",
+            side_effect=lambda model="v7": fake_v7 if model == "v7" else None,
+        ):
+            seg6, active6, backend6 = ilf._resolve_inland_segmenter(
+                "v6",
+                inland_segmenter=None,
+                fish_detector_fn=None,
+                runtime=rt_fb_v6,  # type: ignore[arg-type]
+            )
+        self.assertIs(seg6, fake_v7)
+        self.assertEqual(active6, "v6_fallback_v7")
+        self.assertEqual(backend6, "onnxruntime")
+        self.assertTrue(any("自动回退" in line for line in rt_fb_v6.logs))
 
 
 if __name__ == "__main__":

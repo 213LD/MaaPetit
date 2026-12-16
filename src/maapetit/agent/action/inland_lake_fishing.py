@@ -2551,18 +2551,19 @@ def _resolve_inland_segmenter(
         return (inland_segmenter, req_model, str(inland_segmenter.backend))
     if fish_detector_fn is not None:
         return (None, "cv", "cv")
-    if req_model == "v4":
-        seg = get_inland_segmenter("v4")
+    if req_model in ("v6", "v4"):
+        seg = get_inland_segmenter(req_model)
         if seg is not None:
-            return (seg, "v4", str(seg.backend))
-        runtime.log("经典轻量白线模型（v4）不可用，已自动回退至默认 4 类模型（v6）。")
+            return (seg, req_model, str(seg.backend))
+        label = "4 类模型（v6）" if req_model == "v6" else "经典轻量白线模型（v4）"
+        runtime.log(f"{label}不可用，已自动回退至默认 4 类多光照模型（v7）。")
         fallback = get_inland_segmenter()
         if fallback is not None:
-            return (fallback, "v4_fallback_v6", str(fallback.backend))
+            return (fallback, f"{req_model}_fallback_v7", str(fallback.backend))
         return (None, "cv", "cv")
     seg = get_inland_segmenter()
     if seg is not None:
-        return (seg, "v6", str(seg.backend))
+        return (seg, "v7", str(seg.backend))
     return (None, "cv", "cv")
 
 
@@ -2571,7 +2572,9 @@ def _format_inland_seg_label(active_line_model: str, seg: InlandSegmenterAI | No
         return "纯白线视觉"
     if active_line_model == "v4":
         return f"AI 语义分割 v4 320×192 经典混合({seg.backend})"
-    return f"AI 语义分割 v6 480×288({seg.backend})"
+    if active_line_model == "v6":
+        return f"AI 语义分割 v6 480×288({seg.backend})"
+    return f"AI 语义分割 v7 多光照 480×288({seg.backend})"
 
 
 def _emit_inland_telemetry(

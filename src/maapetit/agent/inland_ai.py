@@ -27,15 +27,17 @@ from maapetit.agent.ort_ctypes import OrtCtypesSession
 from maapetit.agent.tree_chopping_vision import build_player_sprite_mask
 
 INLAND_SEG_MODEL_PATH = RESOURCE / "model" / "inland" / "inland_seg.onnx"
+INLAND_SEG_V6_MODEL_PATH = RESOURCE / "model" / "inland" / "inland_seg_v6.onnx"
 INLAND_SEG_V4_MODEL_PATH = RESOURCE / "model" / "inland" / "inland_seg_v4.onnx"
 _INLAND_SEG_INPUT_W = 480
 _INLAND_SEG_INPUT_H = 288
 _INLAND_SEG_V4_INPUT_W = 320
 _INLAND_SEG_V4_INPUT_H = 192
-DEFAULT_INLAND_LINE_MODEL = "v6"
-INLAND_LINE_MODEL_KEYS: tuple[str, ...] = ("v6", "v4")
+DEFAULT_INLAND_LINE_MODEL = "v7"
+INLAND_LINE_MODEL_KEYS: tuple[str, ...] = ("v7", "v6", "v4")
 _INLAND_LINE_MODEL_SPECS: dict[str, tuple[Path, int, int]] = {
-    "v6": (INLAND_SEG_MODEL_PATH, _INLAND_SEG_INPUT_W, _INLAND_SEG_INPUT_H),
+    "v7": (INLAND_SEG_MODEL_PATH, _INLAND_SEG_INPUT_W, _INLAND_SEG_INPUT_H),
+    "v6": (INLAND_SEG_V6_MODEL_PATH, _INLAND_SEG_INPUT_W, _INLAND_SEG_INPUT_H),
     "v4": (INLAND_SEG_V4_MODEL_PATH, _INLAND_SEG_V4_INPUT_W, _INLAND_SEG_V4_INPUT_H),
 }
 _SOIL_CV_W = 480
@@ -43,7 +45,7 @@ _SOIL_CV_H = 270
 
 
 def normalize_inland_line_model(raw: object) -> str:
-    """Normalize an inland white-line model selector (`'v6'` or `'v4'`)."""
+    """Normalize an inland white-line model selector (`'v7'`, `'v6'`, or `'v4'`)."""
     val = str(raw or DEFAULT_INLAND_LINE_MODEL).strip().lower()
     return val if val in _INLAND_LINE_MODEL_SPECS else DEFAULT_INLAND_LINE_MODEL
 
@@ -451,7 +453,7 @@ _inland_seg_init_attempted: set[str] = set()
 
 
 def get_inland_segmenter(model: str = DEFAULT_INLAND_LINE_MODEL) -> InlandSegmenterAI | None:
-    """Return the shared `InlandSegmenterAI` singleton for `model` (`'v6'` 4-class 480x288 or `'v4'` 3-class 320x192)."""
+    """Return the shared `InlandSegmenterAI` singleton for `model` (`'v7'`/`'v6'` 4-class 480x288 or `'v4'` 3-class 320x192)."""
     key = normalize_inland_line_model(model)
     if key in _inland_seg_init_attempted:
         return _inland_seg_singletons.get(key)

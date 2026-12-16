@@ -322,7 +322,7 @@
       "auto_eat": true,
       "target_quality": "all",
       "cast_strategy": "center_recheck",
-      "line_model": "v6",
+      "line_model": "v7",
       "route_end_mode": "turnaround",
       "enable_sprint": true,
       "sunrise": "07:00",

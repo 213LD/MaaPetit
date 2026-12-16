@@ -962,8 +962,19 @@
       "type": "select",
       "label": "$option.InlandLakeFishing_LineModel.label",
       "description": "$option.InlandLakeFishing_LineModel.description",
-      "default_case": "v6",
+      "default_case": "v7",
       "cases": [
+        {
+          "name": "v7",
+          "label": "$option.InlandLakeFishing_LineModel.case.v7",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "line_model": "v7"
+              }
+            }
+          }
+        },
         {
           "name": "v6",
           "label": "$option.InlandLakeFishing_LineModel.case.v6",
