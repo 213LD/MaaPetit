@@ -13,7 +13,7 @@ export default {
     fishingCompactDuration: '用時：{{value}}',
     fishingCompactQuality: '品質：金 {{gold}} · 紫 {{purple}}',
     previewTitle: '通知示意預覽',
-    previewHint: "僅使用本機範例，不傳送訊息。Webhook 顯示預設範本。",
+    previewHint: "僅使用本機範例，不傳送訊息。Webhook 顯示預設格式，自訂範本可能省略內文。",
     previewConfig: '日常領獎',
     previewPolicy: '早間計畫',
     previewFailedTask: '啟動遊戲',

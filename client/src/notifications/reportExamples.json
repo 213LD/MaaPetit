@@ -1,0 +1,66 @@
+{
+  "progress/zh-CN/compact/with": {
+    "title": "12-16 · 手动 · 海岸巡逻进度",
+    "content": "09:00 至 09:30（约 30 分钟）\n钓鱼用时 30 分钟 · 抛竿 52 次 · 渔获 48 条\n金品质 3 · 紫品质 7\nMaaPetit敬上"
+  },
+  "progress/zh-CN/compact/without": {
+    "title": "12-16 · 手动 · 海岸巡逻进度",
+    "content": "09:00 至 09:30（约 30 分钟）\nMaaPetit敬上"
+  },
+  "progress/zh-CN/detailed/with": {
+    "title": "12-16 · 手动 · 海岸巡逻进度",
+    "content": "09:00 至 09:30（约 30 分钟）\n本场累计 · 钓鱼用时 30 分钟 · 抛竿 52 次 · 渔获 48 条\n金品质 3 · 紫品质 7 · 金边 1 · 新鱼种 2\n逃脱 3 · 超时 1\n金品质  金鳟 ×2、红鲑 ×1\n紫品质  虹鳟 ×7\n未识别渔获 0\nMaaPetit敬上"
+  },
+  "progress/zh-CN/detailed/without": {
+    "title": "12-16 · 手动 · 海岸巡逻进度",
+    "content": "09:00 至 09:30（约 30 分钟）\nMaaPetit敬上"
+  },
+  "progress/en-US/compact/with": {
+    "title": "12-16 · Manual · Coastal fishing progress",
+    "content": "09:00 to 09:30 (about 30 min)\nFishing time 30 min · Casts 52 · Catches 48\nGold quality 3 · Purple quality 7\nMaaPetit"
+  },
+  "progress/en-US/compact/without": {
+    "title": "12-16 · Manual · Coastal fishing progress",
+    "content": "09:00 to 09:30 (about 30 min)\nMaaPetit"
+  },
+  "progress/en-US/detailed/with": {
+    "title": "12-16 · Manual · Coastal fishing progress",
+    "content": "09:00 to 09:30 (about 30 min)\nSession total · Fishing time 30 min · Casts 52 · Catches 48\nGold quality 3 · Purple quality 7 · Gold border 1 · New species 2\nEscaped 3 · Timeouts 1\nGold quality  金鳟 ×2, 红鲑 ×1\nPurple quality  虹鳟 ×7\nUnidentified catches 0\nMaaPetit"
+  },
+  "progress/en-US/detailed/without": {
+    "title": "12-16 · Manual · Coastal fishing progress",
+    "content": "09:00 to 09:30 (about 30 min)\nMaaPetit"
+  },
+  "failure/zh-CN/compact/with": {
+    "title": "12-16 · 定时 · 任务失败",
+    "content": "09:00 至 09:35（约 35 分钟）\n成功 1/2\n失败任务 #2\n钓鱼小结\n钓鱼用时 30 分钟 · 抛竿 52 次 · 渔获 48 条\n金品质 3 · 紫品质 7\nMaaPetit敬上"
+  },
+  "failure/zh-CN/compact/without": {
+    "title": "12-16 · 定时 · 任务失败",
+    "content": "09:00 至 09:35（约 35 分钟）\n成功 1/2\n失败任务 #2\nMaaPetit敬上"
+  },
+  "failure/zh-CN/detailed/with": {
+    "title": "12-16 · 定时 · 任务失败",
+    "content": "09:00 至 09:35（约 35 分钟）\n已确认成功 1 项 · 失败 1 项\n成功任务 #1\n失败任务 #2\n请在本地检查运行记录\n钓鱼小结 · 1 场\n钓鱼用时 30 分钟 · 抛竿 52 次 · 渔获 48 条\n金品质 3 · 紫品质 7 · 金边 1 · 新鱼种 2\n逃脱 3 · 超时 1\n金品质  金鳟 ×2、红鲑 ×1\n紫品质  虹鳟 ×7\n未识别渔获 0\nMaaPetit敬上"
+  },
+  "failure/zh-CN/detailed/without": {
+    "title": "12-16 · 定时 · 任务失败",
+    "content": "09:00 至 09:35（约 35 分钟）\n已确认成功 1 项 · 失败 1 项\n成功任务 #1\n失败任务 #2\n请在本地检查运行记录\nMaaPetit敬上"
+  },
+  "failure/en-US/compact/with": {
+    "title": "12-16 · Scheduled · Failed",
+    "content": "09:00 to 09:35 (about 35 min)\nSucceeded 1/2\nFailed jobs #2\nFishing summary\nFishing time 30 min · Casts 52 · Catches 48\nGold quality 3 · Purple quality 7\nMaaPetit"
+  },
+  "failure/en-US/compact/without": {
+    "title": "12-16 · Scheduled · Failed",
+    "content": "09:00 to 09:35 (about 35 min)\nSucceeded 1/2\nFailed jobs #2\nMaaPetit"
+  },
+  "failure/en-US/detailed/with": {
+    "title": "12-16 · Scheduled · Failed",
+    "content": "09:00 to 09:35 (about 35 min)\nConfirmed succeeded 1 · Failed 1\nSucceeded jobs #1\nFailed jobs #2\nCheck the local run history\nFishing summary · Sessions 1\nFishing time 30 min · Casts 52 · Catches 48\nGold quality 3 · Purple quality 7 · Gold border 1 · New species 2\nEscaped 3 · Timeouts 1\nGold quality  金鳟 ×2, 红鲑 ×1\nPurple quality  虹鳟 ×7\nUnidentified catches 0\nMaaPetit"
+  },
+  "failure/en-US/detailed/without": {
+    "title": "12-16 · Scheduled · Failed",
+    "content": "09:00 to 09:35 (about 35 min)\nConfirmed succeeded 1 · Failed 1\nSucceeded jobs #1\nFailed jobs #2\nCheck the local run history\nMaaPetit"
+  }
+}

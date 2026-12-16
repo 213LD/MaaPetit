@@ -18,7 +18,7 @@ import { ChannelAutomatic } from './notification/ChannelAutomatic';
 import { useWeixinPanel } from './notification/weixin/useWeixinPanel';
 import { SwitchButton } from '@/components/FormControls';
 import { HelpTip } from '@/components/ui/HelpTip';
-import { reportPreview } from '@/notifications/reportPreview';
+import { reportMarkdownPreview, reportPreview } from '@/notifications/reportPreview';
 
 import { DeliveryReceipt, LatestDelivery } from './notification/DeliveryReceipt';
 import { testExternalNotification } from '@/utils/sendExternalNotification';
@@ -265,6 +265,7 @@ export function NotificationSection() {
     () => reportPreview(language, detailLevel, includeFishingStats),
     [language, detailLevel, includeFishingStats],
   );
+  const progressPreview = reportPreview(language, detailLevel, includeFishingStats, 'progress');
   const weixin = useWeixinPanel(preview);
   const [previewFormat, setPreviewFormat] = useState<'plain' | 'markdown' | 'json'>('plain');
   const channels = configs.map((config, index) => {
@@ -281,7 +282,7 @@ export function NotificationSection() {
   const targets = channels.filter(channel => channel.active).map(channel => channel.label);
   const receivers = delivery.enable && weixin.automatic ? ['ClawBot', ...targets] : targets;
   const configuredCount = channels.filter(channel => channel.configured).length + Number(weixin.bound);
-  const markdownPreview = `**${preview.title}**\n\n${preview.content}`;
+
 
   return (
     <section id="section-notification" className="space-y-4">
@@ -811,10 +812,14 @@ export function NotificationSection() {
             </button>
           ))}
         </div>
-        <pre className="whitespace-pre-wrap break-words rounded-lg border border-border bg-bg-canvas p-3 font-sans text-sm leading-6 text-text-primary">
-          {previewFormat === 'markdown' ? markdownPreview : previewFormat === 'json'
-            ? JSON.stringify(preview, null, 2) : [preview.title, preview.content].join('\n')}
-        </pre>
+        {[progressPreview, preview].map(example => (
+          <pre key={example.title} className="whitespace-pre-wrap break-words rounded-lg border border-border bg-bg-canvas p-3 font-sans text-sm leading-6 text-text-primary">
+            {previewFormat === 'markdown'
+              ? reportMarkdownPreview(example)
+              : previewFormat === 'json' ? JSON.stringify(example, null, 2)
+                : [example.title, example.content].join('\n')}
+          </pre>
+        ))}
       </div>
       <FishingNotifications language={language} enabled={delivery.sendOnRadiantCatch !== false} automatic={delivery.enable}
         targets={desktop ? receivers : undefined}

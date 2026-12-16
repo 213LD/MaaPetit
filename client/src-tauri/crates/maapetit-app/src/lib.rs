@@ -238,6 +238,7 @@ mod tests {
 }
 
 mod delivery;
+pub mod report;
 mod device;
 pub mod history;
 mod options;

@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
 import { inspectChannel } from '@/notifications/channel';
-import { reportPreview, catchPreviewLanguage } from '@/notifications/reportPreview';
+import { reportMarkdownPreview, reportPreview, catchPreviewLanguage } from '@/notifications/reportPreview';
 import { NotificationSection } from '@/components/settings/NotificationSection';
 import { defaultExternalNotificationSettings } from '@/types/config';
 
@@ -112,14 +112,17 @@ it('keeps fishing statistics enabled in both detail modes', () => {
   expect(compactToggle).toContain('aria-checked="true"');
   expect(compactToggle).not.toContain('disabled=""');
   expect(activeDetailLabel(compact)).toBe('notificationReport.detailCompact');
-  expect(compact).not.toContain('失败任务序号');
-  expect(compact).toContain('抛竿 12 · 渔获 8');
+  expect(compact).toContain('失败任务 #2');
+  expect(compact).toContain('抛竿 52 次 · 渔获 48 条');
+  expect(compact).not.toContain('虹鳟');
   expect(compact).not.toContain('<select');
   expect(compact).not.toContain('type="checkbox"');
 
   settings.detailLevel = 'detailed';
   const detailed = renderToStaticMarkup(createElement(NotificationSection));
-  expect(detailed).toContain('MaaPetit · 定时 · 任务失败\n用时 612s · 成功 1/2\n失败任务序号 [2]');
+  expect(detailed).toContain('12-16 · 定时 · 任务失败');
+  expect(detailed).toContain('已确认成功 1 项 · 失败 1 项');
+  expect(detailed).toContain('紫品质  虹鳟 ×7');
   expect(detailed).toContain('aggregator.priceSubscriptions.title');
   const detailedToggle = fishingToggle(detailed);
   expect(detailedToggle).toBeDefined();
@@ -136,7 +139,7 @@ it('marks the chosen QQ format and shows its experimental preview', () => {
     expect(markup).toContain('notification.qqExperiment');
     expect(markup).toContain('QQ Markdown');
     expect(markup).toContain('Webhook JSON');
-    expect(markup.match(/<pre /g)).toHaveLength(1);
+    expect(markup.match(/<pre /g)).toHaveLength(2);
   } finally {
     settings.markdown = false;
   }
@@ -214,10 +217,10 @@ it('does not infer missing credentials or expose desktop-only links on the web',
 
 it('matches the host language fallback and omits disabled statistics', () => {
   expect(reportPreview('ja-JP', 'detailed', false)).toEqual({
-    title: 'MaaPetit · Scheduled · Failed',
-    content: 'Duration 612s · Succeeded 1/2\nFailed jobs [2]',
+    title: '12-16 · Scheduled · Failed',
+    content: '09:00 to 09:35 (about 35 min)\nConfirmed succeeded 1 · Failed 1\nSucceeded jobs #1\nFailed jobs #2\nCheck the local run history\nMaaPetit',
   });
-  expect(reportPreview('system', 'compact', false).content).toBe('用时 612s · 成功 1/2');
+  expect(reportPreview('system', 'compact', false).content).toBe('09:00 至 09:35（约 35 分钟）\n成功 1/2\n失败任务 #2\nMaaPetit敬上');
 });
 
 const hook = { type: 'customWebhook' as const, url: 'https://example.org/private', headers: '', body: '{"text":"{title} {content} {time}"}' };
@@ -260,3 +263,12 @@ it.each(['system', 'zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR'])(
     expect(catchPreviewLanguage(language)).toBe(language === 'system' ? 'zh-CN' : language);
   },
 );
+
+it('formats QQ Markdown previews with escaped titles and bodies', () => {
+  expect(reportMarkdownPreview({ title: '[Report] *today*', content: 'Job #1\nMaaPetit' }))
+    .toBe('**\\[Report\\] \\*today\\***\n\nJob \\#1\nMaaPetit');
+  for (const event of ['progress', 'failure'] as const) {
+    const example = reportPreview('zh-CN', 'detailed', true, event);
+    expect(reportMarkdownPreview(example)).toMatch(/\nMaaPetit敬上$/);
+  }
+});

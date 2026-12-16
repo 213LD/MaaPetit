@@ -13,7 +13,7 @@ export default {
     fishingCompactDuration: '所要時間：{{value}}',
     fishingCompactQuality: '品質：金 {{gold}} · 紫 {{purple}}',
     previewTitle: '通知のサンプルプレビュー',
-    previewHint: "ローカルの例です。送信しません。Webhook は既定のテンプレートを使用します。",
+    previewHint: "ローカルの例です。送信しません。Webhook は既定の形式を表示します。カスタムテンプレートでは本文が省略される場合があります。",
     previewConfig: 'デイリー報酬',
     previewPolicy: '朝のスケジュール',
     previewFailedTask: 'ゲームを起動',

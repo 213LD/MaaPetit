@@ -1,7 +1,8 @@
 //! Final reports are built from native task statuses, never from callback arrival order.
 use crate::{
-    history::{Outcome, Record, Trigger},
+    history::{Outcome, Record},
     options::items,
+    report::{ReportOutcome, RunReport},
 };
 use maapetit_config::AppConfigState;
 use maapetit_maa::TaskStatus;
@@ -76,40 +77,43 @@ enum Report {
 /// No paths, arguments, arbitrary user labels, or raw native errors in outbound reports.
 pub(super) struct Summary {
     weixin: Option<String>,
-    start: i64,
-    end: i64,
-    trigger: Trigger,
+    report: Option<RunReport>,
     result: Report,
     fishing: Option<FishingEvidence>,
-    passed: usize,
-    expected: usize,
-    failed: Box<[usize]>,
 }
 
 impl From<&Record> for Summary {
     fn from(record: &Record) -> Self {
-        let failed = record
-            .tasks
-            .iter()
-            .enumerate()
-            .filter_map(|(index, (_, status))| {
-                matches!(status, TaskStatus::Failed).then_some(index + 1)
-            })
-            .collect();
+        let outcome = match record.outcome {
+            Outcome::Completed => Some(ReportOutcome::Completed),
+            Outcome::Failed => Some(ReportOutcome::Failed),
+            Outcome::Stopped => Some(ReportOutcome::Stopped),
+            Outcome::Rejected => Some(ReportOutcome::Rejected),
+            Outcome::Skipped => None,
+        };
+        let report = outcome.map(|outcome| {
+            let mut succeeded = Vec::new();
+            let mut failed = Vec::new();
+            for (index, (_, status)) in record.tasks.iter().enumerate() {
+                match status {
+                    TaskStatus::Succeeded => succeeded.push(index + 1),
+                    TaskStatus::Failed => failed.push(index + 1),
+                    _ => (),
+                }
+            }
+            RunReport::new(
+                outcome,
+                record.run.trigger,
+                record.run.started_at,
+                record.finished_at,
+            )
+            .with_jobs(record.expected, succeeded, failed)
+        });
         Self {
             weixin: record.run.weixin.clone(),
-            start: record.run.started_at,
-            end: record.finished_at,
-            trigger: record.run.trigger,
+            report,
             result: Report::Final(record.outcome),
             fishing: None,
-            passed: record
-                .tasks
-                .iter()
-                .filter(|(_, s)| matches!(s, TaskStatus::Succeeded))
-                .count(),
-            expected: record.expected,
-            failed,
         }
     }
 }
@@ -123,18 +127,21 @@ impl Summary {
         task: Option<i64>,
     ) -> Self {
         Self {
-            start,
-            end: chrono::Utc::now().timestamp_millis(),
-            trigger: run.trigger,
+            report: Some(RunReport::new(
+                match mode {
+                    FishingMode::Coastal => ReportOutcome::Coastal,
+                    FishingMode::InlandLake => ReportOutcome::InlandLake,
+                },
+                run.trigger,
+                start,
+                chrono::Utc::now().timestamp_millis(),
+            )),
             weixin: run.weixin.clone(),
             result: Report::Progress(mode),
             fishing: task.map(|task| FishingEvidence {
                 run: run.id().into(),
                 tasks: vec![task],
             }),
-            passed: 0,
-            expected: 0,
-            failed: Box::default(),
         }
     }
 
@@ -155,7 +162,11 @@ impl Summary {
             });
     }
 
-    async fn fishing_totals(&self, root: &std::path::Path, delivery: &Value) -> Option<(u64, u64)> {
+    async fn fishing_stats(
+        &self,
+        root: &std::path::Path,
+        delivery: &Value,
+    ) -> Option<maapetit_account::FishingReportStats> {
         if delivery["includeFishingStats"] == false {
             return None;
         }
@@ -164,7 +175,7 @@ impl Summary {
             Report::Progress(mode) => Some(mode.journal()),
             Report::Final(_) => None,
         };
-        maapetit_account::fishing_report_totals(root, &evidence.run, &evidence.tasks, mode).await
+        maapetit_account::fishing_report_stats(root, &evidence.run, &evidence.tasks, mode).await
     }
 
     fn enabled(&self, delivery: &Value) -> bool {
@@ -177,74 +188,88 @@ impl Summary {
             }
     }
 
-    /// Use only trusted fixed labels and numeric data, including in QQ Markdown.
     pub(super) async fn send(self, config: &AppConfigState) {
+        self.send_using(config, Self::fishing_stats).await;
+    }
+
+    async fn send_using(
+        self,
+        config: &AppConfigState,
+        load: impl AsyncFnOnce(
+            &Self,
+            &std::path::Path,
+            &Value,
+        ) -> Option<maapetit_account::FishingReportStats>,
+    ) {
+        let Some(report) = self.report.as_ref() else {
+            return;
+        };
         let snapshot = config.snapshot();
-        let settings = &snapshot.value["settings"];
-        let notification = &settings["externalNotification"];
+        let notification = &snapshot.value["settings"]["externalNotification"];
         let delivery = &notification["delivery"];
-        if !self.enabled(delivery)
-            || (self.weixin.is_none() && items(&notification["configs"]).is_empty())
-        {
+        let project = config.loaded_project_name();
+        let weixin = current_weixin(self.weixin.as_ref());
+        let original = eligible_targets(notification, project);
+        if !self.enabled(delivery) || (weixin.is_none() && original.is_empty()) {
             return;
         }
-        let zh = matches!(
+        let stats = load(&self, config.data(), delivery).await;
+
+        let current = config.snapshot();
+        let settings = &current.value["settings"];
+        let notification = &settings["externalNotification"];
+        let delivery = &notification["delivery"];
+        if !self.enabled(delivery) || config.loaded_project_name() != project {
+            return;
+        }
+        let targets = eligible_targets(notification, project)
+            .into_iter()
+            .filter(|target| original.contains(target))
+            .collect::<Vec<_>>();
+        let (title, body, qq_markdown) = report.render_delivery(
+            &chrono::Local,
             settings["language"].as_str(),
-            None | Some("system" | "zh-CN" | "zh-TW")
+            delivery["detailLevel"] != "compact",
+            delivery["includeFishingStats"] != false,
+            stats.as_ref(),
+            targets.iter().any(uses_qq_markdown),
         );
-        let label = |cn: &'static str, en: &'static str| if zh { cn } else { en };
-        let status = match self.result {
-            Report::Final(Outcome::Completed) => label("运行完成", "Completed"),
-            Report::Final(Outcome::Failed) => label("任务失败", "Failed"),
-            Report::Final(Outcome::Stopped) => label("已停止", "Stopped"),
-            Report::Final(Outcome::Rejected) => label("启动失败", "Start failed"),
-            Report::Final(Outcome::Skipped) => return,
-            Report::Progress(FishingMode::InlandLake) => {
-                label("鱼塘钓鱼进度", "Inland lake fishing progress")
-            }
-            Report::Progress(FishingMode::Coastal) => {
-                label("海岸巡逻进度", "Coastal fishing progress")
-            }
-        };
-        let source = match self.trigger {
-            Trigger::Manual => label("手动", "Manual"),
-            Trigger::Schedule => label("定时", "Scheduled"),
-            Trigger::Startup => label("自启动", "Startup"),
-        };
-        let title = format!("MaaPetit · {source} · {status}");
-        let seconds = (self.end - self.start).max(0) / 1000;
-        let mut body = format!("{} {seconds}s", label("用时", "Duration"));
-        if self.expected > 0 {
-            body.push_str(&format!(
-                " · {} {}/{}",
-                label("成功", "Succeeded"),
-                self.passed,
-                self.expected
-            ));
-        }
-        if delivery["detailLevel"] != "compact" && !self.failed.is_empty() {
-            body.push_str(&format!(
-                "\n{} {:?}",
-                label("失败任务序号", "Failed jobs"),
-                self.failed
-            ));
-        }
-        if let Some((casts, catches)) = self.fishing_totals(config.data(), delivery).await {
-            body.push_str(&format!(
-                "\n{} {casts} · {} {catches}",
-                label("抛竿", "Casts"),
-                label("渔获", "Catches")
-            ));
-        }
-        send(
-            notification,
-            config.loaded_project_name(),
-            self.weixin,
+        dispatch(
+            targets.into_iter(),
+            current_weixin(weixin.as_ref()),
             title,
             body,
+            qq_markdown,
         )
         .await;
     }
+}
+
+fn current_weixin(original: Option<&String>) -> Option<String> {
+    maapetit_notification::weixin::automatic_recipient().filter(|id| Some(id) == original)
+}
+
+fn eligible_targets(
+    notification: &Value,
+    project: Option<&str>,
+) -> Vec<maapetit_notification::NotificationConfig> {
+    items(&notification["configs"])
+        .iter()
+        .filter_map(|raw| {
+            let target = channel(raw, project)?;
+            let present = |value: Option<&str>| value.is_some_and(|value| !value.trim().is_empty());
+            let valid = match target.kind.as_str() {
+                "customWebhook" => present(target.url.as_deref()),
+                "qqBot" => {
+                    present(target.app_id.as_deref())
+                        && present(target.app_secret.as_deref())
+                        && present(target.user_openid.as_deref())
+                }
+                _ => false,
+            };
+            valid.then_some(target)
+        })
+        .collect()
 }
 
 async fn send(
@@ -254,17 +279,40 @@ async fn send(
     title: String,
     body: String,
 ) {
-    let channels = items(&notification["configs"])
-        .iter()
-        .filter_map(|item| {
-            let mut target = channel(item, project)?;
-            if target.kind == "clawbotLive" {
-                return None;
+    dispatch(
+        items(&notification["configs"])
+            .iter()
+            .filter_map(|item| channel(item, project))
+            .filter(|target| target.kind != "clawbotLive"),
+        weixin,
+        title,
+        body,
+        None,
+    )
+    .await;
+}
+
+fn uses_qq_markdown(target: &maapetit_notification::NotificationConfig) -> bool {
+    target.kind == "qqBot" && target.format.as_deref() == Some("markdown")
+}
+
+async fn dispatch(
+    targets: impl Iterator<Item = maapetit_notification::NotificationConfig>,
+    weixin: Option<String>,
+    title: String,
+    body: String,
+    qq_markdown: Option<String>,
+) {
+    let channels = targets
+        .map(|mut target| {
+            if uses_qq_markdown(&target) {
+                target.qq_markdown = Some(
+                    qq_markdown
+                        .clone()
+                        .unwrap_or_else(|| maapetit_notification::report_markdown(&title, &body)),
+                );
             }
-            if target.kind == "qqBot" && target.format.as_deref() == Some("markdown") {
-                target.qq_markdown = Some(format!("**{title}**\n\n{body}"));
-            }
-            Some(target)
+            target
         })
         .chain(weixin.and_then(|id| {
             serde_json::from_value(serde_json::json!({"type":"clawbotLive", "id":id})).ok()
@@ -356,7 +404,7 @@ pub(super) async fn radiant(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::history::Run;
+    use crate::history::{Run, Trigger};
     use serde_json::json;
 
     #[tokio::test]
@@ -395,7 +443,7 @@ mod tests {
 
     #[tokio::test]
     async fn radiant_delivery_reaches_only_the_enabled_local_webhook() {
-        use axum::{routing::post, Json, Router};
+        use axum::{Json, Router, routing::post};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let (tx, mut rx) = tokio::sync::mpsc::channel(2);
@@ -435,11 +483,13 @@ mod tests {
         );
         raw["enabled"] = json!(false);
         assert!(channel(&raw, Some("MaaPetit")).is_none());
-        assert!(channel(
-            &json!({"id":"b","type":"qqBot","appSecret":"enc:v1:!!"}),
-            None
-        )
-        .is_none());
+        assert!(
+            channel(
+                &json!({"id":"b","type":"qqBot","appSecret":"enc:v1:!!"}),
+                None
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -469,7 +519,7 @@ mod tests {
 
     #[tokio::test]
     async fn final_webhook_uses_owned_counts_and_still_sends_without_statistics() {
-        use axum::{routing::post, Json, Router};
+        use axum::{Json, Router, routing::post};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let (tx, mut rx) = tokio::sync::mpsc::channel(4);
@@ -548,17 +598,76 @@ mod tests {
             report.send(&config).await;
             let message = rx.try_recv().unwrap();
             drop(lock);
-            assert_eq!(message["title"], "MaaPetit · Manual · Completed");
+            assert!(
+                message["title"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(" · Manual · Completed")
+            );
             let mut lines = message["text"].as_str().unwrap().lines();
             let main = lines.next().unwrap();
-            assert!(main.starts_with("Duration "));
+            assert!(main.contains("about"));
             assert_eq!(main, &*main_report.get_or_insert_with(|| main.to_owned()));
-            assert_eq!(lines.next(), counts);
-            assert!(lines.next().is_none());
+            let appendix: Vec<_> = lines.collect();
+            assert_eq!(appendix.last(), Some(&"MaaPetit"));
+            if let Some(counts) = counts {
+                assert!(appendix.iter().any(|line| line.contains(counts)));
+            } else {
+                assert_eq!(appendix, ["MaaPetit"]);
+            }
         }
 
         server.abort();
         assert!(rx.try_recv().is_err());
+        drop(config);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn changed_receivers_and_preferences_are_rechecked_after_reading() {
+        use axum::{Json, Router, extract::OriginalUri, routing::post};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let router = Router::new().fallback(post(
+            move |uri: OriginalUri, Json(body): Json<Value>| async move {
+                tx.send((uri.path().to_owned(), body)).unwrap();
+            },
+        ));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let config = AppConfigState::open(&root, &root);
+        let config_value = |swapped: bool| {
+            json!({
+                "version":"1.0","instances":[],"settings":{
+                    "language":"en-US",
+                    "externalNotification":{
+                        "delivery":{"enable":true,"includeFishingStats":!swapped,"detailLevel":if swapped { "compact" } else { "detailed" }},
+                        "configs":[{"type":"customWebhook","id":"stable","url":format!("{base}/stable"),
+                            "body":r#"{"title":"{title}","text":"{content}"}"#},
+                            {"type":"customWebhook","id":"changed","url":format!("{base}/{}", if swapped { "replacement" } else { "old" }),
+                            "body":r#"{"text":"{content}"}"#}]
+                    }
+                }
+            })
+        };
+        let revision = config.commit(0, config_value(false)).unwrap();
+        let mut run = Run::new("test", Trigger::Manual);
+        run.weixin = None;
+        let summary = Summary::progress(FishingMode::InlandLake, run.started_at, &run, Some(1));
+        summary
+            .send_using(&config, async |_, _, delivery| {
+                assert_eq!(delivery["includeFishingStats"], true);
+                config.commit(revision, config_value(true)).unwrap();
+                None
+            })
+            .await;
+        let (recipient, message) = rx.try_recv().unwrap();
+        assert_eq!(recipient, "/stable");
+        let body = message["text"].as_str().unwrap();
+        assert!(!body.contains("temporarily unavailable"));
+        assert!(rx.try_recv().is_err());
+        server.abort();
         drop(config);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -569,11 +678,11 @@ mod tests {
         let mut report = Summary::from(&record);
         let delivery = json!({"enable":true});
         assert!(report.enabled(&delivery));
-        assert_eq!(
+        assert!(
             report
-                .fishing_totals(std::path::Path::new(""), &delivery)
-                .await,
-            None
+                .fishing_stats(std::path::Path::new(""), &delivery)
+                .await
+                .is_none()
         );
         report.fishing = Some(FishingEvidence {
             run: "test".into(),
@@ -581,11 +690,11 @@ mod tests {
         });
         let delivery = json!({"enable":true,"includeFishingStats":false});
         assert!(report.enabled(&delivery));
-        assert_eq!(
+        assert!(
             report
-                .fishing_totals(std::path::Path::new(""), &delivery)
-                .await,
-            None
+                .fishing_stats(std::path::Path::new(""), &delivery)
+                .await
+                .is_none()
         );
     }
 }

@@ -241,7 +241,7 @@ fn report_reqwest_error_throttled(
 }
 
 /// 前端外部通知配置（与 TS `ExternalNotificationConfig` 联合类型对应，扁平结构 + type 判别）
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct NotificationConfig {
     pub id: String,
     #[serde(rename = "type")]
@@ -281,6 +281,21 @@ fn http_client(
         .timeout(Duration::from_secs(timeout_secs))
         .build()
         .map_err(|error| report_reqwest_error(operation, RequestStage::ClientBuild, &error, None))
+}
+
+/// Adapt a plain report without interpreting data as Markdown.
+pub fn report_markdown(title: &str, body: &str) -> String {
+    fn escape(text: &str) -> String {
+        let mut result = String::with_capacity(text.len());
+        for character in text.chars() {
+            if "\\*_{}[]()#+!|<>".contains(character) {
+                result.push('\\');
+            }
+            result.push(character);
+        }
+        result
+    }
+    format!("**{}**\n\n{}", escape(title), escape(body))
 }
 
 fn ensure_http_url(url: &str) -> Result<(), String> {

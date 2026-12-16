@@ -13,7 +13,7 @@ export default {
     fishingCompactDuration: 'Fishing time: {{value}}',
     fishingCompactQuality: 'Quality: Gold {{gold}} · Purple {{purple}}',
     previewTitle: 'Sample notification',
-    previewHint: "Local example only. No messages are sent. Webhook uses the default template.",
+    previewHint: "Local examples only. No messages are sent. Webhook shows the default format. Custom templates can omit the body.",
     previewConfig: 'Daily rewards',
     previewPolicy: 'Morning schedule',
     previewFailedTask: 'Open the game',
