@@ -169,6 +169,7 @@ class _FakeScrollMapRuntime:
         self.wh, self.ww = world.shape[:2]
         self.fw, self.fh = 1280, 720
         self.frame_viewport = types.SimpleNamespace(frame_size=client_size)
+        self.controller = types.SimpleNamespace(resolution=client_size)
         # 初始视角故意停在地图正中央，测试必须先向下再向左归位左下角
         self.vx = (self.ww - self.fw) // 2
         self.vy = (self.wh - self.fh) // 2
@@ -198,7 +199,8 @@ class _FakeScrollMapRuntime:
         return True
 
     def hold_key(self, key: str, seconds: float) -> bool:
-        step = int(round(seconds * 3200.0))
+        # 模拟 1080p 预设（160/140ms）下与原先 2K 预设（55/50ms × 3200px/s）相近的单步位移。
+        step = int(round(seconds * 1100.0))
         if key == "backward":
             self.vy = min(self.wh - self.fh, self.vy + step)
         elif key == "forward":
@@ -213,10 +215,19 @@ class _FakeScrollMapRuntime:
 class TestFlatWasdScanner(unittest.TestCase):
     def test_detect_scan_timing_matches_bpp_presets(self):
         dummy_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
-        rt_2k = types.SimpleNamespace(frame_viewport=types.SimpleNamespace(frame_size=(2560, 1440)))
-        rt_720 = types.SimpleNamespace(frame_viewport=types.SimpleNamespace(frame_size=(1280, 720)))
-        self.assertEqual(_detect_scan_timing(rt_2k, dummy_frame), (0.055, 0.050, 0.40, "BPP标准"))
-        self.assertEqual(_detect_scan_timing(rt_720, dummy_frame), (0.055, 0.050, 0.40, "BPP标准"))
+        rt_2k = types.SimpleNamespace(
+            controller=types.SimpleNamespace(resolution=(2560, 1440)),
+            frame_viewport=types.SimpleNamespace(frame_size=(1280, 720)),
+        )
+        rt_1080 = types.SimpleNamespace(
+            controller=types.SimpleNamespace(resolution=(1920, 1080)),
+            frame_viewport=types.SimpleNamespace(frame_size=(1280, 720)),
+        )
+        self.assertEqual(_detect_scan_timing(rt_2k, dummy_frame), (0.055, 0.050, 0.40, "BPP标准(2K 2560×1440)"))
+        self.assertEqual(_detect_scan_timing(rt_1080, dummy_frame), (0.160, 0.140, 0.42, "BPP标准(1080p及以下 1920×1080)"))
+        # 控制器分辨率不可用时退回视口尺寸判断。
+        rt_fallback_2k = types.SimpleNamespace(frame_viewport=types.SimpleNamespace(frame_size=(2560, 1440)))
+        self.assertEqual(_detect_scan_timing(rt_fallback_2k, dummy_frame), (0.055, 0.050, 0.40, "BPP标准(2K 2560×1440)"))
 
     def test_seek_returns_none_when_boundary_not_reached(self):
         world = _make_textured_island(1600, 4000, seed=31)

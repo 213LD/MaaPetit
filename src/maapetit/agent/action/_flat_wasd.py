@@ -178,15 +178,45 @@ def _region_grid_on(frame: Frame, horizontal_scale: float = 1.0) -> bool:
     return cv2.countNonZero(mask) / float(mask.size) >= _REGION_YELLOW_THRESHOLD
 
 
-def _detect_scan_timing(runtime: Any, frame: Frame) -> tuple[float, float, float, str]:
-    """返回 BPP `MapScannerOptions` 标准步进参数 `(hold_x=55ms, hold_y=50ms, settle=400ms)`。
+def _raw_device_resolution(runtime: Any, frame: Frame) -> tuple[int, int]:
+    """读取未经截帧缩放的设备原始分辨率，失败时退回视口/识别帧尺寸。"""
+    controller = getattr(runtime, "controller", None)
+    try:
+        size = getattr(controller, "resolution", None)
+        if callable(size):
+            size = size()
+        if size is not None and len(size) == 2:
+            width, height = int(size[0]), int(size[1])
+            if width > 0 and height > 0:
+                return width, height
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+        pass
+    viewport = getattr(runtime, "frame_viewport", None)
+    size = getattr(viewport, "frame_size", None)
+    if size is not None:
+        try:
+            width, height = int(size[0]), int(size[1])
+            if width > 0 and height > 0:
+                return width, height
+        except (TypeError, ValueError):
+            pass
+    h, w = frame.shape[:2]
+    return int(w), int(h)
 
-    MaaPetit 截帧统一归一化到 1280×720，不能按 `frame_size < 2200` 切到 160ms/140ms——
-    实机验证 160ms/140ms 单步位移超过 403px 瓦片高度导致行间零重叠；55ms/50ms 对应
-    14~17 行 × 13~15 列（约 200 张瓦片），与 BPP 基准一致。
+
+def _detect_scan_timing(runtime: Any, frame: Frame) -> tuple[float, float, float, str]:
+    """按 BPP `MapScannerOptions` 还原按原始设备分辨率区分的标准步进参数。
+
+    MaaPetit 截帧统一归一化到 1280×720，不能按 `frame.shape` 判断屏幕分辨率——
+    旧逻辑按帧尺寸判断时，2K 屏幕也会误切到 1080p 的 160ms/140ms；但直接把所有屏幕
+    固定成 2K 的 55ms/50ms 又会让 1080p 屏幕单步位移只有预设的约三分之一，一行 26 列
+    仍到不了地图右边缘。这里改读控制器 `resolution`（未经缩放的设备原始分辨率）：
+    2K（>=2200×1300）用 55ms/50ms/400ms，1080p 及以下用 160ms/140ms/420ms。
     """
-    _ = runtime, frame
-    return (0.055, 0.050, 0.40, "BPP标准")
+    width, height = _raw_device_resolution(runtime, frame)
+    if width >= 2200 and height >= 1300:
+        return (0.055, 0.050, 0.40, f"BPP标准(2K {width}×{height})")
+    return (0.160, 0.140, 0.42, f"BPP标准(1080p及以下 {width}×{height})")
 
 
 def _prepare_map_frame(runtime: Any, *, zoom_clicks: int = 8) -> Frame | None:
@@ -444,3 +474,4 @@ def stitch_wasd(rows: Sequence[Sequence[Frame]], pano_cache: Any, runtime: Any =
 
 
 __all__ = ["capture_wasd", "dump_scan_tiles", "prepare_map", "should_build_crop_valid_mask", "stitch_wasd"]
+

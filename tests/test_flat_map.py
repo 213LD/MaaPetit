@@ -264,5 +264,47 @@ class TestStitch(unittest.TestCase):
         self.assertAlmostEqual(dy, 20.0, delta=1.0)
 
 
+class TestScanTiming(unittest.TestCase):
+    def test_uses_raw_device_resolution_not_normalized_frame(self):
+        from maapetit.agent.action._flat_wasd import _detect_scan_timing
+
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+        class Runtime:
+            def __init__(self, resolution):
+                self.controller = type("Controller", (), {"resolution": resolution})()
+
+        hx, hy, settle, preset = _detect_scan_timing(Runtime((1920, 1080)), frame)
+        self.assertEqual((hx, hy, settle), (0.160, 0.140, 0.42))
+        self.assertIn("1920×1080", preset)
+
+        hx, hy, settle, preset = _detect_scan_timing(Runtime((2560, 1440)), frame)
+        self.assertEqual((hx, hy, settle), (0.055, 0.050, 0.40))
+        self.assertIn("2560×1440", preset)
+
+    def test_falls_back_to_frame_when_resolution_unavailable(self):
+        from maapetit.agent.action._flat_wasd import _detect_scan_timing
+
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+        class MissingControllerRuntime:
+            pass
+
+        hx, hy, settle, _ = _detect_scan_timing(MissingControllerRuntime(), frame)
+        self.assertEqual((hx, hy, settle), (0.160, 0.140, 0.42))
+
+        class BrokenRuntime:
+            class Controller:
+                @property
+                def resolution(self):
+                    raise OSError("no screencap yet")
+
+            controller = Controller()
+
+        hx, hy, settle, _ = _detect_scan_timing(BrokenRuntime(), frame)
+        self.assertEqual((hx, hy, settle), (0.160, 0.140, 0.42))
+
+
 if __name__ == "__main__":
     unittest.main()
+
