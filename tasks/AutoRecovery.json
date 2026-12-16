@@ -8,10 +8,49 @@
       "default_check": false,
       "entry": "MaaPetit_AutoRecovery",
       "controller": ["petit_windows", "petit_linux_gamescope", "petit_linux_portal", "petit_macos"],
-      "option": ["AutoRecovery_CustomMovement"]
+      "option": ["AutoRecovery_UseStarCode", "AutoRecovery_CustomMovement"]
     }
   ],
   "option": {
+    "AutoRecovery_UseStarCode": {
+      "type": "switch",
+      "label": "$option.AutoRecovery_UseStarCode.label",
+      "description": "$option.AutoRecovery_UseStarCode.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "option": ["AutoRecovery_StarCode"],
+          "pipeline_override": {
+            "MaaPetit_AutoRecovery": {"custom_action_param": {"use_star_code": true}}
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_AutoRecovery": {"custom_action_param": {"use_star_code": false}}
+          }
+        }
+      ]
+    },
+    "AutoRecovery_StarCode": {
+      "type": "input",
+      "label": "$option.StarVisit_Code.label",
+      "description": "$option.StarVisit_Code.description",
+      "inputs": [
+        {
+          "name": "star_code",
+          "label": "$option.StarVisit_Code.label",
+          "password": true,
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_AutoRecovery": {"custom_action_param": {"star_code": "{star_code}"}}
+      }
+    },
     "AutoRecovery_CustomMovement": {
       "type": "switch",
       "label": "$option.AutoRecovery_CustomMovement.label",

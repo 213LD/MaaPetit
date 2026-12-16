@@ -144,6 +144,22 @@ class AutoRecoveryPhoneTests(TestCase):
         self.assertIn("未识别到唯一的「互动」", runtime.log.call_args.args[0])
 
 
+    def test_version_mismatch_waits_for_toast_to_clear_then_visits_next_friend(self):
+        warning = OCRHit("联机玩家客户端版本不一致，无法进行多人游戏", (420, 171, 440, 25))
+        runtime = self.make_runtime([
+            [self.friends_tab], [self.friends_tab], [self.interact], [self.visit],
+            [OCRHit("联机玩家客户端版本不一致，", (420, 171, 230, 25)),
+             OCRHit("无法进行多人游戏", (652, 171, 175, 25))],
+            [warning], [], [self.friends_tab], [OCRHit("第二位好友", (124, 199, 70, 20))],
+            [self.interact], [self.visit], [self.arrived],
+        ])
+        self.assertTrue(request_recovery_planet_visit(runtime))
+        self.assertEqual(runtime.click.call_args_list, [
+            call(338, 42, post_delay=0.65), call(1161, 664, post_delay=0.65),
+            call(1117, 480, post_delay=0.0), call(200, 229, post_delay=0.65),
+            call(1161, 664, post_delay=0.65), call(1117, 480, post_delay=0.0),
+        ])
+
     def test_delayed_warning_retries_next_friend_after_old_toast_clears(self):
         runtime = self.make_runtime([
             self.phone_grid + [self.friend], [self.friends_tab], [self.interact], [self.visit],
@@ -305,6 +321,67 @@ class AutoRecoveryPhoneTests(TestCase):
             self.assertFalse(action.run.__wrapped__(action, None, None))
         runtime.hold_key.assert_not_called()
         self.assertIn("未确认回家加载完成", runtime.log.call_args.args[0])
+
+    def test_star_code_recovery_visits_before_return_and_custom_movement(self):
+        runtime = self.make_runtime([])
+        argv = SimpleNamespace(custom_action_param=json.dumps({
+            "use_star_code": True, "star_code": " abcd1234 ", "movements": [["left", "1.25"]],
+        }))
+        events = Mock()
+        with (
+            patch.object(auto_recovery, "Runtime", return_value=runtime),
+            patch.object(auto_recovery.sys, "platform", "win32"),
+            patch.object(auto_recovery, "visit_by_star_code", return_value=True) as visit,
+            patch.object(auto_recovery, "request_recovery_planet_visit") as friends,
+            patch.object(auto_recovery, "return_to_own_planet", return_value=True) as home,
+        ):
+            events.attach_mock(visit, "visit")
+            events.attach_mock(home, "home")
+            events.attach_mock(runtime.hold_key, "move")
+            action = auto_recovery.AutoRecoveryAction()
+            self.assertTrue(action.run.__wrapped__(action, None, argv))
+        friends.assert_not_called()
+        self.assertEqual(events.mock_calls, [call.visit(runtime, "ABCD1234"), call.home(runtime), call.move("left", 1.25)])
+
+    def test_star_code_recovery_never_falls_back_on_invalid_or_failed_visit(self):
+        for enabled, code, platform, attempts in (
+            (True, "", "win32", 0), (True, "12345678", "win32", 0), ("false", "ABCD1234", "win32", 0),
+            (True, "ABCD1234", "linux", 0), (True, "ABCD1234", "win32", 1),
+        ):
+            runtime = self.make_runtime([])
+            argv = SimpleNamespace(custom_action_param=json.dumps({"use_star_code": enabled, "star_code": code}))
+            with (
+                self.subTest(enabled=enabled, platform=platform, attempts=attempts),
+                patch.object(auto_recovery, "Runtime", return_value=runtime),
+                patch.object(auto_recovery.sys, "platform", platform),
+                patch.object(auto_recovery, "visit_by_star_code", return_value=False) as visit,
+                patch.object(auto_recovery, "request_recovery_planet_visit") as friends,
+                patch.object(auto_recovery, "return_to_own_planet") as home,
+            ):
+                action = auto_recovery.AutoRecoveryAction()
+                self.assertFalse(action.run.__wrapped__(action, None, argv))
+                self.assertEqual(visit.call_count, attempts)
+                friends.assert_not_called()
+                home.assert_not_called()
+                runtime.hold_key.assert_not_called()
+                self.assertNotIn("ABCD1234", str(runtime.log.call_args_list))
+
+    def test_disabled_star_code_ignores_saved_destination(self):
+        runtime = self.make_runtime([])
+        argv = SimpleNamespace(custom_action_param=json.dumps({
+            "use_star_code": False, "star_code": "ABCD1234", "custom_movement": False,
+        }))
+        with (
+            patch.object(auto_recovery, "Runtime", return_value=runtime),
+            patch.object(auto_recovery, "visit_by_star_code") as visit,
+            patch.object(auto_recovery, "request_recovery_planet_visit", return_value=True) as friends,
+            patch.object(auto_recovery, "return_to_own_planet", return_value=True),
+        ):
+            action = auto_recovery.AutoRecoveryAction()
+            self.assertTrue(action.run.__wrapped__(action, None, argv))
+        friends.assert_called_once_with(runtime)
+        visit.assert_not_called()
+        runtime.hold_key.assert_not_called()
 
     def test_custom_route_runs_in_order_after_return_and_skips_disabled_step(self):
         runtime = self.make_runtime([])

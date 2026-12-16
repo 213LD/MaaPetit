@@ -10,6 +10,7 @@ _VISIT_REJECTIONS = (
     (re.compile("该星球正在建设中暂时无法拜访"), "星球正在建设中"),
     (re.compile("目标星球主人.{0,40}?正忙没有回应拜访请求"), "目标星球主人正忙，没有回应拜访请求"),
     (re.compile("对方已关闭访问权限"), "对方已关闭访问权限"),
+    (re.compile("联机玩家客户端版本不一致无法进行多人游戏"), "联机玩家客户端版本不一致"),
 )
 
 def visit_status_text(labels: list[tuple[str, OCRHit]]) -> str:

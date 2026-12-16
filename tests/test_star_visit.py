@@ -166,6 +166,7 @@ def test_star_visit_is_experimental_and_opt_in():
 
 @pytest.mark.parametrize("message", [
     "该星球正在建设中，暂时无法拜访。", "星空码已过期", "对方已关闭访问权限", "星球人数已满",
+    "联机玩家客户端版本不一致，无法进行多人游戏",
     "主人正忙，没有回应拜访请求", "访问请求已被拒绝", "目标星球主人某位好友正忙，没有回应拜访请求。",
 ])
 def test_rejection_after_pending_never_resends(message):

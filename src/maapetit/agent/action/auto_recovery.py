@@ -1,9 +1,10 @@
-"""Position recovery: visit a friend, return home, and move off the arrival point."""
+"""Position recovery: visit a friend or a specified Star Code, return home, and move off the arrival point."""
 from __future__ import annotations
 
 from collections.abc import Callable
 import json
 import re
+import sys
 from typing import Literal
 
 from maa.custom_action import CustomAction
@@ -12,6 +13,7 @@ from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.daily.runtime import FULL_ROI, OCRHit, Runtime
 from maapetit.agent.navigation.controller import relative_camera
 from maapetit.agent.registration import agent_action
+from maapetit.agent.star_visit import normalize_code, visit_by_star_code
 from maapetit.agent.task_control import task_time
 from maapetit.agent.visit_status import (
     has_visit_skip_prompt as _has_visit_skip_prompt,
@@ -439,13 +441,26 @@ class AutoRecoveryAction(CustomAction):
         try:
             params = parse_custom_param(getattr(argv, "custom_action_param", None), "自动复位参数")
             steps = _home_movements(params)
+            use_star_code = params.get("use_star_code", False)
+            if not isinstance(use_star_code, bool):
+                raise ValueError("使用指定星空码复位开关无效。")
+            if use_star_code and sys.platform != "win32":
+                raise ValueError("使用指定星空码复位仅支持 Windows。")
+            code = normalize_code(params.get("star_code")) if use_star_code else ""
+            if use_star_code and not code:
+                raise ValueError("请填写 8 位星空码（仅字母和数字，至少一个字母）。")
         except ValueError as error:
             runtime.log(f"自动复位：{error}")
             record_task_metrics(for_fishing=False, step_count=0, failed_stage="invalid_params")
             return False
 
         step_count = len(steps)
-        if not request_recovery_planet_visit(runtime):
+        if use_star_code:
+            runtime.log("自动复位：正在使用指定星空码拜访。")
+            arrived = visit_by_star_code(runtime, code)
+        else:
+            arrived = request_recovery_planet_visit(runtime)
+        if not arrived or runtime.stopped:
             record_task_metrics(for_fishing=False, step_count=step_count, failed_stage="visit_request")
             return False
         if not return_to_own_planet(runtime):
