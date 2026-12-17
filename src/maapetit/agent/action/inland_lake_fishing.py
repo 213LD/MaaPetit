@@ -1672,7 +1672,6 @@ def _fish_confirmed_target(
     footprints_state: HudFootprintsClaimState,
     sampler: CoastalSampleCollector | None = None,
     cast_strategy_key: str = "",
-    independent_tracker: CoastalAdaptiveTracker | None = None,
     recast_used: bool = False,
 ) -> _FishAttemptOutcome:
     """Run strict reticle aim -> cast -> bite wait -> reel -> settle for one confirmed inland fish."""
@@ -1702,65 +1701,33 @@ def _fish_confirmed_target(
             counters.stop_reason = _timed_stop_label(stop_ctrl)
             return _FishAttemptOutcome("stop")
 
-        aim_engine = resolve_coastal_cast_strategy(cast_strategy_key).aim_engine
-        if direct_first_move and aim_engine != "independent":
+        if direct_first_move:
             adaptive_tracker.begin_flick(runtime, "pond")
         ocean_side, cancel_dir = infer_cancel_hint(cur_target)
         aim_start = task_time.monotonic() if direct_first_move else 0.0
         with timed("aim"):
-            if aim_engine == "independent":
-                from maapetit.agent.cast_aim_entry import aim_and_cast_reticle_v2
-
-                aim_res: AimResult = aim_and_cast_reticle_v2(
-                    runtime,
-                    adapter,
-                    coastal_vision,
-                    fishing_vision,
-                    mode="strict",
-                    initial_target=cur_target,
-                    ocean_side=ocean_side,
-                    cancel_direction=cancel_dir,
-                    target_quality=target_quality,
-                    fish_detector=detect_fish,
-                    abort_check=lambda _frame, _ret: stop_ctrl.timed_stop(),
-                    verify_fish_before_release=verify_fish_before_release,
-                    predictive_lead=predictive_lead,
-                    direct_first_move=direct_first_move,
-                    unhide_upward_on_miss=True,
-                    calibration_mode="pond",
-                    session_tracker=independent_tracker,
-                )
-            else:
-                aim_res = aim_and_cast_reticle(
-                    runtime,
-                    adapter,
-                    coastal_vision,
-                    fishing_vision,
-                    mode="strict",
-                    timeout_s=counters.flick_window.timeout(cur_target) if direct_first_move else 4.5,
-                    initial_target=cur_target,
-                    ocean_side=ocean_side,
-                    cancel_direction=cancel_dir,
-                    target_quality=target_quality,
-                    fish_detector=detect_fish,
-                    tracker=adaptive_tracker,
-                    abort_check=lambda _frame, _ret: stop_ctrl.timed_stop(),
-                    verify_fish_before_release=verify_fish_before_release,
-                    predictive_lead=predictive_lead,
-                    direct_first_move=direct_first_move,
-                    unhide_upward_on_miss=True,
-                )
-        if direct_first_move and aim_engine != "independent":
+            aim_res: AimResult = aim_and_cast_reticle(
+                runtime,
+                adapter,
+                coastal_vision,
+                fishing_vision,
+                mode="strict",
+                timeout_s=counters.flick_window.timeout(cur_target) if direct_first_move else 4.5,
+                initial_target=cur_target,
+                ocean_side=ocean_side,
+                cancel_direction=cancel_dir,
+                target_quality=target_quality,
+                fish_detector=detect_fish,
+                tracker=adaptive_tracker,
+                abort_check=lambda _frame, _ret: stop_ctrl.timed_stop(),
+                verify_fish_before_release=verify_fish_before_release,
+                predictive_lead=predictive_lead,
+                direct_first_move=direct_first_move,
+                unhide_upward_on_miss=True,
+            )
+        if direct_first_move:
             counters.flick_window.observe(cur_target, aim_res, task_time.monotonic() - aim_start)
             adaptive_tracker.finish_flick(runtime, aim_res)
-        if aim_res.status == "calibration_missing":
-            counters.stop_reason = "缺少抛竿标定文件"
-            counters.telemetry_stop_reason = "cast_aim_calibration_missing"
-            runtime.log(
-                "当前分辨率没有完整的独立抛竿标定，请在实验性任务中重新运行"
-                "对应的抛竿标定任务。"
-            )
-            return _FishAttemptOutcome("stop")
         if aim_res.status == "stopped" or runtime.stopped:
             counters.stop_reason = "手动停止"
             return _FishAttemptOutcome("stopped")
@@ -2499,7 +2466,6 @@ def _run_confirmed_school_session(
     footprints_state: HudFootprintsClaimState,
     sampler: CoastalSampleCollector | None = None,
     cast_strategy_key: str = "",
-    independent_tracker: CoastalAdaptiveTracker | None = None,
 ) -> tuple[Literal["continue", "stop", "stopped", "network_disconnected", "rod_equip_failed"], float]:
     """Approach shoreline air-wall, chain catches in the same pond, then step back onto the white line."""
     retrying_range = counters.range_retry is not None
@@ -2570,7 +2536,6 @@ def _run_confirmed_school_session(
             footprints_state=footprints_state,
             sampler=sampler,
             cast_strategy_key=cast_strategy_key,
-            independent_tracker=independent_tracker,
             recast_used=retrying_range,
         )
         retrying_range = False
@@ -2945,9 +2910,6 @@ def run_inland_lake_fishing(
     approach_shore = bool(params.get("approach_shore", True))
     target_quality = normalize_fish_target_quality(params.get("target_quality", "all"))
     cast_strategy = resolve_coastal_cast_strategy(params.get("cast_strategy"))
-    independent_tracker = (
-        CoastalAdaptiveTracker() if cast_strategy.aim_engine == "independent" else None
-    )
     route_end_mode = _normalize_route_end_mode(params.get("route_end_mode", "turnaround"))
     max_grid_steps = max(0, int(params.get("max_grid_steps", 0)))
     footprints_vision = CollectionAssistVision() if bool(params.get("auto_claim_footprints", False)) else None
@@ -3072,22 +3034,6 @@ def run_inland_lake_fishing(
                 "route_end_mode": route_end_mode,
             },
         )
-
-        if independent_tracker is not None:
-            from maapetit.agent.action.cast_aim_mapping import cast_aim_cache_ready
-
-            viewport = getattr(runtime, "frame_viewport", None)
-            content_size = getattr(viewport, "content_size", None)
-            if not cast_aim_cache_ready("pond", content_size):
-                runtime.log(
-                    "当前没有鱼塘抛竿标定文件，请在「实验性任务」中手动添加并运行"
-                    "「抛竿标定（鱼塘）」任务。"
-                )
-                counters.stop_reason = "缺少抛竿标定文件"
-                counters.telemetry_stop_reason = "cast_aim_calibration_missing"
-                return InlandLakeFishingResult(
-                    False, 0, 0, 0, 0, "cast_aim_calibration_missing"
-                )
 
         stop_ctrl.start()
         tracker.try_detect_account(runtime, frame=start_frame)
@@ -3275,7 +3221,6 @@ def run_inland_lake_fishing(
                             footprints_state=footprints_state,
                             sampler=sampler,
                             cast_strategy_key=cast_strategy.key,
-                            independent_tracker=independent_tracker,
                         )
                         if new_skip_until > skip_fish_until:
                             skip_fish_until = new_skip_until

@@ -14,9 +14,9 @@ describe('filterTasksForRun', () => {
   it('preserves the user-specified queue order and filters disabled tasks', () => {
     const tasks = [
       task('one', 'fishing_coastal'),
-      task('two', 'cast_aim_calibration_coastal', false),
-      task('three', 'clear_cast_aim_cache'),
-      task('four', 'cast_aim_calibration_pond', true),
+      task('two', 'fishing_inland_lake', false),
+      task('three', 'fishing_bazaar_bridge'),
+      task('four', 'tree_chopping', true),
     ];
 
     expect(filterTasksForRun(tasks).map((item) => item.id)).toEqual([
@@ -29,8 +29,8 @@ describe('filterTasksForRun', () => {
   it('keeps the explicit start anchor and preserves order after it', () => {
     const tasks = [
       task('one', 'fishing_coastal'),
-      task('two', 'cast_aim_calibration_coastal', false),
-      task('three', 'clear_cast_aim_cache'),
+      task('two', 'fishing_inland_lake', false),
+      task('three', 'fishing_bazaar_bridge'),
     ];
 
     expect(
@@ -41,7 +41,7 @@ describe('filterTasksForRun', () => {
   it('returns only the requested single task', () => {
     const tasks = [
       task('one', 'fishing_coastal'),
-      task('two', 'cast_aim_calibration_coastal'),
+      task('two', 'fishing_inland_lake'),
     ];
 
     expect(

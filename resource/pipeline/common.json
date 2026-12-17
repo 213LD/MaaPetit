@@ -252,33 +252,6 @@
     },
     "timeout": 7200000
   },
-  "MaaPetit_CastAimCalibrationCoastal": {
-    "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "maapetit.cast_aim_mapping_diagnostic",
-    "custom_action_param": {
-      "calibration_mode": "coastal",
-      "step_px": 80
-    },
-    "timeout": 180000
-  },
-  "MaaPetit_CastAimCalibrationPond": {
-    "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "maapetit.cast_aim_mapping_diagnostic",
-    "custom_action_param": {
-      "calibration_mode": "pond",
-      "cancel_direction": "down",
-      "step_px": 80
-    },
-    "timeout": 180000
-  },
-  "MaaPetit_ClearCastAimCache": {
-    "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "maapetit.clear_cast_aim_cache",
-    "timeout": 60000
-  },
   "MaaPetit_CoastalPatrolTest": {
     "recognition": "DirectHit",
     "action": "Custom",
