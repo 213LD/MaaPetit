@@ -421,7 +421,7 @@
   "option.Fishing_CustomStop.label": "Điều kiện dừng tùy chỉnh",
   "option.CoastalFishing_CustomStop.description": "Khi bật, dừng khi đạt số cá tùy chỉnh hoặc thời lượng tối đa bên dưới, tùy điều kiện nào đến trước, ghi đè giới hạn số cá dự kiến ở trên.",
   "option.CoastalFishing_AutoRecover.label": "Khôi phục khi lạc bờ hoặc quá thời gian không câu được cá",
-  "option.CoastalFishing_AutoRecover.description": "Mặc định tắt. Ghé thăm một người bạn rồi về nhà nếu lần tìm kiếm ban đầu thất bại, khôi phục qua bản đồ thất bại hoặc hết thời gian không câu được cá. Cần một người bạn cho phép ghé thăm. Mọi điều kiện kích hoạt dùng chung một lần thử cho mỗi lần câu được cá. Dừng nếu khôi phục hoặc lần tìm kiếm tiếp theo thất bại.",
+  "option.CoastalFishing_AutoRecover.description": "Mặc định tắt. Ghé thăm hành tinh khác rồi về nhà nếu lần tìm kiếm ban đầu thất bại, khôi phục qua bản đồ thất bại hoặc hết thời gian không câu được cá. Mặc định dùng danh sách bạn bè. Trên Windows, bạn có thể chỉ định mã sao khi trò chơi ở tiền cảnh. Mọi điều kiện kích hoạt dùng chung một lần thử cho mỗi lần câu được cá. Dừng nếu khôi phục hoặc lần tìm kiếm tiếp theo thất bại.",
   "option.CoastalFishing_IntervalNotify.label": "Thông báo định kỳ",
   "option.CoastalFishing_IntervalNotify.description": "Chỉ gửi cập nhật tiến độ khi đang chạy câu cá tuần tra bờ biển. Hãy bật thông báo bên ngoài và cấu hình một kênh trong Cài đặt trước.",
   "option.InlandLakeFishing_IntervalNotify.description": "Chỉ gửi cập nhật tiến độ khi đang Tự động câu cá ở ao. Hãy bật thông báo bên ngoài và cấu hình một kênh trong Cài đặt trước.",

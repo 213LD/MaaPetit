@@ -610,11 +610,31 @@ def _face_coast(runtime: Runtime, expired: Callable[[], bool]) -> bool:
     return True
 
 
+def parse_recovery_star_code(params: dict[str, object]) -> str | None:
+    """Only an explicitly disabled or absent switch selects the friend list."""
+    enabled = params.get("use_star_code", False)
+    if not isinstance(enabled, bool):
+        raise ValueError("使用指定星空码复位开关无效。")
+    if not enabled:
+        return None
+    if sys.platform != "win32":
+        raise ValueError("使用指定星空码复位仅支持 Windows。")
+    code = normalize_code(params.get("star_code"))
+    if not code:
+        raise ValueError("请填写 8 位星空码（仅字母和数字，至少一个字母）。")
+    return code
+
+
 def recover_position(
     runtime: Runtime, *, expired: Callable[[], bool] = _no_deadline, for_fishing: bool = False,
+    star_code: str | None = None,
 ) -> bool:
+    arrived = (
+        visit_by_star_code(runtime, star_code, expired=expired)
+        if star_code is not None else request_recovery_planet_visit(runtime, expired=expired)
+    )
     return (
-        request_recovery_planet_visit(runtime, expired=expired)
+        arrived
         and return_to_own_planet(runtime, expired=expired)
         and _move_after_return(runtime, _DEFAULT_HOME_MOVEMENTS, expired=expired)
         and (not for_fishing or _face_coast(runtime, expired))
@@ -630,21 +650,14 @@ class AutoRecoveryAction(CustomAction):
         try:
             params = parse_custom_param(getattr(argv, "custom_action_param", None), "自动复位参数")
             steps = _home_movements(params)
-            use_star_code = params.get("use_star_code", False)
-            if not isinstance(use_star_code, bool):
-                raise ValueError("使用指定星空码复位开关无效。")
-            if use_star_code and sys.platform != "win32":
-                raise ValueError("使用指定星空码复位仅支持 Windows。")
-            code = normalize_code(params.get("star_code")) if use_star_code else ""
-            if use_star_code and not code:
-                raise ValueError("请填写 8 位星空码（仅字母和数字，至少一个字母）。")
+            code = parse_recovery_star_code(params)
         except ValueError as error:
             runtime.log(f"自动复位：{error}")
             record_task_metrics(for_fishing=False, step_count=0, failed_stage="invalid_params")
             return False
 
         step_count = len(steps)
-        if use_star_code:
+        if code is not None:
             runtime.log("自动复位：正在使用指定星空码拜访。")
             arrived = visit_by_star_code(runtime, code)
         else:

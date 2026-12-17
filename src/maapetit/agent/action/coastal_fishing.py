@@ -40,7 +40,7 @@ import cv2
 import numpy as np
 from maa.custom_action import CustomAction
 
-from maapetit.agent.action.auto_recovery import recover_position
+from maapetit.agent.action.auto_recovery import parse_recovery_star_code, recover_position
 from maapetit.agent.img_types import Frame
 from maapetit.agent.claim_assist import (
     CollectionAssistVision,
@@ -3151,6 +3151,11 @@ class CoastalFishingAction(CustomAction):
         cast_strategy = resolve_coastal_cast_strategy(params.get("cast_strategy"))
         desired_offset_px = max(-40.0, min(260.0, float(params.get("coast_offset_px", 45.0))))
         auto_recover = not patrol_only and params.get("auto_recover") is True
+        try:
+            recovery_code = parse_recovery_star_code(params) if auto_recover else None
+        except ValueError as error:
+            runtime.log(f"海岸巡逻自动复位：{error}")
+            return False
         allow_start_map_return = not auto_recover and not legacy_steering and bool(params.get("allow_start_map_return", False))
 
         if not patrol_only:
@@ -3509,8 +3514,11 @@ class CoastalFishingAction(CustomAction):
             _reset_contour_pier_state()
             # The previous patrol frame belongs to the island we are leaving.
             last_patrol_frame = None
-            runtime.log(f"{trigger}，开始码头自动脱离：拜访好友后回家。")
-            recovered = recover_position(runtime, expired=stop_ctrl.is_duration_reached, for_fishing=True)
+            visit = "使用指定星空码拜访" if recovery_code is not None else "拜访好友"
+            runtime.log(f"{trigger}，开始码头自动脱离：{visit}后回家。")
+            recovered = recover_position(
+                runtime, expired=stop_ctrl.is_duration_reached, for_fishing=True, star_code=recovery_code,
+            )
             if runtime.stopped or _check_stop_reached() is not None:
                 return None
             if not recovered:

@@ -52,6 +52,27 @@ def test_visit_and_restore():
     assert "ABCD1234" not in str(rt.log.call_args_list)
 
 
+@pytest.mark.parametrize("stage", ["before_open", "after_paste", "waiting"])
+def test_fishing_deadline_stops_visit_and_restores_clipboard(stage):
+    cb = fake_clipboard()
+    rt = Mock(stopped=False, allow_background=True)
+    rt.capture.side_effect = [screen(), screen(8, True), screen(8, True), screen(8, True)]
+    rt.ocr.return_value = []
+
+    def expired():
+        return {"before_open": True, "after_paste": rt.click.called, "waiting": rt.ocr.called}[stage]
+
+    with patch.object(star, "TextClipboard", return_value=cb):
+        assert not star.visit_by_star_code(rt, "ABCD1234", expired=expired)
+    assert rt.allow_background
+    assert rt.click.call_count == {"before_open": 0, "after_paste": 1, "waiting": 2}[stage]
+    if stage == "before_open":
+        rt.capture.assert_not_called()
+        cb.replace.assert_not_called()
+    else:
+        assert [c.args for c in cb.replace.call_args_list] == [("ABCD1234",), ("previous",)]
+
+
 @pytest.mark.parametrize("code", [None, "", "ABCD", "12345678", "ABC!1234", "ABCDEFGH5"])
 def test_reject_before_input(code):
     rt = Mock(stopped=False)

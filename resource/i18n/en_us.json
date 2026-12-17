@@ -439,7 +439,7 @@
   "option.Fishing_CustomStop.label": "Custom Stop Condition",
   "option.CoastalFishing_CustomStop.description": "When enabled, stop when either the custom catch count or max duration below is reached first, overriding the planned catch limit above.",
   "option.CoastalFishing_AutoRecover.label": "Recover on lost coast or no-catch timeout",
-  "option.CoastalFishing_AutoRecover.description": "Off by default. Visit a friend and return home if the initial search fails, map recovery fails or the no-catch timer expires. Requires a friend who allows visits. All triggers share one attempt per catch. Stop if recovery or another search fails.",
+  "option.CoastalFishing_AutoRecover.description": "Off by default. Visit another planet and return home if the initial search fails, map recovery fails or the no-catch timer expires. Uses the friend list by default. On Windows with the game in the foreground, you can specify a Star Code. All triggers share one attempt per catch. Stop if recovery or another search fails.",
   "option.CoastalFishing_IntervalNotify.label": "Interval notifications",
   "option.CoastalFishing_IntervalNotify.description": "Send progress updates only while Coastal Patrol fishing is running. Enable external notifications and configure a channel in Settings first.",
   "option.InlandLakeFishing_IntervalNotify.description": "Send progress updates only while Pond Auto-Fishing is running. Enable external notifications and configure a channel in Settings first.",

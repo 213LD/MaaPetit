@@ -251,6 +251,7 @@
         {
           "name": "Yes",
           "label": "$option.common.on",
+          "option": ["CoastalFishing_UseStarCode"],
           "pipeline_override": {
             "MaaPetit_CoastalFishing": {
               "custom_action_param": {
@@ -271,6 +272,45 @@
           }
         }
       ]
+    },
+    "CoastalFishing_UseStarCode": {
+      "type": "switch",
+      "label": "$option.AutoRecovery_UseStarCode.label",
+      "description": "$option.AutoRecovery_UseStarCode.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "option": ["CoastalFishing_StarCode"],
+          "pipeline_override": {
+            "MaaPetit_CoastalFishing": {"custom_action_param": {"use_star_code": true}}
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_CoastalFishing": {"custom_action_param": {"use_star_code": false}}
+          }
+        }
+      ]
+    },
+    "CoastalFishing_StarCode": {
+      "type": "input",
+      "label": "$option.StarVisit_Code.label",
+      "description": "$option.StarVisit_Code.description",
+      "inputs": [
+        {
+          "name": "star_code",
+          "label": "$option.StarVisit_Code.label",
+          "password": true,
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_CoastalFishing": {"custom_action_param": {"star_code": "{star_code}"}}
+      }
     },
     "CoastalFishing_AutoRadiantScreenshot": {
       "type": "switch",

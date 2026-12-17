@@ -1,6 +1,7 @@
 """Open the multiplayer Star Code panel and submit exactly one requested visit."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import lru_cache
 import re
 import unicodedata
@@ -163,11 +164,15 @@ def _paste_ready(frame: Frame, controls: tuple[Point, Point], previous: list[Fra
     ) or (bool(verify) and _matches_target(cells, verify))
 
 
-def open_panel(rt: Runtime) -> Frame | None:
+def _no_deadline() -> bool:
+    return False
+
+
+def open_panel(rt: Runtime, *, expired: Callable[[], bool] = _no_deadline) -> Frame | None:
     # Glen Shop's multiplayer path, but never select My Star Code or change access.
     stage = 0
     for _ in range(10):
-        if rt.stopped:
+        if expired() or rt.stopped:
             return None
         frame = rt.capture()
         if panel(frame):
@@ -175,21 +180,21 @@ def open_panel(rt: Runtime) -> Frame | None:
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         tab = match(gray, "star_code_use", (424, 115, 227, 126), invert=True)
         if tab and stage < 3:
-            if not rt.click(*tab):
+            if expired() or not rt.click(*tab):
                 return None
             stage = 3
             continue
         if stage < 2:
             entry = rt.find_text(("星空码", "星旅码"), roi=(0, 400, 490, 320), frame=frame, exact=True)
             if entry and entry.score >= .80:
-                if not rt.click_box(entry.box):
+                if expired() or not rt.click_box(entry.box):
                     return None
                 stage = 2
                 continue
             if stage == 0:
                 icon = match(gray, "multiplayer_entry", (0, 0, 300, 155))
                 if icon:
-                    if not rt.click(*icon, hold_alt=True):
+                    if expired() or not rt.click(*icon, hold_alt=True):
                         return None
                     stage = 1
                     continue
@@ -197,7 +202,7 @@ def open_panel(rt: Runtime) -> Frame | None:
     return None
 
 
-def visit_by_star_code(runtime: Runtime, star_code: str) -> bool:
+def visit_by_star_code(runtime: Runtime, star_code: str, *, expired: Callable[[], bool] = _no_deadline) -> bool:
     """Submit a single visit from the world, multiplayer menu or code panel.
 
     True means the arrival animation was detected and skipped or the return
@@ -208,7 +213,7 @@ def visit_by_star_code(runtime: Runtime, star_code: str) -> bool:
     session = active_session()
     runtime.allow_background = False
     try:
-        return _submit_visit(runtime, star_code)
+        return _submit_visit(runtime, star_code, expired=expired)
     finally:
         runtime.allow_background = background
         if session is not None:
@@ -217,12 +222,14 @@ def visit_by_star_code(runtime: Runtime, star_code: str) -> bool:
             session.set_allow_background(background)
 
 
-def _submit_visit(rt: Runtime, value: str) -> bool:
+def _submit_visit(rt: Runtime, value: str, *, expired: Callable[[], bool]) -> bool:
     code = normalize_code(value)
     if not code:
         rt.log("请填写 8 位星空码（仅字母和数字，至少一个字母）。")
         return False
-    frame = open_panel(rt)
+    frame = open_panel(rt, expired=expired)
+    if expired() or rt.stopped:
+        return False
     buttons = panel(frame) if frame is not None else None
     if buttons is None or frame is None:
         rt.log("未找到「使用星空码」，请打开该面板后重试。")
@@ -233,10 +240,10 @@ def _submit_visit(rt: Runtime, value: str) -> bool:
     try:
         clipboard = TextClipboard()
         with clipboard.borrow(code):
-            if rt.stopped or not rt.click(*paste, post_delay=.32):
+            if expired() or rt.stopped or not rt.click(*paste, post_delay=.32):
                 return False
             for attempt in range(7):
-                if rt.stopped:
+                if expired() or rt.stopped:
                     return False
                 current = rt.capture()
                 controls = panel(current)
@@ -259,30 +266,30 @@ def _submit_visit(rt: Runtime, value: str) -> bool:
     except OSError:
         rt.log("星空码拜访：无法安全读写或恢复剪贴板，请检查剪贴板后重试。")
         return False
-    if rt.stopped:
+    if expired() or rt.stopped:
         return False
     final = rt.capture()
     if controls is None or panel(final) != controls or not _paste_ready(final, controls, previous, verify=code) or rt.stopped:
         rt.log("拜访面板已变化，未发起拜访。")
         return False
-    if not rt.click(*controls[1], post_delay=0.0):
+    if expired() or not rt.click(*controls[1], post_delay=0.0):
         return False
-    return _wait_for_arrival(rt)
+    return _wait_for_arrival(rt, expired=expired)
 
 
-def _wait_for_arrival(rt: Runtime, *, timeout: float = 90.0) -> bool:
+def _wait_for_arrival(rt: Runtime, *, timeout: float = 90.0, expired: Callable[[], bool] = _no_deadline) -> bool:
     """Observe the one submitted request. Never resend or confirm unknown dialogs."""
     deadline = task_time.monotonic() + timeout
     pending = False
     home_frames = 0
-    while not rt.stopped:
+    while not expired() and not rt.stopped:
         frame = rt.capture()
         # Mask the full code row (including scaled layouts) before invoking Maa OCR.
         # Toasts, the skip prompt and the return-home HUD are above this band.
         safe = frame.copy()
         safe[280:406, 365:930] = 0
         labels = [("".join(hit.text.split()), hit) for hit in rt.ocr(frame=safe) if hit.score >= .65]
-        if rt.stopped:
+        if expired() or rt.stopped:
             return False
         text = visit_status_text(labels)
         reason = star_visit_rejection(text)

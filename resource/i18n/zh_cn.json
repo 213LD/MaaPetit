@@ -439,7 +439,7 @@
   "option.Fishing_CustomStop.label": "自定义停止条件",
   "option.CoastalFishing_CustomStop.description": "开启后按下方自定义「钓获条数」与「最长执行时长」结束（任一先达标即收尾），取代上方计划钓获条数。",
   "option.CoastalFishing_AutoRecover.label": "寻岸失败或无鱼获超时自动复位",
-  "option.CoastalFishing_AutoRecover.description": "默认关闭。开局寻岸失败、巡逻中地图返岸失败或无鱼获超时时，拜访好友并回家重新寻岸。需要有允许拜访的好友。钓获前最多复位一次，复位失败或再次寻岸失败时停止。每次钓获后恢复一次机会。",
+  "option.CoastalFishing_AutoRecover.description": "默认关闭。开局寻岸失败、巡逻中地图返岸失败或无鱼获超时时，拜访其他星球后回家重新寻岸。默认通过好友列表拜访，Windows 前台也可指定星空码。每次钓获前最多复位一次，复位失败或再次寻岸失败时停止。",
   "option.CoastalFishing_IntervalNotify.label": "间隔通知",
   "option.CoastalFishing_IntervalNotify.description": "仅在海岸巡逻自动钓鱼运行期间按间隔发送进度。请先在设置中启用外部通知并配置渠道。",
   "option.InlandLakeFishing_IntervalNotify.description": "仅在鱼塘自动钓鱼运行期间按间隔发送进度。请先在设置中启用外部通知并配置渠道。",

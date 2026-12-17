@@ -15,7 +15,7 @@ from maapetit.agent import fishing_stop
 from maapetit.agent import fishing_vision as fv_mod
 from maapetit import mcp as mcp_server
 from maapetit.agent import task_control
-from maapetit.agent.action import coastal_fishing as cf_mod
+from maapetit.agent.action import auto_recovery, coastal_fishing as cf_mod
 from maapetit.agent.game_view import DisplayProfile
 from maapetit.agent.navigation import controller as nav_ctrl
 
@@ -388,6 +388,70 @@ class CoastalFishingCustomStopTests(unittest.TestCase):
 
         return result, runtime, adapter, stats_holder[0] if stats_holder else None
 
+    def test_coastal_star_visit_returns_and_resumes_fishing(self) -> None:
+        with (
+            patch.object(auto_recovery.sys, "platform", "win32"),
+            patch.object(auto_recovery, "visit_by_star_code", return_value=True) as visit,
+            patch.object(auto_recovery, "request_recovery_planet_visit") as friends,
+            patch.object(auto_recovery, "return_to_own_planet", return_value=True) as home,
+            patch.object(auto_recovery, "relative_camera", return_value=True) as camera,
+            patch.object(_FakeRuntime, "hold_key", create=True, return_value=True) as move,
+            patch.object(cf_mod.CoastalFishingAction, "_scan_360_in_place", return_value=(None, False, None)),
+        ):
+            result, runtime, _, stats = self._run_coastal(
+                {"auto_recover": True, "use_star_code": True, "star_code": " abcd1234 ", "max_catches": 1},
+                clock=_FakeClock(), ocean_side=[None, "right", "right"], outcomes=["caught"],
+            )
+        self.assertTrue(result)
+        self.assertEqual(stats.finished_kwargs["catches"], 1)
+        visit.assert_called_once()
+        self.assertEqual(visit.call_args.args, (runtime, "ABCD1234"))
+        home.assert_called_once_with(runtime, expired=visit.call_args.kwargs["expired"])
+        move.assert_called_with("forward", 1.0)
+        self.assertEqual(camera.call_count, 3)
+        friends.assert_not_called()
+        self.assertNotIn("ABCD1234", str(runtime.logs).upper())
+
+    def test_failed_coastal_star_visit_never_switches_to_friends(self) -> None:
+        for lost in (True, False):
+            with (
+                self.subTest(lost_coast=lost),
+                patch.object(auto_recovery.sys, "platform", "win32"),
+                patch.object(auto_recovery, "visit_by_star_code", return_value=False) as visit,
+                patch.object(auto_recovery, "request_recovery_planet_visit") as friends,
+                patch.object(auto_recovery, "return_to_own_planet") as home,
+                patch.object(cf_mod.CoastalFishingAction, "_scan_360_in_place", return_value=(None, False, None)),
+                patch.object(cf_mod.CoastalFishingAction, "_walk_guarded", return_value="stalled"),
+                patch.object(cf_mod, "return_to_coast_via_map", return_value=(None, False, None)),
+            ):
+                result, runtime, _, stats = self._run_coastal(
+                    {"auto_recover": True, "use_star_code": True, "star_code": "ABCD1234",
+                     "no_catch_stop_minutes": 0 if lost else 1},
+                    clock=_FakeClock(), lost_coast=lost, outcomes=["miss"], per_outcome_active_s=61,
+                )
+                self.assertFalse(result)
+                visit.assert_called_once()
+                friends.assert_not_called()
+                home.assert_not_called()
+                self.assertEqual(stats.finished_kwargs["stop_reason"], "码头自动脱离失败")
+                self.assertNotIn("ABCD1234", str(runtime.logs))
+
+    def test_coastal_validates_only_active_star_code_before_fishing(self) -> None:
+        for platform, code in (("win32", ""), ("win32", "12345678"), ("linux", "ABCD1234")):
+            with self.subTest(platform=platform, code=code), patch.object(auto_recovery.sys, "platform", platform):
+                result, runtime, _, stats = self._run_coastal(
+                    {"auto_recover": True, "use_star_code": True, "star_code": code},
+                    clock=_FakeClock(), outcomes=[],
+                )
+                self.assertFalse(result)
+                self.assertIsNone(stats)
+                self.assertIn("星空码", str(runtime.logs))
+        result, _, _, _ = self._run_coastal(
+            {"auto_recover": False, "use_star_code": True, "star_code": "", "max_catches": 1},
+            clock=_FakeClock(), outcomes=["caught"],
+        )
+        self.assertTrue(result)
+
     def test_pier_restarts_patrol_after_a_transient_miss_and_uses_map_as_last_resort(self) -> None:
         miss = (None, False, None)
         hit = ("right", True, None)
@@ -410,6 +474,7 @@ class CoastalFishingCustomStopTests(unittest.TestCase):
                 )
                 recover.assert_called_once()
                 self.assertTrue(recover.call_args.kwargs["for_fishing"])
+                self.assertIsNone(recover.call_args.kwargs["star_code"])
                 self.assertEqual([c.kwargs["raised"] for c in scan.call_args_list],
                                  [False, True] + [False, True][:len(sweeps)])
                 self.assertEqual(map_return.call_count, int(sweeps == [miss, miss]))
@@ -833,6 +898,22 @@ class FishingCustomStopSchemaAndMcpTests(unittest.TestCase):
             c["name"]: c["pipeline_override"]["MaaPetit_CoastalFishing"]["custom_action_param"]
             for c in option["cases"]
         }, {"Yes": {"auto_recover": True}, "No": {"auto_recover": False}})
+        cases = {c["name"]: c for c in option["cases"]}
+        self.assertNotIn("option", cases["No"])
+        switch = data["option"][cases["Yes"]["option"][0]]
+        self.assertEqual(switch["default_case"], "No")
+        choices = {c["name"]: c for c in switch["cases"]}
+        self.assertNotIn("option", choices["No"])
+        for name, case in choices.items():
+            params = case["pipeline_override"]["MaaPetit_CoastalFishing"]["custom_action_param"]
+            self.assertEqual(params, {"use_star_code": name == "Yes"})
+        self.assertEqual(choices["Yes"]["option"], ["CoastalFishing_StarCode"])
+        code = data["option"]["CoastalFishing_StarCode"]
+        self.assertEqual(code["type"], "input")
+        self.assertTrue(code["inputs"][0]["password"])
+        self.assertEqual(code["inputs"][0]["default"], "")
+        self.assertEqual(code["pipeline_override"]["MaaPetit_CoastalFishing"]["custom_action_param"],
+                         {"star_code": "{star_code}"})
 
     def test_only_coastal_exposes_the_no_catch_timeout_option(self) -> None:
         data = json.loads((ROOT / "tasks/Fishing.json").read_text(encoding="utf-8"))
