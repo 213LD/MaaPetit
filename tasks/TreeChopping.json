@@ -23,6 +23,22 @@
           }
         },
         {
+          "name": "low_angle_backward",
+          "label": "$option.TreeChopping_Route.case.low_angle_backward",
+          "option": [
+            "TreeChopping_LowAnglePitchUp",
+            "TreeChopping_ChopHold",
+            "TreeChopping_AutoEat"
+          ],
+          "pipeline_override": {
+            "MaaPetit_TreeChopping": {
+              "custom_action_param": {
+                "route_style": "low_angle_backward"
+              }
+            }
+          }
+        },
+        {
           "name": "blind",
           "label": "$option.TreeChopping_Blind.name",
           "option": [
@@ -58,6 +74,28 @@
           }
         }
       ]
+    },
+    "TreeChopping_LowAnglePitchUp": {
+      "type": "input",
+      "label": "$option.TreeChopping_LowAnglePitchUp.label",
+      "description": "$option.TreeChopping_LowAnglePitchUp.description",
+      "inputs": [
+        {
+          "name": "pitch_u",
+          "label": "$option.TreeChopping_LowAnglePitchUp.input.pitch_u.label",
+          "default": "0.55",
+          "placeholder": "0.55",
+          "verify": "^\\s*(0(\\.[0-9]{1,2})?|1(\\.0{1,2})?)\\s*$",
+          "pattern_msg": "$option.TreeChopping_LowAnglePitchUp.pattern_msg"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_TreeChopping": {
+          "custom_action_param": {
+            "pitch_u": "{pitch_u}"
+          }
+        }
+      }
     },
     "TreeChopping_ChopHold": {
       "type": "input",

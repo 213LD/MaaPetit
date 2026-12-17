@@ -1842,7 +1842,7 @@ class TreeChoppingLoopTests(unittest.TestCase):
         route_opt = task_cfg["option"]["TreeChopping_Route"]
         self.assertEqual(route_opt["default_case"], "line")
         route_cases = {case["name"]: case for case in route_opt["cases"]}
-        self.assertEqual(set(route_cases.keys()), {"line", "blind", "orchard_select"})
+        self.assertEqual(set(route_cases.keys()), {"line", "low_angle_backward", "blind", "orchard_select"})
         for name, case in route_cases.items():
             self.assertEqual(
                 case["pipeline_override"]["MaaPetit_TreeChopping"]["custom_action_param"]["route_style"], name

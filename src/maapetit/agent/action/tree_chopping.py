@@ -110,8 +110,9 @@ DEFAULT_MAX_GRID_STEPS: int = 600
 DEFAULT_MAX_TREES: int = 0  # 0 = unlimited until end of tile route
 # The task's default tile pair (matches the option defaults in `tasks/TreeChopping.json`).
 DEFAULT_ROUTE_TILE_PRESET: str = "square_stone_tan"
-# Route styles: 耕种土路 + 绿茵场 white line (the task default), or the older colored road tiles.
+# Route styles: 耕种土路 + 绿茵场 white line (the task default), low-angle backward white line, or older colored tiles.
 ROUTE_STYLE_LINE: str = "line"
+ROUTE_STYLE_LOW_ANGLE_BACKWARD: str = "low_angle_backward"
 ROUTE_STYLE_TILES: str = "tiles"
 DEFAULT_ROUTE_STYLE: str = ROUTE_STYLE_LINE
 
@@ -2331,6 +2332,57 @@ class TreeChoppingAction(CustomAction):
                 runtime.log(f"盲砍配置错误：{err}")
                 return False
             return run_blind_tree_route(runtime, layout)
+        if route_style == ROUTE_STYLE_LOW_ANGLE_BACKWARD:
+            from .tree_chopping_low_angle import (
+                parse_low_angle_pitch_u,
+                run_low_angle_backward_route,
+            )
+
+            chop_hold_s = _parse_chop_hold_s(params.get("chop_hold_s"))
+            pickup_hold_s = max(0.20, float(params.get("pickup_hold_s", DEFAULT_PICKUP_HOLD_S)))
+            walk_step_s = max(0.08, float(params.get("walk_step_s", DEFAULT_WALK_STEP_S)))
+            auto_eat = bool(params.get("auto_eat", True))
+            max_trees = max(0, int(params.get("max_trees", DEFAULT_MAX_TREES)))
+            max_grid_steps = max(10, int(params.get("max_grid_steps", DEFAULT_MAX_GRID_STEPS)))
+            raw_pitch = params.get("pitch_u")
+            if raw_pitch in (None, ""):
+                raw_pitch = params.get("pitch_up_dy")
+            pitch_u = parse_low_angle_pitch_u(raw_pitch)
+
+            adapter = runtime._foreground_input()
+            vision = TreeChoppingVision(profile=display_profile(context))
+            dialogue_detector = DialogueDetector(
+                vertical_scale_fn=lambda: runtime.capture_vertical_scale,
+                horizontal_scale_fn=lambda: runtime.capture_horizontal_scale,
+            )
+            reconnect_guard = NetworkReconnectGuard.from_context(
+                getattr(runtime, "context", context),
+                params=params,
+            )
+            result = run_low_angle_backward_route(
+                runtime,
+                adapter,
+                vision,
+                pitch_u=pitch_u,
+                chop_hold_s=chop_hold_s,
+                pickup_hold_s=pickup_hold_s,
+                walk_step_s=walk_step_s,
+                auto_eat=auto_eat,
+                max_trees=max_trees,
+                max_grid_steps=max_grid_steps,
+                dialogue_detector=dialogue_detector,
+                reconnect_guard=reconnect_guard,
+            )
+            record_task_metrics(
+                route_style=route_style,
+                trees_chopped=int(getattr(result, "trees_chopped", 0)),
+                grid_steps=int(getattr(result, "grid_steps", 0)),
+                eats=int(getattr(result, "food_eaten", 0)),
+                align_camera=True,
+                max_trees=max_trees,
+                stop_reason=str(getattr(result, "stop_reason", "")),
+            )
+            return result.succeeded
         if route_style not in (ROUTE_STYLE_LINE, ROUTE_STYLE_TILES):
             runtime.log(f"未知的路线方案：{route_style}，请在自动砍树中重新选择。")
             return False
