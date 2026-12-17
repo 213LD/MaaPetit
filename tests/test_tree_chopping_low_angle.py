@@ -400,12 +400,125 @@ class LowAngleRoiAndGeometryTest(unittest.TestCase):
             self.assertEqual(len(submitted), 1)
             self.assertEqual(submitted[0][0], "tree_startup")
             self.assertEqual(submitted[0][1].get("route_style"), "low_angle_backward")
+            self.assertTrue(submitted[0][2])
             self.assertIn("observe_ms_p50", metrics_bag)
             self.assertEqual(metrics_bag.get("pitch_u"), 0.0)
             self.assertEqual(metrics_bag.get("corners_turned"), 0)
             self.assertEqual(metrics_bag.get("overshoot_aborts"), 0)
         finally:
             telemetry._TASK_METRICS.reset(tok)
+            mod.ensure_axe_equipped = orig_axe
+            mod._ensure_walk_mode = orig_walk
+            mod._hold_binding_timed = orig_hold
+            mod._ensure_stamina = orig_eat
+            mod.dismiss_fishing_blocking_popup = orig_popup
+
+    def test_low_angle_route_gates_popup_ocr_and_reports_blocked_stamina_failure(self) -> None:
+        from maapetit.agent.action.tree_chopping_low_angle import run_low_angle_backward_route
+        import maapetit.agent.action.tree_chopping_low_angle as mod
+        from maapetit.agent.stamina.models import EatFailure, EatMetrics
+
+        wl, soil, chop = _blank_masks()
+        wl[585:720, 630:650] = 255
+        soil[580:720, 590:690] = 255
+        stub_seg = _StubSegmenter(
+            ViewGenSegResult(
+                white_line_mask=wl,
+                soil_mask=soil,
+                chop_tile_mask=chop,
+                water_mask=np.zeros_like(wl),
+                white_line_px=int(np.count_nonzero(wl)),
+                soil_px=int(np.count_nonzero(soil)),
+                chop_tile_px=0,
+                water_px=0,
+            )
+        )
+
+        class _StubSampler:
+            def submit(self, *_a: object, **_kw: object) -> bool:
+                return True
+
+            def maybe_capture_lighting_shift(self, _frame: np.ndarray) -> bool:
+                return False
+
+        class _DummyRuntime:
+            stopped = False
+            controller = object()
+            capture_horizontal_scale = 1.0
+
+            def capture(self) -> np.ndarray:
+                return np.zeros((720, 1280, 3), dtype=np.uint8)
+
+            def sleep(self, _s: float) -> None:
+                pass
+
+            def log(self, _msg: str, **_kw: object) -> None:
+                pass
+
+            def ocr(self, **_kw: object) -> list[object]:
+                raise AssertionError("OCR should not run when tool HUD is visible")
+
+        class _DummyAdapter:
+            def check(self) -> None:
+                pass
+
+            def release(self) -> None:
+                pass
+
+        class _DummyVision:
+            tool_tab_ready = True
+
+            def is_tool_visible(self, _frame: np.ndarray, **_kw: object) -> bool:
+                return True
+
+        class _DummyFoodVision:
+            def __init__(self) -> None:
+                self.metrics = EatMetrics()
+
+        class _DummyNetGuard:
+            def check_and_recover(self, _runtime: object, frame: np.ndarray, **_kw: object) -> object:
+                from maapetit.agent.network_recovery import NetworkOk
+
+                return NetworkOk(frame)
+
+        popup_calls = 0
+
+        def _fail_popup(_r: object, f: np.ndarray) -> tuple[bool, np.ndarray]:
+            nonlocal popup_calls
+            popup_calls += 1
+            return False, f
+
+        def _blocked_eat(_r: object, _a: object, _v: object, fv: _DummyFoodVision, f: np.ndarray, **_kw: object):
+            fv.metrics.record_stop(EatFailure.TIMEOUT)
+            return False, 0, f
+
+        orig_axe = mod.ensure_axe_equipped
+        orig_walk = mod._ensure_walk_mode
+        orig_hold = mod._hold_binding_timed
+        orig_eat = mod._ensure_stamina
+        orig_popup = mod.dismiss_fishing_blocking_popup
+        try:
+            mod.ensure_axe_equipped = lambda *_a, **_kw: True  # type: ignore[assignment]
+            mod._ensure_walk_mode = lambda *_a, **_kw: None  # type: ignore[assignment]
+            mod._hold_binding_timed = lambda *_a, **_kw: None  # type: ignore[assignment]
+            mod._ensure_stamina = _blocked_eat  # type: ignore[assignment]
+            mod.dismiss_fishing_blocking_popup = _fail_popup  # type: ignore[assignment]
+
+            res = run_low_angle_backward_route(
+                _DummyRuntime(),  # type: ignore[arg-type]
+                _DummyAdapter(),  # type: ignore[arg-type]
+                _DummyVision(),  # type: ignore[arg-type]
+                pitch_u=0.0,
+                food_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+                pickup_detector=object(),  # type: ignore[arg-type]
+                reconnect_guard=_DummyNetGuard(),  # type: ignore[arg-type]
+                segmenter=stub_seg,
+                sample_collector=_StubSampler(),  # type: ignore[arg-type]
+            )
+            self.assertEqual(popup_calls, 0)
+            self.assertFalse(res.succeeded)
+            self.assertEqual(res.stop_reason, "eat_failed")
+        finally:
             mod.ensure_axe_equipped = orig_axe
             mod._ensure_walk_mode = orig_walk
             mod._hold_binding_timed = orig_hold

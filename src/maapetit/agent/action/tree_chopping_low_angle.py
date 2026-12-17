@@ -718,6 +718,7 @@ def run_low_angle_backward_route(
                 "under_feet_line_px": int(start_view.under_feet_line_px),
                 "tiles_n": len(start_view.tiles),
             },
+            priority=True,
         )
 
         runtime.log(
@@ -768,10 +769,15 @@ def run_low_angle_backward_route(
                 pending_step_back = False
                 continue
 
-            dismissed, frame = dismiss_fishing_blocking_popup(runtime, frame)
-            if dismissed:
-                runtime.sleep(0.20)
-                continue
+            if (
+                getattr(vision, "tool_tab_ready", False)
+                and not vision.is_tool_visible(frame, runtime=runtime)
+                and callable(getattr(runtime, "ocr", None))
+            ):
+                dismissed, frame = dismiss_fishing_blocking_popup(runtime, frame)
+                if dismissed:
+                    runtime.sleep(0.20)
+                    continue
 
             ok_eat, eaten_now, frame_after = _ensure_stamina(
                 runtime,
@@ -784,7 +790,7 @@ def run_low_angle_backward_route(
             )
             food_eaten += eaten_now
             if not ok_eat:
-                return TreeChoppingResult(True, trees_chopped, grid_steps, food_eaten, "stamina_exhausted")
+                return TreeChoppingResult.stamina_stop(f_vision, trees_chopped, grid_steps, food_eaten)
             if frame_after is not None:
                 frame = frame_after
 
@@ -881,7 +887,7 @@ def run_low_angle_backward_route(
                     runtime.log(f"检测到「联机生机值已耗尽」提示，自动砍树安全停止（共完成 {trees_chopped} 处）。")
                     return TreeChoppingResult(True, trees_chopped, grid_steps, food_eaten, "vitality_exhausted")
                 if outcome == "stamina_exhausted":
-                    return TreeChoppingResult(True, trees_chopped, grid_steps, food_eaten, "stamina_exhausted")
+                    return TreeChoppingResult.stamina_stop(f_vision, trees_chopped, grid_steps, food_eaten)
                 if outcome == "axe_lost":
                     return TreeChoppingResult(False, trees_chopped, grid_steps, food_eaten, "axe_equip_failed")
                 if outcome == "stopped":
