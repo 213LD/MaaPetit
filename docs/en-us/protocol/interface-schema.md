@@ -243,7 +243,7 @@ All 13 Resident Assist items are `switch` options (`Yes` / `No`) overriding thei
 | `CoastalFishing_MaxCatches` | `fishing_coastal` | `select` | `unlimited`, `20`, `50`, `100` | `"unlimited"` |
 | `CoastalFishing_CustomStop` | `fishing_coastal` | `switch` | `Yes` (reveals `CoastalFishing_CustomStopLimits`), `No` | `"No"` |
 | `CoastalFishing_CustomStopLimits` | `fishing_coastal` | `input` | `target_catches`, `max_duration_minutes` (`^[1-9][0-9]*$`, `min_filled: 1`) | `""` / `""` |
-| `CoastalFishing_AutoRecover` | `fishing_coastal` | `switch` | `Yes`, `No` | `"No"` |
+| `CoastalFishing_AutoRecover` | `fishing_coastal` | `switch` | `Yes` (reveals `CoastalFishing_UseStarCode` -> `CoastalFishing_StarCode`, Windows only), `No` | `"No"` |
 | `CoastalFishing_TargetQuality` | `fishing_coastal` | `select` | `all`, `gold_priority`, `gold_only` | `"all"` |
 | `CoastalFishing_AutoEat` | `fishing_coastal` | `switch` | `Yes`, `No` | `"Yes"` |
 | `CoastalFishing_RecordHarvest` | `fishing_coastal` | `switch` | `Yes`, `No` | `"Yes"` |
