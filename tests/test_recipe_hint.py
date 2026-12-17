@@ -60,7 +60,7 @@ class RecipeHintTests(unittest.TestCase):
         import cv2
         from maapetit.agent.cooking_vision import CookingVision
         frame = np.full((720, 1280, 3), (120, 130, 140), dtype=np.uint8)
-        path = ROOT / "resource/image/exploration/cook_start_btn_hq.png"
+        path = ROOT / "resource/image/cooking/cook_start_btn_hq.png"
         button = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
         h, w = button.shape[:2]
         frame[647:647+h, 1052:1052+w] = button

@@ -26,12 +26,13 @@ class TestCraftingVision(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.vision = CraftingVision()
         cls.tpl_dir = ROOT / "resource" / "image" / "exploration"
+        cooking_dir = ROOT / "resource" / "image" / "cooking"
         cls.esc_rgba = cv2.imdecode(
-            np.fromfile(str(cls.tpl_dir / "cook_skip_esc.png"), dtype=np.uint8),
+            np.fromfile(str(cooking_dir / "cook_skip_esc.png"), dtype=np.uint8),
             cv2.IMREAD_UNCHANGED,
         )
         cls.ico_rgba = cv2.imdecode(
-            np.fromfile(str(cls.tpl_dir / "cook_skip_icon.png"), dtype=np.uint8),
+            np.fromfile(str(cooking_dir / "cook_skip_icon.png"), dtype=np.uint8),
             cv2.IMREAD_UNCHANGED,
         )
         cls.confirm_bgr = cv2.imdecode(
@@ -270,11 +271,11 @@ class TestCraftingUltrawideAnchors(unittest.TestCase):
         self.assertIsNotNone(vision.detect_confirm_button(detail))
 
         esc = cv2.imdecode(
-            np.fromfile(str(ROOT / "resource" / "image" / "exploration" / "cook_skip_esc.png"), dtype=np.uint8),
+            np.fromfile(str(ROOT / "resource" / "image" / "cooking" / "cook_skip_esc.png"), dtype=np.uint8),
             cv2.IMREAD_UNCHANGED,
         )
         icon = cv2.imdecode(
-            np.fromfile(str(ROOT / "resource" / "image" / "exploration" / "cook_skip_icon.png"), dtype=np.uint8),
+            np.fromfile(str(ROOT / "resource" / "image" / "cooking" / "cook_skip_icon.png"), dtype=np.uint8),
             cv2.IMREAD_UNCHANGED,
         )
         skip = np.full((720, 1280, 3), (70, 95, 115), dtype=np.uint8)

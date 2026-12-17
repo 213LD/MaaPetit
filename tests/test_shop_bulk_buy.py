@@ -216,8 +216,9 @@ class TestShopBulkBuy(unittest.TestCase):
             k: cv2.imdecode(np.fromfile(str(tpl_dir / f"shop_{k}_icon.png"), np.uint8), cv2.IMREAD_UNCHANGED)
             for k in ITEM_ORDER
         }
-        cls.title_bgr = cv2.imdecode(np.fromfile(str(tpl_dir / "cook_reward_title.png"), np.uint8), cv2.IMREAD_COLOR)
-        cls.cont_bgr = cv2.imdecode(np.fromfile(str(tpl_dir / "cook_reward_continue.png"), np.uint8), cv2.IMREAD_COLOR)
+        cooking_dir = ROOT / "resource" / "image" / "cooking"
+        cls.title_bgr = cv2.imdecode(np.fromfile(str(cooking_dir / "cook_reward_title.png"), np.uint8), cv2.IMREAD_COLOR)
+        cls.cont_bgr = cv2.imdecode(np.fromfile(str(cooking_dir / "cook_reward_continue.png"), np.uint8), cv2.IMREAD_COLOR)
 
     def test_templates_loaded_and_bgra(self) -> None:
         self.assertTrue(self.vision.ready)

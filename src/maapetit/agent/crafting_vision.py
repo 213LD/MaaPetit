@@ -90,7 +90,7 @@ class CraftingVision:
         self._skip_vision = (
             skip_vision
             if skip_vision is not None
-            else CookingVision(image_root=image_root, horizontal_scale_fn=horizontal_scale_fn)
+            else CookingVision(horizontal_scale_fn=horizontal_scale_fn)
         )
         self._confirm_gray: Frame | None = None
         self._complete: _CompleteTemplates | None = None

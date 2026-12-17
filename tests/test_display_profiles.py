@@ -593,7 +593,7 @@ class TestUltrawideEndToEnd(unittest.TestCase):
         from maapetit.agent.cooking_vision import COOK_START_BTN_ROI, CookingVision
 
         template = cv2.imdecode(
-            np.fromfile(str(ROOT / "resource" / "image" / "exploration" / "cook_start_btn.png"), np.uint8),
+            np.fromfile(str(ROOT / "resource" / "image" / "cooking" / "cook_start_btn.png"), np.uint8),
             cv2.IMREAD_COLOR,
         )
         self.assertIsNotNone(template)

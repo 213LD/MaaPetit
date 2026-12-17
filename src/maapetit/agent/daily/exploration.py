@@ -1726,7 +1726,7 @@ class Exploration(Runtime):
                 vertical_scale_fn=lambda: self.capture_vertical_scale,
             )
             if not self._cooking_vision.ready:
-                self.log("缺少辅助做菜识别模板（resource/image/exploration/cook_*.png），辅助做菜将跳过。")
+                self.log("缺少辅助做菜识别模板（resource/image/cooking/cook_*.png），辅助做菜将跳过。")
                 cooking_on = False
             else:
                 cook_ctrl = CookingSkipController(

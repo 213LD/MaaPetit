@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
-from types import SimpleNamespace
-from tempfile import TemporaryDirectory
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 import cv2
@@ -13,12 +13,12 @@ import numpy as np
 
 from maapetit.agent.action.cooking import _slot_block_message, run_auto_cook_loop
 from maapetit.agent.cooking_vision import (
-    CookingSkipController,
-    CookingVision,
     SLOT_SWATCH_BLUE_BGR,
     SLOT_SWATCH_GOLD_BGR,
     SLOT_SWATCH_NORMAL_BGR,
     SLOT_SWATCH_PURPLE_BGR,
+    CookingSkipController,
+    CookingVision,
     normalize_cook_max_quality,
 )
 
@@ -137,47 +137,85 @@ class TestCookingVision(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.vision = CookingVision()
-        cls.tpl_dir = ROOT / "resource" / "image" / "exploration"
-        cls.esc_rgba = cv2.imdecode(
-            np.fromfile(str(cls.tpl_dir / "cook_skip_esc.png"), dtype=np.uint8),
-            cv2.IMREAD_UNCHANGED,
-        )
-        cls.ico_rgba = cv2.imdecode(
-            np.fromfile(str(cls.tpl_dir / "cook_skip_icon.png"), dtype=np.uint8),
-            cv2.IMREAD_UNCHANGED,
-        )
-        cls.title_bgr = cv2.imdecode(
-            np.fromfile(str(cls.tpl_dir / "cook_reward_title.png"), dtype=np.uint8),
-            cv2.IMREAD_COLOR,
-        )
-        cls.cont_bgr = cv2.imdecode(
-            np.fromfile(str(cls.tpl_dir / "cook_reward_continue.png"), dtype=np.uint8),
-            cv2.IMREAD_COLOR,
-        )
-        cls.start_btn_bgr = cv2.imdecode(
-            np.fromfile(str(cls.tpl_dir / "cook_start_btn.png"), dtype=np.uint8),
-            cv2.IMREAD_COLOR,
-        )
-        cls.start_btn_hq_bgr = cv2.imdecode(
-            np.fromfile(str(cls.tpl_dir / "cook_start_btn_hq.png"), dtype=np.uint8),
-            cv2.IMREAD_COLOR,
-        )
-        cls.insufficient_btn_bgr = cv2.imdecode(
-            np.fromfile(str(cls.tpl_dir / "cook_insufficient_btn.png"), dtype=np.uint8),
-            cv2.IMREAD_COLOR,
-        )
-        cls.explore_btn_bgr = cv2.imdecode(
-            np.fromfile(str(cls.tpl_dir / "cook_explore_btn.png"), dtype=np.uint8),
-            cv2.IMREAD_COLOR,
-        )
-        cls.hq_title_bgr = cv2.imdecode(
-            np.fromfile(str(cls.tpl_dir / "cook_hq_title.png"), dtype=np.uint8),
-            cv2.IMREAD_COLOR,
-        )
-        cls.hq_cancel_bgr = cv2.imdecode(
-            np.fromfile(str(cls.tpl_dir / "cook_hq_cancel.png"), dtype=np.uint8),
-            cv2.IMREAD_COLOR,
-        )
+        cls.tpl_dir = ROOT / "resource" / "image" / "cooking"
+        def template(name: str, flags: int = cv2.IMREAD_COLOR) -> np.ndarray:
+            path = cls.tpl_dir / f"cook_{name}.png"
+            return cv2.imdecode(np.fromfile(path, dtype=np.uint8), flags)
+
+        cls.esc_rgba = template("skip_esc", cv2.IMREAD_UNCHANGED)
+        cls.ico_rgba = template("skip_icon", cv2.IMREAD_UNCHANGED)
+        cls.title_bgr = template("reward_title")
+        cls.cont_bgr = template("reward_continue")
+        cls.start_btn_bgr = template("start_btn")
+        cls.start_btn_hq_bgr = template("start_btn_hq")
+        cls.insufficient_btn_bgr = template("insufficient_btn")
+        cls.explore_btn_bgr = template("explore_btn")
+        cls.hq_title_bgr = template("hq_title")
+        cls.hq_cancel_bgr = template("hq_cancel")
+        cls.english_start = template("start_btn_en")
+        cls.english_title = template("reward_title_en")
+        cls.english_prompt = template("reward_continue_en")
+        cls.english_explore = template("explore_btn_en")
+
+    def test_english_cooking_cycle_and_quality_guard(self) -> None:
+        menu = np.zeros((720, 1280, 3), dtype=np.uint8)
+        menu[652:684, 1118:1190] = self.english_start
+        _draw_slot(menu, 1206, 322, tuple(map(int, SLOT_SWATCH_NORMAL_BGR)))
+        blocked = menu.copy()
+        _draw_slot(blocked, 1206, 415, tuple(map(int, SLOT_SWATCH_PURPLE_BGR)))
+        reward = np.zeros_like(menu)
+        reward[158:188, 539:744] = self.english_title
+        reward[649:670, 564:716] = self.english_prompt
+        cv2.circle(reward, (640, 173), 17, (255, 255, 255), -1)
+        self.assertIsNotNone(self.vision.detect_reward(reward))
+        rt = _FakeAutoCookRuntime([menu, menu, menu, self._make_skip_screen(), reward, blocked, blocked])
+        tick = iter(i / 2 for i in range(100))
+        with patch("maapetit.agent.action.cooking.task_time.monotonic", side_effect=lambda: next(tick)):
+            result = run_auto_cook_loop(rt, self.vision, max_rounds=2)
+        self.assertEqual((result.rounds, result.stop_reason), (1, "purple_slot"))
+        self.assertEqual(rt.clicks, [(1154, 668), (590, 660)])
+        self.assertEqual(rt.keys, [27])
+
+    def test_disabled_fork_with_localized_label_and_bright_lookalike(self) -> None:
+        frame = self._make_main_screen([], button_variant="insufficient")
+        frame[647:689, 1082:1232] = (60, 75, 92)
+        cv2.putText(frame, "Not Enough", (1090, 675), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (190, 210, 220), 2)
+        button = self.vision.detect_cook_button(frame)
+        assert button is not None
+        self.assertEqual(button.kind, "insufficient")
+        self.assertFalse(button.enabled)
+        frame[647:689, 1052:1082] = cv2.add(frame[647:689, 1052:1082], (70, 70, 70, 0))
+        self.assertIsNone(self.vision.detect_cook_button(frame))
+
+    def test_ultrawide_english_reward_with_obscured_title(self) -> None:
+        from maapetit.agent.game_view import panel_x
+        from maapetit.agent.vision import anisotropic_scale
+
+        scale = 0.75
+        vision = CookingVision(horizontal_scale_fn=lambda: scale)
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        for template, x, y in ((self.english_title, 539, 158), (self.english_prompt, 564, 649)):
+            scaled = anisotropic_scale(template, scale_x=scale)
+            left = panel_x(x, scale)
+            frame[y : y + scaled.shape[0], left : left + scaled.shape[1]] = scaled
+        cv2.circle(frame, (640, 173), 15, (255, 255, 255), -1)
+        self.assertIsNotNone(vision.detect_reward_title(frame))
+        hit = vision.detect_reward(frame)
+        assert hit is not None
+        self.assertEqual(hit.click_point, (640, 659))
+
+    def test_english_title_does_not_pair_with_chinese_prompt(self) -> None:
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        frame[158:188, 539:744] = self.english_title
+        frame[649:670, 590:692] = self.cont_bgr
+        self.assertIsNotNone(self.vision.detect_reward_title(frame))
+        self.assertIsNone(self.vision.detect_reward(frame))
+
+    def test_discover_recipe_arms_skip_without_enabling_cook(self) -> None:
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        frame[655:681, 1082:1226] = self.english_explore
+        self.assertIsNone(self.vision.detect_cook_button(frame))
+        self.assertEqual(CookingSkipController(self.vision).step(frame, 1.0).kind, "cook_menu")
 
     def test_templates_loaded_and_ready(self) -> None:
         self.assertTrue(self.vision.skip_ready)
@@ -277,7 +315,7 @@ class TestCookingVision(unittest.TestCase):
         bh, bw = btn.shape[:2]
         frame[647 : 647 + bh, 1052 : 1052 + bw] = btn
         ys = y_positions if y_positions is not None else [322 + 93 * i for i in range(len(slot_colors))]
-        for cy, color in zip(ys, slot_colors):
+        for cy, color in zip(ys, slot_colors, strict=True):
             _draw_slot(frame, 1206, cy, color)
         return frame
 
@@ -519,44 +557,107 @@ class TestCookingVision(unittest.TestCase):
         main_frame = self._make_main_screen([normal_bgr, normal_bgr])
         self.assertIsNone(self.vision.detect_high_quality_warning(main_frame, allow_structural_fallback=True))
 
+    def test_english_warning_and_missing_ingredients(self) -> None:
+        def template(name: str) -> np.ndarray:
+            path = self.tpl_dir / f"cook_{name}_en.png"
+            return cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        frame[130:162, 458:822] = template("hq_title")
+        frame[568:608, 429:627] = template("hq_cancel")
+        warning = self.vision.detect_high_quality_warning(frame)
+        self.assertIsNotNone(warning)
+        self.assertEqual(warning.cancel_point, (528, 588))
+        self.assertEqual(warning.confirm_point, (752, 588))
+        frame.fill(0)
+        frame[647:689, 1054:1234] = template("insufficient_btn")
+        button = self.vision.detect_cook_button(frame)
+        self.assertEqual(button.kind, "insufficient")
+        self.assertFalse(button.enabled)
+
+    def test_english_result_titles_bypass_ocr(self) -> None:
+        from maapetit.agent.action.cooking import _MiracleFeastScreenshot
+
+        for name, x in (("perfect", 42), ("miracle_feast", 88)):
+            with self.subTest(name=name), TemporaryDirectory() as tmp:
+                frame = np.zeros((720, 1280, 3), np.uint8)
+                path = self.tpl_dir / f"cook_{name}_en.png"
+                frame[35:70, x:304] = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+                rt = _FakeAutoCookRuntime([frame])
+                rt.find_text = Mock()
+                rt.sleep = Mock()
+                state = _MiracleFeastScreenshot(Path(tmp))
+                self.assertEqual(state.try_capture(rt, frame, self.vision), name == "miracle_feast")
+                self.assertFalse(state.try_capture(rt, frame, self.vision))
+                rt.find_text.assert_not_called()
+                self.assertEqual(len(list(Path(tmp).glob("*.png"))), int(name == "miracle_feast"))
+
+    def _make_feast(self) -> np.ndarray:
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        path = self.tpl_dir / "cook_miracle_fork.png"
+        frame[27:72, 46:72] = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+        return frame
+
+    def test_miracle_fork_tracks_left_hud_and_ignores_icons_outside_banner(self) -> None:
+        frame = self._make_feast()
+        self.assertIsNone(self.vision.detect_result_title(np.roll(frame, 500, axis=0)))
+        for sx, sy in ((0.75, 1.0), (1.0, 0.9)):
+            with self.subTest(sx=sx, sy=sy):
+                vision = CookingVision(horizontal_scale_fn=lambda x=sx: x, vertical_scale_fn=lambda y=sy: y)
+                squeezed = cv2.resize(frame, None, fx=sx, fy=sy, interpolation=cv2.INTER_AREA)
+                canvas = np.zeros_like(frame)
+                h, w = squeezed.shape[:2]
+                canvas[:h, :w] = squeezed
+                self.assertEqual(vision.detect_result_title(canvas), "miracle_feast")
+
+    def test_result_wait_is_bounded_and_fork_needs_no_text(self) -> None:
+        from maapetit.agent.action.cooking import _MiracleFeastScreenshot
+
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        rt = _FakeAutoCookRuntime([frame])
+        rt.sleep = Mock()
+        with TemporaryDirectory() as tmp, patch(
+            "maapetit.agent.action.cooking.task_time.monotonic", side_effect=[0.0, 1.2, 2.0]
+        ):
+            state = _MiracleFeastScreenshot(Path(tmp))
+            self.assertTrue(state.try_capture(rt, frame, self.vision))
+            self.assertFalse(state.try_capture(rt, frame, self.vision))
+            self.assertFalse(state.try_capture(rt, frame, self.vision))
+            self.assertFalse(list(Path(tmp).glob("*.png")))
+            state = _MiracleFeastScreenshot(Path(tmp))
+            self.assertTrue(state.try_capture(rt, frame, self.vision))
+            self.assertTrue(state.try_capture(rt, self._make_feast(), self.vision))
+            self.assertEqual(len(list(Path(tmp).glob("*.png"))), 1)
+
     def test_miracle_feast_screenshot_holds_stage2_and_saves_once(self) -> None:
         from maapetit.agent.action.cooking import SAFE_CONTINUE_CLICK
 
         normal = tuple(int(c) for c in SLOT_SWATCH_NORMAL_BGR)
         menu = self._make_main_screen([normal, normal])
         skip = self._make_skip_screen()
-        showcase = np.zeros_like(menu)
+        showcase = self._make_feast()
         screenshot = np.full_like(menu, 120)
         reward = self._make_reward_screen()
 
         for enabled, mask_uid in ((False, None), (True, None), (True, False)):
             with self.subTest(enabled=enabled, mask_uid=mask_uid), TemporaryDirectory() as tmp:
                 # Keep the stage-2 result visible over two polls to exercise the once-per-round latch.
-                frames = [menu, menu, menu, skip, showcase, screenshot, showcase, reward, menu]
+                # The skip glyph persists during the transition. A second Esc would dismiss the result.
+                frames = [menu, menu, menu, skip, skip, showcase, showcase, screenshot, showcase, reward, menu]
                 rt = _FakeAutoCookRuntime(frames)
-                ocr_calls = []
                 sleeps = []
-
-                def find_text(pattern, *, frame, regex):
-                    self.assertTrue(regex)
-                    self.assertIs(frame, showcase)
-                    self.assertEqual(rt.keys, [27])
-                    self.assertNotIn(SAFE_CONTINUE_CLICK, rt.clicks)
-                    ocr_calls.append(pattern)
-                    return SimpleNamespace(text="奇迹的盛宴")
-
-                rt.find_text = find_text
                 rt.sleep = sleeps.append
                 directory = Path(tmp) / "nested"
                 tick = iter(i / 5 for i in range(100))
                 mask_override = {} if mask_uid is None else {"miracle_feast_screenshot_mask_uid": mask_uid}
-                with patch("maapetit.agent.action.cooking.task_time.monotonic", side_effect=lambda: next(tick)):
+                with patch("maapetit.agent.action.cooking.task_time.monotonic", side_effect=tick):
                     result = run_auto_cook_loop(rt, self.vision, max_rounds=1,
                         miracle_feast_screenshot_dir=directory if enabled else None,
                         settle_sec=0.0, double_check_sec=0.0, poll_sec=0.0, **mask_override)
                 self.assertEqual(result.rounds, 1)
                 self.assertIn(SAFE_CONTINUE_CLICK, rt.clicks)
-                self.assertEqual(len(ocr_calls), int(enabled))
+                if enabled:
+                    self.assertEqual(rt.keys, [27])
                 files = list(directory.glob("*.png"))
                 self.assertEqual(len(files), int(enabled))
                 self.assertEqual(sleeps.count(1.5), int(enabled))
@@ -571,7 +672,7 @@ class TestCookingVision(unittest.TestCase):
     def test_miracle_feast_captures_after_pause_at_original_size_or_falls_back(self) -> None:
         from maapetit.agent.action.cooking import _MiracleFeastScreenshot
 
-        before = np.zeros((720, 1280, 3), np.uint8)
+        before = self._make_feast()
         after = np.full_like(before, 82)
         for success, bar in ((True, 0), (True, 60), (False, 0)):
             with self.subTest(success=success, bar=bar), TemporaryDirectory() as tmp:
@@ -579,18 +680,17 @@ class TestCookingVision(unittest.TestCase):
                 content = raw[bar:1200 - bar]
                 content[:] = 154
                 rt = _FakeAutoCookRuntime([after])
-                rt.find_text = Mock(return_value=SimpleNamespace(text="奇迹的盛宴"))
                 rt.sleep = Mock()
                 rt.controller = Mock(resolution=(1920, 1200), cached_image=raw)
 
-                def capture():
-                    rt.sleep.assert_called_once_with(1.5)
-                    return SimpleNamespace(wait=lambda: SimpleNamespace(succeeded=success))
+                def capture(runtime=rt, succeeded=success):
+                    runtime.sleep.assert_called_once_with(1.5)
+                    return SimpleNamespace(wait=lambda: SimpleNamespace(succeeded=succeeded))
 
                 rt.controller.post_screencap.side_effect = capture
                 state = _MiracleFeastScreenshot(Path(tmp))
-                self.assertTrue(state.try_capture(rt, before))
-                self.assertFalse(state.try_capture(rt, before))
+                self.assertTrue(state.try_capture(rt, before, self.vision))
+                self.assertFalse(state.try_capture(rt, before, self.vision))
                 rt.controller.post_screencap.assert_called_once()
                 self.assertEqual(rt.controller.set_screenshot_use_raw_size.call_args_list, [call(True), call(False)])
                 self.assertEqual(rt._idx, 0 if success else 1)
@@ -604,13 +704,12 @@ class TestCookingVision(unittest.TestCase):
     def test_miracle_feast_screenshot_failure_is_nonfatal(self) -> None:
         from maapetit.agent.action.cooking import _MiracleFeastScreenshot
 
-        picture = np.zeros((720, 1280, 3), dtype=np.uint8)
+        picture = self._make_feast()
         rt = _FakeAutoCookRuntime([picture])
-        rt.find_text = lambda *_a, **_kw: SimpleNamespace(text="奇迹的盛宴")
         state = _MiracleFeastScreenshot(Path("unused"))
         with patch("maapetit.agent.action.cooking.save_image", side_effect=OSError("disk full")) as save:
-            self.assertTrue(state.try_capture(rt, picture))
-            self.assertFalse(state.try_capture(rt, picture))
+            self.assertTrue(state.try_capture(rt, picture, self.vision))
+            self.assertFalse(state.try_capture(rt, picture, self.vision))
             save.assert_called_once()
         self.assertTrue(any("截图保存失败" in msg for msg in rt.logs))
 
@@ -1409,6 +1508,18 @@ class TestCookingVision(unittest.TestCase):
         # Must NEVER click blindly a second time through a dimmed overlay.
         self.assertEqual(len(rt_dim.clicks), 1)
 
+    def test_english_quantity_controls_are_independent_of_label_width(self) -> None:
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        frame[652:684, 1118:1190] = self.english_start
+        x, y = _draw_quantity_bar(frame, plus_enabled=True, knob_offset=187)
+        plus = self.vision.detect_quantity_plus_button(frame)
+        self.assertIsNotNone(plus)
+        assert plus is not None
+        self.assertEqual(plus.click_point, (x, y))
+        self.assertIsNotNone(self.vision.detect_quantity_slider_knob(frame))
+        _draw_quantity_bar(frame, plus_enabled=False)
+        self.assertIsNone(self.vision.detect_quantity_plus_button(frame))
+
     def test_quantity_plus_button_detection_active_vs_dimmed_and_aspect_ratios(self) -> None:
         purple_bgr = tuple(int(c) for c in SLOT_SWATCH_PURPLE_BGR)
         # 1. Standard 16:9 active `+` circle vs dimmed MAX `+`.
@@ -1853,7 +1964,7 @@ class TestCookingSkipMasksOnUltrawide(unittest.TestCase):
         from maapetit.agent.vision import anisotropic_scale
 
         vision = CookingVision(horizontal_scale_fn=lambda: self.SCALE)
-        tpl_dir = ROOT / "resource" / "image" / "exploration"
+        tpl_dir = ROOT / "resource" / "image" / "cooking"
         esc = cv2.imdecode(
             np.fromfile(str(tpl_dir / "cook_skip_esc.png"), dtype=np.uint8), cv2.IMREAD_UNCHANGED
         )
@@ -1878,7 +1989,7 @@ class TestCookingSkipMasksOnUltrawide(unittest.TestCase):
         vision = CookingVision(horizontal_scale_fn=lambda: self.SCALE)
         template = cv2.imdecode(
             np.fromfile(
-                str(ROOT / "resource" / "image" / "exploration" / "cook_start_btn.png"),
+                str(ROOT / "resource" / "image" / "cooking" / "cook_start_btn.png"),
                 dtype=np.uint8,
             ),
             cv2.IMREAD_COLOR,
@@ -1888,7 +1999,7 @@ class TestCookingSkipMasksOnUltrawide(unittest.TestCase):
         cook_frame[658 : 658 + squeezed.shape[0], hud_x(1058, self.SCALE) : hud_x(1058, self.SCALE) + squeezed.shape[1]] = squeezed
         self.assertIsNotNone(vision.detect_cook_button(cook_frame))
 
-        tpl_dir = ROOT / "resource" / "image" / "exploration"
+        tpl_dir = ROOT / "resource" / "image" / "cooking"
         esc = cv2.imdecode(np.fromfile(str(tpl_dir / "cook_skip_esc.png"), dtype=np.uint8), cv2.IMREAD_UNCHANGED)
         icon = cv2.imdecode(np.fromfile(str(tpl_dir / "cook_skip_icon.png"), dtype=np.uint8), cv2.IMREAD_UNCHANGED)
         skip_frame = np.full((720, 1280, 3), (45, 130, 65), dtype=np.uint8)
@@ -1947,7 +2058,7 @@ class TestAutoCookStallAnd16x10(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.vision_16x9 = CookingVision()
-        cls.tpl_dir = ROOT / "resource" / "image" / "exploration"
+        cls.tpl_dir = ROOT / "resource" / "image" / "cooking"
         cls.esc_rgba = cv2.imdecode(
             np.fromfile(str(cls.tpl_dir / "cook_skip_esc.png"), dtype=np.uint8),
             cv2.IMREAD_UNCHANGED,
