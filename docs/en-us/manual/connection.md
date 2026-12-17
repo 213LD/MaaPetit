@@ -4,7 +4,7 @@ Reliable recognition and input depend on clean frame capture, matching aspect-ra
 
 ## Window Binding & Permissions
 
-The **Connection Settings** panel in the right column defaults to the **Petit Planet PC (Windows)** controller and **Default Resource (Simplified Chinese)**. When you start a task queue or toggle **Resident Assist**, MaaPetit automatically locates the active game window (`UnityWndClass` or `UnrealWindow` titled `Petit Planet` or `星布谷地`), attaches to it, and scales captured frames to a `720`-pixel short side.
+The **Connection Settings** panel in the right column defaults to the **Petit Planet PC (Windows)** controller and **Default Resource (Simplified Chinese)**. When you start a task queue or toggle **Resident Assist**, MaaPetit automatically locates the active game window (`UnityWndClass` or `UnrealWindow` titled `Petit Planet`, `PetitPlanet` (international build, no space), or `星布谷地`), attaches to it, and scales captured frames to a `720`-pixel short side.
 
 Keep two Windows rules in mind during any run:
 
