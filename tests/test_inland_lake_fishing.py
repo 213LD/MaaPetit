@@ -58,6 +58,7 @@ from maapetit.agent.navigation.line_contour import (
     plan_white_line_contour_2d,
     should_white_line_sprint,
     white_line_corner_ahead_px,
+    white_line_corner_leg_slope,
     white_line_pivot_dx,
     white_line_steer_step,
 )
@@ -81,23 +82,26 @@ def _corner_mask(ahead: float, *, side: int = -1, turn_deg: float = 90.0) -> np.
     return mask
 
 
-def _corner_plan(ahead: float) -> LineContour2DPlan:
+def _corner_plan(ahead: float, *, slope: float = 0.0, far_drop: float = 0.0) -> LineContour2DPlan:
     """Plan for a left 90 deg corner `ahead` px up the screen, as the planner sees it (within a few px and deg).
 
     The look-ahead points are 185 / 285 px from a point 24 px above the feet, the leg walked straight up from
-    there and the next one across the screen.
+    there and the next one across the screen, at `slope` on screen (a corner some way off a right angle). The far
+    point lies `far_drop` px lower (pulled off the line by pale ground beside it).
     """
 
     def _point(arc: float) -> tuple[float, float]:
         up = ahead - 24.0
         if up >= arc:
             return (float(OX), float(OY) - 24.0 - arc)
-        return (OX - math.sqrt(arc * arc - max(0.0, up) ** 2), float(OY) - ahead)
+        x = OX - math.sqrt(arc * arc - max(0.0, up) ** 2)
+        return (x, float(OY) - ahead + (x - OX) * slope)
 
     def _bearing(xy: tuple[float, float]) -> float:
         return math.degrees(math.atan2(xy[0] - OX, (OY - xy[1]) / 0.75))
 
     near, far = _point(185.0), _point(285.0)
+    far = (far[0], far[1] + far_drop)
     return LineContour2DPlan(
         found=True,
         at_dead_end=False,
@@ -114,21 +118,34 @@ def _corner_plan(ahead: float) -> LineContour2DPlan:
 
 
 class _CornerWalk:
-    """Walking up to the left corner of `_corner_plan`, `ahead` px up the screen.
+    """Walking up to the left corner of `_corner_plan`, `ahead` px up the screen, its next leg at `leg_slope`.
 
     Held `W` walks `px_per_s`, letting go glides on `glide_px`, and while `W` stays held between steps the
     character walks on `lag_px` after the frame is taken, before the step acts on it. Steps come 0.33 s apart, or
-    farther after `pause`; `lose_next_tap` is the share of the next tap the character does not take.
+    farther after `pause`; `lose_next_tap` is the share of the next tap the character does not take,
+    `misread_next` puts the corner that many px off in the next frame only, and `drop_far_next` the far
+    look-ahead point that many px lower.
     """
 
-    def __init__(self, ahead: float, *, px_per_s: float = 300.0, glide_px: float = 12.0, lag_px: float = 45.0) -> None:
+    def __init__(
+        self,
+        ahead: float,
+        *,
+        px_per_s: float = 300.0,
+        glide_px: float = 12.0,
+        lag_px: float = 45.0,
+        leg_slope: float = 0.0,
+    ) -> None:
         self.ahead = float(ahead)
         self.px_per_s = float(px_per_s)
         self.glide_px = float(glide_px)
         self.lag_px = float(lag_px)
+        self.leg_slope = float(leg_slope)
         self.held = False
         self.moved_held = False
         self.lose_next_tap = 0.0
+        self.misread_next = 0.0
+        self.drop_far_next = 0.0
         self.t = 0.0
         self.cam: list[int] = []
         # Per step: `W` held when the frame was taken, the corner as read from it, seconds walked, camera moves, status.
@@ -168,7 +185,8 @@ class _CornerWalk:
         self.t += float(seconds)
 
     def step(self) -> str:
-        plan = _corner_plan(self.ahead)
+        plan = _corner_plan(self.ahead + self.misread_next, slope=self.leg_slope, far_drop=self.drop_far_next)
+        self.misread_next = self.drop_far_next = 0.0
         held = self.held
         if held:
             self.ahead -= self.lag_px
@@ -750,7 +768,7 @@ class InlandFishingVisionTests(unittest.TestCase):
             return white_line_corner_ahead_px(plan)
 
         # Look-ahead points from an in-game left corner (live 12-15 run), 114 px and 52 px before it, and with the
-        # next leg tilted a little on screen (camera a few degrees off): read where it meets the way ahead.
+        # next leg read tilted a little on screen: read where it meets the way ahead.
         for near, far, ahead in (
             ((489.0, 336.0), (389.0, 336.0), 114.0),
             ((459.0, 398.0), (359.0, 398.0), 52.0),
@@ -759,10 +777,20 @@ class InlandFishingVisionTests(unittest.TestCase):
             seen = _seen(near, far)
             assert seen is not None
             self.assertAlmostEqual(seen, ahead, delta=1.0)
+        # Or through the near point at a slope given for it (one read over several frames).
+        tilted = LineContour2DPlan(found=True, at_dead_end=False, target_xy=(470.0, 368.0), preview_xy=(373.0, 362.0))
+        leg_slope = white_line_corner_leg_slope(tilted)
+        assert leg_slope is not None
+        self.assertAlmostEqual(leg_slope, 6.0 / 97.0)
+        self.assertAlmostEqual(white_line_corner_ahead_px(tilted, leg_slope=0.0), 82.0)
+        self.assertAlmostEqual(white_line_corner_ahead_px(tilted, leg_slope=leg_slope), 71.5, delta=1.0)
         # Only the far point has reached the next leg; the near one is still on the leg walked.
         self.assertIsNone(_seen((663.0, 240.0), (561.0, 228.0)))
         # The planner's side-arm guesses put both points together.
         self.assertIsNone(_seen((820.0, 462.0), (820.0, 462.0)))
+        together = LineContour2DPlan(found=True, at_dead_end=False, target_xy=(820.0, 462.0), preview_xy=(820.0, 462.0))
+        self.assertIsNone(white_line_corner_leg_slope(together))
+        self.assertIsNone(white_line_corner_ahead_px(together, leg_slope=0.0))
 
     def test_issue_619_short_last_leg_after_a_corner_ends_instead_of_turning_back(self) -> None:
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
@@ -2464,18 +2492,19 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
         self.assertTrue(any(walked_s > 0.0 for _, _, walked_s, *_ in walk.steps[first + 1 : -1]))
 
     def test_issue_619_walking_on_to_a_corner_gives_way_to_turning_as_before(self) -> None:
-        # Held up (something in the way): one tap, no progress, so it turns from where it stands.
+        # Held up (something in the way): `CORNER_STALL_TAPS` taps in a row without progress, so it turns from where
+        # it stands.
         walk = _CornerWalk(60.0, px_per_s=0.0, glide_px=0.0)
-        self.assertEqual(walk.step(), "moved")
+        self.assertEqual([walk.step(), walk.step()], ["moved", "moved"])
         self.assertEqual(walk.cam, [])
         self.assertTrue(walk.patrol.walk_seconds > 0.0 and not walk.held)
         self.assertEqual(walk.step(), "pivoted")
         self.assertLess(walk.cam[-1], 0)
-        # Held up just after a pause (`CORNER_PAUSE_S`): the first tap after it does not count, the next one does.
+        # Held up just after a pause (`CORNER_PAUSE_S`): the first tap after it does not count, the next ones do.
         walk = _CornerWalk(60.0, px_per_s=0.0, glide_px=0.0)
         self.assertEqual(walk.step(), "moved")
         walk.pause(10.0)
-        self.assertEqual([walk.step() for _ in range(3)], ["moved", "moved", "pivoted"])
+        self.assertEqual([walk.step() for _ in range(4)], ["moved", "moved", "moved", "pivoted"])
         # Barely moving (a little more than `CORNER_MIN_PROGRESS_PX` a tap): after a few taps it goes back to the
         # usual steering.
         walk = _CornerWalk(150.0, px_per_s=40.0, glide_px=0.0)
@@ -2490,6 +2519,58 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
             if walk.step() == "pivoted":
                 return
         self.fail("never turned in place")
+
+    def test_issue_619_a_single_tap_without_progress_is_tapped_on_from_the_new_reading(self) -> None:
+        # One frame read the next leg tilted and the corner ~50 px nearer than it was: the short tap read from it got
+        # no nearer by the next frame, and it turned 49 px short of the corner.
+        misread = _CornerWalk(110.0)
+        misread.misread_next = -60.0
+        self._walk_to_the_turn(misread)
+        # The character did not take a tap, twice but not in a row.
+        lost = _CornerWalk(190.0)
+        for share in (1.0, 0.0, 1.0):
+            lost.lose_next_tap = share
+            self.assertEqual(lost.step(), "moved")
+        self._walk_to_the_turn(lost)
+        for walk in (misread, lost):
+            # Tapped on to the corner, not steering toward the next leg first.
+            self.assertLessEqual(abs(walk.ahead), ilf.CORNER_ARRIVED_PX)
+            self.assertEqual([moves for *_, moves, _ in walk.steps[:-1]], [0] * (len(walk.steps) - 1))
+
+    def test_issue_619_a_look_ahead_point_pulled_off_the_line_does_not_move_the_corner(self) -> None:
+        # Pale ground beside the line pulled the far point ~15 px off it in one frame: the next leg read tilted and
+        # the corner ~28 px off. Read farther, one more tap from 12-38 px went up to 48 px past it; read nearer, it
+        # turned up to 55 px short.
+        past = _CornerWalk(120.0)
+        self.assertEqual(past.step(), "moved")
+        past.drop_far_next = 15.0
+        short = _CornerWalk(150.0)
+        self.assertEqual(short.step(), "moved")
+        short.drop_far_next = -15.0
+        for walk in (past, short):
+            self._walk_to_the_turn(walk)
+            self.assertLessEqual(abs(walk.ahead), ilf.CORNER_ARRIVED_PX)
+            self.assertEqual([moves for *_, moves, _ in walk.steps[:-1]], [0] * (len(walk.steps) - 1))
+        # Nor does that frame make the tap before it look slow.
+        self.assertGreaterEqual(past.patrol._corner_tap_px_per_s, ilf.CORNER_TAP_PX_PER_S)
+
+    def test_issue_619_a_next_leg_tilted_in_every_frame_is_still_walked_to(self) -> None:
+        # A corner some way off a right angle reads tilted frame after frame: that tilt is the leg's.
+        for slope in (-0.3, 0.3):
+            with self.subTest(slope=slope):
+                walk = _CornerWalk(150.0, leg_slope=slope)
+                self._walk_to_the_turn(walk)
+                self.assertLessEqual(abs(walk.ahead), ilf.CORNER_ARRIVED_PX)
+                self.assertEqual([moves for *_, moves, _ in walk.steps[:-1]], [0] * (len(walk.steps) - 1))
+        # Fishing may turn the camera: the slope read before a pause says nothing about the frames after it.
+        for start, slope in ((190.0, 0.3), (200.0, -0.3)):
+            with self.subTest(start=start, slope_after_pause=slope):
+                walk = _CornerWalk(start, px_per_s=120.0)
+                self.assertEqual([walk.step() for _ in range(3)], ["moved"] * 3)
+                walk.pause(10.0)
+                walk.leg_slope = slope
+                self._walk_to_the_turn(walk)
+                self.assertLessEqual(abs(walk.ahead), ilf.CORNER_ARRIVED_PX)
 
     def test_issue_619_a_long_way_to_the_corner_is_walked_in_short_taps(self) -> None:
         # ~100 px short with the speed learned low (from a tap lost after reeling in): one long tap walked 35-55 px

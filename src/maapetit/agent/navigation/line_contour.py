@@ -755,19 +755,15 @@ def white_line_steer_step(bearing_deg: float, last_bearing_deg: float, *, scale:
     return (False, dx if abs(dx) >= 12 else 0)
 
 
-def white_line_corner_ahead_px(plan: LineContour2DPlan, player_xy: tuple[float, float] | None = None) -> float | None:
-    """Screen px the character still has to walk straight on to reach a sharp corner, or `None` if none is ahead.
+def white_line_corner_leg_slope(plan: LineContour2DPlan, player_xy: tuple[float, float] | None = None) -> float | None:
+    """Screen slope (dy/dx) of the leg past a sharp corner ahead, or `None` if none is ahead.
 
-    Once both look-ahead points are on the next leg and it runs across the screen, the corner is where the line
-    straight ahead of the feet meets that leg. Negative once the character has walked past it.
+    A sharp corner is ahead once both look-ahead points are on the next leg and it runs across the screen: the
+    slope is that of the line through them.
     """
     if not plan.found or plan.at_dead_end:
         return None
-    px, py = (
-        (float(PLAYER_TILE_CENTER_XY[0]), float(PLAYER_TILE_CENTER_XY[1]))
-        if player_xy is None
-        else (float(player_xy[0]), float(player_xy[1]))
-    )
+    px = float(PLAYER_TILE_CENTER_XY[0]) if player_xy is None else float(player_xy[0])
     tx, ty = plan.target_xy
     qx, qy = plan.preview_xy
     run = qx - tx
@@ -775,9 +771,28 @@ def white_line_corner_ahead_px(plan: LineContour2DPlan, player_xy: tuple[float, 
     if abs(run) < _CORNER_MIN_RUN_PX or (tx - px) * run < 0.0:
         return None
     slope = (qy - ty) / run
-    if abs(slope) > _CORNER_MAX_SLOPE:
+    return None if abs(slope) > _CORNER_MAX_SLOPE else slope
+
+
+def white_line_corner_ahead_px(
+    plan: LineContour2DPlan, player_xy: tuple[float, float] | None = None, *, leg_slope: float | None = None
+) -> float | None:
+    """Screen px the character still has to walk straight on to reach a sharp corner, or `None` if none is ahead.
+
+    The corner is where the line straight ahead of the feet meets the next leg (`white_line_corner_leg_slope`),
+    taken through the near point at `leg_slope` instead when given (a slope read over several frames). Negative
+    once the character has walked past it.
+    """
+    slope = white_line_corner_leg_slope(plan, player_xy)
+    if slope is None:
         return None
-    return py - (ty + (px - tx) * slope)
+    px, py = (
+        (float(PLAYER_TILE_CENTER_XY[0]), float(PLAYER_TILE_CENTER_XY[1]))
+        if player_xy is None
+        else (float(player_xy[0]), float(player_xy[1]))
+    )
+    tx, ty = plan.target_xy
+    return py - (ty + (px - tx) * (slope if leg_slope is None else leg_slope))
 
 
 def should_white_line_sprint(

@@ -143,6 +143,7 @@ from maapetit.agent.navigation.line_contour import (
     should_white_line_sprint,
     smooth_white_line_turnaround,
     white_line_corner_ahead_px,
+    white_line_corner_leg_slope,
     white_line_pivot_dx,
     white_line_steer_step,
 )
@@ -271,6 +272,10 @@ CORNER_TAP_FRESH_S: float = 1.5
 CORNER_PAUSE_S: float = 1.0
 CORNER_MAX_AHEAD_PX: float = 200.0
 CORNER_MIN_PROGRESS_PX: float = 8.0
+# Taps in a row that get no nearer before it takes itself to be held up and turns where it stands. After a single one
+# it turned 27-49 px short of the corner: the frame before had read the next leg tilted, the corner nearer than it was,
+# or the character had not taken the tap.
+CORNER_STALL_TAPS: int = 2
 CORNER_MAX_STEPS: int = 6
 # A bend seen this recently decides which arm to take when two are in view, and which way to search.
 TURN_HINT_PREVIEW_DEG: float = 26.0
@@ -743,11 +748,14 @@ class _ContinuousLinePatrol:
         self._missing_search_step: int = 0
         self._non_progress_search_ticks: int = 0
         # Walking on to a corner: standing `W` speed, steps taken, the last tap (px ahead before it, seconds held,
-        # when, made first after a pause), whether to leave this corner to the usual steering, and whether the
-        # character stands at it.
+        # when, made first after a pause), taps in a row that got no nearer, the next leg's slope in each frame since
+        # the camera last moved, whether to leave this corner to the usual steering, and whether the character
+        # stands at it.
         self._corner_tap_px_per_s: float = CORNER_TAP_PX_PER_S
         self._corner_steps: int = 0
         self._corner_last_tap: tuple[float, float, float, bool] | None = None
+        self._corner_stalls: int = 0
+        self._corner_slopes: list[float] = []
         self._corner_skip: bool = False
         self.at_corner: bool = False
         # When the last step began, and whether this one follows a pause (`CORNER_PAUSE_S`).
@@ -872,9 +880,17 @@ class _ContinuousLinePatrol:
         """Walk straight on toward a sharp corner ahead; `None` to steer and turn as usual (see `at_corner`)."""
         last_tap, self._corner_last_tap = self._corner_last_tap, None
         self.at_corner = False
-        ahead = white_line_corner_ahead_px(plan) if (align_camera and not self.pivoting) else None
+        slope = white_line_corner_leg_slope(plan) if (align_camera and not self.pivoting) else None
+        # Pale ground beside the line (sand, flowers) pulls a look-ahead point 10-15 px off it in some frames: the next
+        # leg then reads tilted, which ~185 px out to the side put the corner 20-50 px off, and one more tap walked past
+        # it. The camera stays still through a walk-on (not across a pause), so the leg keeps its slope: take the
+        # median of its frames, counting level (a right angle) once.
+        slopes = ([] if self._after_pause else self._corner_slopes) + ([] if slope is None else [slope])
+        self._corner_slopes = []
+        ahead = None if slope is None else white_line_corner_ahead_px(plan, leg_slope=statistics.median([*slopes, 0.0]))
         if ahead is None:
             self._corner_steps = 0
+            self._corner_stalls = 0
             self._corner_skip = False
             return None
         # A tap from before a pause (fishing, a popup) says nothing about this frame, nor the first one after a pause
@@ -883,9 +899,12 @@ class _ContinuousLinePatrol:
             before, held_s, _, _ = last_tap
             moved = before - ahead
             if moved < CORNER_MIN_PROGRESS_PX:
-                # Held up, or the corner reads differently now: turn from here as before.
-                self._corner_skip = True
+                # Held up: turn from here as before. A single such tap is tapped on from this frame's reading.
+                self._corner_stalls += 1
+                if self._corner_stalls >= CORNER_STALL_TAPS:
+                    self._corner_skip = True
             else:
+                self._corner_stalls = 0
                 sample = max(CORNER_TAP_PX_PER_S_MIN, min(CORNER_TAP_PX_PER_S_MAX, moved / held_s))
                 self._corner_tap_px_per_s = 0.5 * (self._corner_tap_px_per_s + sample)
         if self._corner_skip or ahead > CORNER_MAX_AHEAD_PX:
@@ -898,6 +917,7 @@ class _ContinuousLinePatrol:
         if self._corner_steps > CORNER_MAX_STEPS:
             self._corner_skip = True
             return None
+        self._corner_slopes = slopes
         if self._corner_steps == 1:
             runtime.log("前方白线拐弯，先走到拐点再原地转向。", detail=True)
         self.last_bearing_deg = plan.bearing_deg
@@ -1117,6 +1137,7 @@ class _ContinuousLinePatrol:
             self._pivot_last_sign = 0
         if plan.at_dead_end:
             self._corner_last_tap = None
+            self._corner_slopes = []
             self._reset_pivot_lock()
             self.pivoting = False
             self._pivot_ticks = 0
@@ -1166,6 +1187,7 @@ class _ContinuousLinePatrol:
         self.dead_end_ticks = 0
         if not plan.found:
             self._corner_last_tap = None
+            self._corner_slopes = []
             self._reset_pivot_lock()
             self.pivoting = False
             self._pivot_ticks = 0
