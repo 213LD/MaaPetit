@@ -1233,6 +1233,8 @@ export default {
     inputMinimumFilled: '請至少填寫 {{min}} 項',
     overriddenByCustomStopLabel: '已由自訂條件接管',
     overriddenByCustomStopDesc: '目前已啟用「自訂停止條件」，任務將依自訂的釣獲條數或最長執行時長結束。',
+    advancedOptions: '進階選項',
+    advancedModifiedCount: '已自訂 {{count}} 項',
   },
 
   // 預設設定

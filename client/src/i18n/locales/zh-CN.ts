@@ -1232,6 +1232,8 @@ export default {
     inputMinimumFilled: '请至少填写 {{min}} 项',
     overriddenByCustomStopLabel: '已由自定义条件接管',
     overriddenByCustomStopDesc: '当前已启用「自定义停止条件」，任务将按自定义的钓获条数或最长执行时长结束。',
+    advancedOptions: '高级选项',
+    advancedModifiedCount: '已自定义 {{count}} 项',
   },
 
   // 预设配置

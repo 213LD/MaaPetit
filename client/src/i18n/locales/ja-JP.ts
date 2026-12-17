@@ -1241,6 +1241,8 @@ export default {
     inputMinimumFilled: '{{min}} 項目以上入力してください',
     overriddenByCustomStopLabel: 'カスタム条件で上書き中',
     overriddenByCustomStopDesc: 'カスタム停止条件が有効なため、設定した釣獲数または最大実行時間で終了します。',
+    advancedOptions: '詳細設定',
+    advancedModifiedCount: '{{count}} 件変更済み',
   },
 
   // プリセット

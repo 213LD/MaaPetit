@@ -1239,6 +1239,8 @@ export default {
     inputMinimumFilled: '최소 {{min}}개 항목을 입력하세요',
     overriddenByCustomStopLabel: '사용자 지정 조건 적용 중',
     overriddenByCustomStopDesc: '사용자 지정 중지 조건이 활성화되어 있어 지정한 낚시 마릿수 또는 최대 실행 시간으로 종료됩니다.',
+    advancedOptions: '고급 옵션',
+    advancedModifiedCount: '{{count}}개 사용자 지정',
   },
 
   // 프리셋
