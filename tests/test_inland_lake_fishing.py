@@ -1343,7 +1343,7 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
             cx=380, cy=330, area_px=900, peak_contrast=75, box=(350, 310, 60, 40),
             dist_to_player=275, is_gold=False, source="ai_fish",
         )
-        for flick, scan, delay in ((False, 0.025, 0.120), (True, 0.025, 0.050), (True, 0.150, 0.036)):
+        for flick, scan, delay in ((False, 0.025, 0.050), (False, 0.150, 0.036), (True, 0.025, 0.050), (True, 0.150, 0.036)):
             runtime = FakeRuntime()
             with (
                 self.subTest(flick=flick, scan=scan),
@@ -1537,12 +1537,16 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
             with self.subTest(ripple_at=at):
                 check, reset = ilf._make_inland_escape_checker(lambda _: [far], center, segment_frame=lambda _: seg)
                 self.assertFalse(check(ripple, 0.25, 0.0))  # initial splash
-                for t in (1.5, 2.7, 3.1, 3.5):
-                    self.assertEqual(check(ripple if t == at else frame, t, 0.0), at is None and t == 3.5)
+                for t in (1.5, 2.7, 3.1, 3.5, 3.6):
+                    cur = (ripple if t == at else frame).copy()
+                    cur[300:312, 830:842] = int(t * 20) % 250
+                    self.assertEqual(check(cur, t, 0.0), at is None and t == 3.6)
                 if at is not None:
                     reset()  # clearing a popup does not start a new cast
                     for t in (7.6, 8.0, 8.4, 12.0, 13.0, 14.0):
-                        self.assertFalse(check(frame, t, 0.0))
+                        cur = frame.copy()
+                        cur[300:312, 830:842] = int(t * 10) % 250
+                        self.assertFalse(check(cur, t, 0.0))
 
     def test_landing_ring_must_clear_before_new_ripple_protects_cast(self) -> None:
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
@@ -1570,7 +1574,7 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
                             break
                     self.assertEqual(escaped, case != "new_ring")
                     if escaped:
-                        self.assertEqual(t, 3.8 if flick else 3.7)
+                        self.assertEqual(t, 3.8)
 
     def test_early_contact_before_two_seconds_or_overlapping_splash(self) -> None:
         center = (850, 350)
@@ -1615,14 +1619,15 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
         self.assertFalse(detect_inland_bobber_ripple(ring, water * 0, center))
         near = FishShadow(580, 330, 900, 75, (540, 305, 80, 50), 150)
         far = FishShadow(900, 350, 900, 75, (860, 325, 80, 50), 420)
-        for contact in (True, False):
-            with self.subTest(contact=contact), patch.object(ilf, "detect_inland_bobber", return_value=(706, 369)):
-                check, _ = ilf._make_inland_escape_checker(
-                    lambda _: [far if contact else near], center, flick=True, segment_frame=lambda _: seg,
-                )
-                for tick in (1.0, 1.4, 2.7, 3.1, 3.2, 3.5, 3.9, 4.3):
-                    frame[300:312, 830:842] += 1
-                    self.assertFalse(check(ring if contact and tick == 3.2 else frame, tick, 0.0))
+        for flick in (False, True):
+            for contact in (True, False):
+                with self.subTest(flick=flick, contact=contact), patch.object(ilf, "detect_inland_bobber", return_value=(706, 369)):
+                    check, _ = ilf._make_inland_escape_checker(
+                        lambda _: [far if contact else near], center, flick=flick, segment_frame=lambda _: seg,
+                    )
+                    for tick in (1.0, 1.4, 2.7, 3.1, 3.2, 3.5, 3.9, 4.3):
+                        frame[300:312, 830:842] += 1
+                        self.assertFalse(check(ring if contact and tick == 3.2 else frame, tick, 0.0))
 
     def test_flick_window_learns_only_from_ordinary_hits_and_resets_on_timeout(self) -> None:
         from dataclasses import replace
@@ -1643,20 +1648,21 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
     def test_flick_escape_counts_only_new_frames_and_rechecks_before_returning(self) -> None:
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
         far = FishShadow(1060, 350, 900, 75, (1020, 325, 80, 50), 420)
-        for gold in (False, True):
-            with self.subTest(gold=gold):
-                check, reset = ilf._make_inland_escape_checker(lambda _: [far], (850, 350), flick=True, gold_target=gold)
-                self.assertFalse(check(frame, 2.7, 0.0))
-                for t in (3.1, 3.5, 3.9):
-                    self.assertFalse(check(frame.copy(), t, 0.0))
-                for tick in range(2 + int(gold)):
+        for flick in (False, True):
+            for gold in (False, True):
+                with self.subTest(flick=flick, gold=gold):
+                    check, reset = ilf._make_inland_escape_checker(lambda _: [far], (850, 350), flick=flick, gold_target=gold)
+                    self.assertFalse(check(frame, 2.7, 0.0))
+                    for t in (3.1, 3.5, 3.9):
+                        self.assertFalse(check(frame.copy(), t, 0.0))
+                    for tick in range(2 + int(gold)):
+                        frame[300:310, 830:840] += 1
+                        self.assertFalse(check(frame, 4.4 + tick * 0.4, 0.0))
+                    self.assertFalse(check(frame, 5.4, 0.0))
                     frame[300:310, 830:840] += 1
-                    self.assertFalse(check(frame, 4.4 + tick * 0.4, 0.0))
-                self.assertFalse(check(frame, 5.4, 0.0))
-                frame[300:310, 830:840] += 1
-                self.assertTrue(check(frame, 5.45, 0.0))
-                reset()
-                self.assertFalse(check(frame, 6.0, 0.0))
+                    self.assertTrue(check(frame, 5.45, 0.0))
+                    reset()
+                    self.assertFalse(check(frame, 6.0, 0.0))
 
     def test_flick_recheck_only_accepts_weak_shadow_near_bobber(self) -> None:
         from dataclasses import replace
@@ -1666,42 +1672,43 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
         water = np.full(frame.shape[:2], 255, dtype=np.uint8)
         seg = InlandSegResult(white_line_mask=water * 0, water_mask=water, white_line_px=0, water_px=water.size)
         far = FishShadow(1060, 350, 900, 75, (1020, 325, 80, 50), 420)
-        for dx in (20, 180):
-            with (
-                self.subTest(dx=dx),
-                patch.object(ilf, "detect_inland_bobber", return_value=center) as bobber,
-                patch.object(
-                    ilf,
-                    "detect_inland_fish_shadows",
-                    return_value=[far, replace(far, cx=850 + dx, peak_contrast=18)],
-                ) as weak,
-            ):
-                # Mirror run_inland_lake_fishing: detect_fish is a wrapper closure, not detect_inland_fish_shadows.
-                check, _ = ilf._make_inland_escape_checker(
-                    lambda img: weak(img),
-                    center,
-                    flick=True,
-                    segment_frame=lambda _: seg,
-                    detect_fish_with_water=lambda *_: [far],
-                    detect_weak_fish=lambda img, wm: weak(
-                        img,
-                        water_mask=wm,
-                        mask_route_line=False,
-                        use_inland_seg=False,
-                        conf_fish=ilf.ESCAPE_WEAK_RECHECK_CONF_FISH,
-                    ),
-                )
-                for t in (1.1, 1.5, 2.7, 3.1, 3.5):
+        for flick in (False, True):
+            for dx in (20, 180):
+                with (
+                    self.subTest(flick=flick, dx=dx),
+                    patch.object(ilf, "detect_inland_bobber", return_value=center) as bobber,
+                    patch.object(
+                        ilf,
+                        "detect_inland_fish_shadows",
+                        return_value=[far, replace(far, cx=850 + dx, peak_contrast=18)],
+                    ) as weak,
+                ):
+                    # Mirror run_inland_lake_fishing: detect_fish is a wrapper closure, not detect_inland_fish_shadows.
+                    check, _ = ilf._make_inland_escape_checker(
+                        lambda img: weak(img),
+                        center,
+                        flick=flick,
+                        segment_frame=lambda _: seg,
+                        detect_fish_with_water=lambda *_: [far],
+                        detect_weak_fish=lambda img, wm: weak(
+                            img,
+                            water_mask=wm,
+                            mask_route_line=False,
+                            use_inland_seg=False,
+                            conf_fish=ilf.ESCAPE_WEAK_RECHECK_CONF_FISH,
+                        ),
+                    )
+                    for t in (1.1, 1.5, 2.7, 3.1, 3.5):
+                        frame[300:310, 830:840] += 1
+                        self.assertFalse(check(frame, t, 0.0))
+                    self.assertEqual(bobber.call_count, 2)
+                    weak.assert_not_called()
                     frame[300:310, 830:840] += 1
-                    self.assertFalse(check(frame, t, 0.0))
-                self.assertEqual(bobber.call_count, 2)
-                weak.assert_not_called()
-                frame[300:310, 830:840] += 1
-                self.assertEqual(check(frame, 3.56, 0.0), dx == 180)
-                self.assertEqual(weak.call_count, 1)
-                self.assertEqual(weak.call_args.kwargs.get("conf_fish"), ilf.ESCAPE_WEAK_RECHECK_CONF_FISH)
-                self.assertIs(weak.call_args.kwargs.get("mask_route_line"), False)
-                self.assertIs(weak.call_args.kwargs.get("use_inland_seg"), False)
+                    self.assertEqual(check(frame, 3.56, 0.0), dx == 180)
+                    self.assertEqual(weak.call_count, 1)
+                    self.assertEqual(weak.call_args.kwargs.get("conf_fish"), ilf.ESCAPE_WEAK_RECHECK_CONF_FISH)
+                    self.assertIs(weak.call_args.kwargs.get("mask_route_line"), False)
+                    self.assertIs(weak.call_args.kwargs.get("use_inland_seg"), False)
 
     def test_run_inland_lake_fishing_wires_weak_recheck_callback(self) -> None:
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
@@ -1810,16 +1817,23 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
         drop_xy = (850, 400)
 
-        # 1. Fish visibly grazed and swimming away (144px -> 150px -> 157px) triggers fast escape (~3.3s).
+        def _tick_frame(base: np.ndarray, step: int) -> np.ndarray:
+            out = base.copy()
+            out[220:230, 220:230] = step % 250
+            return out
+
+        # 1. Fish visibly grazed and swimming away (144px -> 150px -> 157px) triggers fast escape after 1-frame recheck (~3.6s).
         drifting_seq = iter([
             [FishShadow(cx=992.0, cy=425.0, area_px=900, peak_contrast=75.0, box=(950, 400, 80, 50), dist_to_player=352.0, is_gold=False, source="ai_fish")],
             [FishShadow(cx=980.0, cy=475.0, area_px=900, peak_contrast=75.0, box=(940, 450, 80, 50), dist_to_player=340.0, is_gold=False, source="ai_fish")],
             [FishShadow(cx=955.0, cy=517.0, area_px=900, peak_contrast=75.0, box=(915, 492, 80, 50), dist_to_player=329.0, is_gold=False, source="ai_fish")],
+            [FishShadow(cx=950.0, cy=525.0, area_px=900, peak_contrast=75.0, box=(910, 500, 80, 50), dist_to_player=325.0, is_gold=False, source="ai_fish")],
         ])
         chk, _ = ilf._make_inland_escape_checker(lambda _f: next(drifting_seq), drop_xy)
-        self.assertFalse(chk(frame, 102.7, 100.0))
-        self.assertFalse(chk(frame, 103.1, 100.0))
-        self.assertTrue(chk(frame, 103.5, 100.0))
+        self.assertFalse(chk(_tick_frame(frame, 1), 102.7, 100.0))
+        self.assertFalse(chk(_tick_frame(frame, 2), 103.1, 100.0))
+        self.assertFalse(chk(_tick_frame(frame, 3), 103.5, 100.0))
+        self.assertTrue(chk(_tick_frame(frame, 4), 103.56, 100.0))
 
         # 2. Fish actively swimming closer toward bobber (155px -> 130px -> 105px) must NOT falsely escape.
         approaching_seq = iter([
@@ -1828,20 +1842,21 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
             [FishShadow(cx=955.0, cy=400.0, area_px=900, peak_contrast=75.0, box=(915, 375, 80, 50), dist_to_player=315.0, is_gold=False, source="ai_fish")],
         ])
         chk2, _ = ilf._make_inland_escape_checker(lambda _f: next(approaching_seq), drop_xy)
-        self.assertFalse(chk2(frame, 102.7, 100.0))
-        self.assertFalse(chk2(frame, 103.1, 100.0))
-        self.assertFalse(chk2(frame, 103.5, 100.0))
+        self.assertFalse(chk2(_tick_frame(frame, 1), 102.7, 100.0))
+        self.assertFalse(chk2(_tick_frame(frame, 2), 103.1, 100.0))
+        self.assertFalse(chk2(_tick_frame(frame, 3), 103.5, 100.0))
 
-        # 3. Empty detection frame respects extended grace period (11.5s + 5 streaks) so biting fish aren't yanked early,
+        # 3. Empty detection frame respects extended grace period (11.5s + 5 streaks + 1 recheck frame) so biting fish aren't yanked early,
         #    and skips empty retraction completely if water segmentation collapsed.
         chk3, _ = ilf._make_inland_escape_checker(lambda _f: [], drop_xy)
-        self.assertFalse(chk3(frame, 105.5, 100.0))
-        self.assertFalse(chk3(frame, 110.0, 100.0))
-        self.assertFalse(chk3(frame, 111.6, 100.0))
-        self.assertFalse(chk3(frame, 112.0, 100.0))
-        self.assertFalse(chk3(frame, 112.4, 100.0))
-        self.assertFalse(chk3(frame, 112.8, 100.0))
-        self.assertTrue(chk3(frame, 113.2, 100.0))
+        self.assertFalse(chk3(_tick_frame(frame, 1), 105.5, 100.0))
+        self.assertFalse(chk3(_tick_frame(frame, 2), 110.0, 100.0))
+        self.assertFalse(chk3(_tick_frame(frame, 3), 111.6, 100.0))
+        self.assertFalse(chk3(_tick_frame(frame, 4), 112.0, 100.0))
+        self.assertFalse(chk3(_tick_frame(frame, 5), 112.4, 100.0))
+        self.assertFalse(chk3(_tick_frame(frame, 6), 112.8, 100.0))
+        self.assertFalse(chk3(_tick_frame(frame, 7), 113.2, 100.0))
+        self.assertTrue(chk3(_tick_frame(frame, 8), 113.26, 100.0))
 
         collapsed_seg = InlandSegResult(
             white_line_mask=np.zeros((720, 1280), dtype=np.uint8),
@@ -1855,11 +1870,11 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
             segment_frame=lambda _f: collapsed_seg,
             detect_fish_with_water=lambda _f, _w: [],
         )
-        for t in (112.0, 112.5, 113.0, 113.5, 114.0, 114.5):
-            self.assertFalse(chk_col(frame, t, 100.0))
+        for idx, t in enumerate((112.0, 112.5, 113.0, 113.5, 114.0, 114.5), start=1):
+            self.assertFalse(chk_col(_tick_frame(frame, idx), t, 100.0))
 
-        # 4. Bogus drifted drop_xy on top of a far fish is overridden by the real floating bobber in water_mask,
-        #    while a pinkish sleeve cuff sitting on the shore edge (water only on one side) is rejected.
+        # 4. A drifted drop_xy within the bobber protection radius is overridden by the real floating bobber
+        #    in water_mask after 2 static frames, while a pinkish sleeve cuff on the shore edge is rejected.
         bobber_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
         bobber_frame[180:600, 620:1150] = (90, 120, 50)  # green pond water
         wm = np.zeros((720, 1280), dtype=np.uint8)
@@ -1882,27 +1897,29 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
             white_line_px=0,
             water_px=int(np.count_nonzero(wm)),
         )
-        far_fish = [FishShadow(cx=1118.0, cy=427.0, area_px=2000, peak_contrast=87.0, box=(1075, 406, 86, 43), dist_to_player=480.0, is_gold=False, source="ai_fish")]
+        far_fish = [FishShadow(cx=960.0, cy=360.0, area_px=2000, peak_contrast=87.0, box=(920, 340, 80, 40), dist_to_player=360.0, is_gold=False, source="ai_fish")]
         chk_bob, _ = ilf._make_inland_escape_checker(
             lambda _f: far_fish,
-            (1115, 425),  # bogus false-positive drop_xy right on top of the far fish!
+            (848, 342),  # drifted ~100px toward far_fish (within 125px bobber guard radius)
             segment_frame=lambda _f: fake_seg,
             detect_fish_with_water=lambda _f, _w: far_fish,
         )
         # Check 1 records pending bobber (still on drop_xy); Check 2 confirms static bobber -> switches to (748, 332);
-        # Checks 2, 3, 4 see far_fish 382px away from real bobber -> triggers escape!
-        self.assertFalse(chk_bob(bobber_frame, 102.7, 100.0))
-        self.assertFalse(chk_bob(bobber_frame, 103.1, 100.0))
-        self.assertFalse(chk_bob(bobber_frame, 103.5, 100.0))
-        self.assertTrue(chk_bob(bobber_frame, 103.9, 100.0))
+        # Checks 2, 3, 4 + recheck frame see far_fish 214px away from real bobber -> triggers escape!
+        self.assertFalse(chk_bob(_tick_frame(bobber_frame, 1), 102.7, 100.0))
+        self.assertFalse(chk_bob(_tick_frame(bobber_frame, 2), 103.1, 100.0))
+        self.assertFalse(chk_bob(_tick_frame(bobber_frame, 3), 103.5, 100.0))
+        self.assertFalse(chk_bob(_tick_frame(bobber_frame, 4), 103.9, 100.0))
+        self.assertTrue(chk_bob(_tick_frame(bobber_frame, 5), 103.96, 100.0))
 
-        # 5. Stale fish lingering at 90px away retracts after ESCAPE_STALE_CHECK_AFTER_S (7.5s).
+        # 5. Stale fish lingering at 90px away retracts after ESCAPE_STALE_CHECK_AFTER_S (7.5s) + 1 recheck frame.
         lingering = [FishShadow(cx=940.0, cy=400.0, area_px=900, peak_contrast=75.0, box=(910, 380, 60, 40), dist_to_player=300.0, is_gold=False, source="ai_fish")]
         chk_stale, _ = ilf._make_inland_escape_checker(lambda _f: lingering, drop_xy)
-        self.assertFalse(chk_stale(frame, 103.0, 100.0))
-        self.assertFalse(chk_stale(frame, 107.6, 100.0))
-        self.assertFalse(chk_stale(frame, 108.0, 100.0))
-        self.assertTrue(chk_stale(frame, 108.4, 100.0))
+        self.assertFalse(chk_stale(_tick_frame(frame, 1), 103.0, 100.0))
+        self.assertFalse(chk_stale(_tick_frame(frame, 2), 107.6, 100.0))
+        self.assertFalse(chk_stale(_tick_frame(frame, 3), 108.0, 100.0))
+        self.assertFalse(chk_stale(_tick_frame(frame, 4), 108.4, 100.0))
+        self.assertTrue(chk_stale(_tick_frame(frame, 5), 108.46, 100.0))
 
         # 6. End-to-end: CastEscaped triggers an immediate recast and catches on the 2nd cast.
         cells = {(0, y): "path" for y in range(0, -5, -1)}
