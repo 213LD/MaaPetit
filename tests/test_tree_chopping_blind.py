@@ -237,11 +237,12 @@ def test_blind_task_defaults_match_runtime():
     assert params['route_style'] == options['TreeChopping_Route']['default_case'] == tc.DEFAULT_ROUTE_STYLE == 'line'
     assert params['chop_hold_s'] == float(options['TreeChopping_ChopHold']['inputs'][0]['default']) == 3.5
     assert config['task'][0]['option'] == ['TreeChopping_Route']
-    assert not {'TreeChopping_BlindEntry', 'TreeChopping_BlindTaps'}.intersection(options)
+    assert not {'TreeChopping_BlindEntry', 'TreeChopping_BlindTaps', 'TreeChopping_BlindAutoEat'}.intersection(options)
     for case in options['TreeChopping_Route']['cases']:
         children = set(case['option'])
-        assert {'TreeChopping_ChopHold', 'TreeChopping_AutoEat'}.issubset(children) == (case['name'] in ('line', 'tiles'))
-        assert {'TreeChopping_BlindChopHold', 'TreeChopping_BlindAutoEat'}.issubset(children) == (case['name'] == 'blind')
+        assert 'TreeChopping_AutoEat' in children
+        assert ('TreeChopping_ChopHold' in children) == (case['name'] == 'line')
+        assert ('TreeChopping_BlindChopHold' in children) == (case['name'] == 'blind')
     assert options['TreeChopping_BlindChopHold']['inputs'][0]['default'] == '1.5'
     assert options['TreeChopping_BlindChopHold']['pipeline_override']['MaaPetit_TreeChopping']['custom_action_param'] == {'blind_chop_hold_s': '{seconds}'}
     for name, option in options.items():
@@ -259,18 +260,37 @@ def test_blind_task_defaults_match_runtime():
     assert (layout.face_wait_ms, layout.turn_wait_ms, layout.pickup_wait_ms, layout.pickup_ms) == (500, 500, 1000, 1000)
 
 
-@pytest.mark.parametrize('extra, hold, eat', [({}, 1.5, True),
-    ({'blind_chop_hold_s': '2.25', 'blind_auto_eat': False}, 2.25, False),
-    ({'blind_chop_hold_s': 'nan'}, 1.5, True)])
-def test_blind_action_ignores_legacy_options(extra, hold, eat):
+@pytest.mark.parametrize('extra, hold, eat', [({}, 1.5, False),
+    ({'auto_eat': True}, 1.5, True),
+    ({'blind_chop_hold_s': '2.25', 'blind_auto_eat': True}, 2.25, True),
+    ({'blind_chop_hold_s': '2.25', 'auto_eat': True, 'blind_auto_eat': False}, 2.25, False),
+    ({'blind_chop_hold_s': 'nan', 'auto_eat': True}, 1.5, True)])
+def test_blind_action_uses_shared_auto_eat_and_ignores_legacy_hold(extra, hold, eat):
     import json
-    params = dict(route_style='blind', chop_hold_s=6.0, auto_eat=False, pickup_hold_s=3.0, **extra)
-    with (patch.object(tc, 'Runtime'), patch('maapetit.agent.action.tree_chopping_blind.run_blind_tree_route',
-                                             return_value=True) as run):
+    from maapetit.agent.telemetry import telemetry_scope
+    params = {'route_style': 'blind', 'chop_hold_s': 6.0, 'auto_eat': False, 'pickup_hold_s': 3.0, **extra}
+    with (telemetry_scope() as metrics,
+          patch.object(tc, 'Runtime'),
+          patch('maapetit.agent.action.tree_chopping_blind.run_blind_tree_route', return_value=True) as run):
         assert tc.TreeChoppingAction.run.__wrapped__(tc.TreeChoppingAction(), Mock(),
                                                    Mock(custom_action_param=json.dumps(params)))
     layout = run.call_args.args[1]
     assert (layout.chop_hold_s, layout.auto_eat, layout.pickup_ms) == (hold, eat, 1000)
+    assert metrics['route_style'] == 'blind'
+
+
+def test_orchard_action_records_route_style_telemetry():
+    import json
+    from maapetit.agent.telemetry import telemetry_scope
+
+    params = dict(route_style='orchard_select', orchard_code='', orchard_heading='north', auto_eat=True)
+    with (telemetry_scope() as metrics,
+          patch.object(tc, 'Runtime'),
+          patch('maapetit.agent.action.tree_chopping_orchard.run_orchard', return_value=True) as run):
+        assert tc.TreeChoppingAction.run.__wrapped__(tc.TreeChoppingAction(), Mock(),
+                                                   Mock(custom_action_param=json.dumps(params)))
+    run.assert_called_once()
+    assert metrics['route_style'] == 'orchard_select'
 
 
 def test_blind_logs_stopped_summary_on_navigation_error():

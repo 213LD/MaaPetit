@@ -755,8 +755,12 @@ class Controller:
         finally:
             self.adapter.release()
             if self.opts.selection is not None:
+                confirmed = len(self.book.confirmed)
+                record_task_metrics(orchard_mode="harvest", trees_chopped=confirmed)
                 details = "、".join(f"{k}×{n}" for k, n in self.book.total.items()) or "无"
-                self.rt.log(f"林区本次确认 {len(self.book.confirmed)} 棵，全部木材通知 {details}", after_stop=True)
+                self.rt.log(f"林区本次确认 {confirmed} 棵，全部木材通知 {details}", after_stop=True)
+            else:
+                record_task_metrics(orchard_mode="scan")
 
     def execute(self) -> bool:
         self.guard()

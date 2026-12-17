@@ -1828,18 +1828,26 @@ class TreeChoppingLoopTests(unittest.TestCase):
         task_map = {item["name"]: item for item in task_cfg["task"]}
         self.assertIn("tree_chopping", task_map)
         self.assertEqual(task_map["tree_chopping"]["entry"], "MaaPetit_TreeChopping")
-        # White-line routes by default; the tile pickers only show under the older colored-tile case.
+        # White-line routes by default; legacy colored-tile and detector-toggle options have been pruned.
         self.assertIn("TreeChopping_Route", task_map["tree_chopping"]["option"])
-        self.assertNotIn("TreeChopping_PathTile", task_map["tree_chopping"]["option"])
+        for removed in (
+            "TreeChopping_PathTile",
+            "TreeChopping_PathTileCustomHsv",
+            "TreeChopping_ChopTile",
+            "TreeChopping_ChopTileCustomHsv",
+            "TreeChopping_LineDetector",
+            "TreeChopping_BlindAutoEat",
+        ):
+            self.assertNotIn(removed, task_cfg["option"])
         route_opt = task_cfg["option"]["TreeChopping_Route"]
         self.assertEqual(route_opt["default_case"], "line")
         route_cases = {case["name"]: case for case in route_opt["cases"]}
-        self.assertEqual(route_cases["tiles"]["option"], ["TreeChopping_PathTile", "TreeChopping_ChopTile", "TreeChopping_ChopHold", "TreeChopping_AutoEat"])
+        self.assertEqual(set(route_cases.keys()), {"line", "blind", "orchard_select"})
         for name, case in route_cases.items():
             self.assertEqual(
                 case["pipeline_override"]["MaaPetit_TreeChopping"]["custom_action_param"]["route_style"], name
             )
-        self.assertIn("TreeChopping_AutoEat", route_cases["line"]["option"])
+            self.assertIn("TreeChopping_AutoEat", case["option"])
         # One setting: how long the one press of the attack button lasts per tree (it replaced the tap spacing).
         self.assertIn("TreeChopping_ChopHold", route_cases["line"]["option"])
         self.assertNotIn("TreeChopping_ChopInterval", task_map["tree_chopping"]["option"])
@@ -1873,16 +1881,6 @@ class TreeChoppingLoopTests(unittest.TestCase):
             self.assertIn(case["label"][1:], zh_i18n)
             self.assertIn(case["label"][1:], en_i18n)
         self.assertIn("绿茵场", zh_i18n["task.tree_chopping.description"])
-        path_opt = task_cfg["option"]["TreeChopping_PathTile"]
-        self.assertEqual(path_opt["default_case"], "square_stone")
-        # Every built-in tile case shows its build-menu icon and has both labels.
-        for key in ("TreeChopping_PathTile", "TreeChopping_ChopTile"):
-            for case in task_cfg["option"][key]["cases"]:
-                if case["name"] == "custom":
-                    continue
-                self.assertTrue((ROOT / case["icon"]).is_file(), case["icon"])
-                self.assertIn(case["label"][1:], zh_i18n)
-                self.assertIn(case["label"][1:], en_i18n)
 
         captured: dict[str, object] = {}
 

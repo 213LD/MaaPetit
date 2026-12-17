@@ -2324,6 +2324,9 @@ class TreeChoppingAction(CustomAction):
         version = os.environ.get("PI_MAAPETIT_APP_VERSION", "").strip()[:32] or "未知"
         runtime.log(f"自动砍树（版本 {version}）。")
         route_style = str(params.get("route_style") or DEFAULT_ROUTE_STYLE).strip().lower()
+        from maapetit.agent.telemetry import record_task_metrics
+
+        record_task_metrics(route_style=route_style)
         if route_style == "orchard_select":
             from .tree_chopping_orchard import run_orchard
 

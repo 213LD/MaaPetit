@@ -10,7 +10,6 @@
           "name": "line",
           "label": "$option.TreeChopping_Route.case.line",
           "option": [
-            "TreeChopping_LineDetector",
             "TreeChopping_SunHours",
             "TreeChopping_ChopHold",
             "TreeChopping_AutoEat"
@@ -24,23 +23,6 @@
           }
         },
         {
-          "name": "tiles",
-          "label": "$option.TreeChopping_Route.case.tiles",
-          "option": [
-            "TreeChopping_PathTile",
-            "TreeChopping_ChopTile",
-            "TreeChopping_ChopHold",
-            "TreeChopping_AutoEat"
-          ],
-          "pipeline_override": {
-            "MaaPetit_TreeChopping": {
-              "custom_action_param": {
-                "route_style": "tiles"
-              }
-            }
-          }
-        },
-        {
           "name": "blind",
           "label": "$option.TreeChopping_Blind.name",
           "option": [
@@ -49,7 +31,7 @@
             "TreeChopping_BlindTiming",
             "TreeChopping_BlindWait",
             "TreeChopping_BlindChopHold",
-            "TreeChopping_BlindAutoEat"
+            "TreeChopping_AutoEat"
           ],
           "pipeline_override": {
             "MaaPetit_TreeChopping": {
@@ -77,130 +59,6 @@
         }
       ]
     },
-    "TreeChopping_PathTile": {
-      "type": "select",
-      "label": "$option.TreeChopping_PathTile.label",
-      "description": "$option.TreeChopping_PathTile.description",
-      "default_case": "square_stone",
-      "cases": [
-        {
-          "name": "square_stone",
-          "label": "$option.TreeChopping_PathTile.case.square_stone",
-          "icon": "resource/icons/tree_chopping/square_stone.png",
-          "pipeline_override": {
-            "MaaPetit_TreeChopping": {
-              "custom_action_param": {
-                "path_tile": "square_stone"
-              }
-            }
-          }
-        },
-        {
-          "name": "fan_stone",
-          "label": "$option.TreeChopping_PathTile.case.fan_stone",
-          "icon": "resource/icons/tree_chopping/fan_stone.png",
-          "pipeline_override": {
-            "MaaPetit_TreeChopping": {
-              "custom_action_param": {
-                "path_tile": "fan_stone"
-              }
-            }
-          }
-        },
-        {
-          "name": "custom",
-          "label": "$option.TreeChopping_Tile.case.custom",
-          "option": [
-            "TreeChopping_PathTileCustomHsv"
-          ],
-          "pipeline_override": {
-            "MaaPetit_TreeChopping": {
-              "custom_action_param": {
-                "path_tile": "custom"
-              }
-            }
-          }
-        }
-      ]
-    },
-    "TreeChopping_PathTileCustomHsv": {
-      "type": "input",
-      "label": "$option.TreeChopping_PathTileCustomHsv.label",
-      "description": "$option.TreeChopping_CustomHsv.description",
-      "inputs": [
-        {
-          "name": "hsv",
-          "label": "$option.TreeChopping_CustomHsv.input.hsv.label",
-          "default": "20-122, 6-74, 78-230",
-          "placeholder": "20-122, 6-74, 78-230",
-          "verify": "^\\s*\\d{1,3}\\s*-\\s*\\d{1,3}\\s*,\\s*\\d{1,3}\\s*-\\s*\\d{1,3}\\s*,\\s*\\d{1,3}\\s*-\\s*\\d{1,3}(\\s*;\\s*\\d{1,3}\\s*-\\s*\\d{1,3}\\s*,\\s*\\d{1,3}\\s*-\\s*\\d{1,3}\\s*,\\s*\\d{1,3}\\s*-\\s*\\d{1,3})*\\s*$",
-          "pattern_msg": "$option.TreeChopping_CustomHsv.pattern_msg"
-        }
-      ],
-      "pipeline_override": {
-        "MaaPetit_TreeChopping": {
-          "custom_action_param": {
-            "custom_path_hsv": "{hsv}"
-          }
-        }
-      }
-    },
-    "TreeChopping_ChopTile": {
-      "type": "select",
-      "label": "$option.TreeChopping_ChopTile.label",
-      "description": "$option.TreeChopping_ChopTile.description",
-      "default_case": "tan_square",
-      "cases": [
-        {
-          "name": "tan_square",
-          "label": "$option.TreeChopping_ChopTile.case.tan_square",
-          "icon": "resource/icons/tree_chopping/tan_square.png",
-          "pipeline_override": {
-            "MaaPetit_TreeChopping": {
-              "custom_action_param": {
-                "chop_tile": "tan_square"
-              }
-            }
-          }
-        },
-        {
-          "name": "custom",
-          "label": "$option.TreeChopping_Tile.case.custom",
-          "option": [
-            "TreeChopping_ChopTileCustomHsv"
-          ],
-          "pipeline_override": {
-            "MaaPetit_TreeChopping": {
-              "custom_action_param": {
-                "chop_tile": "custom"
-              }
-            }
-          }
-        }
-      ]
-    },
-    "TreeChopping_ChopTileCustomHsv": {
-      "type": "input",
-      "label": "$option.TreeChopping_ChopTileCustomHsv.label",
-      "description": "$option.TreeChopping_CustomHsv.description",
-      "inputs": [
-        {
-          "name": "hsv",
-          "label": "$option.TreeChopping_CustomHsv.input.hsv.label",
-          "default": "15-25, 105-232, 88-238",
-          "placeholder": "15-25, 105-232, 88-238",
-          "verify": "^\\s*\\d{1,3}\\s*-\\s*\\d{1,3}\\s*,\\s*\\d{1,3}\\s*-\\s*\\d{1,3}\\s*,\\s*\\d{1,3}\\s*-\\s*\\d{1,3}(\\s*;\\s*\\d{1,3}\\s*-\\s*\\d{1,3}\\s*,\\s*\\d{1,3}\\s*-\\s*\\d{1,3}\\s*,\\s*\\d{1,3}\\s*-\\s*\\d{1,3})*\\s*$",
-          "pattern_msg": "$option.TreeChopping_CustomHsv.pattern_msg"
-        }
-      ],
-      "pipeline_override": {
-        "MaaPetit_TreeChopping": {
-          "custom_action_param": {
-            "custom_chop_hsv": "{hsv}"
-          }
-        }
-      }
-    },
     "TreeChopping_ChopHold": {
       "type": "input",
       "label": "$option.TreeChopping_ChopHold.label",
@@ -222,36 +80,6 @@
           }
         }
       }
-    },
-    "TreeChopping_LineDetector": {
-      "type": "select",
-      "label": "$option.TreeChopping_LineDetector.label",
-      "description": "$option.TreeChopping_LineDetector.description",
-      "default_case": "ai",
-      "cases": [
-        {
-          "name": "cv",
-          "label": "$option.TreeChopping_LineDetector.case.cv",
-          "pipeline_override": {
-            "MaaPetit_TreeChopping": {
-              "custom_action_param": {
-                "line_detector": "cv"
-              }
-            }
-          }
-        },
-        {
-          "name": "ai",
-          "label": "$option.TreeChopping_LineDetector.case.ai",
-          "pipeline_override": {
-            "MaaPetit_TreeChopping": {
-              "custom_action_param": {
-                "line_detector": "ai"
-              }
-            }
-          }
-        }
-      ]
     },
     "TreeChopping_SunHours": {
       "type": "input",
@@ -522,36 +350,6 @@
           }
         }
       }
-    },
-    "TreeChopping_BlindAutoEat": {
-      "type": "switch",
-      "label": "$option.Fishing_AutoEat.label",
-      "description": "$option.TreeChopping_Blind.eat_description",
-      "default_case": "Yes",
-      "cases": [
-        {
-          "name": "Yes",
-          "label": "$option.common.on_recommended",
-          "pipeline_override": {
-            "MaaPetit_TreeChopping": {
-              "custom_action_param": {
-                "blind_auto_eat": true
-              }
-            }
-          }
-        },
-        {
-          "name": "No",
-          "label": "$option.common.off",
-          "pipeline_override": {
-            "MaaPetit_TreeChopping": {
-              "custom_action_param": {
-                "blind_auto_eat": false
-              }
-            }
-          }
-        }
-      ]
     },
     "TreeChopping_OrchardCode": {
       "type": "input",

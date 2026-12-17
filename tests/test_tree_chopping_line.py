@@ -911,7 +911,7 @@ class SunHoursOptionTests(unittest.TestCase):
         cases = {c["name"]: c for c in task_cfg["option"]["TreeChopping_Route"]["cases"]}
         self.assertEqual(
             cases["line"]["option"],
-            ["TreeChopping_LineDetector", "TreeChopping_SunHours", "TreeChopping_ChopHold", "TreeChopping_AutoEat"],
+            ["TreeChopping_SunHours", "TreeChopping_ChopHold", "TreeChopping_AutoEat"],
         )
         opt = task_cfg["option"]["TreeChopping_SunHours"]
         defaults = [(i["name"], i["default"]) for i in opt["inputs"]]
@@ -929,28 +929,19 @@ class SunHoursOptionTests(unittest.TestCase):
 
 
 class AiLineDetectorOptionTests(unittest.TestCase):
-    def test_line_detector_option_and_i18n_wiring(self) -> None:
+    def test_line_detector_defaults_to_ai_without_ui_toggle(self) -> None:
         import json
         from pathlib import Path
 
         root = Path(__file__).resolve().parents[1]
         task_cfg = json.loads((root / "tasks" / "TreeChopping.json").read_text(encoding="utf-8"))
-        opt = task_cfg["option"]["TreeChopping_LineDetector"]
-        self.assertEqual(opt["type"], "select")
-        self.assertEqual(opt["default_case"], "ai")
-        cases = {c["name"]: c for c in opt["cases"]}
-        self.assertEqual(
-            cases["cv"]["pipeline_override"]["MaaPetit_TreeChopping"]["custom_action_param"],
-            {"line_detector": "cv"},
-        )
-        self.assertEqual(
-            cases["ai"]["pipeline_override"]["MaaPetit_TreeChopping"]["custom_action_param"],
-            {"line_detector": "ai"},
-        )
-        for lang in ("zh_cn", "en_us"):
+        self.assertNotIn("TreeChopping_LineDetector", task_cfg["option"])
+        common = json.loads((root / "resource" / "pipeline" / "common.json").read_text(encoding="utf-8-sig"))
+        self.assertEqual(common["MaaPetit_TreeChopping"]["custom_action_param"]["line_detector"], "ai")
+        for lang in ("zh_cn", "en_us", "vi_vn"):
             i18n = json.loads((root / "resource" / "i18n" / f"{lang}.json").read_text(encoding="utf-8"))
             for key in ("label", "description", "case.cv", "case.ai"):
-                self.assertIn(f"option.TreeChopping_LineDetector.{key}", i18n)
+                self.assertNotIn(f"option.TreeChopping_LineDetector.{key}", i18n)
 
     def test_ai_line_segmenter_isolated_from_cv_cache_and_resets_cleanly(self) -> None:
         from maapetit.agent.inland_ai import InlandSegResult

@@ -199,22 +199,31 @@ describe('restoring saved tree routes', () => {
     expect(params().orchard_code).toBeUndefined();
   });
 
-  it.each([undefined, false, true])('keeps the displayed and executed blind auto-eat setting in sync: %s', (saved) => {
+  it.each([undefined, false, true])('shares TreeChopping_AutoEat on the blind route: %s', (saved) => {
     const values: SelectedTask['optionValues'] = {
       TreeChopping_Route: { type: 'select', caseName: 'blind' },
-      TreeChopping_AutoEat: { type: 'switch', value: false },
     };
-    if (saved !== undefined) values.TreeChopping_BlindAutoEat = { type: 'switch', value: saved };
+    if (saved !== undefined) values.TreeChopping_AutoEat = { type: 'switch', value: saved };
     const optionValues = initializeAllOptionValues(tree.task[0].option, tree.option, values);
-    expect(optionValues.TreeChopping_BlindAutoEat).toEqual({ type: 'switch', value: saved ?? true });
-    expect(optionValues.TreeChopping_AutoEat).toEqual({ type: 'switch', value: false });
+    expect(optionValues.TreeChopping_AutoEat).toEqual({ type: 'switch', value: saved ?? true });
     expect(optionValues.TreeChopping_SunHours).toBeUndefined();
     const task = { id: 'tree', taskName: 'tree_chopping', enabled: true, expanded: false, optionValues };
     const overrides = JSON.parse(generateTaskPipelineOverride(task, project, 'petit_windows', 'default'));
     const params = overrides.at(-1).MaaPetit_TreeChopping.custom_action_param;
     expect(params.route_style).toBe('blind');
-    expect(params.blind_auto_eat).toBe(saved ?? true);
-    expect(params.auto_eat).toBeUndefined();
+    expect(params.auto_eat).toBe(saved ?? true);
+  });
+
+  it('falls back to line when a saved config references removed tiles or legacy options', () => {
+    const sanitized = sanitizeOptionValues({
+      TreeChopping_Route: { type: 'select', caseName: 'tiles' },
+      TreeChopping_LineDetector: { type: 'select', caseName: 'cv' },
+      TreeChopping_BlindAutoEat: { type: 'switch', value: false },
+    }, tree.option);
+    const optionValues = initializeAllOptionValues(tree.task[0].option, tree.option, sanitized);
+    expect(optionValues.TreeChopping_Route).toEqual({ type: 'select', caseName: 'line' });
+    expect(optionValues.TreeChopping_LineDetector).toBeUndefined();
+    expect(optionValues.TreeChopping_BlindAutoEat).toBeUndefined();
   });
 
   it('expands saved child choices and stops at cycles', () => {

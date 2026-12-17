@@ -159,8 +159,7 @@ The task stops when it reaches the end of the line, when the game reports multip
 
 | Option | Default | Description |
 | --- | --- | --- |
-| **Route Layout** | `Tilled Soil Road + Green Field Line (Recommended)` | The default follows a white line. Use the blind route for regular rows or map selection for level orchards without guide tiles. Colored tiles are a legacy option. |
-| **White-Line Detector** | `AI Enhanced (Default)` | Combines the AI white-line model shared with Pond Auto-Fishing with a dedicated AI chop-point segmentation model for sand tiles, staying reliable across dusk, night, and tree shade without relying on daylight hours. You can switch back to **Classic Vision**; falls back to classic vision automatically if a model is unavailable. |
+| **Route Layout** | `Tilled Soil Road + Green Field Line (Recommended)` | Follows a white line with built-in AI-enhanced segmentation for both the white line and sand chop tiles (automatically falls back to classic vision if a model is unavailable). Use the blind route for regular rows or map selection for level orchards without guide tiles. |
 | **In-game Daylight (Sunrise / Sunset)** | `07:00` / `16:00` | The sunrise and sunset set in the game's Weather Clock → Daylight, in server time. Keep the default if you never changed it; see [Setting the Daylight Hours](#setting-the-daylight-hours). |
 | **Swing Hold Time (s)** | `3.5` | Seconds the attack button is held at each tree, about one swing per 0.95 s, so 3.5 s gives 4 swings. Raise it if pickup starts before the tree falls; lower it if the axe keeps swinging after the tree is down. Accepts 1 to 15. |
 | **Auto-Eat Food at 0 Stamina** | `On` | Presses `Z` to eat quick-bar food when out of stamina, then finishes the remaining swing time; stops safely when no food is left. |
