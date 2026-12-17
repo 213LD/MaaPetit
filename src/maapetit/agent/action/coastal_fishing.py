@@ -4432,6 +4432,7 @@ class CoastalFishingAction(CustomAction):
                                         pre_aim_frame=pre_aim_frame,
                                         target=best_fish,
                                         extra_meta=aim_extra_meta,
+                                        collect_out_of_range=True,
                                     )
                                 if isinstance(loop_outcome, _AimCancelled):
                                     aim_cancels += 1

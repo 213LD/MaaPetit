@@ -619,6 +619,43 @@ class TestStructuredTelemetry(unittest.TestCase):
         self.assertTrue(uploaded[-2][1]["priority"])
         self.assertEqual(uploaded[-1][0], "inland_startup")
 
+    def test_coastal_range_miss_keeps_pre_aim_target_and_observed_reticle_separate(self) -> None:
+        from unittest.mock import Mock
+
+        from maapetit.agent.coastal_samples import submit_aim_samples
+        from maapetit.agent.coastal_vision import AimResult, FishShadow
+
+        sampler = Mock()
+        pre = np.zeros((72, 128, 3), dtype=np.uint8)
+        miss = np.full_like(pre, 50)
+        after_cancel = np.full_like(pre, 100)
+        target = FishShadow(100, 25, 60, 81.5, (95, 22, 10, 6), 40, source="ai_fish")
+        result = AimResult(
+            "cancelled", after_cancel, cancel_reason="out_of_range",
+            miss_frame=miss, miss_xy=(92, 32), target_box=(106, 28, 10, 6),
+        )
+
+        submit_aim_samples(sampler, result, pre_aim_frame=pre, target=target)
+        sampler.submit.assert_not_called()
+        submit_aim_samples(sampler, result, pre_aim_frame=pre, target=target, collect_out_of_range=True)
+        before, during = sampler.submit.call_args_list
+        for sample in (before, during):
+            self.assertEqual(sample.args[1], "reticle_miss")
+            self.assertEqual(sample.kwargs["meta"]["cancel_reason"], "out_of_range")
+        self.assertIs(before.args[0], pre)
+        self.assertEqual(before.kwargs["meta"]["frame_kind"], "pre_aim")
+        self.assertEqual(before.kwargs["meta"]["box"], list(target.box))
+        self.assertEqual(before.kwargs["meta"]["ai_conf"], 0.815)
+        self.assertIs(during.args[0], miss)
+        self.assertEqual(during.kwargs["meta"]["reticle"], {"state": "miss", "xy": [92, 32]})
+
+        # A missing reticle observation must not substitute a post-cancel frame.
+        sampler.reset_mock()
+        result = AimResult("cancelled", after_cancel, cancel_reason="out_of_range")
+        submit_aim_samples(sampler, result, pre_aim_frame=pre, target=target, collect_out_of_range=True)
+        sampler.submit.assert_called_once()
+        self.assertIs(sampler.submit.call_args.args[0], pre)
+
     def test_submit_aim_samples_captures_all_reticle_states_and_metadata(self) -> None:
         import numpy as np
         from maapetit.agent import coastal_samples as cs
