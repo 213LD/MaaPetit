@@ -465,9 +465,6 @@ def _hold_chop_exact_wallclock(
         held_wall = time.perf_counter() - t_start
         if not low_stamina:
             break
-        if recoveries >= tc.MAX_EAT_ATTEMPTS:
-            runtime.log("挥斧时检测到体力耗尽且无法继续恢复，自动砍树安全停止。")
-            return ("stamina_exhausted", food_added)
         recoveries += 1
         ok_eat, eaten_now, after_eat = _ensure_stamina(
             runtime,
@@ -475,6 +472,7 @@ def _hold_chop_exact_wallclock(
             vision,
             food_vision,
             runtime.capture(),
+            attempts=recoveries - 1,
             auto_eat=auto_eat,
             force_eat=True,
             dialogue_detector=dialogue_detector,
