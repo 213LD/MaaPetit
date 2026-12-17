@@ -657,6 +657,7 @@ def test_low_stamina_requires_two_readings_and_a_verified_refill_before_swing():
         c.opts = config(auto_eat=True)
         c.hud, c.food, c.vision, c.dialogue = MagicMock(), MagicMock(), MagicMock(), MagicMock()
         c.food.inspect_resident.return_value = FoodStatus(True, False, True)
+        c.food.metrics.summary.return_value = {}
         c.energy = MagicMock(side_effect=feed)
         return c
     with patch.object(action.controls, "ensure_stamina", return_value=(True, 1, None)) as eat:
@@ -790,7 +791,7 @@ def test_selected_tree_round_trip_counts_only_new_wood_then_skips_on_restart(tmp
         return keys.count("interact") == keys.count("primary_action")
 
     c.prompt = prompt
-    monkeypatch.setattr(action, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(action, "task_time", SimpleNamespace(monotonic=lambda: now))
     monkeypatch.setattr(action, "ensure_axe_equipped", lambda *a: True)
     monkeypatch.setattr(action.controls, "ensure_walk_mode", lambda *a: None)
     assert c.execute()

@@ -46,7 +46,7 @@ def test_blind_chop_and_stop():
     with patch.object(tc, 'ensure_axe_equipped', return_value=True), patch.object(tc, '_ensure_walk_mode'), \
             patch.object(tc, '_hold_binding_timed') as pulse, patch.object(tc, '_has_vitality_exhausted_toast', return_value=False), \
             patch.object(tc, '_execute_chop_and_pickup', side_effect=[('ok', 0, 'east'), ('no_stamina', 0, 'west')]) as chop:
-        assert not run_blind_tree_route(rt, BlindLayout(rows=1, columns=3, chop_hold_s=3.2))
+        assert run_blind_tree_route(rt, BlindLayout(rows=1, columns=3, chop_hold_s=3.2))
         assert [c.kwargs['forced_tree_dir'] for c in chop.call_args_list] == ['east', 'west']
         assert chop.call_args.kwargs['face_seconds'] == 0.02
         assert chop.call_args.kwargs['face_wait_s'] == 0.5

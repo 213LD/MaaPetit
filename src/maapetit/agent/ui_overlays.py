@@ -1,0 +1,1092 @@
+"""Game-wide overlay guards and safe, named popup recovery."""
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
+import re
+import unicodedata
+from typing import TYPE_CHECKING, Literal
+
+import cv2
+import numpy as np
+
+from maapetit.agent.daily.runtime import FULL_ROI, OCRHit
+from maapetit.agent.fish_rarity import normalize_english_ocr_text
+from maapetit.agent.game_view import panel_roi
+from maapetit.agent.img_types import Frame
+from maapetit.agent.navigation import map_session
+
+if TYPE_CHECKING:
+    from maapetit.agent.daily.runtime import Runtime
+    from maapetit.agent.protocols import RuntimeProtocol
+    from maapetit.agent.stamina.vision import OCRHitLike
+
+
+_ENGLISH_OVERLAY_PROMPT_RE = re.compile(r"\b(?:click|tap) anywhere to (?:close|continue|claim|collect)\b")
+_ENGLISH_OVERLAY_FORBID_RE = re.compile(
+    r"\b(?:buy|purchase|renew|pay|payment|top up|subscribe|log out|logout|sign out|"
+    r"(?:exit|quit)(?: the)? game)\b"
+)
+_ENGLISH_REWARD_TITLES = ("items obtained", "obtained items", "rewards obtained", "rewards received")
+MULTIPLAYER_VITALITY_EXHAUSTED_KEYWORDS = ("联机生机值已耗尽",)
+NO_STAMINA_KEYWORDS = ("没有力气时无法使用工具", "out of strength")
+_PASS_TRADITIONAL = str.maketrans(
+    "種贈禮點擊處領獎勵購買續費儲值離開遊戲兌換刪棄賣過獲該確認",
+    "种赠礼点击处领奖励购买续费充值离开游戏兑换删弃卖过获该确认",
+)
+_PASS_VI_FORBIDDEN = re.compile(
+    r"\b(?:mua|gia hạn|thanh toán|nạp|hủy|huỷ|tiêu hao|đổi|bán|thoát|xóa|xoá|bỏ qua)\b"
+)
+_PASS_EN_TITLES = {
+    "planetnurturingpassdailyreward", "planetnurturingpassdailyrewards",
+    "seasonpassdailygift", "seasonpassdailyrewards",
+}
+_PASS_EN_PROMPT = re.compile(r"(?:click|tap) anywhere to (?:claim|collect)(?: rewards?)?")
+_PASS_VI_PROMPT = "nhan vao cho bat ky de nhan thuong".split()
+_PASS_VI_TITLE = re.compile(
+    r"phuc(?: [a-z]+){0,2} ngay the thang(?: [a-z]+)? sao"
+    r"|qua(?: [a-z]+)? ngay the mua"
+)
+_DAILY_CARD_MAX_CLICKS = 2
+_DAILY_CARD_TITLES = (
+    "种星月卡每日福利",
+    "月卡每日福利",
+    "每日月卡福利",
+    "季卡每日赠礼",
+    "每日福利领取",
+)
+_DAILY_CARD_PROMPTS = (
+    "点击任意处领取奖励",
+    "点击任意位置领取奖励",
+    "点击任意区域领取奖励",
+    "点击空白处领取奖励",
+    "点击屏幕领取奖励",
+    "点击任意处领取",
+    "点击任意位置领取",
+    "点击任意区域领取",
+    "点击空白处领取",
+    "点击屏幕领取",
+    "点击领取奖励",
+    "领取今日奖励",
+)
+_REWARD_CONTINUE_PROMPTS = (
+    "点击屏幕继续",
+    "点击空白处继续",
+    "点击任意位置继续",
+    "点击任意处继续",
+    "点击任意区域继续",
+    "点击继续",
+)
+BLOCKING_OVERLAY_PROMPT_KEYWORDS = _DAILY_CARD_PROMPTS + _REWARD_CONTINUE_PROMPTS
+BLOCKING_MONTHLY_CARD_CLAIM_KEYWORDS = _DAILY_CARD_TITLES + _DAILY_CARD_PROMPTS
+BLOCKING_PURCHASE_FORBID_KEYWORDS = ("购买", "充值", "支付")
+BLOCKING_OVERLAY_FORBID_KEYWORDS = ("购买", "续费", "充值", "支付", "前往", "退出游戏", "确定退出")
+BLOCKING_EXIT_FORBID_KEYWORDS = ("退出游戏", "确定退出")
+FRIEND_SUMMARY_KEYWORDS = ("好友互动总结", "难忘的互动记录", "更多卫星待解锁")
+PHONE_MENU_APP_KEYWORDS = (
+    "奇物商城",
+    "星海唤舟",
+    "活动中心",
+    "络米足迹",
+    "万象收藏",
+    "友呼",
+    "星湾",
+    "问田",
+    "星订单",
+    "备忘录",
+    "小街角",
+)
+QUICK_FOOD_PANEL_KEYWORDS = ("力气耗尽时可依次食用",)
+# Feature-guide dialogs (e.g. 「什么是「印象灯塔」？」) end in a single safe acknowledgement pill.
+# Matched as a whole OCR line (never as a substring) so ordinary body text can never trigger it.
+GUIDE_CONFIRM_BUTTON_KEYWORDS = (
+    "学会了",
+    "知道了",
+    "我知道了",
+    "明白了",
+    "好的",
+    "gotit",
+)
+# Any of these next to an acknowledgement pill means the dialog is not a read-only guide.
+GUIDE_CONFIRM_FORBID_KEYWORDS = (
+    "购买", "续费", "充值", "支付", "前往", "退出游戏", "确定退出",
+    "取消", "消耗", "分解", "删除", "放弃",
+)
+
+CENTER_TOAST_ROI = (260, 110, 760, 250)
+BLOCKING_PROMPT_ROI = (300, 540, 680, 175)
+BLOCKING_MODAL_ROI = (200, 90, 880, 480)
+BLOCKING_DISMISS_POINT = (640, 675)
+# Avoid item icons in the middle of the daily card and its reward grid.
+REWARD_BLANK_POINT = (160, 540)
+_ITEM_OWNED_ROI = (740, 210, 220, 150)
+_ITEM_DETAIL_MAX_CLICKS = 2
+FRIEND_SUMMARY_TITLE_ROI = (190, 80, 450, 155)
+FRIEND_SUMMARY_CLOSE_ROI = (1024, 78, 72, 130)
+FRIEND_SUMMARY_CLOSE_POINT = (1062, 123)
+FRIENDSHIP_STARS_ROI = (530, 120, 220, 136)
+FRIENDSHIP_TITLE_ROI = (386, 309, 508, 104)
+FRIENDSHIP_PROMPT_ROI = (365, 550, 550, 148)
+# Centered feature-guide acknowledgement pill (1280x720): measured at x 535..746, y 565..615.
+GUIDE_CONFIRM_ROI = (440, 500, 400, 160)
+GUIDE_CONFIRM_BUTTON_POINT = (640, 590)
+MAX_EAT_ATTEMPTS = 2
+
+
+def has_no_stamina_toast(runtime: RuntimeProtocol, frame: Frame) -> bool:
+    return runtime.find_text(NO_STAMINA_KEYWORDS, roi=CENTER_TOAST_ROI, frame=frame, ignore_case=True) is not None
+
+
+
+# Top-right incoming friend call cream capsule ROI (1280x720 normalized).
+INCOMING_CALL_CAPSULE_ROI: tuple[int, int, int, int] = (884, 120, 353, 82)
+
+
+def detect_incoming_call_popup(bgr: Frame) -> tuple[int, int] | None:
+    """Detect the top-right incoming friend-call popup and return its 1280x720 red hang-up center."""
+    if bgr.ndim != 3 or bgr.size == 0 or bgr.shape[2] < 3:
+        return None
+    fh, fw = bgr.shape[:2]
+    if fh < 120 or fw < 160:
+        return None
+    rx, ry, rw, rh = INCOMING_CALL_CAPSULE_ROI
+    if fh == 720 and fw == 1280:
+        cap_bgr = bgr[ry : ry + rh, rx : rx + rw]
+    else:
+        sx = fw / 1280.0
+        sy = fh / 720.0
+        x0 = max(0, min(fw - 1, int(round(rx * sx))))
+        y0 = max(0, min(fh - 1, int(round(ry * sy))))
+        x1 = max(x0 + 1, min(fw, int(round((rx + rw) * sx))))
+        y1 = max(y0 + 1, min(fh, int(round((ry + rh) * sy))))
+        cap_bgr = cv2.resize(bgr[y0:y1, x0:x1], (rw, rh), interpolation=cv2.INTER_AREA)
+
+    hsv = cv2.cvtColor(cap_bgr, cv2.COLOR_BGR2HSV)
+    cream_ratio = float(np.mean((hsv[:, :, 1] <= 48) & (hsv[:, :, 2] >= 205)))
+    if cream_ratio < 0.35:
+        return None
+
+    # Red hang-up button window (1120, 134, 52, 52) -> capsule-relative (236:288, 14:66)
+    rr = hsv[14:66, 236:288]
+    red_mask = ((rr[:, :, 0] <= 12) | (rr[:, :, 0] >= 172)) & (rr[:, :, 1] >= 115) & (rr[:, :, 2] >= 175)
+    red_px = int(np.count_nonzero(red_mask))
+    if not (400 <= red_px <= 1600):
+        return None
+
+    # Green answer button window (1178, 134, 52, 52) -> capsule-relative (294:346, 14:66)
+    gg = hsv[14:66, 294:346]
+    green_mask = (gg[:, :, 0] >= 28) & (gg[:, :, 0] <= 58) & (gg[:, :, 1] >= 115) & (gg[:, :, 2] >= 130)
+    green_px = int(np.count_nonzero(green_mask))
+    if not (380 <= green_px <= 1600):
+        return None
+
+    rys, rxs = np.nonzero(red_mask)
+    gys, gxs = np.nonzero(green_mask)
+    rcx = 1120.0 + float(rxs.mean())
+    rcy = 134.0 + float(rys.mean())
+    gcx = 1178.0 + float(gxs.mean())
+    gcy = 134.0 + float(gys.mean())
+    if not (42.0 <= (gcx - rcx) <= 72.0 and abs(gcy - rcy) <= 10.0):
+        return None
+    return (int(round(rcx)), int(round(rcy)))
+
+
+def locate_friend_summary_close_button(bgr: Frame) -> tuple[int, int] | None:
+    """Locate the top-right dark-disc white `X` close button of the friend summary modal in 1280x720."""
+    if bgr.ndim != 3 or bgr.size == 0 or bgr.shape[2] < 3:
+        return None
+    fh, fw = bgr.shape[:2]
+    if fh < 120 or fw < 160:
+        return None
+    rx, ry, rw, rh = FRIEND_SUMMARY_CLOSE_ROI
+    if fh == 720 and fw == 1280:
+        sub = bgr[ry : ry + rh, rx : rx + rw]
+    else:
+        sx = fw / 1280.0
+        sy = fh / 720.0
+        x0 = max(0, min(fw - 1, int(round(rx * sx))))
+        y0 = max(0, min(fh - 1, int(round(ry * sy))))
+        x1 = max(x0 + 1, min(fw, int(round((rx + rw) * sx))))
+        y1 = max(y0 + 1, min(fh, int(round((ry + rh) * sy))))
+        interp = cv2.INTER_AREA if (x1 - x0 >= rw and y1 - y0 >= rh) else cv2.INTER_LINEAR
+        sub = cv2.resize(bgr[y0:y1, x0:x1], (rw, rh), interpolation=interp)
+
+    hsv = cv2.cvtColor(sub, cv2.COLOR_BGR2HSV)
+    white_mask = ((hsv[:, :, 1] <= 85) & (hsv[:, :, 2] >= 155)).astype(np.uint8)
+    num_lbl, labels, stats, centroids = cv2.connectedComponentsWithStats(white_mask)
+    if num_lbl <= 1:
+        return None
+    gy, gx = np.indices((rh, rw))
+    best: tuple[float, int, int] | None = None
+    for idx in range(1, num_lbl):
+        _, _, w, h, area = (int(v) for v in stats[idx])
+        if not (10 <= w <= 38 and 10 <= h <= 38 and 60 <= area <= 850):
+            continue
+        aspect = w / float(max(1, h))
+        if not (0.58 <= aspect <= 1.72):
+            continue
+        cx, cy = float(centroids[idx][0]), float(centroids[idx][1])
+        span = max(w, h)
+        r_in = max(7.5, span * 0.52)
+        r_out = max(r_in + 3.5, span * 0.78)
+        if cx - r_out < -2 or cx + r_out > rw + 2 or cy - r_out < -2 or cy + r_out > rh + 2:
+            continue
+        dist = np.hypot(gx - cx, gy - cy)
+        ring = (dist >= r_in) & (dist <= r_out)
+        if int(np.count_nonzero(ring)) < 40:
+            continue
+        ring_v = hsv[:, :, 2][ring]
+        ring_med = float(np.median(ring_v))
+        ring_p75 = float(np.percentile(ring_v, 75))
+        glyph_med = float(np.median(hsv[:, :, 2][labels == idx]))
+        if ring_med > 120.0 or ring_p75 > 138.0 or (glyph_med - ring_med) < 75.0:
+            continue
+        score = glyph_med - ring_med
+        if best is None or score > best[0]:
+            best = (score, int(round(rx + cx)), int(round(ry + cy)))
+    return (best[1], best[2]) if best is not None else None
+
+
+def detect_friend_summary_popup(bgr: Frame) -> tuple[int, int] | None:
+    """Fast (<0.15ms, zero-OCR) visual detector for the 「好友互动总结」 modal; returns 1280x720 close-button XY."""
+    if bgr.ndim != 3 or bgr.size == 0 or bgr.shape[2] < 3:
+        return None
+    fh, fw = bgr.shape[:2]
+    if fh < 120 or fw < 160:
+        return None
+
+    def _crop_norm(rx: int, ry: int, rw: int, rh: int, *, step: int = 4) -> Frame:
+        if fh == 720 and fw == 1280:
+            return bgr[ry : ry + rh : step, rx : rx + rw : step]
+        sx = fw / 1280.0
+        sy = fh / 720.0
+        x0 = max(0, min(fw - 1, int(round(rx * sx))))
+        y0 = max(0, min(fh - 1, int(round(ry * sy))))
+        x1 = max(x0 + 1, min(fw, int(round((rx + rw) * sx))))
+        y1 = max(y0 + 1, min(fh, int(round((ry + rh) * sy))))
+        st_x = max(1, int(round(step * sx)))
+        st_y = max(1, int(round(step * sy)))
+        return bgr[y0:y1:st_y, x0:x1:st_x]
+
+    # 1. Right warm-cream summary card interior (safe across 16:9 and 16:10 vertical scaling).
+    card = _crop_norm(500, 245, 515, 250, step=4)
+    if card.size == 0:
+        return None
+    card_hsv = cv2.cvtColor(card, cv2.COLOR_BGR2HSV)
+    if float(np.mean((card_hsv[:, :, 1] <= 75) & (card_hsv[:, :, 2] >= 150))) < 0.62:
+        return None
+
+    # 2. Dark navy-blue book header band above the cream card.
+    hdr = _crop_norm(460, 125, 490, 65, step=3)
+    if hdr.size == 0:
+        return None
+    hb = hdr[:, :, 0].astype(np.int16)
+    hr = hdr[:, :, 2].astype(np.int16)
+    hdr_hsv = cv2.cvtColor(hdr, cv2.COLOR_BGR2HSV)
+    navy_hdr = (
+        (hb - hr >= 12)
+        & (hdr_hsv[:, :, 1] >= 60)
+        & (hdr_hsv[:, :, 2] >= 20)
+        & (hdr_hsv[:, :, 2] <= 170)
+    )
+    if float(np.mean(navy_hdr)) < 0.55:
+        return None
+
+    # 3. Right dark navy-blue book border bounding the cream card (rejects open right-side beach sand).
+    rb = _crop_norm(1056, 245, 38, 250, step=3)
+    if rb.size == 0:
+        return None
+    rbb = rb[:, :, 0].astype(np.int16)
+    rbr = rb[:, :, 2].astype(np.int16)
+    rb_v = np.maximum(np.maximum(rb[:, :, 0], rb[:, :, 1]), rb[:, :, 2])
+    if float(np.mean((rbb - rbr >= 10) & (rb_v >= 18) & (rb_v <= 190))) < 0.55:
+        return None
+
+    return locate_friend_summary_close_button(bgr)
+
+
+def is_map_overlay_frame(bgr: Frame) -> bool:
+    return map_session.is_map_overlay_frame(bgr)
+
+
+def _is_map_blocking(runtime: RuntimeProtocol, frame: Frame) -> bool:
+    """Return True when `frame` is the full-screen `M` world map overlay."""
+    return map_session.is_map_blocking(runtime, frame, overlay_fn=is_map_overlay_frame)
+
+
+def _normalize_guide_button_line(text: str) -> str:
+    """Strip OCR punctuation/space noise so an acknowledgement pill reads as one comparable token."""
+    return re.sub(r"[\s·・.,，。！!？?「」『』【】()（）\-—_~]", "", text).casefold()
+
+
+def _matches_guide_confirm_lines(texts: Iterable[str]) -> bool:
+    """Return True when a whole OCR line is a safe read-only acknowledgement pill label."""
+    lines = [t.strip() for t in texts if t.strip()]
+    if not lines:
+        return False
+    joined = "".join(lines)
+    if any(bad in joined for bad in GUIDE_CONFIRM_FORBID_KEYWORDS):
+        return False
+    return any(_normalize_guide_button_line(line) in GUIDE_CONFIRM_BUTTON_KEYWORDS for line in lines)
+
+
+def _matches_blocking_overlay_texts(texts: Iterable[str]) -> str | None:
+    """Return overlay kind ('monthly_card' | 'reward_overlay' | 'friend_summary' | 'phone_menu' | 'quick_food_panel' | 'guide_confirm') if OCR matches a safe AFK blocking popup."""
+    lines = [t.strip() for t in texts if t.strip()]
+    if not lines:
+        return None
+    joined = "".join(lines)
+    compact = "".join(joined.split())
+    if any(bad in compact for bad in BLOCKING_EXIT_FORBID_KEYWORDS):
+        return None
+    if any(kw in joined for kw in FRIEND_SUMMARY_KEYWORDS):
+        return "friend_summary"
+    if sum(1 for kw in PHONE_MENU_APP_KEYWORDS if kw in joined) >= 2:
+        return "phone_menu"
+    if any(kw in joined for kw in QUICK_FOOD_PANEL_KEYWORDS):
+        return "quick_food_panel"
+    if _matches_guide_confirm_lines(lines):
+        return "guide_confirm"
+    if any(bad in compact for bad in BLOCKING_PURCHASE_FORBID_KEYWORDS):
+        return None
+    # Explicit daily-claim cues (e.g. 种星月卡每日福利 / 点击空白处领取奖励) stay claimable
+    # even when a low-days renewal reminder ("续费"/"前往") also appears on the card.
+    if any(kw in compact for kw in BLOCKING_MONTHLY_CARD_CLAIM_KEYWORDS):
+        return "monthly_card"
+    if any(bad in compact for bad in BLOCKING_OVERLAY_FORBID_KEYWORDS):
+        return None
+    if any(kw in joined for kw in ("种星月卡", "每日福利")):
+        return "monthly_card"
+    if any(kw in joined for kw in BLOCKING_OVERLAY_PROMPT_KEYWORDS) or any(
+        kw in joined for kw in ("获得物品", "恭喜获得")
+    ):
+        return "reward_overlay"
+    english_lines = [normalize_english_ocr_text(line) for line in lines]
+    english = " ".join(english_lines)
+    if _ENGLISH_OVERLAY_FORBID_RE.search(english) or not _ENGLISH_OVERLAY_PROMPT_RE.search(english):
+        return None
+    if "planet nurturing pass" in english and "daily reward" in english:
+        return "monthly_card"
+    if any(title in english_lines for title in _ENGLISH_REWARD_TITLES):
+        return "reward_overlay"
+    return None
+
+
+def _has_friendship_completion_cue(frame: Frame) -> bool:
+    """Find the paired golden-yellow stars on the dimmed friendship completion overlay."""
+    if frame.ndim != 3 or frame.shape[:2] != (720, 1280) or frame.shape[2] < 3:
+        return False
+    x, y, w, h = FRIENDSHIP_STARS_ROI
+    hsv = cv2.cvtColor(frame[y:y + h, x:x + w], cv2.COLOR_BGR2HSV)
+    # Keep hue strictly inside golden yellow (<= 34) so sunlit yellow-green grass slopes
+    # (H≈36..44) never match, and require a dimmed modal surround behind the stars.
+    yellow = cv2.inRange(hsv, np.array((16, 140, 180), dtype=np.uint8), np.array((34, 255, 255), dtype=np.uint8))
+    if cv2.countNonZero(yellow) < 1800:
+        return False
+    bg_mask = yellow == 0
+    if not np.any(bg_mask) or float(np.median(hsv[:, :, 2][bg_mask])) > 135.0:
+        return False
+    _, _, components, _ = cv2.connectedComponentsWithStats(yellow)
+    return any(
+        72 <= width <= 170 and 40 <= height <= 106 and 1800 <= area <= 9000
+        for _, _, width, height, area in components[1:]
+    )
+
+
+def has_fishing_social_popup(frame: Frame) -> bool:
+    """Gate OCR for the two social popups that can cover the fishing HUD."""
+    return detect_friend_summary_popup(frame) is not None or _has_friendship_completion_cue(frame)
+
+
+def detect_guide_confirm_popup(bgr: Frame) -> tuple[int, int] | None:
+    """Fast (<0.3ms, zero-OCR) detector for a centered feature-guide dialog; returns its 1280x720 pill XY.
+
+    Only reports the bright cream acknowledgement pill sitting on a dimmed modal backdrop, so open
+    scenery, reeling water and ordinary HUD toasts never trigger the OCR pass. Callers must still
+    confirm the pill text through OCR before clicking anything.
+    """
+    if bgr.ndim != 3 or bgr.size == 0 or bgr.shape[2] < 3:
+        return None
+    fh, fw = bgr.shape[:2]
+    if fh < 120 or fw < 160:
+        return None
+
+    def _crop_norm(rx: int, ry: int, rw: int, rh: int) -> Frame:
+        if fh == 720 and fw == 1280:
+            return bgr[ry : ry + rh, rx : rx + rw]
+        sx = fw / 1280.0
+        sy = fh / 720.0
+        x0 = max(0, min(fw - 1, int(round(rx * sx))))
+        y0 = max(0, min(fh - 1, int(round(ry * sy))))
+        x1 = max(x0 + 1, min(fw, int(round((rx + rw) * sx))))
+        y1 = max(y0 + 1, min(fh, int(round((ry + rh) * sy))))
+        crop = bgr[y0:y1, x0:x1]
+        interp = cv2.INTER_AREA if (x1 - x0 >= rw and y1 - y0 >= rh) else cv2.INTER_LINEAR
+        return cv2.resize(crop, (rw, rh), interpolation=interp)
+
+    rx, ry, rw, rh = GUIDE_CONFIRM_ROI
+    win = _crop_norm(rx, ry, rw, rh)
+    if win.size == 0:
+        return None
+    win_hsv = cv2.cvtColor(win, cv2.COLOR_BGR2HSV)
+    cream = ((win_hsv[:, :, 1] <= 60) & (win_hsv[:, :, 2] >= 200)).astype(np.uint8)
+    num_lbl, _, stats, _ = cv2.connectedComponentsWithStats(cream)
+    if num_lbl <= 1:
+        return None
+
+    best: tuple[float, int, int] | None = None
+    for idx in range(1, num_lbl):
+        bx, by, bw, bh, area = (int(v) for v in stats[idx])
+        if not (140 <= bw <= 300 and 28 <= bh <= 80 and area >= 5000):
+            continue
+        aspect = bw / float(max(1, bh))
+        if not (2.2 <= aspect <= 7.0):
+            continue
+        cx = rx + bx + bw // 2
+        cy = ry + by + bh // 2
+        # The pill is horizontally centered; reject off-center bright panels.
+        if abs(cx - 640) > 70:
+            continue
+        # The pill interior must be uniformly bright (a flat capsule, not a bright scenery patch).
+        pill_v = win_hsv[by : by + bh, bx : bx + bw, 2]
+        if float(np.median(pill_v)) < 200.0:
+            continue
+        # Every side of the pill must be a dimmed modal backdrop, never bright open scenery.
+        px0, py0 = rx + bx, ry + by
+        px1, py1 = px0 + bw, py0 + bh
+        surrounds = (
+            _crop_norm(px0 - 110, py0, 90, bh),      # left
+            _crop_norm(px1 + 20, py0, 90, bh),       # right
+            _crop_norm(px0, py0 - 70, bw, 55),       # above
+            _crop_norm(px0, py1 + 15, bw, 55),       # below
+        )
+        dimmed = True
+        for band in surrounds:
+            if band.size == 0:
+                dimmed = False
+                break
+            if float(np.median(cv2.cvtColor(band, cv2.COLOR_BGR2HSV)[:, :, 2])) > 115.0:
+                dimmed = False
+                break
+        if not dimmed:
+            continue
+        score = float(area) * float(np.median(pill_v))
+        if best is None or score > best[0]:
+            best = (score, cx, cy)
+    return (best[1], best[2]) if best is not None else None
+
+
+def has_fishing_guide_popup(frame: Frame) -> bool:
+    """Gate OCR for the centered feature-guide dialogs that can cover the fishing HUD."""
+    return detect_guide_confirm_popup(frame) is not None
+
+
+def has_blocking_popup_cue(frame: Frame) -> bool:
+    """Zero-OCR gate for every popup kind that can cover the fishing HUD.
+
+    Used by the cast / bite-wait / reel loops to decide when the OCR-backed
+    `dismiss_blocking_popup(...)` pass is worth its cost.
+    """
+    return has_fishing_social_popup(frame) or has_fishing_guide_popup(frame)
+
+
+def _matches_friendship_completion(runtime: RuntimeProtocol, frame: Frame) -> bool:
+    def letters(roi: tuple[int, int, int, int]) -> str:
+        hits = runtime.ocr(roi=roi, frame=frame)
+        return re.sub(r"[^a-z]", "", "".join(hit.text for hit in hits).casefold())
+
+    title = letters(FRIENDSHIP_TITLE_ROI)
+    if not any(phrase in title for phrase in ("yourenowfriends", "youarenowfriends")):
+        return False
+    footer = letters(FRIENDSHIP_PROMPT_ROI)
+    return any(phrase in footer for phrase in ("clickanywheretoclose", "tapanywheretoclose"))
+
+
+def _dismiss_friendship_completion(runtime: RuntimeProtocol, frame: Frame, *, max_attempts: int) -> tuple[bool, Frame]:
+    """Click the confirmation's empty lower band and verify that its text has cleared."""
+    latest = frame
+    for attempt in range(max(1, max_attempts)):
+        if runtime.stopped:
+            break
+        runtime.click(*BLOCKING_DISMISS_POINT, hold_alt=attempt > 0, post_delay=0.75)
+        latest = runtime.capture()
+        if not _matches_friendship_completion(runtime, latest):
+            runtime.log("已关闭「成为好友」遮罩，继续自动钓鱼。", detail=True)
+            return True, latest
+    return False, latest
+
+
+def _find_guide_confirm_click_xy(hits: Sequence[OCRHitLike]) -> tuple[int, int] | None:
+    """Return the center of an acknowledgement pill OCR hit inside `BLOCKING_PROMPT_ROI`, if any."""
+    px0, py0, pw, ph = BLOCKING_PROMPT_ROI
+    for hit in hits:
+        text = hit.text.strip()
+        if not text:
+            continue
+        if _normalize_guide_button_line(text) not in GUIDE_CONFIRM_BUTTON_KEYWORDS:
+            continue
+        bx, by, bw, bh = hit.box
+        if bw <= 0 or bh <= 0:
+            continue
+        cx, cy = bx + bw // 2, by + bh // 2
+        if px0 <= cx <= (px0 + pw) and py0 <= cy <= (py0 + ph):
+            return (cx, cy)
+    return None
+
+
+def _default_friend_summary_close_xy(runtime: RuntimeProtocol) -> tuple[int, int]:
+    """Compute fallback 1280x720 close-button coordinates scaled for 16:9 / 16:10 viewports."""
+    raw_scale = runtime.capture_vertical_scale
+    scale = float(raw_scale) if raw_scale > 0 else 1.0
+    v = max(0.5, min(1.5, scale))
+    cx, cy = FRIEND_SUMMARY_CLOSE_POINT
+    return (cx, int(round(360 + (cy - 360) * v)))
+
+
+def _fishing_menu_kind(hits: Sequence[OCRHit]) -> str | None:
+    kind = _matches_blocking_overlay_texts(h.text for h in hits)
+    if kind == "phone_menu":
+        left = "".join(h.text for h in hits if h.box[0] < 560)
+        return kind if sum(kw in left for kw in PHONE_MENU_APP_KEYWORDS) >= 2 else None
+    return kind if kind == "quick_food_panel" else None
+
+
+def _dismiss_fishing_menu(runtime: RuntimeProtocol, kind: str, frame: Frame) -> tuple[bool, Frame]:
+    """Esc toggles the phone on an idle HUD. Never repeat it from a closing animation."""
+    def current_menu(img: Frame) -> str | None:
+        if _is_map_blocking(runtime, img):
+            return None
+        modal = runtime.ocr(roi=BLOCKING_MODAL_ROI, frame=img)
+        prompt = runtime.ocr(roi=BLOCKING_PROMPT_ROI, frame=img)
+        return _fishing_menu_kind([*modal, *prompt])
+
+    # An external menu may have been opened manually. Confirm it on fresh frames,
+    # without charging it to an automated food press.
+    from maapetit.agent.stamina import FoodBagGuard
+    guard = FoodBagGuard() if kind == "quick_food_panel" else None
+    live = frame
+    if guard:
+        guard.should_close(True, 0.0)
+    for _ in range(2 if guard else 1):
+        runtime.sleep(guard.POLL_S if guard else 0.25)
+        if runtime.stopped:
+            return False, live
+        live = runtime.capture()
+        if current_menu(live) != kind or runtime.stopped:
+            return False, live
+        if guard is None or guard.should_close(True, 0.0):
+            break
+    else:
+        return False, live
+    label = "手机菜单" if kind == "phone_menu" else "快捷食物/背包栏"
+    if not runtime.press_key("menu", post_delay=0.0):
+        runtime.log(f"{label}关闭按键发送失败。", detail=True)
+        return False, live
+    # FramePool can still return the pre-Esc frame after 600 ms. Observe only, even if
+    # the next frame looks like a different overlay. Never chain Esc in this pass.
+    absent = 0
+    for _ in range(7):
+        runtime.sleep(0.30)
+        if runtime.stopped:
+            return False, live
+        live = runtime.capture()
+        observed = current_menu(live)
+        absent = absent + 1 if observed is None else 0
+        if absent >= 2:
+            runtime.log(f"已按 Esc，连续两帧未见{label}，恢复钓鱼。", detail=True)
+            return True, live
+    runtime.log(f"按 Esc 后仍未确认{label}消失，本轮不再按键。", detail=True)
+    return False, live
+
+
+def dismiss_blocking_popup(
+    runtime: RuntimeProtocol,
+    frame: Frame | None = None,
+    *,
+    max_steps: int = 6,
+    defer_monthly_card_with_skip: bool = False,
+) -> tuple[bool, Frame]:
+    """Safely claim/dismiss daily-reset monthly card, item-reward, friend-summary, overeat, phone-menu, quick-food, or feature-guide popups.
+
+    Intended to be called only when the normal fishing HUD is missing/blocked or when a fast visual
+    popup detector triggers, so normal gameplay incurs 0 OCR cost.
+    """
+    from maapetit.agent.stamina import dismiss_overeat_confirm
+    from maapetit.agent.stamina.vision import VK_ESCAPE
+
+    curr = runtime.capture() if frame is None else frame
+
+    dismissed_any = False
+    friend_summary_attempts = 0
+    guide_attempts = 0
+    guide_hint_logged = False
+    steps_left = max(1, int(max_steps))
+    while steps_left > 0:
+        steps_left -= 1
+        if runtime.stopped:
+            break
+        if _is_map_blocking(runtime, curr):
+            runtime.log("检测到当前处于 M 大地图界面，跳过弹窗点击避免误点地图。", detail=True)
+            break
+
+        if _has_friendship_completion_cue(curr) and _matches_friendship_completion(runtime, curr):
+            closed, curr = _dismiss_friendship_completion(runtime, curr, max_attempts=min(steps_left + 1, 2))
+            if not closed:
+                break
+            dismissed_any = True
+            continue
+
+        visual_close_xy = detect_friend_summary_popup(curr)
+        kind: str | None = None
+        guide_click_xy: tuple[int, int] | None = None
+        if visual_close_xy is not None:
+            title_hits = runtime.ocr(roi=FRIEND_SUMMARY_TITLE_ROI, frame=curr)
+            title_texts = [h.text for h in title_hits]
+            kind = _matches_blocking_overlay_texts(title_texts)
+        if kind is None:
+            if dismiss_overeat_confirm(runtime, curr):
+                dismissed_any = True
+                curr = runtime.capture()
+                continue
+            prompt_hits = runtime.ocr(roi=BLOCKING_PROMPT_ROI, frame=curr)
+            prompt_texts = [h.text for h in prompt_hits]
+            modal_hits = runtime.ocr(roi=BLOCKING_MODAL_ROI, frame=curr)
+            modal_texts = [h.text for h in modal_hits]
+            kind = _matches_blocking_overlay_texts((*prompt_texts, *modal_texts))
+            if kind == "guide_confirm":
+                guide_click_xy = _find_guide_confirm_click_xy((*prompt_hits, *modal_hits))
+            if kind in ("phone_menu", "quick_food_panel"):
+                kind = _fishing_menu_kind([*modal_hits, *prompt_hits])
+        if kind is None:
+            # A pill was seen but no safe acknowledgement label was read: never click blindly.
+            if not guide_hint_logged and detect_guide_confirm_popup(curr) is not None:
+                guide_hint_logged = True
+                runtime.log("检测到疑似功能引导弹窗，但未识别到安全的确认按钮文字，暂不点击。", detail=True)
+            break
+
+        if kind == "guide_confirm":
+            target_xy = guide_click_xy if guide_click_xy is not None else GUIDE_CONFIRM_BUTTON_POINT
+            if guide_attempts == 0:
+                runtime.click(target_xy[0], target_xy[1], post_delay=0.60)
+            elif guide_attempts == 1:
+                runtime.click(target_xy[0], target_xy[1], post_delay=0.60, hold_alt=True)
+            else:
+                runtime.press_key(VK_ESCAPE, post_delay=0.60)
+            guide_attempts += 1
+            curr = runtime.capture()
+            # Only report a dismissal once the dialog is really gone, so callers keep retrying otherwise.
+            if _matches_guide_confirm_lines(
+                [h.text for h in runtime.ocr(roi=BLOCKING_PROMPT_ROI, frame=curr)]
+            ):
+                continue
+            dismissed_any = True
+            runtime.log("检测到功能引导弹窗遮挡画面，已自动点击确认按钮并继续挂机。", detail=True)
+            continue
+
+        if kind in ("phone_menu", "quick_food_panel"):
+            closed, curr = _dismiss_fishing_menu(runtime, kind, curr)
+            return dismissed_any or closed, curr
+
+        if kind == "friend_summary":
+            close_xy = visual_close_xy
+            if close_xy is None:
+                close_xy = locate_friend_summary_close_button(curr)
+            if close_xy is None:
+                close_xy = _default_friend_summary_close_xy(runtime)
+            if friend_summary_attempts == 0:
+                runtime.click(close_xy[0], close_xy[1], post_delay=0.55)
+            elif friend_summary_attempts == 1:
+                runtime.click(close_xy[0], close_xy[1], post_delay=0.55, hold_alt=True)
+            else:
+                runtime.press_key(VK_ESCAPE, post_delay=0.55)
+            friend_summary_attempts += 1
+            dismissed_any = True
+            runtime.log("检测到「好友互动总结」弹窗遮挡画面，已自动关闭并继续挂机。")
+            curr = runtime.capture()
+            continue
+
+        # A stacked guide is handled by the full-screen recovery loop, not by a blind click.
+        hits = runtime.ocr(roi=FULL_ROI, frame=curr)
+        budget = steps_left + 1
+        outcome = _dismiss_reward_layers_inner(
+            runtime, curr, hits, max_steps=budget, card_policy="strict" if defer_monthly_card_with_skip else "relaxed",
+        )
+        curr = outcome.frame
+        if outcome.cleared:
+            runtime.log("已点击侧边空白处并复核月卡/季卡或物品奖励弹窗。", detail=True)
+            return True, curr
+        if (
+            outcome.clicks > 0
+            and outcome.steps_used < budget
+            and not outcome.unsafe_or_stopped
+            and outcome.handoff_kind in ("guide_confirm", "friend_summary", "phone_menu", "quick_food_panel")
+        ):
+            dismissed_any = True
+            steps_left = budget - outcome.steps_used
+            continue
+        return False, curr
+    return (dismissed_any, curr)
+
+
+_OVERLAY_SKIP_BUTTONS = frozenset(("跳过", "skip"))
+# For click-to-dismiss overlays, use the OCR prompt itself as the click target rather
+# than guessing an unrelated blank coordinate.
+_UNKNOWN_OVERLAY_DISMISS_PROMPTS = frozenset(("点击空白处关闭",))
+_UNKNOWN_OVERLAY_ACTIONS = _OVERLAY_SKIP_BUTTONS | _UNKNOWN_OVERLAY_DISMISS_PROMPTS | {
+    "继续", "下一个", "下一步", "continue", "next",
+}
+_UNKNOWN_OVERLAY_FORBIDDEN = GUIDE_CONFIRM_FORBID_KEYWORDS + (
+    "付款", "付费", "抽卡", "抽奖", "兑换", "使用道具", "丢弃", "出售", "注销", "登出",
+)
+_UNKNOWN_OVERLAY_ENGLISH_FORBIDDEN_RE = re.compile(
+    r"\b(?:cancel|discard|delete|sell|redeem|consume|destroy|spend|gacha)\b"
+)
+
+
+def _overlay_label(text: str) -> str:
+    """Fold OCR gaps in a whole Skip label without joining other English words."""
+    label = normalize_english_ocr_text(text)
+    compact = label.replace(" ", "")
+    return compact if compact in _OVERLAY_SKIP_BUTTONS else label
+
+
+def _unknown_overlay_unsafe(labels: Sequence[str]) -> bool:
+    joined = " ".join(labels)
+    compact = joined.replace(" ", "")
+    return bool(
+        any(word in compact for word in _UNKNOWN_OVERLAY_FORBIDDEN)
+        or _ENGLISH_OVERLAY_FORBID_RE.search(joined)
+        or _UNKNOWN_OVERLAY_ENGLISH_FORBIDDEN_RE.search(joined)
+    )
+
+
+def _unknown_overlay_button_xy(
+    hits: Sequence[OCRHit], labels: Sequence[str], allowed: frozenset[str],
+) -> tuple[int, int] | None:
+    """Choose a single bounded button or dismiss prompt, never a substring in surrounding text."""
+    candidates: set[tuple[int, int]] = set()
+    for hit, label in zip(hits, labels):
+        if label not in allowed or hit.score < 0.70:
+            continue
+        x, y, w, h = hit.box
+        if 0 <= x < x + w <= 1280 and 380 <= y < y + h <= 720 and w <= 240 and h <= 80:
+            candidates.add((x + w // 2, y + h // 2))
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+
+def _card_titles(hits: Sequence[OCRHit], compact: Sequence[str]) -> set[str]:
+    x, y, w, h = BLOCKING_MODAL_ROI
+    return {
+        label.removeprefix("loomixco") for hit, label in zip(hits, compact)
+        if hit.score >= 0.70 and x <= hit.center[0] < x + w and y <= hit.center[1] < y + h
+    }
+
+
+def _can_claim_daily_card(hits: Sequence[OCRHit], labels: Sequence[str]) -> bool:
+    compact = [label.replace(" ", "") for label in labels]
+    titles = _card_titles(hits, compact)
+    titled = bool(titles.intersection(_DAILY_CARD_TITLES)) or {"种星月卡", "每日福利"} <= titles
+    # Only a time-left notice on a verified card can be ignored, never a renewal action.
+    checked = [
+        label for label, key in zip(labels, compact)
+        if not (titled and re.fullmatch(r"剩余[0-9]+天可?(?:前往)?续费", key))
+    ]
+    if _unknown_overlay_unsafe(checked):
+        return False
+    renewal_hint = len(checked) != len(labels)
+    english = " ".join(labels)
+    english_card = "planet nurturing pass" in english and "daily reward" in english
+    prompts = [
+        hit for hit, label, key in zip(hits, labels, compact)
+        if key in _DAILY_CARD_PROMPTS or (english_card and _ENGLISH_OVERLAY_PROMPT_RE.fullmatch(label))
+    ]
+    return _valid_claim_prompt(prompts) if prompts else titled and not renewal_hint
+
+
+def _valid_claim_prompt(prompts: Sequence[OCRHit]) -> bool:
+    if len(prompts) != 1:
+        return False
+    hit = prompts[0]
+    x, y, w, h = BLOCKING_PROMPT_ROI
+    bx, by, bw, bh = hit.box
+    return (
+        hit.score >= 0.70 and 0 < bw <= w and 0 < bh <= 80
+        and 0 <= bx < bx + bw <= 1280 and 0 <= by < by + bh <= 720
+        and x <= hit.center[0] < x + w and y <= hit.center[1] < y + h
+    )
+
+
+def _has_reward_item_detail(
+    hits: Sequence[OCRHit],
+    *,
+    roi: tuple[int, int, int, int] = _ITEM_OWNED_ROI,
+) -> bool:
+    """Only meaningful after a reward click. Never classify an inventory by 持有 alone."""
+    x, y, w, h = roi
+    return any(
+        re.fullmatch(r"持有[:：]?[0-9,，]*", "".join(hit.text.split()))
+        and hit.score >= 0.70
+        and x <= hit.center[0] < x + w and y <= hit.center[1] < y + h
+        for hit in hits
+    )
+
+
+def is_reward_blocking_overlay(texts: Iterable[str]) -> bool:
+    """Return True when OCR texts match a daily card or item-reward popup."""
+    return _matches_blocking_overlay_texts(texts) in ("monthly_card", "reward_overlay")
+
+
+@dataclass(frozen=True)
+class _RewardDismissOutcome:
+    cleared: bool
+    frame: Frame
+    clicks: int
+    steps_used: int
+    handoff_kind: str | None = None
+    handoff_xy: tuple[int, int] | None = None
+    unsafe_or_stopped: bool = False
+
+
+def _fold_vi(label: str) -> str:
+    # Check purchase actions before folding: "mua" (buy) and "mùa" (season) become identical.
+    return "".join(c for c in unicodedata.normalize("NFD", label) if not unicodedata.combining(c)).replace("đ", "d")
+
+
+def _is_vi_claim_prompt(text: str) -> bool:
+    # Allow one missing vowel per word without accepting a different action or word order.
+    words = text.split()
+    if len(words) != len(_PASS_VI_PROMPT):
+        return False
+    for word, expected in zip(words, _PASS_VI_PROMPT):
+        if word != expected and not any(
+            word == expected[:i] + expected[i + 1:] for i, c in enumerate(expected) if c in "aeiouy"
+        ):
+            return False
+    return True
+
+
+def _has_vi_pass_title(hits: Sequence[OCRHit], labels: Sequence[str]) -> bool:
+    x, y, w, h = BLOCKING_MODAL_ROI
+    for hit, label in zip(hits, labels):
+        cx, cy = hit.center
+        if hit.score < 0.70 or not (x <= cx < x + w and y <= cy < y + h):
+            continue
+        if _PASS_VI_TITLE.fullmatch(label):
+            return True
+        if not label.startswith(("phuc ", "qua ")):
+            continue
+        # The cards sit side by side. Join only adjacent, right-aligned lines on the same card.
+        right = hit.box[0] + hit.box[2]
+        tolerance = min(45, 2 * hit.box[3])
+        if any(
+            other.score >= 0.70 and 0 < other.center[1] - cy <= tolerance
+            and abs(other.box[0] + other.box[2] - right) <= tolerance
+            and _PASS_VI_TITLE.fullmatch(f"{label} {line}")
+            for other, line in zip(hits, labels)
+        ):
+            return True
+    return False
+
+
+def _can_claim_named_pass(hits: Sequence[OCRHit], labels: Sequence[str]) -> bool:
+    """Only a named pass can interrupt auto-eating. A generic claim prompt is insufficient."""
+    compact = [label.replace(" ", "") for label in labels]
+    titles = _card_titles(hits, compact)
+    if titles.intersection(_DAILY_CARD_TITLES) - {"每日福利领取"} or {"种星月卡", "每日福利"} <= titles:
+        traditional = any("種星月卡" in h.text or "季卡每日贈禮" in h.text for h in hits)
+        if traditional and not any(key in _DAILY_CARD_PROMPTS for key in compact):
+            return False
+        return _can_claim_daily_card(hits, labels)
+    if _unknown_overlay_unsafe(labels):
+        return False
+    if titles & _PASS_EN_TITLES or ("planetnurturingpass" in titles and titles & {"dailyreward", "dailyrewards"}):
+        return _valid_claim_prompt([hit for hit, label in zip(hits, labels) if _PASS_EN_PROMPT.fullmatch(label)])
+    folded = [_fold_vi(label) for label in labels]
+    prompts = [hit for hit, text in zip(hits, folded) if _is_vi_claim_prompt(text)]
+    return _valid_claim_prompt(prompts) and _has_vi_pass_title(hits, folded)
+
+
+def _dismiss_reward_layers_inner(
+    runtime: RuntimeProtocol, frame: Frame, hits: Sequence[OCRHit], *,
+    max_steps: int = 6, card_policy: Literal["strict", "relaxed", "named"] = "strict",
+    is_blocked: Callable[[Frame], bool] | None = None,
+) -> _RewardDismissOutcome:
+    """Recheck each click. Full-screen recovery also requires the HUD to return."""
+    attempts: Counter[str] = Counter()
+    raw_hscale = getattr(runtime, "capture_horizontal_scale", 1.0)
+    owned_roi = (
+        panel_roi(_ITEM_OWNED_ROI, float(raw_hscale))
+        if isinstance(raw_hscale, (int, float))
+        else _ITEM_OWNED_ROI
+    )
+    settled_after_click = False
+    for step in range(max_steps + 1):
+        if runtime.stopped:
+            return _RewardDismissOutcome(False, frame, sum(attempts.values()), step, unsafe_or_stopped=True)
+        texts = [hit.text for hit in hits]
+        if card_policy == "named":
+            texts = [text.translate(_PASS_TRADITIONAL) for text in texts]
+        labels = [_overlay_label(text) for text in texts]
+        kind = _matches_blocking_overlay_texts(texts)
+        unsafe = _unknown_overlay_unsafe(labels)
+        if card_policy == "named":
+            if _PASS_VI_FORBIDDEN.search(" ".join(labels)):
+                return _RewardDismissOutcome(False, frame, sum(attempts.values()), step, unsafe_or_stopped=True)
+            if kind in (None, "monthly_card") and _can_claim_named_pass(hits, labels):
+                kind = "monthly_card"
+            elif not attempts or kind == "monthly_card":
+                return _RewardDismissOutcome(False, frame, sum(attempts.values()), step)
+        has_detail = bool(attempts) and _has_reward_item_detail(hits, roi=owned_roi)
+        if _OVERLAY_SKIP_BUTTONS.intersection(labels):
+            handoff_xy = (
+                _unknown_overlay_button_xy(hits, labels, _OVERLAY_SKIP_BUTTONS)
+                if is_blocked is not None and attempts and not unsafe and not has_detail
+                else None
+            )
+            return _RewardDismissOutcome(
+                False, frame, sum(attempts.values()), step,
+                handoff_kind="skip_overlay", handoff_xy=handoff_xy, unsafe_or_stopped=unsafe,
+            )
+        if has_detail:
+            if unsafe or kind not in (None, "monthly_card", "reward_overlay"):
+                return _RewardDismissOutcome(
+                    False, frame, sum(attempts.values()), step,
+                    handoff_kind=None if unsafe else kind, unsafe_or_stopped=unsafe,
+                )
+            kind = "item_detail"
+        elif kind == "monthly_card":
+            if card_policy != "named" and (card_policy == "strict" or unsafe) and not _can_claim_daily_card(hits, labels):
+                return _RewardDismissOutcome(False, frame, sum(attempts.values()), step, unsafe_or_stopped=unsafe)
+        elif unsafe:
+            return _RewardDismissOutcome(False, frame, sum(attempts.values()), step, unsafe_or_stopped=True)
+        elif kind != "reward_overlay":
+            if is_blocked is not None and attempts and not hits and not settled_after_click and step < max_steps:
+                settled_after_click = True
+                runtime.sleep(0.45)
+                if runtime.stopped:
+                    return _RewardDismissOutcome(False, frame, sum(attempts.values()), step + 1, unsafe_or_stopped=True)
+                frame = runtime.capture()
+                if runtime.stopped or _is_map_blocking(runtime, frame):
+                    return _RewardDismissOutcome(False, frame, sum(attempts.values()), step + 1, unsafe_or_stopped=True)
+                if not is_blocked(frame):
+                    return _RewardDismissOutcome(True, frame, sum(attempts.values()), step + 1)
+                hits = runtime.ocr(roi=FULL_ROI, frame=frame)
+                continue
+            cleared = is_blocked is None and bool(attempts) and kind is None
+            handoff_xy = (
+                _unknown_overlay_button_xy(hits, labels, _UNKNOWN_OVERLAY_ACTIONS)
+                if is_blocked is not None and attempts and kind is None
+                else None
+            )
+            return _RewardDismissOutcome(
+                cleared, frame, sum(attempts.values()), step,
+                handoff_kind=kind, handoff_xy=handoff_xy,
+            )
+        limit = _ITEM_DETAIL_MAX_CLICKS if kind == "item_detail" else _DAILY_CARD_MAX_CLICKS
+        if step >= max_steps or attempts[kind] >= limit:
+            return _RewardDismissOutcome(False, frame, sum(attempts.values()), step)
+        if kind == "item_detail":
+            runtime.log("领奖后检测到「持有」，点击侧边空白关闭物品详情。", detail=True)
+        delay = 0.45 if is_blocked is not None else 0.75
+        clicked = runtime.click(
+            *REWARD_BLANK_POINT, post_delay=0.50 if kind == "item_detail" else delay,
+            hold_alt=is_blocked is not None or kind == "item_detail" or attempts[kind] > 0,
+        )
+        if not clicked or runtime.stopped:
+            return _RewardDismissOutcome(False, frame, sum(attempts.values()), step, unsafe_or_stopped=runtime.stopped)
+        attempts[kind] += 1
+        settled_after_click = False
+        frame = runtime.capture()
+        if runtime.stopped or _is_map_blocking(runtime, frame):
+            return _RewardDismissOutcome(False, frame, sum(attempts.values()), step + 1, unsafe_or_stopped=True)
+        if is_blocked is not None and not is_blocked(frame):
+            return _RewardDismissOutcome(True, frame, sum(attempts.values()), step + 1)
+        hits = runtime.ocr(roi=FULL_ROI, frame=frame)
+    return _RewardDismissOutcome(False, frame, sum(attempts.values()), max_steps)
+
+
+def dismiss_reward_layers(
+    runtime: RuntimeProtocol, frame: Frame, hits: Sequence[OCRHit], *,
+    max_steps: int = 6, strict_card: bool = True,
+    is_blocked: Callable[[Frame], bool] | None = None,
+) -> tuple[bool, Frame]:
+    """Recheck each click. Full-screen recovery also requires the HUD to return."""
+    outcome = _dismiss_reward_layers_inner(
+        runtime, frame, hits, max_steps=max_steps, card_policy="strict" if strict_card else "relaxed",
+        is_blocked=is_blocked,
+    )
+    return outcome.cleared, outcome.frame
+
+
+def recover_pre_eat_daily_card(runtime: RuntimeProtocol, frame: Frame) -> bool:
+    """Only initiate reward recovery from a confirmed daily card at the eating timeout."""
+    if runtime.stopped or _is_map_blocking(runtime, frame):
+        return False
+    hits = runtime.ocr(roi=FULL_ROI, frame=frame)
+    return _dismiss_reward_layers_inner(runtime, frame, hits, card_policy="named").cleared
+
+
+def try_dismiss_daily_reward_popup(
+    runtime: RuntimeProtocol, frame: Frame, hits: Sequence[OCRHit],
+) -> Literal["cleared", "blocked", "fallback"]:
+    """Attempt blank-click daily reward dismissal without blocking legacy fallbacks on unclicked screens."""
+    if not is_reward_blocking_overlay(hit.text for hit in hits):
+        return "fallback"
+    outcome = _dismiss_reward_layers_inner(runtime, frame, hits)
+    if outcome.cleared:
+        return "cleared"
+    if outcome.clicks > 0 or outcome.unsafe_or_stopped:
+        return "blocked"
+    return "fallback"
+
+
+def recover_unknown_fishing_overlay(
+    runtime: Runtime,
+    frame: Frame,
+    *,
+    is_blocked: Callable[[Frame], bool],
+) -> bool:
+    """Recheck the HUD after at most five OCR rounds; never click without a safe label."""
+    step = 0
+    while step < 5:
+        if runtime.stopped:
+            return False
+        if not is_blocked(frame):
+            return True
+        xy = None
+        if not is_map_overlay_frame(frame):
+            hits = runtime.ocr(roi=FULL_ROI, frame=frame)
+            labels = [_overlay_label(hit.text) for hit in hits]
+            kind = _matches_blocking_overlay_texts(hit.text for hit in hits)
+            unsafe = _unknown_overlay_unsafe(labels)
+            if kind == "monthly_card" and _OVERLAY_SKIP_BUTTONS.intersection(labels):
+                # Only the guide can be skipped while it still obscures the card.
+                if not unsafe or _can_claim_daily_card(hits, labels):
+                    xy = _unknown_overlay_button_xy(hits, labels, _OVERLAY_SKIP_BUTTONS)
+            elif kind == "monthly_card" or (
+                kind == "reward_overlay" and any(
+                    title in labels for title in ("获得物品", "恭喜获得", *_ENGLISH_REWARD_TITLES)
+                )
+            ):
+                outcome = _dismiss_reward_layers_inner(
+                    runtime, frame, hits, max_steps=5 - step, is_blocked=is_blocked,
+                )
+                if outcome.cleared:
+                    return True
+                if outcome.unsafe_or_stopped or outcome.handoff_xy is None or step + outcome.steps_used >= 5:
+                    return False
+                step += outcome.steps_used
+                frame = outcome.frame
+                xy = outcome.handoff_xy
+            elif not unsafe:
+                xy = _unknown_overlay_button_xy(hits, labels, _UNKNOWN_OVERLAY_ACTIONS)
+        if runtime.stopped:
+            return False
+        if xy is None or not runtime.click(*xy, post_delay=0.45, hold_alt=True):
+            runtime.sleep(0.45)
+        if runtime.stopped:
+            return False
+        frame = runtime.capture()
+        step += 1
+    return not runtime.stopped and not is_blocked(frame)

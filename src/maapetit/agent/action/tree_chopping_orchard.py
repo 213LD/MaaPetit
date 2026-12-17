@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
-import time
+from maapetit.agent.task_control import task_time
 from collections import Counter
 from collections.abc import Callable, Generator, Mapping
 from contextlib import ExitStack, contextmanager
@@ -20,7 +20,7 @@ from maapetit.agent.daily.exploration import (
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.file_io import write_json
 from maapetit.agent.fishing_stats import UID_OCR_MIN_SCORE, compute_uid_ocr_roi, extract_uid_from_texts
-from maapetit.agent.food_vision import FoodVision
+from maapetit.agent.stamina import EatFailure, FoodVision
 from maapetit.agent.game_view import (
     RATIO_TOLERANCE,
     scale_bottom_anchored_roi,
@@ -103,10 +103,13 @@ class CanopyBlocked(OrchardError):
     """两侧视野都被遮挡，镜头已回正且还没有开始挥斧。"""
 
 
+class OrchardDepleted(Exception):
+    """A normal end of the route before the next swing."""
+
+
 class Controller:
     display: Callable[[str], None] | None = None
     goal = 0
-    food_ready_at = 0.
     language_checked = False
 
     def __init__(self, rt: Runtime, options: Options):
@@ -116,7 +119,7 @@ class Controller:
         self.generation = self.adapter.generation
         self.vision = TreeChoppingVision(profile=rt.display_profile)
         self.pickup = PickupDetector(exact_labels=(PICKUP_LABEL_PICK,))
-        self.food = FoodVision()
+        self.food = FoodVision(runtime=rt)
         self.dialogue = DialogueDetector(vertical_scale_fn=lambda: rt.capture_vertical_scale)
         self.folder = orchard_dir()
         self.book = HarvestLog()
@@ -443,7 +446,7 @@ class Controller:
         received = 0
         self.status("拾取并核对到账提示")
         self.guard()
-        start = time.monotonic()
+        start = task_time.monotonic()
         controls.hold_binding_timed(self.adapter, "interact", 1.05)
         for _ in range(32):
             self.rt.sleep(.11)
@@ -455,7 +458,7 @@ class Controller:
                 self.save_progress()
                 received += added.total()
                 self.status(f"本次拾取木材 {received} 份")
-            elapsed = time.monotonic() - start
+            elapsed = task_time.monotonic() - start
             if elapsed >= 6.2:
                 break
             if tracker.settled(elapsed) and not self.prompt(current):
@@ -503,7 +506,7 @@ class Controller:
             if i:
                 self.rt.sleep(.12)
             frame = self.hud()
-            status = self.food.inspect_resident(frame, hud_clear=True, now=time.monotonic())
+            status = self.food.inspect_resident(frame, hud_clear=True, now=task_time.monotonic())
             if not status.hud_visible:
                 low_sample = None
                 if not low and not unreadable:
@@ -523,28 +526,33 @@ class Controller:
                     needs_food = True
                 low_sample = level
             if needs_food:
-                low = True
-                if time.monotonic() < self.food_ready_at:
-                    continue
-                if not self.opts.auto_eat or not status.food_configured:
-                    raise OrchardError("体力不足三次，未启用补给或快捷栏缺少食物")
-                self.guard()
-                ok, eaten, _ = controls.ensure_stamina(
-                    self.rt, self.adapter, self.vision, self.food, frame, auto_eat=self.opts.auto_eat,
-                    force_eat=True, dialogue_detector=self.dialogue,
-                )
-                if not ok:
-                    raise OrchardError("体力不足，无法补给")
-                if eaten:
-                    self.food_ready_at = time.monotonic() + 5.
-                    for _ in range(6):
-                        self.rt.sleep(.15)
-                        restored = self.energy(self.hud())
-                        if restored is not None and restored >= 3:
-                            return
-                    raise OrchardError("补给后未确认体力恢复，未挥斧")
+                self._refill_for_swing(frame)
+                return
         if low or unreadable:
             raise OrchardError("无法确认体力已恢复，未挥斧")
+
+    def _refill_for_swing(self, frame: Frame) -> None:
+        """The orchard needs three energy points to reserve a complete swing."""
+        self.guard()
+        ok, _, _ = controls.ensure_stamina(
+            self.rt, self.adapter, self.vision, self.food, frame, auto_eat=self.opts.auto_eat,
+            force_eat=True, dialogue_detector=self.dialogue,
+        )
+        if not ok:
+            if self.food.metrics.blocked or self.rt.stopped:
+                raise OrchardError("体力不足，无法补给")
+            raise OrchardDepleted
+        for _ in range(6):
+            self.rt.sleep(.15)
+            frame = self.hud()
+            restored = self.energy(frame)
+            if restored is not None and restored >= 3:
+                return
+        reason = "补给后未确认体力恢复，未挥斧"
+        self.food.metrics.record_stop(EatFailure.RECOVERY)
+        record_task_metrics(**self.food.metrics.summary())
+        self.rt.diagnostic("eat_failed", reason, image=frame, details={"minimum_energy": 3})
+        raise OrchardError(reason)
 
     def swing(self, attempt: Attempt, frame: Frame) -> Frame:
         """同一次长按完成连击。动画期间工具图标会消失，停止输入后再等待恢复。"""
@@ -570,15 +578,15 @@ class Controller:
         self.guard()
         duration = (.16, 1.34, 2.60)[available - 1]
         with self.adapter.pressed("primary_action"):
-            start = time.monotonic()
+            start = task_time.monotonic()
             # 按实际经过时间调度。在松开鼠标之后才做数字 OCR 和写盘。
             checks = (.65, .92, 1.12, 1.28, 1.80, 1.94, 2.22, duration)
             for deadline in checks:
                 if deadline > duration:
                     continue
-                self.adapter.wait(max(0., start + deadline - time.monotonic()), restore=False)
+                self.adapter.wait(max(0., start + deadline - task_time.monotonic()), restore=False)
                 self.guard()
-                if deadline == duration or time.monotonic() - start >= duration:
+                if deadline == duration or task_time.monotonic() - start >= duration:
                     break
                 sample = self.capture()
                 status = self.food.inspect(sample)
@@ -825,6 +833,8 @@ def run_orchard(rt: Runtime, params: Mapping[str, object]) -> bool:
         return False
     try:
         return Controller(rt, Options.parse(params)).run()
+    except OrchardDepleted:
+        return not rt.stopped
     except (FocusLost, OrchardError, OSError, json.JSONDecodeError, cv2.error) as error:
         if isinstance(error, FocusLost):
             record_task_metrics(orchard_pause_reason="focus_lost")

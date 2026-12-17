@@ -19,7 +19,7 @@ def run_vip_card(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     actions = 0
     frame = runtime.capture()
     hits = runtime.ocr(frame=frame)
-    from maapetit.agent.fishing_vision import try_dismiss_daily_reward_popup
+    from maapetit.agent.ui_overlays import try_dismiss_daily_reward_popup
 
     reward_status = try_dismiss_daily_reward_popup(runtime, frame, hits)
     if reward_status == "cleared":

@@ -31,14 +31,12 @@ from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent import diagnostics
 from maapetit.agent.daily.exploration import DialogueDetector, PickupDetector
 from maapetit.agent.daily.runtime import Runtime
-from maapetit.agent.fishing_vision import (
+from maapetit.agent.ui_overlays import (
     CENTER_TOAST_ROI,
-    MAX_EAT_ATTEMPTS,
     MULTIPLAYER_VITALITY_EXHAUSTED_KEYWORDS,
-    NO_STAMINA_KEYWORDS,
-    dismiss_fishing_blocking_popup,
+    dismiss_blocking_popup as dismiss_fishing_blocking_popup,
 )
-from maapetit.agent.food_vision import FoodVision
+from maapetit.agent.stamina import FoodVision, StaminaService
 from maapetit.agent.game_view import display_profile
 from maapetit.agent.navigation.controller import ForegroundInput, relative_camera
 from maapetit.agent.navigation.models import NavigationError
@@ -143,6 +141,12 @@ class TreeChoppingResult:
     grid_steps: int
     food_eaten: int
     stop_reason: str
+
+    @classmethod
+    def stamina_stop(cls, food: FoodVision, trees: int, steps: int, eaten: int) -> TreeChoppingResult:
+        if food.metrics.blocked:
+            return cls(False, trees, steps, eaten, food.metrics.stop_code)
+        return cls(True, trees, steps, eaten, "no_stamina")
 
 
 def _frame_ground_mad(prev_bgr: Frame | None, curr_bgr: Frame | None) -> float:
@@ -507,14 +511,7 @@ def _has_low_stamina_signal(
 ) -> bool:
     if frame is None:
         return False
-    if food_vision.ready or food_vision.toast_ready:
-        st = food_vision.inspect(frame)
-        if st.low_stamina_toast or (st.hud_visible and st.hunger_zero):
-            return True
-    if callable(getattr(runtime, "find_text", None)):
-        if runtime.find_text(NO_STAMINA_KEYWORDS, roi=CENTER_TOAST_ROI, frame=frame) is not None:
-            return True
-    return False
+    return StaminaService(runtime, food_vision).low_signal(frame)
 
 
 def _nudge_offset_xy(
@@ -764,9 +761,6 @@ def _execute_chop_and_pickup(
         runtime.sleep(first_wait)
         mid_frame = runtime.capture()
         if _has_low_stamina_signal(runtime, food_vision, mid_frame):
-            if stamina_retries >= MAX_EAT_ATTEMPTS:
-                runtime.log("挥斧时检测到体力耗尽且无法继续恢复，自动砍树安全停止。")
-                return ("no_stamina", eaten_total, tree_dir)
             stamina_retries += 1
             ok_rec, eaten_rec, after_eat = _ensure_stamina(
                 runtime,
@@ -774,6 +768,7 @@ def _execute_chop_and_pickup(
                 vision,
                 food_vision,
                 mid_frame,
+                attempts=stamina_retries - 1,
                 auto_eat=auto_eat,
                 force_eat=True,
                 dialogue_detector=dialogue_detector,
@@ -904,9 +899,6 @@ def _hold_chop(
             return ("no_tree", eaten)
         if not low:
             break
-        if recoveries >= MAX_EAT_ATTEMPTS:
-            runtime.log("挥斧时检测到体力耗尽且无法继续恢复，自动砍树安全停止。")
-            return ("no_stamina", eaten)
         recoveries += 1
         runtime.log(f"长按挥斧到 {held:.1f} 秒时体力不足，先补充体力再继续。", detail=True)
         ok_rec, eaten_rec, after_eat = _ensure_stamina(
@@ -914,7 +906,8 @@ def _hold_chop(
             adapter,
             vision,
             food_vision,
-            runtime.capture(),
+            frame,
+            attempts=recoveries - 1,
             auto_eat=auto_eat,
             force_eat=True,
             dialogue_detector=dialogue_detector,
@@ -1590,9 +1583,7 @@ def _run_tree_chopping_route(
     """Road-vertical (`W` = forward) state machine with `A`/`D` side-spur chopping and corner camera sync."""
     preset = resolve_tile_preset(tile_preset)
     f_vision = (
-        FoodVision(
-            horizontal_scale_fn=lambda: getattr(runtime, "capture_horizontal_scale", 1.0)
-        )
+        FoodVision(runtime=runtime)
         if food_vision is None
         else food_vision
     )
@@ -1782,7 +1773,7 @@ def _run_tree_chopping_route(
             )
             food_eaten += eaten_now
             if not ok_stam:
-                return TreeChoppingResult(True, trees_chopped, grid_steps, food_eaten, "no_stamina")
+                return TreeChoppingResult.stamina_stop(f_vision, trees_chopped, grid_steps, food_eaten)
             if frame is None:
                 continue
 
@@ -1940,7 +1931,7 @@ def _run_tree_chopping_route(
                 )
                 food_eaten += eaten_chop
                 if outcome == "no_stamina":
-                    return TreeChoppingResult(True, trees_chopped, grid_steps, food_eaten, "no_stamina")
+                    return TreeChoppingResult.stamina_stop(f_vision, trees_chopped, grid_steps, food_eaten)
                 if outcome == "axe_lost":
                     return TreeChoppingResult(False, trees_chopped, grid_steps, food_eaten, "axe_equip_failed")
                 if outcome == "stopped":
@@ -1993,7 +1984,7 @@ def _run_tree_chopping_route(
                 )
                 food_eaten += eaten_spur
                 if outcome == "no_stamina":
-                    return TreeChoppingResult(True, trees_chopped, grid_steps, food_eaten, "no_stamina")
+                    return TreeChoppingResult.stamina_stop(f_vision, trees_chopped, grid_steps, food_eaten)
                 if outcome == "axe_lost":
                     return TreeChoppingResult(False, trees_chopped, grid_steps, food_eaten, "axe_equip_failed")
                 if outcome == "stopped":

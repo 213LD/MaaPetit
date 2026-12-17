@@ -33,7 +33,7 @@ from maapetit.agent.fishing_vision import (
     dismiss_fishing_blocking_popup,
     is_map_overlay_frame,
 )
-from maapetit.agent import food_vision as food_mod
+from maapetit.agent.stamina import engine as food_mod
 from maapetit.agent.game_keys import GameKeys
 from maapetit.agent.food_vision import FoodStatus, perform_safe_eat
 from maapetit.agent.game_keys import Binding, GameKeys
@@ -1113,7 +1113,7 @@ class TestFishingRecastAfterRetraction(unittest.TestCase):
                 runtime = _make_stub_runtime()
                 runtime.capture = lambda: frame
                 runtime.sleep = sleep
-                adapter = SimpleNamespace(check=lambda: None)
+                adapter = SimpleNamespace(check=lambda: None, release=lambda: None)
                 vision = SimpleNamespace(
                     tool_tab_ready=True,
                     rod_action_ready=False,

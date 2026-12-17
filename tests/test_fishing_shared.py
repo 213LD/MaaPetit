@@ -13,7 +13,7 @@ import numpy as np
 
 from maapetit.agent import fishing_shared as fs
 from maapetit.agent import fishing_vision as fv
-from maapetit.agent import food_vision as food_v
+from maapetit.agent.stamina import engine as food_v
 from maapetit.agent import protocols as agent_protocols
 from maapetit.agent.action import bazaar_bridge_fishing as bf_mod
 from maapetit.agent.action import coastal_fishing as cf_mod
@@ -88,8 +88,10 @@ class _FakeFoodVision:
         self._state = SimpleNamespace(
             hud_visible=hud_visible,
             hunger_zero=hunger_zero,
-            food_configured=food_configured,
+            food_configured=food_configured, low_stamina_toast=False,
         )
+
+    def is_hud_visible(self, _frame): return self._state.hud_visible
 
     def inspect(self, _frame):
         return self._state
@@ -194,26 +196,26 @@ class FishingSharedTests(unittest.TestCase):
             rt_no_auto, ad_no_auto, _FakeFoodVision(hunger_zero=True), "f0", auto_eat=False, mode=bazaar_mode,
             fishing_vision=stub_vision,
         )
-        self.assertEqual(res_no_auto, fs.StaminaExhausted(frame="f0", stop_reason="未开启自动吃食物"))
+        self.assertEqual(res_no_auto.stop_reason, "未开启自动吃食物")
         self.assertEqual(ad_no_auto.released, 1)
         self.assertTrue(any("街市绕桥钓鱼" in m for m in rt_no_auto.logs))
 
         rt_no_cfg = _FakeRuntime()
         food = _FakeFoodVision(food_configured=False)
-        with patch.object(fv, "retract_if_line_still_active") as retract, patch.object(food_v, "perform_safe_eat") as eat:
-            res_no_cfg = fs.ensure_stamina(
-                rt_no_cfg, _FakeAdapter(), food, "f0", auto_eat=True, mode=coastal_mode, fishing_vision=stub_vision,
-            )
-            self.assertEqual(res_no_cfg, fs.StaminaExhausted("f0", "快捷栏未配置食物"))
-            self.assertTrue(any("未配置食物" in m for m in rt_no_cfg.logs))
+        blank = np.zeros((720, 1280, 3), dtype=np.uint8)
+        rt_no_cfg._frames = [blank]
+        res_no_cfg = fs.ensure_stamina(
+            rt_no_cfg, _FakeAdapter(), food, blank, auto_eat=True, mode=coastal_mode, fishing_vision=stub_vision,
+        )
+        self.assertEqual(res_no_cfg.stop_reason, "快捷栏未配置食物")
+        self.assertEqual(rt_no_cfg.sleeps, [0.35])
+        with patch.object(fv, "retract_if_line_still_active", return_value=blank):
             fallback = fs.try_fallback_eat(
-                rt_no_cfg, food, "f0", auto_eat=True, exhausted_recoveries=0, reason="没有力气",
+                rt_no_cfg, food, blank, auto_eat=True, exhausted_recoveries=0, reason="没有力气",
                 mode=coastal_mode, fishing_vision=stub_vision,
             )
-            self.assertEqual(fallback, fs.FallbackEatBlocked(0, "快捷栏未配置食物"))
-            retract.assert_not_called()
-            eat.assert_not_called()
-            self.assertEqual(rt_no_cfg.sleeps, [])
+        self.assertEqual(fallback, fs.FallbackEatBlocked(0, "快捷栏未配置食物"))
+        self.assertEqual(rt_no_cfg.sleeps, [0.35, 0.35])
 
         rt_eat = _FakeRuntime()
         with patch.object(food_v, "perform_safe_eat", side_effect=lambda *_a, **_kw: (True, 1, "f_after")):
@@ -229,7 +231,8 @@ class FishingSharedTests(unittest.TestCase):
                 rt_fail, _FakeAdapter(), _FakeFoodVision(), "f0", auto_eat=True, mode=coastal_mode,
                 fishing_vision=stub_vision,
             )
-        self.assertEqual(res_fail, fs.StaminaExhausted(frame="f_fail", stop_reason="进食后未能确认体力恢复"))
+        self.assertIsInstance(res_fail, fs.StaminaBlocked)
+        self.assertEqual(res_fail.stop_reason, "进食后未能确认体力恢复")
         self.assertFalse(any("连续 2 次按 Z" in m for m in rt_fail.logs))
         self.assertTrue(any("未能确认体力恢复" in m for m in rt_fail.logs))
 

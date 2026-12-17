@@ -826,7 +826,7 @@ class LineRouteLoopTests(unittest.TestCase):
             return (True, 1, frame)
 
         world.click_mouse = _click  # type: ignore[method-assign]
-        with patch("maapetit.agent.action.tree_chopping_controls.perform_safe_eat", side_effect=_fake_safe_eat):
+        with patch("maapetit.agent.stamina.engine.perform_safe_eat", side_effect=_fake_safe_eat):
             res = self._run_held(world, auto_eat=True)
         self._assert_done(res, world, 1, (0, -5))
         self.assertEqual(res.food_eaten, 1)

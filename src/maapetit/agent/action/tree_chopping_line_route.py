@@ -17,8 +17,8 @@ from typing import Any, assert_never
 from maapetit.agent.coastal_samples import CoastalSampleCollector
 from maapetit.agent.daily.exploration import DialogueDetector, PickupDetector
 from maapetit.agent.daily.runtime import Runtime
-from maapetit.agent.fishing_vision import dismiss_fishing_blocking_popup
-from maapetit.agent.food_vision import FoodVision
+from maapetit.agent.ui_overlays import dismiss_blocking_popup as dismiss_fishing_blocking_popup
+from maapetit.agent.stamina import FoodVision
 from maapetit.agent.img_types import Frame
 from maapetit.agent.navigation.controller import ForegroundInput, relative_camera
 from maapetit.agent.navigation.line_route import (
@@ -175,9 +175,7 @@ def run_line_route(
     `sunrise_h` / `sunset_h`: the player's in-game daylight setting (气象钟 → 日照, server time).
     """
     f_vision = (
-        FoodVision(
-            horizontal_scale_fn=lambda: getattr(runtime, "capture_horizontal_scale", 1.0)
-        )
+        FoodVision(runtime=runtime)
         if food_vision is None
         else food_vision
     )
@@ -352,7 +350,7 @@ def run_line_route(
             )
             food_eaten += eaten_now
             if not ok_stam:
-                return TreeChoppingResult(True, trees_chopped, nav.grid_steps, food_eaten, "no_stamina")
+                return TreeChoppingResult.stamina_stop(f_vision, trees_chopped, nav.grid_steps, food_eaten)
             if frame is None:
                 continue
 
@@ -462,7 +460,7 @@ def run_line_route(
                 )
                 food_eaten += eaten_spur
                 if outcome == "no_stamina":
-                    return TreeChoppingResult(True, trees_chopped, nav.grid_steps, food_eaten, "no_stamina")
+                    return TreeChoppingResult.stamina_stop(f_vision, trees_chopped, nav.grid_steps, food_eaten)
                 if outcome == "axe_lost":
                     return TreeChoppingResult(False, trees_chopped, nav.grid_steps, food_eaten, "axe_equip_failed")
                 if outcome == "stopped":

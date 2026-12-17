@@ -1329,7 +1329,7 @@ class TreeChoppingLoopTests(unittest.TestCase):
 
         with (
             patch("maapetit.agent.action.tree_chopping.relative_camera", return_value=True),
-            patch("maapetit.agent.action.tree_chopping_controls.perform_safe_eat", side_effect=_fake_safe_eat) as mock_eat,
+            patch("maapetit.agent.stamina.engine.perform_safe_eat", side_effect=_fake_safe_eat) as mock_eat,
         ):
             res = run_tree_chopping_loop(
                 world,

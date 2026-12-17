@@ -826,13 +826,15 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
         runtime = FakeRuntime()
         adapter = FakeForegroundInput()
         with (
-            patch.object(ilf, "ensure_stamina", return_value=StaminaReady(frame, released=True)) as check,
-            patch.object(ilf, "task_time") as clock,
+            patch("maapetit.agent.stamina.engine.perform_safe_eat", return_value=(True, 0, frame)) as check,
+            patch.object(ilf.task_time, "monotonic") as clock,
         ):
             for now, calls in ((1.0, 1), (2.0, 1), (6.1, 2)):
-                clock.monotonic.return_value = now
+                clock.return_value = now
                 status, _ = ilf._guard_patrol_frame(
-                    runtime, adapter, patrol, frame, f_vision=_DummyFishingVision(), fd_vision=_DummyFoodVision(),
+                    runtime, adapter, patrol, frame, f_vision=_DummyFishingVision(),
+                    fd_vision=SimpleNamespace(ready=True, eat_rejected=lambda _: False,
+                                              inspect=lambda _: SimpleNamespace(hud_visible=True, hunger_zero=True)),
                     detector=_DummyDialogueDetector(), net_guard=_DummyNetworkGuard(), counters=counters,
                     skip_zones=[], auto_eat=True,
                 )

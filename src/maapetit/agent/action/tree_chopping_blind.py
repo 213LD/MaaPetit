@@ -148,7 +148,7 @@ def run_blind_tree_route(
 ) -> bool:
     adapter = runtime._foreground_input()
     vision = tc.TreeChoppingVision(profile=runtime.display_profile)
-    food = tc.FoodVision()
+    food = tc.FoodVision(runtime=runtime)
     pickup = tc.PickupDetector()
     dialogue = tc.DialogueDetector(vertical_scale_fn=lambda: runtime.capture_vertical_scale)
     total = layout.rows * layout.columns
@@ -175,8 +175,11 @@ def run_blind_tree_route(
                 runtime.sleep(0.25)
                 continue
             frame = runtime.capture()
-            if frame is None or tc._has_vitality_exhausted_toast(runtime, frame):
-                runtime.log("盲砍停止：画面不可用或联机生机值耗尽。")
+            if frame is not None and tc._has_vitality_exhausted_toast(runtime, frame):
+                runtime.log("盲砍停止：联机生机值耗尽。")
+                return True
+            if frame is None:
+                runtime.log("盲砍停止：画面不可用。")
                 return False
             # Reuse the same frames as the safety checks. Never take a screenshot during a hold.
             column, row = divmod(done, layout.rows)
@@ -191,6 +194,8 @@ def run_blind_tree_route(
                 chop_hits=tc.DEFAULT_CHOP_HITS, chop_interval_s=tc.DEFAULT_CHOP_INTERVAL_S,
                 chop_hold_s=layout.chop_hold_s, pickup_hold_s=layout.pickup_ms / 1000, auto_eat=layout.auto_eat,
             )
+            if not runtime.stopped and outcome in ("no_stamina", "vitality_exhausted"):
+                return not food.metrics.blocked
             if runtime.stopped or outcome != "ok":
                 runtime.log(f"盲砍停止：第 {done + 1} 个点位返回 {outcome}。")
                 return False
