@@ -278,3 +278,76 @@ def test_ocr_error_aborts_before_switch(creature_scanner):
         scanner.run()
     scanner.rt.click.assert_not_called()
     assert not scanner.results
+
+
+def test_selected_creature_tab_only(creature_scanner):
+    scanner = creature_scanner
+    scanner.creature_tabs = frozenset({"land"})
+    scanner.rt.context.clone.return_value.run_recognition.return_value = None
+    scanner.run()
+    assert list(scanner.results) == ["land"]
+    scanner.rt.click.assert_called_once_with(640, 45, post_delay=1.0)
+    assert [call.args[2] for call in scanner.walk.call_args_list] == ["陆地", "陆地"]
+
+
+def test_all_skipped_needs_two_matching_headers_and_no_swipes(creature_scanner):
+    scanner = creature_scanner
+    scanner.creature_tabs = frozenset({"fish"})
+    scanner.creature_counts = {"fish": {"owned": 1, "total": 139}}
+    first = next(scanner.title.side_effect)
+    scanner.title.side_effect = [first, first]
+    scanner.run()
+    scanner.walk.assert_not_called()
+    scanner.rt.click.assert_not_called()
+    scanner.rt.context.clone.return_value.run_recognition.assert_not_called()
+    cache = json.loads(scanner.path.read_text(encoding="utf8"))
+    assert cache["status"] == "succeeded"
+    assert cache["results"] == {}
+    assert cache["skipped"] == {"fish": 1}
+
+
+def test_mixed_scan_publishes_only_changed_tabs(creature_scanner):
+    scanner = creature_scanner
+    scanner.creature_counts = {
+        "fish": {"owned": 1, "total": 139},
+        "land": {"owned": 0, "total": 96},
+        "star": {"owned": 1, "total": 82},
+    }
+    fish, land, shore = scanner.title.side_effect
+    scanner.title.side_effect = [fish, fish, land, shore, shore]
+    scanner.rt.context.clone.return_value.run_recognition.return_value = None
+    scanner.run()
+    cache = json.loads(scanner.path.read_text(encoding="utf8"))
+    assert cache["status"] == "succeeded"
+    assert cache["skipped"] == {"fish": 1, "star": 1}
+    assert list(cache["results"]) == ["land"]
+    assert [call.args[2] for call in scanner.walk.call_args_list] == ["陆地", "陆地"]
+
+
+def test_changed_second_read_forces_scan(creature_scanner):
+    scanner = creature_scanner
+    scanner.creature_tabs = frozenset({"fish"})
+    scanner.creature_counts = {"fish": {"owned": 1, "total": 139}}
+    first = next(scanner.title.side_effect)
+    scanner.title.side_effect = [first, (*first[:2], "水生生物 2/139", 2)]
+    scanner.rt.context.clone.return_value.run_recognition.return_value = None
+    scanner.run()
+    assert scanner.results["fish"]["count"] == 2
+    assert scanner.skipped == {}
+
+
+@pytest.mark.parametrize("local", [None, {}, {"owned": True, "total": 139},
+    {"owned": 1, "total": 138}, {"owned": 0, "total": 139}])
+def test_incomplete_or_mismatched_counts_force_scan(creature_scanner, local):
+    scanner = creature_scanner
+    scanner.creature_counts = {"fish": local}
+    assert not scanner._matches_local("fish", "水生生物 1/139", 1)
+
+
+def test_invalid_selection_does_not_start_navigation(tmp_path, monkeypatch):
+    monkeypatch.setattr(album, "data_directory", lambda _root: tmp_path)
+    rt = Mock(stopped=False)
+    scanner = album.Scanner(rt, "a" * 32, 1, creature_tabs=["unknown"])
+    with pytest.raises(ValueError, match="至少选择"):
+        scanner.run()
+    rt.capture.assert_not_called()

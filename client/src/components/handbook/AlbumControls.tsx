@@ -19,9 +19,10 @@ import {
   startAlbum,
   stopAlbum,
   toggleAlbumSection,
+  toggleCreatureTab,
   useAlbum,
 } from '@/services/albumService';
-import { ALBUM_SECTIONS, type AlbumSectionKey } from '@/utils/albumProgress';
+import { ALBUM_SECTIONS, CREATURE_TABS, readCreatureCounts, type AlbumSectionKey } from '@/utils/albumProgress';
 import { clearCorrections, correctionCount } from '@/utils/albumCorrections';
 import { DialogFrame } from '../ui/DialogFrame';
 
@@ -31,7 +32,9 @@ export function AlbumControls() {
   const [memoryError, setMemoryError] = useState(false);
   const saved = open ? correctionCount() : 0;
   const overwriteConfirmRef = useRef<HTMLDivElement>(null);
-  const { busy, stopping, speed, overwrite, sections, lines, lastPlan, pendingPlan, review } = useAlbum();
+  const { busy, stopping, speed, overwrite, sections, creatureTabs, skipUnchanged,
+    lines, lastPlan, pendingPlan, review } = useAlbum();
+  const counts = open && sections.includes('creature') ? readCreatureCounts() : null;
   const choices = [t('album.safe'), t('album.normal'), t('album.fast'), t('album.turbo')];
   const sectionLabels: Record<AlbumSectionKey, string> = {
     creature: t('album.sectionCreature'),
@@ -151,6 +154,41 @@ export function AlbumControls() {
                 );
               })}
             </div>
+            {counts && (
+              <div className="rounded-[8px] border border-border bg-bg-canvas p-3 space-y-2">
+                <div className="flex flex-wrap gap-x-4 gap-y-2">
+                  {CREATURE_TABS.map((tab) => (
+                    <label key={tab} className="flex items-center gap-1.5 select-none">
+                      <input
+                        type="checkbox"
+                        className="accent-accent"
+                        checked={creatureTabs.includes(tab)}
+                        disabled={busy || (creatureTabs.includes(tab) && creatureTabs.length === 1)}
+                        onChange={() => toggleCreatureTab(tab)}
+                      />
+                      {t(`album.${tab}`)}
+                      <span className="text-text-muted tabular-nums">
+                        {counts[tab].owned}/{counts[tab].total}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+                <label className="flex items-center gap-1.5 select-none">
+                  <input
+                    type="checkbox"
+                    className="accent-accent"
+                    checked={!overwrite && skipUnchanged}
+                    disabled={busy || overwrite}
+                    onChange={(event) => useAlbum.setState({ skipUnchanged: event.target.checked })}
+                  />
+                  {t('album.skipUnchanged')}
+                </label>
+                <p className="text-text-muted leading-relaxed">{t('album.skipHint')}</p>
+                {overwrite && creatureTabs.length < CREATURE_TABS.length && (
+                  <p className="text-warning">{t('album.partialHint')}</p>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="space-y-1.5">

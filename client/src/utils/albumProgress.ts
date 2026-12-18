@@ -6,14 +6,18 @@ import { CROP_CATALOG } from './cropPlantingData';
 import { CUISINE_RECIPES, LEGACY_RECIPE_ID_MAP } from './cuisineRecipes';
 import { flowerTargets } from './handbookFlowers';
 import { flowerKey, getFlowerIconName } from './flowerHybrid';
+import { readKnownProgress } from './handbook';
 
-export type AlbumTab = 'fish' | 'land' | 'star' | 'crop' | 'flower' | 'dishes';
+export const CREATURE_TABS = ['fish', 'land', 'star'] as const;
+export type CreatureTab = (typeof CREATURE_TABS)[number];
+const CREATURE_KINDS = { fish: 'fish', land: 'insect', star: 'shore' } as const;
+export type AlbumTab = CreatureTab | 'crop' | 'flower' | 'dishes';
 export type AlbumSectionKey = 'creature' | 'plant' | 'dishes';
 export type AlbumResults = Partial<Record<AlbumTab, { count: number; names: string[] }>>;
 
-export const ALBUM_TABS: readonly AlbumTab[] = ['fish', 'land', 'star', 'crop', 'flower', 'dishes'];
+export const ALBUM_TABS: readonly AlbumTab[] = [...CREATURE_TABS, 'crop', 'flower', 'dishes'];
 export const ALBUM_SECTIONS: readonly { key: AlbumSectionKey; tabs: readonly AlbumTab[] }[] = [
-  { key: 'creature', tabs: ['fish', 'land', 'star'] },
+  { key: 'creature', tabs: CREATURE_TABS },
   { key: 'plant', tabs: ['crop', 'flower'] },
   { key: 'dishes', tabs: ['dishes'] },
 ];
@@ -255,7 +259,18 @@ function resolveTab(
   };
 }
 
-const KNOWN_CREATURE_IDS = new Set<Id>(creatures.map((c) => c.id));
+const KNOWN_CREATURE_IDS = new Set(creatures.map((c) => c.id));
+
+export function readCreatureCounts() {
+  const owned = readKnownProgress('maapetit-creature-owned-v1', KNOWN_CREATURE_IDS);
+  const counts = {} as Record<CreatureTab, { owned: number; total: number }>;
+  for (const tab of CREATURE_TABS) {
+    const items = creatures.filter((c) => c.kind === CREATURE_KINDS[tab]);
+    counts[tab] = { owned: items.filter((c) => owned.has(c.id)).length, total: items.length };
+  }
+  return counts;
+}
+
 const KNOWN_CROP_IDS = new Set<Id>(CROP_CATALOG.flatMap((c) => c.fruits.map((f) => f.id)));
 const KNOWN_FLOWER_IDS = new Set<Id>(
   Array.from(flowerTargets.values(), ({ family, color }) => flowerKey(family, color)),
@@ -316,9 +331,9 @@ export function planAlbumSync(results: AlbumResults, overwrite: boolean): AlbumS
     creatures.filter((c) => c.kind === kind).map((c) => [c.names['zh-CN'], c.id]);
 
   const resolved: Partial<Record<AlbumTab, { ids: Id[]; summary: AlbumTabSummary }>> = {
-    fish: resolveTab('fish', results, creatureCatalog('fish'), allowFuzzy) ?? undefined,
-    land: resolveTab('land', results, creatureCatalog('insect'), allowFuzzy) ?? undefined,
-    star: resolveTab('star', results, creatureCatalog('shore'), allowFuzzy) ?? undefined,
+    fish: resolveTab('fish', results, creatureCatalog(CREATURE_KINDS.fish), allowFuzzy) ?? undefined,
+    land: resolveTab('land', results, creatureCatalog(CREATURE_KINDS.land), allowFuzzy) ?? undefined,
+    star: resolveTab('star', results, creatureCatalog(CREATURE_KINDS.star), allowFuzzy) ?? undefined,
     crop:
       resolveTab(
         'crop',
@@ -367,7 +382,7 @@ export function planAlbumSync(results: AlbumResults, overwrite: boolean): AlbumS
     tabs: readonly AlbumTab[];
     knownIds: ReadonlySet<Id>;
   }[] = [
-    { group: 'creature', tabs: ['fish', 'land', 'star'], knownIds: KNOWN_CREATURE_IDS },
+    { group: 'creature', tabs: CREATURE_TABS, knownIds: KNOWN_CREATURE_IDS },
     { group: 'crop', tabs: ['crop'], knownIds: KNOWN_CROP_IDS },
     { group: 'flower', tabs: ['flower'], knownIds: KNOWN_FLOWER_IDS },
     { group: 'cuisine', tabs: ['dishes'], knownIds: KNOWN_CUISINE_IDS },

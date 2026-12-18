@@ -64,6 +64,7 @@ SECTIONS = (
         (("dishes", "菜肴", 0),),
     ),
 )
+CREATURE_TABS = frozenset(tab for key, *_, tabs in SECTIONS if key == "creature" for tab, _, _ in tabs)
 VALID_SECTION_KEYS = frozenset(section[0] for section in SECTIONS)
 TAB_LABELS = {
     tab_key: tab_label
@@ -271,11 +272,19 @@ class Scanner:
         session: str,
         speed: int,
         section_keys: tuple[str, ...] | None = None,
+        *,
+        creature_tabs: object = None,
+        creature_counts: object = None,
     ):
         self.rt = rt
         self.session = session
         self.speed = speed
         self.section_keys = section_keys or tuple(section[0] for section in SECTIONS)
+        self.creature_tabs = CREATURE_TABS if creature_tabs is None else frozenset(
+            key for key in CREATURE_TABS if isinstance(creature_tabs, list) and key in creature_tabs
+        )
+        self.creature_counts = creature_counts if isinstance(creature_counts, dict) else {}
+        self.skipped: dict[str, int] = {}
         self.lines: list[str] = []
         self.results: dict[str, dict[str, object]] = {}
         self.status = "running"
@@ -327,6 +336,7 @@ class Scanner:
                 sections=list(self.section_keys),
                 lines=self.lines[-120:],
                 results=self.results,
+                skipped=self.skipped,
             ),
             ensure_ascii=False,
         )
@@ -484,7 +494,20 @@ class Scanner:
                 self.report(f"{name} · {'下滑' if down else '回到顶部'} {step + 1}")
         raise RuntimeError("未找到列表边界。")
 
+    def _matches_local(self, tab: str, text: str, count: int) -> bool:
+        local = self.creature_counts.get(tab)
+        if not isinstance(local, dict) or tab not in self.creature_tabs:
+            return False
+        owned, total = local.get("owned"), local.get("total")
+        if type(owned) is not int or type(total) is not int or not 0 <= owned <= total or total <= 0:
+            return False
+        # A changed catalog or an ambiguous header must never suppress a scan.
+        progress = re.findall(r"(\d+)\s*/\s*(\d+)", text)
+        return count == owned and progress == [(str(owned), str(total))]
+
     def run(self) -> None:
+        if "creature" in self.section_keys and not self.creature_tabs:
+            raise ValueError("请至少选择一个生物分类。")
         self.report("正在连接万象收藏…")
         active_sections = [s for s in SECTIONS if s[0] in self.section_keys]
         reader = Reader(self.rt.context)
@@ -498,12 +521,24 @@ class Scanner:
             if section not in text:
                 raise ValueError("无法进入" + section)
             for tab, name, button in tabs:
+                if sec_key == "creature" and tab not in self.creature_tabs:
+                    continue
                 if name not in text and button:
                     vp = self.rt.viewport
                     self.click(vp.panel_x(button), int(round(45 * vp.vertical_scale)))
                     norm, uniform, text, count = self.title()
                 if name not in text:
                     raise ValueError("未识别到" + name)
+                if self._matches_local(tab, text, count):
+                    # Verify on a fresh frame before skipping a whole tab.
+                    self.rt.sleep(0.2)
+                    norm, uniform, text, count = self.title()
+                    if name not in text:
+                        raise ValueError("页面已切换，停止输入。")
+                    if self._matches_local(tab, text, count):
+                        self.skipped[tab] = count
+                        self.report(f"{name} · 游戏与本地均为 {count}，跳过滚动扫描")
+                        continue
                 self.report(f"开始扫描 {name} · 已收集 {count}")
                 norm, uniform, _ = self.walk(norm, uniform, name, False)
                 norm, uniform, frames = self.walk(norm, uniform, name, True)
@@ -528,7 +563,11 @@ class AlbumSyncAction(CustomAction):
             return False
         speed = max(0, min(3, int(params.get("speed", 1))))
         section_keys = normalize_sections_param(params.get("sections"))
-        scanner = Scanner(Runtime(context), session, speed, section_keys=section_keys)
+        scanner = Scanner(
+            Runtime(context), session, speed, section_keys=section_keys,
+            creature_tabs=params.get("creature_tabs"),
+            creature_counts=params.get("creature_counts"),
+        )
         try:
             scanner.run()
             return True

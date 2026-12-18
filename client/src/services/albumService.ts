@@ -4,6 +4,9 @@ import { randomUUID } from '@/utils/randomUUID';
 import {
   AlbumMismatchError,
   commitAlbumSync,
+  CREATURE_TABS,
+  readCreatureCounts,
+  type CreatureTab,
   planAlbumSync,
   type AlbumResults,
   type AlbumSectionKey,
@@ -25,6 +28,7 @@ export type AlbumSyncReport = {
   sections?: AlbumSectionKey[];
   lines: string[];
   results: AlbumResults | null;
+  skipped?: Partial<Record<CreatureTab, number>>;
 };
 
 export interface AlbumReview {
@@ -39,6 +43,8 @@ type AlbumState = {
   speed: number;
   overwrite: boolean;
   sections: AlbumSectionKey[];
+  creatureTabs: CreatureTab[];
+  skipUnchanged: boolean;
   lines: string[];
   lastPlan: AlbumSyncPlan | null;
   pendingPlan: AlbumSyncPlan | null;
@@ -51,6 +57,8 @@ export const useAlbum = create<AlbumState>(() => ({
   speed: 1,
   overwrite: false,
   sections: ['creature', 'plant', 'dishes'],
+  creatureTabs: [...CREATURE_TABS],
+  skipUnchanged: false,
   lines: [],
   lastPlan: null,
   pendingPlan: null,
@@ -81,6 +89,16 @@ export function toggleAlbumSection(section: AlbumSectionKey): void {
   useAlbum.setState({ sections: next });
 }
 
+export function toggleCreatureTab(tab: CreatureTab): void {
+  const { creatureTabs, busy } = useAlbum.getState();
+  if (busy || (creatureTabs.includes(tab) && creatureTabs.length === 1)) return;
+  useAlbum.setState({
+    creatureTabs: creatureTabs.includes(tab)
+      ? creatureTabs.filter((key) => key !== tab)
+      : [...creatureTabs, tab],
+  });
+}
+
 // A failed task may have cached complete earlier tabs. Only present suggestions;
 // do not commit a partially scanned batch or use it to replace existing progress.
 function reviewFailedScan(report: AlbumSyncReport, overwrite: boolean): void {
@@ -96,6 +114,13 @@ function reviewFailedScan(report: AlbumSyncReport, overwrite: boolean): void {
 
 function applyReport(report: AlbumSyncReport, overwrite: boolean) {
   if (!report.results) throw new Error(i18n.t('album.noCache'));
+  if (!Object.keys(report.results).length && report.status === 'succeeded' &&
+      Object.keys(report.skipped ?? {}).length) {
+    const message = i18n.t('album.skippedAll');
+    useAlbum.setState({ lines: [...report.lines, message], lastPlan: null });
+    notifyToast('success', message);
+    return;
+  }
   const offerReview = (summaries: AlbumTabSummary[]) => {
     const rows = summaries.flatMap((summary) => summary.suggestions);
     useAlbum.setState({ review: rows.length ? { report, overwrite, rows } : null });
@@ -262,8 +287,12 @@ export function stopAlbum(): void {
 
 export async function startAlbum(): Promise<void> {
   if (cancellation || useAlbum.getState().busy) return;
-  const { speed, sections, overwrite } = useAlbum.getState();
-  if (!sections.length) return;
+  const { speed, sections, creatureTabs, skipUnchanged, overwrite } = useAlbum.getState();
+  if (!sections.length || (sections.includes('creature') && !creatureTabs.length)) return;
+  const creatureOptions = sections.includes('creature') ? {
+    creature_tabs: creatureTabs,
+    ...(skipUnchanged && !overwrite ? { creature_counts: readCreatureCounts() } : {}),
+  } : {};
 
   const session = randomUUID().replace(/-/g, '');
   cancellation = new AbortController();
@@ -301,7 +330,7 @@ export async function startAlbum(): Promise<void> {
       taskName: 'album_sync',
       label: i18n.t('album.task'),
       entry: 'MaaPetit_AlbumSync',
-      params: { session, speed, sections },
+      params: { session, speed, sections, ...creatureOptions },
       signal,
       allowWeb: true,
       pollIntervalMs: 750,
@@ -315,7 +344,7 @@ export async function startAlbum(): Promise<void> {
         if (report && !signal.aborted) reviewFailedScan(report, overwrite);
         if (report?.lines?.length) {
           useAlbum.setState({ lines: report.lines });
-          return report.lines[report.lines.length - 1] || i18n.t('album.failed');
+          if (report.status === 'failed') return report.lines[report.lines.length - 1] || i18n.t('album.failed');
         }
         return i18n.t('album.failed');
       },
