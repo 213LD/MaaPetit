@@ -450,18 +450,18 @@ class TestFishingHarvestAndRodEquip(unittest.TestCase):
 
 class TestCoastalCastStrategyOption(unittest.TestCase):
     def test_normalize_and_resolve_cast_strategy(self) -> None:
-        self.assertEqual(DEFAULT_COASTAL_CAST_STRATEGY, "center_recheck")
+        self.assertEqual(DEFAULT_COASTAL_CAST_STRATEGY, "flick_cast")
         self.assertIn("flick_cast", COASTAL_CAST_STRATEGY_SPECS)
         self.assertIn("center_recheck", COASTAL_CAST_STRATEGY_SPECS)
         self.assertEqual(
             list(COASTAL_CAST_STRATEGY_SPECS),
-            ["center_recheck", "flick_cast", "independent_reticle", "adaptive_flick"],
+            ["flick_cast", "center_recheck", "adaptive_flick", "independent_reticle"],
         )
 
-        self.assertEqual(normalize_coastal_cast_strategy(None), "center_recheck")
-        self.assertEqual(normalize_coastal_cast_strategy(""), "center_recheck")
-        self.assertEqual(normalize_coastal_cast_strategy("unknown"), "center_recheck")
-        self.assertEqual(normalize_coastal_cast_strategy(" CLASSIC "), "center_recheck")
+        self.assertEqual(normalize_coastal_cast_strategy(None), "flick_cast")
+        self.assertEqual(normalize_coastal_cast_strategy(""), "flick_cast")
+        self.assertEqual(normalize_coastal_cast_strategy("unknown"), "flick_cast")
+        self.assertEqual(normalize_coastal_cast_strategy(" CLASSIC "), "flick_cast")
         self.assertEqual(normalize_coastal_cast_strategy("Center_Recheck"), "center_recheck")
         self.assertEqual(normalize_coastal_cast_strategy("FLICK_CAST"), "flick_cast")
 
@@ -481,10 +481,10 @@ class TestCoastalCastStrategyOption(unittest.TestCase):
         self.assertTrue(independent.verify_fish_before_release)
         self.assertFalse(independent.predictive_lead)
 
-        # Previously saved Classic selections fall back to the stable default.
-        self.assertEqual(resolve_coastal_cast_strategy("classic"), recheck)
+        # Previously saved Classic / unknown selections fall back to the default strategy.
+        self.assertEqual(resolve_coastal_cast_strategy("classic"), flick)
         fallback = resolve_coastal_cast_strategy("future_removed_strategy")
-        self.assertEqual(fallback, recheck)
+        self.assertEqual(fallback, flick)
 
     def test_coastal_cast_strategy_config_pipeline_and_i18n_wired(self) -> None:
         import json

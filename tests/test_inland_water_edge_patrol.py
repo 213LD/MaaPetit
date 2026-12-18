@@ -22,13 +22,21 @@ class InlandPatrolStrategyOptionTests(unittest.TestCase):
         option = fishing["option"]["InlandLakeFishing_PatrolStrategy"]
         self.assertEqual(option["type"], "select")
         self.assertEqual(option["default_case"], "white_line")
-        self.assertEqual([c["name"] for c in option["cases"]], ["white_line", "water_edge", "inner_bank"])
+        self.assertEqual(
+            [c["name"] for c in option["cases"]],
+            ["white_line", "white_line_legacy", "water_edge", "inner_bank"],
+        )
         self.assertEqual(
             {
                 c["name"]: c["pipeline_override"]["MaaPetit_InlandLakeFishing"]["custom_action_param"]["patrol_strategy"]
                 for c in option["cases"]
             },
-            {"white_line": "white_line", "water_edge": "water_edge", "inner_bank": "inner_bank"},
+            {
+                "white_line": "white_line",
+                "white_line_legacy": "white_line_legacy",
+                "water_edge": "water_edge",
+                "inner_bank": "inner_bank",
+            },
         )
         # The selector sits directly above the cast-strategy selector in the task panel.
         self.assertEqual(
@@ -39,7 +47,14 @@ class InlandPatrolStrategyOptionTests(unittest.TestCase):
     def test_option_labels_are_localized(self) -> None:
         for lang in ("zh_cn", "en_us"):
             data = json.loads((ROOT / f"resource/i18n/{lang}.json").read_text(encoding="utf-8"))
-            for suffix in ("label", "description", "case.white_line", "case.water_edge", "case.inner_bank"):
+            for suffix in (
+                "label",
+                "description",
+                "case.white_line",
+                "case.white_line_legacy",
+                "case.water_edge",
+                "case.inner_bank",
+            ):
                 key = f"option.InlandLakeFishing_PatrolStrategy.{suffix}"
                 self.assertIn(key, data)
                 self.assertTrue(str(data[key]).strip())
@@ -48,11 +63,85 @@ class InlandPatrolStrategyOptionTests(unittest.TestCase):
         self.assertEqual(ilf._normalize_patrol_strategy(None), "white_line")
         self.assertEqual(ilf._normalize_patrol_strategy("official"), "white_line")
         self.assertEqual(ilf._normalize_patrol_strategy("white_line"), "white_line")
+        self.assertEqual(ilf._normalize_patrol_strategy("white_line_legacy"), "white_line_legacy")
+        self.assertEqual(ilf._normalize_patrol_strategy("white-line-legacy"), "white_line_legacy")
         self.assertEqual(ilf._normalize_patrol_strategy("water_edge"), "water_edge")
         self.assertEqual(ilf._normalize_patrol_strategy("water-edge"), "water_edge")
         self.assertEqual(ilf._normalize_patrol_strategy("inner_bank"), "inner_bank")
         self.assertEqual(ilf._normalize_patrol_strategy("inner-bank"), "inner_bank")
         self.assertEqual(ilf._normalize_patrol_strategy("unknown"), "white_line")
+
+    def test_legacy_white_line_bypasses_corridor_heading_and_corner_rescue(self) -> None:
+        from types import SimpleNamespace
+
+        patrol = ilf._ContinuousLinePatrol(camera_move_fn=lambda *_a, **_kw: True)
+        patrol.legacy_white_line = True
+        runtime = SimpleNamespace(
+            stopped=False,
+            controller=object(),
+            sleep=lambda _s: None,
+            log=lambda *_a, **_kw: None,
+        )
+        pressed: list[str] = []
+        adapter = SimpleNamespace(
+            bindings={"forward": "w", "left": "a", "right": "d"},
+            check=lambda: None,
+            _down=lambda k: pressed.append(f"down:{k}"),
+            _up=lambda k: pressed.append(f"up:{k}"),
+            key_down=lambda k: pressed.append(f"down:{k}"),
+            key_up=lambda k: pressed.append(f"up:{k}"),
+            wait=lambda _s, restore=False: None,
+        )
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        plan = LineContour2DPlan(
+            found=True,
+            at_dead_end=False,
+            bearing_deg=4.0,
+            preview_bearing_deg=5.0,
+            dist_to_line_px=20.0,
+            reach_px=300.0,
+            line_heading_deg=35.0,
+            signed_lateral_px=50.0,
+            staircase_like=True,
+        )
+        status, _ = patrol.step(
+            runtime,
+            adapter,
+            frame,
+            plan,
+            now=10.0,
+            align_camera=True,
+            loop_at_end=True,
+            has_fish_candidate=False,
+            enable_sprint=False,
+        )
+        # In legacy mode, staircase/heading alignment (35 deg) and A/D lateral strafe are bypassed.
+        self.assertEqual(status, "moved")
+        self.assertNotIn("down:a", pressed)
+        self.assertNotIn("down:d", pressed)
+        self.assertAlmostEqual(patrol.last_bearing_deg, 4.0)
+
+        # Corner fish rescue is skipped when allow_corner_rescue=False.
+        plan_called = False
+
+        def _fail_if_called(_img, _seg):
+            nonlocal plan_called
+            plan_called = True
+            return plan
+
+        with mock.patch.object(ilf, "is_ready_to_cast_inland", return_value=False):
+            ready, used_plan = ilf._select_ready_inland_fishes(
+                [mock.MagicMock()],
+                frame=frame,
+                seg_res=None,
+                water_mask=np.ones((720, 1280), dtype=np.uint8) * 255,
+                approach_shore=True,
+                allow_corner_rescue=False,
+                plan_frame=_fail_if_called,
+            )
+        self.assertEqual(ready, [])
+        self.assertIsNone(used_plan)
+        self.assertFalse(plan_called)
 
 
 class InlandWaterEdgePlannerTests(unittest.TestCase):

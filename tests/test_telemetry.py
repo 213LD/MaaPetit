@@ -873,11 +873,11 @@ class TestStructuredTelemetry(unittest.TestCase):
         from maapetit.agent.action import coastal_fishing as cf_mod
 
         for raw_param, expected_strategy in (
-            ({}, "center_recheck"),
+            ({}, "flick_cast"),
             ({"cast_strategy": "flick_cast"}, "flick_cast"),
-            ({"cast_strategy": "classic"}, "center_recheck"),
+            ({"cast_strategy": "classic"}, "flick_cast"),
             ({"cast_strategy": "center_recheck"}, "center_recheck"),
-            ({"cast_strategy": "unknown_value"}, "center_recheck"),
+            ({"cast_strategy": "unknown_value"}, "flick_cast"),
         ):
             with self.subTest(raw_param=raw_param):
                 adapter = SimpleNamespace(

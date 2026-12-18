@@ -1082,11 +1082,12 @@ def _select_ready_inland_fishes(
     water_mask: Frame | None,
     approach_shore: bool,
     bank_aware: bool = False,
+    allow_corner_rescue: bool = True,
     plan_frame: Callable[[Frame, InlandSegResult | None], LineContour2DPlan],
 ) -> tuple[list[FishShadow], LineContour2DPlan | None]:
     """Select cast-ready fish, rescuing adjacent-pond fish before an outside corner turns away."""
     ready = [f for f in castable if is_ready_to_cast_inland(f, water_mask=water_mask, bank_aware=bank_aware)]
-    if ready or not approach_shore or water_mask is None:
+    if ready or not allow_corner_rescue or not approach_shore or water_mask is None:
         return (ready, None)
     plan = plan_frame(frame, seg_res)
     upcoming_turn_deg = _plan_upcoming_turn_deg(plan)
@@ -1111,12 +1112,14 @@ def _normalize_route_end_mode(raw: object) -> RouteEndMode:
     return "stop" if val == "stop" else "turnaround"
 
 
-PatrolStrategy = Literal["white_line", "water_edge", "inner_bank"]
+PatrolStrategy = Literal["white_line", "white_line_legacy", "water_edge", "inner_bank"]
 
 
 def _normalize_patrol_strategy(raw: object) -> PatrolStrategy:
     # Legacy configs/params may still carry "official"; it maps to the default white_line case.
     val = str(raw or "white_line").strip().lower().replace("-", "_")
+    if val == "white_line_legacy":
+        return "white_line_legacy"
     if val == "water_edge":
         return "water_edge"
     if val == "inner_bank":
@@ -1200,6 +1203,9 @@ class _ContinuousLinePatrol:
         # painted white line (and falls back to the white line when the bank cannot be locked).
         self.water_edge_mode: bool = False
         self.using_white_fallback: bool = False
+        # Classic pre-#896 white-line patrol: pure bearing pursuit without corridor heading/strafe
+        # or calibrated one-shot corner turns.
+        self.legacy_white_line: bool = False
 
     @property
     def grid_steps(self) -> int:
@@ -1864,9 +1870,10 @@ class _ContinuousLinePatrol:
                 return approach
 
         stair_heading = plan.line_heading_deg if plan.line_heading_deg is not None else plan.corridor_bearing_deg
-        on_staircase = bool(plan.staircase_like and stair_heading is not None)
+        on_staircase = (not self.legacy_white_line) and bool(plan.staircase_like and stair_heading is not None)
         on_heading = (
-            (not on_staircase)
+            (not self.legacy_white_line)
+            and (not on_staircase)
             and (plan.line_heading_deg is not None)
             and (not self.at_corner)
             and (white_line_corner_leg_slope(plan) is None)
@@ -1951,7 +1958,7 @@ class _ContinuousLinePatrol:
                 # Finish the turn standing still instead of walking off diagonally at up to 58 deg; at a corner walked on
                 # to, turn there even when it is not quite that sharp.
                 need_pivot, yaw_dx = True, self._finish_turn_dx(plan.bearing_deg)
-            if need_pivot and self.at_corner and self._corner_turn_deg is not None:
+            if not self.legacy_white_line and need_pivot and self.at_corner and self._corner_turn_deg is not None:
                 corner_deg = float(self._corner_turn_deg)
                 eff_ppd = self._direct_turn_px_per_deg
                 if (
@@ -3705,7 +3712,8 @@ def _run_confirmed_school_session(
     if approach_res is not None:
         with timed("approach"):
             if (
-                bank_side != 0
+                patrol.legacy_white_line
+                or bank_side != 0
                 or outcome.status == "network_recovered"
                 or stop_ctrl.check(counters.catches) is not None
                 or stop_ctrl.timed_stop() is not None
@@ -4202,6 +4210,7 @@ def run_inland_lake_fishing(
         dead_end_confirm_ticks=2 if active_line_model == "v4" else DEAD_END_CONFIRM_TICKS,
     )
     patrol.water_edge_mode = water_edge_patrol
+    patrol.legacy_white_line = (not water_edge_patrol) and bank is None and patrol_strategy == "white_line_legacy"
     patrol.inner_bank = bank
     if fish_detector_fn is None:
         saved_ppd = _load_saved_yaw_px_per_deg()
@@ -4333,7 +4342,10 @@ def _format_inland_startup_log(
             f"2D 贴岸水岸线寻路（水域岸线向陆侧偏移 {WATER_EDGE_STANDOFF_PX:.0f}px、"
             f"带宽 ±{WATER_EDGE_BAND_HALF_PX:.0f}px、白线寻路回退保底）"
         )
-        strategy_zh = "水岸寻路（回退白线保底）"
+        strategy_zh = "水岸寻路（白线保底）"
+    elif patrol_strategy == "white_line_legacy":
+        route_zh = "2D 经典沿线追踪（旧版）"
+        strategy_zh = "白线寻路（旧版）"
     else:
         route_zh = "2D 连续沿线追踪"
         strategy_zh = "白线寻路"
@@ -4510,7 +4522,13 @@ def _run_inland_session(
     enable_sprint = bool(params.get("enable_sprint", True))
     bank = patrol.inner_bank
     effective_patrol_strategy = (
-        "inner_bank" if bank is not None else ("water_edge" if water_edge_patrol else "white_line")
+        "inner_bank"
+        if bank is not None
+        else (
+            "water_edge"
+            if water_edge_patrol
+            else ("white_line_legacy" if patrol.legacy_white_line else "white_line")
+        )
     )
     route_label = "内岸" if bank is not None else "白线"
     approach_shore = bank is None and bool(params.get("approach_shore", True))
@@ -4796,6 +4814,7 @@ def _run_inland_session(
                     water_mask=water_mask,
                     approach_shore=approach_shore,
                     bank_aware=cast_strategy.key == "adaptive_flick",
+                    allow_corner_rescue=not patrol.legacy_white_line,
                     plan_frame=plan_frame,
                 )
                 if ready_fishes:

@@ -1149,9 +1149,9 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
     def test_cast_strategy_option_forwards_direct_first_move_and_logs(self) -> None:
         cells = {(0, y): "path" for y in range(0, -5, -1)}
         for raw_strategy, expected_direct, expected_label in (
-            (None, False, "落点复核微调"),
-            ("flick_cast", True, "甩狙"),
-            ("adaptive_flick", True, "甩狙2.0"),
+            (None, True, "直推快瞄"),
+            ("flick_cast", True, "直推快瞄"),
+            ("adaptive_flick", True, "甩狙 2.0"),
             ("center_recheck", False, "落点复核微调"),
         ):
             with self.subTest(cast_strategy=raw_strategy):

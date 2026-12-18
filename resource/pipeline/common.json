@@ -260,7 +260,7 @@
       "reel_timeout": 45.0,
       "auto_eat": true,
       "target_quality": "all",
-      "cast_strategy": "center_recheck",
+      "cast_strategy": "flick_cast",
       "record_harvest": true,
       "coast_offset_px": 45
     },
@@ -318,7 +318,7 @@
       "reel_timeout": 45.0,
       "auto_eat": true,
       "target_quality": "all",
-      "cast_strategy": "center_recheck",
+      "cast_strategy": "flick_cast",
       "line_model": "v7",
       "route_end_mode": "turnaround",
       "enable_sprint": true,

@@ -675,6 +675,8 @@ class FishingSharedTests(unittest.TestCase):
             record_patrol_tick=lambda *_a, **_kw: None,
             record_verify_result=lambda **_kw: None,
             record_aim_outcome=lambda *_a, **_kw: None,
+            begin_flick=lambda *_a, **_kw: None,
+            finish_flick=lambda *_a, **_kw: None,
         )
         sampler = SimpleNamespace(
             submit=lambda *_a, **_kw: None,
@@ -750,7 +752,7 @@ class FishingSharedTests(unittest.TestCase):
             submitted_samples[0]["extra_meta"],
             {
                 "target_quality": "all",
-                "cast_strategy": "center_recheck",
+                "cast_strategy": "flick_cast",
                 "ocean_side": "right",
                 "ocean_mode": "ai_seg",
             },

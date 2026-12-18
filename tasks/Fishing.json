@@ -597,8 +597,19 @@
       "type": "select",
       "label": "$option.CoastalFishing_CastStrategy.label",
       "description": "$option.CoastalFishing_CastStrategy.description",
-      "default_case": "center_recheck",
+      "default_case": "flick_cast",
       "cases": [
+        {
+          "name": "flick_cast",
+          "label": "$option.CoastalFishing_CastStrategy.case.flick_cast",
+          "pipeline_override": {
+            "MaaPetit_CoastalFishing": {
+              "custom_action_param": {
+                "cast_strategy": "flick_cast"
+              }
+            }
+          }
+        },
         {
           "name": "center_recheck",
           "label": "$option.CoastalFishing_CastStrategy.case.center_recheck",
@@ -611,12 +622,13 @@
           }
         },
         {
-          "name": "flick_cast",
-          "label": "$option.CoastalFishing_CastStrategy.case.flick_cast",
+          "name": "adaptive_flick",
+          "label": "$option.CoastalFishing_CastStrategy.case.adaptive_flick",
+          "option": ["CoastalFishing_MotionLead"],
           "pipeline_override": {
             "MaaPetit_CoastalFishing": {
               "custom_action_param": {
-                "cast_strategy": "flick_cast"
+                "cast_strategy": "adaptive_flick"
               }
             }
           }
@@ -632,18 +644,6 @@
             "MaaPetit_CoastalFishing": {
               "custom_action_param": {
                 "cast_strategy": "independent_reticle"
-              }
-            }
-          }
-        },
-        {
-          "name": "adaptive_flick",
-          "label": "$option.CoastalFishing_CastStrategy.case.adaptive_flick",
-          "option": ["CoastalFishing_MotionLead"],
-          "pipeline_override": {
-            "MaaPetit_CoastalFishing": {
-              "custom_action_param": {
-                "cast_strategy": "adaptive_flick"
               }
             }
           }
@@ -1126,6 +1126,17 @@
           }
         },
         {
+          "name": "white_line_legacy",
+          "label": "$option.InlandLakeFishing_PatrolStrategy.case.white_line_legacy",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "patrol_strategy": "white_line_legacy"
+              }
+            }
+          }
+        },
+        {
           "name": "water_edge",
           "label": "$option.InlandLakeFishing_PatrolStrategy.case.water_edge",
           "pipeline_override": {
@@ -1183,8 +1194,19 @@
       "type": "select",
       "label": "$option.CoastalFishing_CastStrategy.label",
       "description": "$option.CoastalFishing_CastStrategy.description",
-      "default_case": "center_recheck",
+      "default_case": "flick_cast",
       "cases": [
+        {
+          "name": "flick_cast",
+          "label": "$option.CoastalFishing_CastStrategy.case.flick_cast",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "cast_strategy": "flick_cast"
+              }
+            }
+          }
+        },
         {
           "name": "center_recheck",
           "label": "$option.CoastalFishing_CastStrategy.case.center_recheck",
@@ -1197,12 +1219,13 @@
           }
         },
         {
-          "name": "flick_cast",
-          "label": "$option.CoastalFishing_CastStrategy.case.flick_cast",
+          "name": "adaptive_flick",
+          "label": "$option.CoastalFishing_CastStrategy.case.adaptive_flick",
+          "option": ["InlandLakeFishing_MotionLead"],
           "pipeline_override": {
             "MaaPetit_InlandLakeFishing": {
               "custom_action_param": {
-                "cast_strategy": "flick_cast"
+                "cast_strategy": "adaptive_flick"
               }
             }
           }
@@ -1218,18 +1241,6 @@
             "MaaPetit_InlandLakeFishing": {
               "custom_action_param": {
                 "cast_strategy": "independent_reticle"
-              }
-            }
-          }
-        },
-        {
-          "name": "adaptive_flick",
-          "label": "$option.CoastalFishing_CastStrategy.case.adaptive_flick",
-          "option": ["InlandLakeFishing_MotionLead"],
-          "pipeline_override": {
-            "MaaPetit_InlandLakeFishing": {
-              "custom_action_param": {
-                "cast_strategy": "adaptive_flick"
               }
             }
           }
