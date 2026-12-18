@@ -56,16 +56,24 @@ pub fn reminders(options: &Value, movement: &Value, tasks: &[Value]) -> Vec<Remi
         if option["type"] != "input" {
             continue;
         }
-        if let Some(path) = option["values"]["path"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if !maapetit_core::local_file_exists(path.to_owned()).unwrap_or(false) {
-                issues.push(Reminder::LauncherMissing {
-                    path: path.to_owned(),
-                });
-            }
+        let Some(raw) = option["values"]["path"].as_str() else {
+            continue;
+        };
+        let path = raw.trim().trim_matches('"');
+        if path.is_empty() {
+            continue;
+        }
+        // A user-selected launcher can live outside the project. Keep relative paths scoped.
+        let launcher = std::path::Path::new(path);
+        let exists = if launcher.is_absolute() {
+            launcher.is_file()
+        } else {
+            maapetit_core::local_file_exists(path.to_owned()).unwrap_or(false)
+        };
+        if !exists {
+            issues.push(Reminder::LauncherMissing {
+                path: path.to_owned(),
+            });
         }
     }
     issues
@@ -87,10 +95,50 @@ mod tests {
                 duplicates: "D（left、right）".into()
             }]
         );
-        let task = json!({"taskName":"__MXU_PRETASK__start_game","enabled":true,"optionValues":{"StartGameProgram":{"type":"input","values":{"path":"missing-preflight-launcher.exe"}}}});
+    }
+
+    fn launcher_reminders(path: &str) -> Vec<Reminder> {
+        let task = json!({
+            "taskName": "__MXU_PRETASK__start_game",
+            "enabled": true,
+            "optionValues": {"StartGameProgram": {"type": "input", "values": {"path": path}}}
+        });
+        reminders(&Value::Null, &Value::Null, &[task])
+    }
+
+    #[test]
+    fn launcher_outside_project_is_not_missing() {
+        let dir = std::env::temp_dir().join(format!("miHoYo Launcher {}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let launcher = dir.join("launcher.exe");
+        std::fs::write(&launcher, b"").unwrap();
+        let path = launcher.to_str().unwrap();
+        let plain = launcher_reminders(path);
+        let quoted = launcher_reminders(&format!("  \"{path}\"  "));
+        std::fs::remove_file(&launcher).unwrap();
+        let missing = launcher_reminders(path);
+        let directory = launcher_reminders(dir.to_str().unwrap());
+        std::fs::remove_dir(&dir).unwrap();
+
+        assert!(plain.is_empty(), "{plain:?}");
+        assert!(quoted.is_empty(), "{quoted:?}");
+        assert_eq!(missing, [Reminder::LauncherMissing { path: path.into() }]);
         assert!(matches!(
-            reminders(&project["option"], &Value::Null, &[task]).as_slice(),
+            directory.as_slice(),
             [Reminder::LauncherMissing { .. }]
         ));
+    }
+
+    #[test]
+    fn missing_relative_launcher_still_warns() {
+        assert!(matches!(
+            launcher_reminders("missing-preflight-launcher.exe").as_slice(),
+            [Reminder::LauncherMissing { .. }]
+        ));
+    }
+
+    #[test]
+    fn blank_launcher_uses_auto_detection() {
+        assert!(launcher_reminders("  ").is_empty());
     }
 }
