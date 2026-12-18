@@ -80,6 +80,9 @@ class _Replay:
     def capture(self):
         return self.popup if self.keep_visible or not self.clicks else self.closed
 
+    def sleep(self, seconds):
+        pass
+
     def log(self, message, **kwargs):
         self.logs.append(message)
 
@@ -170,6 +173,49 @@ class GuideConfirmDismissTests(unittest.TestCase):
         cleared, _ = dismiss_fishing_blocking_popup(runtime, runtime.popup)
         self.assertTrue(cleared)
         self.assertEqual(runtime.clicks, [(640, 592, False)])
+
+    def test_guide_still_visible_after_ocr_dropout_is_not_cleared(self) -> None:
+        runtime = _Replay(keep_visible=True)
+        original = runtime.ocr
+        runtime.ocr = lambda **kwargs: [] if runtime.clicks else original(**kwargs)
+        cleared, _ = dismiss_fishing_blocking_popup(runtime, runtime.popup)
+        self.assertFalse(cleared)
+        self.assertEqual(len(runtime.clicks), 1)
+        self.assertFalse(runtime.keys)
+
+    def test_guide_requires_matching_visual_and_ocr_boxes(self) -> None:
+        for visual, box in ((False, _PILL_BOX), (True, (680, 550, 210, 46)), (True, (600, 540, 0, 0))):
+            with self.subTest(visual=visual, box=box):
+                runtime = _Replay(button="知道了", button_box=box)
+                if not visual:
+                    runtime.popup[:] = _DIM_BGR
+                self.assertFalse(dismiss_fishing_blocking_popup(runtime, runtime.popup)[0])
+                self.assertFalse(runtime.clicks or runtime.keys)
+
+    def test_guide_reappears_during_verification_without_second_click(self) -> None:
+        runtime = _Replay()
+        runtime.capture = Mock(side_effect=[runtime.closed, runtime.popup])
+        cleared, latest = dismiss_fishing_blocking_popup(runtime, runtime.popup, max_steps=1)
+        self.assertFalse(cleared)
+        self.assertIs(latest, runtime.popup)
+        self.assertEqual(len(runtime.clicks), 1)
+        self.assertFalse(runtime.keys)
+
+    def test_reappearance_on_second_check_revalidates_and_escalates(self) -> None:
+        runtime = _Replay()
+        runtime.capture = Mock(side_effect=[runtime.closed, runtime.popup] * 2 + [runtime.closed] * 2)
+        cleared, latest = dismiss_fishing_blocking_popup(runtime, runtime.popup, max_steps=3)
+        self.assertTrue(cleared)
+        self.assertIs(latest, runtime.closed)
+        self.assertEqual(runtime.clicks, [(*GUIDE_CONFIRM_BUTTON_POINT, False), (*GUIDE_CONFIRM_BUTTON_POINT, True)])
+        self.assertEqual(len(runtime.keys), 1)
+
+    def test_stop_during_second_check_prevents_capture(self) -> None:
+        runtime = _Replay()
+        runtime.sleep = lambda _: setattr(runtime, "stopped", True)
+        runtime.capture = Mock(return_value=runtime.closed)
+        self.assertFalse(dismiss_fishing_blocking_popup(runtime, runtime.popup, max_steps=1)[0])
+        runtime.capture.assert_called_once()
 
     def test_unreadable_pill_text_never_clicks(self) -> None:
         runtime = _Replay(button="")
@@ -364,7 +410,7 @@ class UnknownFishingOverlayTests(unittest.TestCase):
         self.runtime.log = Mock()
         card = [OCRHit("季卡每日赠礼", (500, 180, 200, 30))]
         guide = [OCRHit("知道了", (560, 575, 160, 32))]
-        guide_frame = np.full_like(self.blocked, 18)
+        guide_frame = _guide_frame()
 
         def ocr(*, roi, frame):
             if frame is self.idle:
@@ -374,7 +420,7 @@ class UnknownFishingOverlayTests(unittest.TestCase):
             return card if roi in (BLOCKING_MODAL_ROI, FULL_ROI) else []
 
         self.runtime.ocr.side_effect = ocr
-        self.runtime.capture.side_effect = [guide_frame, self.idle]
+        self.runtime.capture.side_effect = [guide_frame, self.idle, self.idle]
         cleared, latest = dismiss_fishing_blocking_popup(self.runtime, self.blocked)
         self.assertTrue(cleared)
         self.assertIs(latest, self.idle)
@@ -467,6 +513,11 @@ class UnknownFishingOverlayTests(unittest.TestCase):
         self.assertFalse(self.recover())
         self.assertEqual([c.args for c in self.runtime.click.call_args_list], [(160, 540), (160, 540)])
         self.runtime.click.reset_mock()
+        self.assertFalse(self.recover())
+        self.runtime.click.assert_not_called()  # An exhausted card cannot restart immediately.
+
+    def test_card_retry_stops_on_new_purchase_evidence(self) -> None:
+        claim = OCRHit("点击空白处领取奖励", (540, 637, 200, 28))
         self.runtime.ocr.side_effect = [[claim]] + [[claim, OCRHit("立即购买", self.box)]] * 4
         self.assertFalse(self.recover())
         self.runtime.click.assert_called_once_with(160, 540, post_delay=0.45, hold_alt=True)

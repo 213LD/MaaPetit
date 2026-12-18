@@ -12,6 +12,8 @@ import numpy as np
 from maapetit.agent.daily.runtime import FULL_ROI, OCRHit
 from maapetit.agent.fishing_shared import _perform_fishing_eat
 from maapetit.agent.fishing_vision import (
+    BLOCKING_MODAL_ROI,
+    BLOCKING_PROMPT_ROI,
     BLOCKING_DISMISS_POINT,
     FRIEND_SUMMARY_TITLE_ROI,
     _matches_blocking_overlay_texts,
@@ -45,6 +47,7 @@ from maapetit.agent.daily.exploration import (
     match_dialogue_choice_blacklist,
 )
 from maapetit.agent.game_view import GameViewport, hud_roi, hud_x, panel_roi, panel_x
+from maapetit.agent.ui_overlays import dismiss_line_loss_reward, recover_unknown_fishing_overlay
 from maapetit.agent.vision import anisotropic_scale
 
 
@@ -1154,6 +1157,257 @@ class TestMonthlyCardAndBlockingPopupRecovery(unittest.TestCase):
         self.assertIsNone(detect_friend_summary_popup(np.zeros((720, 1280, 3), dtype=np.uint8)))
         self.assertIsNone(detect_friend_summary_popup(np.zeros((60, 80, 3), dtype=np.uint8)))
 
+    def test_coast_does_not_block_recovery_or_undo_summary_close(self) -> None:
+        popup = self._make_friend_summary_frame()
+        # The sea and sand pass both the header and cream-card checks. Even an
+        # unrelated X in the corner has no navy book border below it.
+        for with_x in (False, True):
+            beach = np.full_like(popup, (195, 222, 234))
+            beach[:210] = (140, 95, 25)
+            if with_x:
+                beach[90:155, 1035:1089] = popup[90:155, 1035:1089]
+            with self.subTest(with_x=with_x):
+                rt = _FakeRuntime([beach], {})
+                with patch.object(rt, "diagnostic") as save, patch.object(
+                    rt, "ocr", side_effect=lambda *, roi, frame: [_FakeOCRHit("好友互动总结")] if frame is popup else []
+                ):
+                    cleared, latest = dismiss_fishing_blocking_popup(rt, popup)
+                    self.assertTrue(cleared)
+                    self.assertIs(latest, beach)
+                    self.assertEqual(rt.clicks, [(1062, 123)])
+                    save.assert_not_called()
+
+                clean = np.zeros_like(beach)
+                reward = [OCRHit("获得物品", (500, 130, 160, 30)), OCRHit("点击屏幕继续", (500, 600, 180, 30))]
+                for dismiss in (dismiss_fishing_blocking_popup, dismiss_line_loss_reward):
+                    rt = _FakeRuntime([clean], {})
+                    with patch.object(rt, "ocr", side_effect=lambda *, roi, frame: reward if frame is beach else []):
+                        self.assertTrue(dismiss(rt, beach)[0])
+                    self.assertEqual(rt.clicks, [(160, 540)])
+
+                rt = _FakeRuntime([clean], {})
+                with patch.object(rt, "ocr", return_value=[OCRHit("跳过", (590, 590, 100, 40))]):
+                    self.assertTrue(recover_unknown_fishing_overlay(rt, beach, is_blocked=lambda f: f is beach))
+                self.assertEqual(rt.clicks, [(640, 610)])
+
+    def test_summary_close_tracks_book_after_horizontal_crop(self) -> None:
+        original = self._make_friend_summary_frame()
+        for left in (0, 22, 44):
+            cropped = original[:, left:left + 1236]
+            with self.subTest(left=left):
+                point = detect_friend_summary_popup(cropped)
+                self.assertIsNotNone(point)
+                assert point is not None
+                self.assertAlmostEqual(point[0], (1062 - left) * 1280 / 1236, delta=2)
+
+    def test_summary_ignores_nicknames_only_on_the_left_page(self) -> None:
+        popup = self._make_friend_summary_frame()
+        clean = np.zeros_like(popup)
+        for name in ("前往星海", "抽卡", "充值", "放弃", "删除", "取消", "确定退出", "pay", "cancel", "好的", "知道了", "明白了"):
+            with self.subTest(name=name):
+                hits = [
+                    OCRHit("好友互动总结", (216, 99, 180, 34)),
+                    OCRHit(name, (275, 260, 110, 25)),
+                    OCRHit(name, (275, 526, 110, 25)),
+                    OCRHit("好的", (550, 350, 80, 24)),  # Body text, outside the prompt.
+                ]
+                rt = _FakeRuntime([clean], {})
+                with patch.object(rt, "ocr", side_effect=lambda *, roi, frame: (
+                    hits if frame is popup and roi == BLOCKING_MODAL_ROI else []
+                )) as ocr:
+                    self.assertTrue(dismiss_fishing_blocking_popup(rt, popup)[0])
+                self.assertEqual(rt.clicks, [(1062, 123)])
+                self.assertNotIn(FRIEND_SUMMARY_TITLE_ROI, [call.kwargs["roi"] for call in ocr.call_args_list])
+
+    def test_summary_never_clicks_guide_or_stacked_confirmation(self) -> None:
+        popup = self._make_friend_summary_frame()
+        for danger in ("知道了", "明白了", "确定退出游戏吗？", "立即支付", "删除", "确认购买", "取消"):
+            with self.subTest(danger=danger):
+                class Replay(_FakeRuntime):
+                    def ocr(self, *, roi=None, frame=None):
+                        if roi == FRIEND_SUMMARY_TITLE_ROI:
+                            return [] if danger == "知道了" else [_FakeOCRHit("好友互动总结")]
+                        if roi == BLOCKING_MODAL_ROI:
+                            return [_FakeOCRHit("结成挚友" if danger == "知道了" else danger)]
+                        if roi == BLOCKING_PROMPT_ROI and danger in ("知道了", "明白了"):
+                            return [_FakeOCRHit(danger, (680, 550, 210, 46))]
+                        return []
+
+                rt = Replay([popup], {})
+                self.assertFalse(dismiss_fishing_blocking_popup(rt, popup)[0])
+                self.assertFalse(rt.clicks or rt.keys or rt.clicked_boxes)
+
+    def test_summary_rejects_non_x_and_unverified_ocr_fallback(self) -> None:
+        popup = self._make_friend_summary_frame()
+        cv2.circle(popup, (1062, 123), 16, (44, 48, 48), -1)
+        cv2.circle(popup, (1062, 123), 10, (225, 245, 248), -1)
+        self.assertIsNone(detect_friend_summary_popup(popup))
+        for frame in (popup, _labeled_frame("summary")):
+            rt = _FakeRuntime([frame], {})
+            with patch.object(rt, "ocr", return_value=[_FakeOCRHit("好友互动总结")]):
+                self.assertFalse(dismiss_fishing_blocking_popup(rt, frame)[0])
+            self.assertFalse(rt.clicks or rt.keys)
+
+    def test_partial_summary_text_blocks_reward_clicks_without_a_verified_x(self) -> None:
+        frame = self._make_friend_summary_frame()
+        frame[90:155, 1035:1089] = 0
+        hits = [
+            OCRHit("结 成 挚 友", (690, 538, 220, 44)),
+            OCRHit("获得物品", (500, 130, 160, 30)),
+            OCRHit("点击屏幕继续", (500, 600, 180, 30)),
+        ]
+        for dismiss in (dismiss_fishing_blocking_popup, dismiss_line_loss_reward):
+            rt = _FakeRuntime([frame], {})
+            with self.subTest(dismiss=dismiss.__name__), patch.object(rt, "ocr", return_value=hits):
+                self.assertFalse(dismiss(rt, frame)[0])
+                self.assertFalse(rt.clicks or rt.keys or rt.clicked_boxes)
+
+    def test_summary_reappearing_with_payment_stops_before_alt_click(self) -> None:
+        popup = self._make_friend_summary_frame()
+        stacked = popup.copy()
+        clean = np.zeros_like(popup)
+        rt = _FakeRuntime([clean, stacked], {})
+
+        def ocr(*, roi, frame):
+            if frame is clean or roi != BLOCKING_MODAL_ROI:
+                return []
+            hits = [OCRHit("好友互动总结", (216, 99, 180, 34))]
+            if frame is stacked:
+                hits.append(OCRHit("确认支付", (420, 410, 350, 35)))
+            return hits
+
+        with patch.object(rt, "ocr", side_effect=ocr):
+            self.assertFalse(dismiss_fishing_blocking_popup(rt, popup)[0])
+        self.assertEqual(rt.clicks, [(1062, 123)])
+        self.assertFalse(rt.keys)
+
+    def test_summary_stuck_does_not_report_success_or_repeat_escape(self) -> None:
+        popup = self._make_friend_summary_frame()
+        rt = _FakeRuntime([popup], {})
+        with patch.object(rt, "ocr", return_value=[_FakeOCRHit("好友互动总结")]), patch(
+            "maapetit.agent.ui_overlays.time.monotonic", return_value=100.0
+        ) as clock, patch.object(rt, "diagnostic") as save:
+            for _ in range(2):
+                self.assertFalse(dismiss_fishing_blocking_popup(rt, popup)[0])
+            self.assertEqual((len(rt.clicks), len(rt.keys)), (2, 1))
+            clock.return_value = 106.0
+            self.assertFalse(dismiss_fishing_blocking_popup(rt, popup)[0])
+            self.assertEqual((len(rt.clicks), len(rt.keys)), (4, 2))
+            self.assertEqual(save.call_count, 2)
+        self.assertFalse(any("已自动关闭" in line for line in rt.logs))
+
+    def test_summary_diagnostics_are_paired_masked_and_rate_limited(self) -> None:
+        import json
+        from pathlib import Path
+        import tempfile
+        from maapetit.agent import diagnostics
+
+        popup = self._make_friend_summary_frame()
+        original = popup.copy()
+        evidence = diagnostics.FailureEvidence()
+
+        class Replay(_FakeRuntime):
+            def ocr(self, *, roi=None, frame=None):
+                return [_FakeOCRHit("好友互动总结"), _FakeOCRHit("PRIVATE_PLAYER")]
+
+            def diagnostic(self, *args, **kwargs):
+                return evidence.save(*args, **kwargs)
+
+        rt = Replay([popup], {})
+        rt.frame_viewport = SimpleNamespace(frame_size=(2560, 1440))
+        with tempfile.TemporaryDirectory() as root, patch.object(
+            diagnostics, "data_directory", return_value=Path(root)
+        ), patch.object(diagnostics, "write_message"):
+            for _ in range(2):
+                self.assertFalse(dismiss_fishing_blocking_popup(rt, popup)[0])
+            self.assertEqual(evidence.saved, 2)
+            records = []
+            for ref in evidence.records:
+                record = json.loads((Path(root) / "debug" / ref["record"]).read_text(encoding="utf-8"))
+                records.append(record)
+                self.assertNotIn("PRIVATE_PLAYER", str(record))
+                self.assertEqual(record["reason"], "popup_still_visible")
+                self.assertEqual(record["details"]["attempts"], 3)
+                self.assertEqual(record["frame_size"], [1280, 720])
+                self.assertEqual(record["details"]["capture_size"], [2560, 1440])
+                image = cv2.imdecode(np.frombuffer((Path(root) / "debug" / ref["image"]).read_bytes(), np.uint8), 1)
+                for y, x in ((330, 330), (490, 380), (710, 1200)):
+                    self.assertLess(int(image[y, x].max()), 10)
+            self.assertEqual({r["details"]["phase"] for r in records}, {"before", "after"})
+            self.assertEqual(len({r["details"]["event"] for r in records}), 1)
+        self.assertTrue(np.array_equal(popup, original))
+        logs = "".join(rt.logs)
+        self.assertNotIn("PRIVATE_PLAYER", logs)
+        for marker in ("普通点击", "Alt+点击", "Esc", "(1062, 123)", "复查弹窗仍存在"):
+            self.assertIn(marker, logs)
+        self.assertEqual(logs.count("popup_still_visible"), 1)
+
+    def test_summary_diagnostics_distinguish_no_text_failed_input_and_stop(self) -> None:
+        popup = self._make_friend_summary_frame()
+        rt = _FakeRuntime([popup], {})
+        with patch.object(rt, "diagnostic") as save:
+            self.assertFalse(dismiss_fishing_blocking_popup(rt, popup)[0])
+            self.assertFalse(rt.clicks)
+            self.assertEqual(save.call_args.args[1], "ocr_unconfirmed")
+            with patch.object(rt, "ocr", return_value=[_FakeOCRHit("好友互动总结")]), patch.object(
+                rt, "click", return_value=False
+            ):
+                self.assertFalse(dismiss_fishing_blocking_popup(rt, popup)[0])
+                self.assertEqual(save.call_args.args[1], "input_failed")
+                self.assertEqual(save.call_args.kwargs["details"]["target_1280x720"], (1062, 123))
+                self.assertEqual(save.call_args.kwargs["details"]["target_source"], "verified_x")
+                rt.stopped = True
+                self.assertFalse(dismiss_fishing_blocking_popup(rt, popup)[0])
+            self.assertEqual(save.call_count, 2)
+
+    def test_stuck_reward_layers_save_only_the_failed_layer(self) -> None:
+        for kind, texts in (("monthly_card", ["种星月卡每日福利", "点击空白处领取奖励"]),
+                            ("reward_overlay", ["获得物品", "点击屏幕继续"])):
+            rt = _FakeRuntime([kind], {kind: [_FakeOCRHit(t) for t in texts]})
+            with self.subTest(kind=kind), patch.object(rt, "diagnostic") as save:
+                self.assertFalse(dismiss_fishing_blocking_popup(rt, rt.capture())[0])
+                self.assertEqual(len(rt.clicks), 2)
+                self.assertEqual(save.call_count, 2)
+                self.assertEqual(save.call_args.kwargs["details"]["popup"], kind)
+                self.assertEqual(save.call_args.args[1], "popup_still_visible")
+
+    def test_dark_summary_never_takes_guide_action_or_reports_false_success(self) -> None:
+        popup = self._make_friend_summary_frame()
+        dark = (popup * 0.60).astype(np.uint8)
+        clean = np.zeros_like(popup)
+        rt = _FakeRuntime([clean], {})
+        with patch.object(rt, "ocr", return_value=[_FakeOCRHit("知道了", (680, 550, 210, 46))]):
+            self.assertFalse(dismiss_fishing_blocking_popup(rt, dark)[0])
+            self.assertFalse(rt.clicks or rt.keys)
+        for frames in ([dark, dark], [clean, popup], [clean, clean]):
+            with self.subTest(sequence=[id(f) for f in frames]):
+                rt = _FakeRuntime(frames, {})
+                with patch.object(rt, "ocr", side_effect=lambda *, roi, frame: (
+                    [_FakeOCRHit("好友互动总结")] if frame is popup else []
+                )):
+                    cleared, latest = dismiss_fishing_blocking_popup(rt, popup, max_steps=1)
+                self.assertEqual(cleared, frames[-1] is clean)
+                self.assertIs(latest, frames[-1])
+                self.assertEqual(rt.clicks, [(1062, 123)])
+                self.assertFalse(rt.keys)
+
+    def test_summary_needs_text_and_rechecks_even_on_last_step(self) -> None:
+        popup = self._make_friend_summary_frame()
+        clean = np.zeros_like(popup)
+
+        class Replay(_FakeRuntime):
+            def ocr(self, *, roi=None, frame=None):
+                return [_FakeOCRHit("好 友 互 动 总 结")] if frame is popup and not self.clicks else []
+
+        for latest, expected in ((popup, False), (clean, True)):
+            rt = Replay([latest], {})
+            cleared, _ = dismiss_fishing_blocking_popup(rt, popup, max_steps=1)
+            self.assertEqual(rt.clicks, [(1062, 123)])
+            self.assertEqual(cleared, expected)
+        unreadable = _FakeRuntime([clean], {})
+        self.assertFalse(dismiss_fishing_blocking_popup(unreadable, popup)[0])
+        self.assertFalse(unreadable.clicks)
+
     def test_dismiss_friend_summary_clicks_close_x_and_escalates_when_stuck(self) -> None:
         popup_frame = self._make_friend_summary_frame(1280, 720)
         clean_frame = np.full((720, 1280, 3), (120, 85, 18), dtype=np.uint8)
@@ -1174,8 +1428,7 @@ class TestMonthlyCardAndBlockingPopupRecovery(unittest.TestCase):
         cleared, latest = dismiss_fishing_blocking_popup(rt, popup_frame)
         self.assertTrue(cleared)
         self.assertIs(latest, clean_frame)
-        # Visual pre-hit checks FRIEND_SUMMARY_TITLE_ROI directly (1 OCR call on popup_frame).
-        self.assertEqual(popup_rois, [FRIEND_SUMMARY_TITLE_ROI])
+        self.assertEqual(popup_rois, [BLOCKING_MODAL_ROI, BLOCKING_PROMPT_ROI, FRIEND_SUMMARY_TITLE_ROI])
         self.assertEqual(len(rt.clicks), 1)
         self.assertNotEqual(rt.clicks[0], BLOCKING_DISMISS_POINT)
         self.assertLessEqual(abs(rt.clicks[0][0] - 1062), 2)
@@ -1183,18 +1436,22 @@ class TestMonthlyCardAndBlockingPopupRecovery(unittest.TestCase):
 
         # Escalation when modal stays open across retries: normal click -> Alt+click -> Esc.
         actions: list[tuple] = []
-        seq = ["friend_popup", "friend_popup", "hud_rod"]
+        shifted = self._make_friend_summary_frame(close_xy=(1062, 147))
+        seq = [shifted, shifted, clean_frame]
 
         class _EscalatingRuntime:
             stopped = False
             capture_vertical_scale = 0.9
 
+            def sleep(self, seconds):
+                pass
+
             def capture(self):
-                return _labeled_frame(seq.pop(0) if seq else "hud_rod")
+                return seq.pop(0) if seq else clean_frame
 
             def ocr(self, *, roi=None, frame=None):
                 del roi
-                if str(frame) == "friend_popup":
+                if frame is shifted:
                     return [_FakeOCRHit("好友互动总结", box=(216, 125, 180, 30))]
                 return []
 
@@ -1217,10 +1474,10 @@ class TestMonthlyCardAndBlockingPopupRecovery(unittest.TestCase):
                 del text, detail
 
         rt_esc = _EscalatingRuntime()
-        cleared_esc, latest_esc = dismiss_fishing_blocking_popup(rt_esc, _labeled_frame("friend_popup"), max_steps=4)
+        cleared_esc, latest_esc = dismiss_fishing_blocking_popup(rt_esc, shifted, max_steps=4)
         self.assertTrue(cleared_esc)
-        self.assertEqual(str(latest_esc), "hud_rod")
-        # Under 16:10 fallback (vertical_scale=0.9), close Y scales from 123 -> 147.
+        self.assertIs(latest_esc, clean_frame)
+        # The 16:10 close glyph is measured, not guessed.
         self.assertEqual(
             actions,
             [

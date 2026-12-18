@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import re
 import time as _wall_time
 from typing import TYPE_CHECKING, Callable, Generator, Iterable, Sequence
@@ -165,6 +165,12 @@ def capture_original_frame(controller: Controller | None, reference: Frame) -> F
     return raw
 
 
+@dataclass
+class PopupCooldowns:
+    failure_times: dict[tuple[str, str], float] = field(default_factory=dict)
+    retry_after: dict[str, float] = field(default_factory=dict)
+
+
 class Runtime:
     display_profile = DisplayProfile.WINDOWED
     frame_viewport: GameViewport | None = None
@@ -187,6 +193,7 @@ class Runtime:
             self.controller.stopped = lambda: self.stopped
         self.game_keys = GameKeys(context)
         self._evidence = session.evidence if session else FailureEvidence()
+        self.popup_cooldowns = PopupCooldowns()
         self._input: ForegroundInput | None = None
         from .ui import GameUI
         self.ui = GameUI(self)

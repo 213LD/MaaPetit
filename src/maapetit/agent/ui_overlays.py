@@ -5,13 +5,14 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 import re
+import time
 import unicodedata
 from typing import TYPE_CHECKING, Literal
 
 import cv2
 import numpy as np
 
-from maapetit.agent.daily.runtime import FULL_ROI, OCRHit
+from maapetit.agent.daily.runtime import FULL_ROI, OCRHit, PopupCooldowns
 from maapetit.agent.fish_rarity import normalize_english_ocr_text
 from maapetit.agent.game_view import panel_roi
 from maapetit.agent.img_types import Frame
@@ -123,8 +124,7 @@ REWARD_BLANK_POINT = (160, 540)
 _ITEM_OWNED_ROI = (740, 210, 220, 150)
 _ITEM_DETAIL_MAX_CLICKS = 2
 FRIEND_SUMMARY_TITLE_ROI = (190, 80, 450, 155)
-FRIEND_SUMMARY_CLOSE_ROI = (1024, 78, 72, 130)
-FRIEND_SUMMARY_CLOSE_POINT = (1062, 123)
+FRIEND_SUMMARY_CLOSE_ROI = (1010, 78, 114, 130)
 FRIENDSHIP_STARS_ROI = (530, 120, 220, 136)
 FRIENDSHIP_TITLE_ROI = (386, 309, 508, 104)
 FRIENDSHIP_PROMPT_ROI = (365, 550, 550, 148)
@@ -220,11 +220,18 @@ def locate_friend_summary_close_button(bgr: Frame) -> tuple[int, int] | None:
     gy, gx = np.indices((rh, rw))
     best: tuple[float, int, int] | None = None
     for idx in range(1, num_lbl):
-        _, _, w, h, area = (int(v) for v in stats[idx])
+        x, y, w, h, area = (int(v) for v in stats[idx])
         if not (10 <= w <= 38 and 10 <= h <= 38 and 60 <= area <= 850):
             continue
         aspect = w / float(max(1, h))
         if not (0.58 <= aspect <= 1.72):
+            continue
+        # The round-ended X has four white diagonal arms and notches on both axes.
+        glyph = (labels[y:y + h, x:x + w] == idx).astype(np.float32)
+        grid = cv2.resize(glyph, (5, 5), interpolation=cv2.INTER_AREA)
+        corners = grid[::4, ::4]
+        notches = (grid[0, 2], grid[4, 2], grid[2, 0], grid[2, 4])
+        if grid[2, 2] < 0.6 or corners.min() < 0.22 or corners.mean() - np.mean(notches) < 0.15:
             continue
         cx, cy = float(centroids[idx][0]), float(centroids[idx][1])
         span = max(w, h)
@@ -249,7 +256,7 @@ def locate_friend_summary_close_button(bgr: Frame) -> tuple[int, int] | None:
 
 
 def detect_friend_summary_popup(bgr: Frame) -> tuple[int, int] | None:
-    """Fast (<0.15ms, zero-OCR) visual detector for the 「好友互动总结」 modal; returns 1280x720 close-button XY."""
+    """Return the verified X on a bordered summary book, in 1280x720 coordinates."""
     if bgr.ndim != 3 or bgr.size == 0 or bgr.shape[2] < 3:
         return None
     fh, fw = bgr.shape[:2]
@@ -294,7 +301,11 @@ def detect_friend_summary_popup(bgr: Frame) -> tuple[int, int] | None:
         return None
 
     # 3. Right dark navy-blue book border bounding the cream card (rejects open right-side beach sand).
-    rb = _crop_norm(1056, 245, 38, 250, step=3)
+    # Anchor the edge to the detected X, not the screen: window cropping shifts both.
+    close = locate_friend_summary_close_button(bgr)
+    if close is None:
+        return None
+    rb = _crop_norm(close[0] - 6, 245, 38, 250, step=3)
     if rb.size == 0:
         return None
     rbb = rb[:, :, 0].astype(np.int16)
@@ -303,7 +314,7 @@ def detect_friend_summary_popup(bgr: Frame) -> tuple[int, int] | None:
     if float(np.mean((rbb - rbr >= 10) & (rb_v >= 18) & (rb_v <= 190))) < 0.55:
         return None
 
-    return locate_friend_summary_close_button(bgr)
+    return close
 
 
 def is_map_overlay_frame(bgr: Frame) -> bool:
@@ -340,7 +351,7 @@ def _matches_blocking_overlay_texts(texts: Iterable[str]) -> str | None:
     compact = "".join(joined.split())
     if any(bad in compact for bad in BLOCKING_EXIT_FORBID_KEYWORDS):
         return None
-    if any(kw in joined for kw in FRIEND_SUMMARY_KEYWORDS):
+    if any(kw in compact for kw in FRIEND_SUMMARY_KEYWORDS):
         return "friend_summary"
     if sum(1 for kw in PHONE_MENU_APP_KEYWORDS if kw in joined) >= 2:
         return "phone_menu"
@@ -406,8 +417,8 @@ def has_fishing_social_popup(frame: Frame) -> bool:
     return detect_friend_summary_popup(frame) is not None or _has_friendship_completion_cue(frame)
 
 
-def detect_guide_confirm_popup(bgr: Frame) -> tuple[int, int] | None:
-    """Fast (<0.3ms, zero-OCR) detector for a centered feature-guide dialog; returns its 1280x720 pill XY.
+def _guide_pill_box(bgr: Frame) -> tuple[int, int, int, int] | None:
+    """Detect a centered feature-guide dialog; return its 1280x720 pill bounds.
 
     Only reports the bright cream acknowledgement pill sitting on a dimmed modal backdrop, so open
     scenery, reeling water and ordinary HUD toasts never trigger the OCR pass. Callers must still
@@ -442,7 +453,7 @@ def detect_guide_confirm_popup(bgr: Frame) -> tuple[int, int] | None:
     if num_lbl <= 1:
         return None
 
-    best: tuple[float, int, int] | None = None
+    best: tuple[float, int, int, int, int] | None = None
     for idx in range(1, num_lbl):
         bx, by, bw, bh, area = (int(v) for v in stats[idx])
         if not (140 <= bw <= 300 and 28 <= bh <= 80 and area >= 5000):
@@ -480,8 +491,16 @@ def detect_guide_confirm_popup(bgr: Frame) -> tuple[int, int] | None:
             continue
         score = float(area) * float(np.median(pill_v))
         if best is None or score > best[0]:
-            best = (score, cx, cy)
-    return (best[1], best[2]) if best is not None else None
+            best = (score, px0, py0, bw, bh)
+    return best[1:] if best is not None else None
+
+
+def detect_guide_confirm_popup(bgr: Frame) -> tuple[int, int] | None:
+    box = _guide_pill_box(bgr)
+    if box is None:
+        return None
+    x, y, w, h = box
+    return x + w // 2, y + h // 2
 
 
 def has_fishing_guide_popup(frame: Frame) -> bool:
@@ -524,9 +543,13 @@ def _dismiss_friendship_completion(runtime: RuntimeProtocol, frame: Frame, *, ma
     return False, latest
 
 
-def _find_guide_confirm_click_xy(hits: Sequence[OCRHitLike]) -> tuple[int, int] | None:
-    """Return the center of an acknowledgement pill OCR hit inside `BLOCKING_PROMPT_ROI`, if any."""
-    px0, py0, pw, ph = BLOCKING_PROMPT_ROI
+def _find_guide_confirm_click_xy(frame: Frame, hits: Sequence[OCRHitLike]) -> tuple[int, int] | None:
+    """Require a unique acknowledgement label centered on the detected pill."""
+    pill = _guide_pill_box(frame)
+    if pill is None:
+        return None
+    px, py, pw, ph = pill
+    candidates: set[tuple[int, int]] = set()
     for hit in hits:
         text = hit.text.strip()
         if not text:
@@ -537,18 +560,10 @@ def _find_guide_confirm_click_xy(hits: Sequence[OCRHitLike]) -> tuple[int, int] 
         if bw <= 0 or bh <= 0:
             continue
         cx, cy = bx + bw // 2, by + bh // 2
-        if px0 <= cx <= (px0 + pw) and py0 <= cy <= (py0 + ph):
-            return (cx, cy)
-    return None
-
-
-def _default_friend_summary_close_xy(runtime: RuntimeProtocol) -> tuple[int, int]:
-    """Compute fallback 1280x720 close-button coordinates scaled for 16:9 / 16:10 viewports."""
-    raw_scale = runtime.capture_vertical_scale
-    scale = float(raw_scale) if raw_scale > 0 else 1.0
-    v = max(0.5, min(1.5, scale))
-    cx, cy = FRIEND_SUMMARY_CLOSE_POINT
-    return (cx, int(round(360 + (cy - 360) * v)))
+        if (abs(cx - (px + pw // 2)) <= pw // 4 and abs(cy - (py + ph // 2)) <= ph // 3
+                and bw <= pw + 8 and bh <= ph + 8):
+            candidates.add((cx, cy))
+    return next(iter(candidates)) if len(candidates) == 1 else None
 
 
 def _fishing_menu_kind(hits: Sequence[OCRHit]) -> str | None:
@@ -607,17 +622,154 @@ def _dismiss_fishing_menu(runtime: RuntimeProtocol, kind: str, frame: Frame) -> 
     return False, live
 
 
+_POPUP_LABELS = {
+    "friend_summary": "「好友互动总结」", "guide_confirm": "功能引导",
+    "monthly_card": "月卡/季卡", "reward_overlay": "物品奖励", "item_detail": "物品详情",
+}
+_POPUP_FAILURES = {
+    "ocr_unconfirmed": "文字未确认，已停止点击",
+    "guide_unverified": "引导文字与按钮位置未能同时确认，跳过操作",
+    "transition_unconfirmed": "弹窗画面仍相似，无法确认关闭",
+    "input_failed": "操作指令发送失败",
+    "close_unverified": "未能验证右上角关闭按钮，跳过操作",
+    "popup_still_visible": "重试后弹窗仍在",
+    "steps_exhausted": "达到本轮操作上限，仍有其他遮挡",
+}
+_POPUP_DIAGNOSTIC_COOLDOWN = 60.0
+_POPUP_ACTION_COOLDOWN = 5.0
+
+
+def _popup_cooldowns(runtime: RuntimeProtocol) -> PopupCooldowns:
+    state = getattr(runtime, "popup_cooldowns", None)
+    if isinstance(state, PopupCooldowns):
+        return state
+    # Lightweight adapters can implement the input protocol without inheriting Runtime.
+    state = PopupCooldowns()
+    if hasattr(runtime, "__dict__"):
+        setattr(runtime, "popup_cooldowns", state)
+    return state
+
+
+def _popup_cooling(runtime: RuntimeProtocol, kind: str) -> bool:
+    return time.monotonic() < _popup_cooldowns(runtime).retry_after.get(kind, 0.0)
+
+
+def _popup_log(runtime: RuntimeProtocol, message: str, *, detail: bool = True) -> None:
+    log = getattr(runtime, "log", None)
+    if callable(log):
+        log(f"[弹窗恢复] {message}", detail=detail)
+
+
+@dataclass
+class _PopupTrace:
+    """Keep one frame reference per recovery, never OCR text or a capture history."""
+    kind: str
+    before: Frame
+    attempt: int = 0
+    action: str = "none"
+    target: tuple[int, int] | None = None
+    source: str = "none"
+
+    def start(self, runtime: RuntimeProtocol, attempt: int, limit: int, action: str,
+              target: tuple[int, int] | None, source: str) -> None:
+        self.attempt, self.action, self.target, self.source = attempt, action, target, source
+        where = f"，标准坐标={target}" if target else ""
+        _popup_log(runtime, f"{_POPUP_LABELS[self.kind]}弹窗 OCR 已确认，第 {attempt}/{limit} 次：{action}{where}，来源={source}。")
+
+    def fail(self, runtime: RuntimeProtocol, reason: str, after: Frame | None = None) -> None:
+        if runtime.stopped:
+            return
+        # Limit per task and kind, not globally across independent instances.
+        cooldowns = _popup_cooldowns(runtime)
+        now = time.monotonic()
+        if self.attempt:
+            cooldowns.retry_after[self.kind] = now + _POPUP_ACTION_COOLDOWN
+        key = (self.kind, reason)
+        if now - cooldowns.failure_times.get(key, -float("inf")) < _POPUP_DIAGNOSTIC_COOLDOWN:
+            return
+        cooldowns.failure_times[key] = now
+        _popup_log(runtime, f"{_POPUP_LABELS[self.kind]}弹窗：{_POPUP_FAILURES[reason]}（{reason}），"
+                   f"已尝试 {self.attempt} 次。", detail=False)
+        save = getattr(runtime, "diagnostic", None)
+        if not callable(save):
+            return
+        viewport = getattr(runtime, "frame_viewport", None)
+        details = {
+            "popup": self.kind, "attempts": self.attempt, "action": self.action,
+            "target_1280x720": self.target, "target_source": self.source, "event": time.monotonic_ns(),
+            "frame_size": list(self.before.shape[1::-1]), "capture_size": getattr(viewport, "frame_size", None),
+            "horizontal_scale": getattr(runtime, "capture_horizontal_scale", 1.0),
+            "vertical_scale": getattr(runtime, "capture_vertical_scale", 1.0),
+        }
+        for phase, image in (("before", self.before), ("after", after)):
+            if image is None or not image.size or runtime.stopped:
+                continue
+            # Runtime.diagnostic masks the UID. Also hide both player labels on the left page.
+            if self.kind == "friend_summary":
+                image = image.copy()
+                h, w = image.shape[:2]
+                image[h * 26 // 100:h * 76 // 100, w // 8:w * 37 // 100] = 0
+            try:
+                record = save(f"popup_{self.kind}_{phase}", reason, image=image, details={**details, "phase": phase})
+            except (OSError, ValueError, cv2.error) as error:
+                _popup_log(runtime, f"{phase} 诊断截图保存失败：{type(error).__name__}")
+                continue
+            if isinstance(record, dict):
+                status = record.get("image") if record.get("image_status") == "saved" else "未保存"
+                _popup_log(runtime, f"{phase} 诊断截图：{status}")
+
+
+def _has_summary_text(texts: Iterable[str]) -> bool:
+    """A partial summary can veto other actions, but never authorize a click."""
+    compact = "".join("".join(texts).split())
+    return any(word in compact for word in (*FRIEND_SUMMARY_KEYWORDS, "结成挚友"))
+
+
+def _summary_texts(hits: Sequence[OCRHit]) -> list[str]:
+    # Ignore player names only on a verified book. Keep lines spanning the centre.
+    return [
+        hit.text for hit in hits
+        if not (hit.box[0] < 450 and 260 <= hit.box[1] <= 545 and hit.box[0] + hit.box[2] < 640)
+    ]
+
+
+def _popup_still_visible(runtime: RuntimeProtocol, frame: Frame, *, summary: bool) -> bool:
+    if summary:
+        if detect_friend_summary_popup(frame) is not None:
+            return True
+        modal = runtime.ocr(roi=BLOCKING_MODAL_ROI, frame=frame)
+        return _has_summary_text(h.text for h in modal)
+    return has_fishing_guide_popup(frame) or _matches_guide_confirm_lines(
+        h.text for h in runtime.ocr(roi=BLOCKING_PROMPT_ROI, frame=frame)
+    )
+
+
+def _same_popup_layout(before: Frame, after: Frame) -> bool:
+    """Veto apparent disappearance when the panel only faded. Never authorizes input."""
+    def thumbnail(frame: Frame) -> Frame:
+        h, w = frame.shape[:2]
+        panel = frame[h // 8:7 * h // 8, w // 8:7 * w // 8]
+        return cv2.cvtColor(cv2.resize(panel, (96, 54), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+
+    first, current = thumbnail(before), thumbnail(after)
+    if first.std() < 5 or current.std() < 5:
+        return False
+    return float(cv2.matchTemplate(current, first, cv2.TM_CCOEFF_NORMED)[0, 0]) >= 0.94
+
+
 def dismiss_blocking_popup(
     runtime: RuntimeProtocol,
     frame: Frame | None = None,
     *,
     max_steps: int = 6,
     defer_monthly_card_with_skip: bool = False,
+    ignore_cooldown: bool = False,
 ) -> tuple[bool, Frame]:
     """Safely claim/dismiss daily-reset monthly card, item-reward, friend-summary, overeat, phone-menu, quick-food, or feature-guide popups.
 
     Intended to be called only when the normal fishing HUD is missing/blocked or when a fast visual
-    popup detector triggers, so normal gameplay incurs 0 OCR cost.
+    popup detector triggers, so normal gameplay incurs 0 OCR cost. Only the final line-loss
+    recovery may ignore the action cooldown. It still observes all checks and attempt limits.
     """
     from maapetit.agent.stamina import dismiss_overeat_confirm
     from maapetit.agent.stamina.vision import VK_ESCAPE
@@ -625,9 +777,7 @@ def dismiss_blocking_popup(
     curr = runtime.capture() if frame is None else frame
 
     dismissed_any = False
-    friend_summary_attempts = 0
-    guide_attempts = 0
-    guide_hint_logged = False
+    traces: dict[str, _PopupTrace] = {}
     steps_left = max(1, int(max_steps))
     while steps_left > 0:
         steps_left -= 1
@@ -637,80 +787,134 @@ def dismiss_blocking_popup(
             runtime.log("检测到当前处于 M 大地图界面，跳过弹窗点击避免误点地图。", detail=True)
             break
 
-        if _has_friendship_completion_cue(curr) and _matches_friendship_completion(runtime, curr):
-            closed, curr = _dismiss_friendship_completion(runtime, curr, max_attempts=min(steps_left + 1, 2))
-            if not closed:
-                break
-            dismissed_any = True
-            continue
-
         visual_close_xy = detect_friend_summary_popup(curr)
-        kind: str | None = None
-        guide_click_xy: tuple[int, int] | None = None
+        guide_click_xy = None
         if visual_close_xy is not None:
-            title_hits = runtime.ocr(roi=FRIEND_SUMMARY_TITLE_ROI, frame=curr)
-            title_texts = [h.text for h in title_hits]
-            kind = _matches_blocking_overlay_texts(title_texts)
-        if kind is None:
+            kind = "friend_summary"
+            if not ignore_cooldown and _popup_cooling(runtime, kind):
+                return False, curr
+            trace = traces.setdefault(kind, _PopupTrace(kind, curr, target=visual_close_xy))
+            _popup_log(runtime, f"疑似「好友互动总结」，关闭按钮标准坐标={visual_close_xy}，复核标题和遮挡。")
+            texts = _summary_texts(runtime.ocr(roi=BLOCKING_MODAL_ROI, frame=curr))
+            prompt = _summary_texts(runtime.ocr(roi=BLOCKING_PROMPT_ROI, frame=curr))
+            texts.extend(prompt)
+            # The modal usually includes the title. Retry its tighter crop only on a miss.
+            confirmed = _matches_blocking_overlay_texts(texts) == kind
+            if not confirmed:
+                title = runtime.ocr(roi=FRIEND_SUMMARY_TITLE_ROI, frame=curr)
+                texts.extend(_summary_texts(title))
+                confirmed = _matches_blocking_overlay_texts(texts) == kind
+            if _unknown_overlay_unsafe([_overlay_label(t) for t in texts]) or _matches_guide_confirm_lines(prompt):
+                _popup_log(runtime, "好友总结上有其他确认选项，跳过操作。")
+                return False, curr
+            if not confirmed:
+                trace.fail(runtime, "ocr_unconfirmed", curr if trace.attempt else None)
+                return False, curr
+        else:
+            prompt_hits = runtime.ocr(roi=BLOCKING_PROMPT_ROI, frame=curr)
+            modal_hits = runtime.ocr(roi=BLOCKING_MODAL_ROI, frame=curr)
+            hits = [*prompt_hits, *modal_hits]
+            texts = [h.text for h in hits]
+            if _has_summary_text(texts):
+                if _unknown_overlay_unsafe([_overlay_label(t) for t in texts]):
+                    _popup_log(runtime, "好友总结文字与不安全选项重叠，跳过操作。")
+                    return False, curr
+                _PopupTrace("friend_summary", curr).fail(runtime, "close_unverified")
+                return False, curr
+            if _has_friendship_completion_cue(curr) and _matches_friendship_completion(runtime, curr):
+                closed, curr = _dismiss_friendship_completion(runtime, curr, max_attempts=min(steps_left + 1, 2))
+                if not closed:
+                    return False, curr
+                dismissed_any = True
+                continue
             if dismiss_overeat_confirm(runtime, curr):
                 dismissed_any = True
                 curr = runtime.capture()
                 continue
-            prompt_hits = runtime.ocr(roi=BLOCKING_PROMPT_ROI, frame=curr)
-            prompt_texts = [h.text for h in prompt_hits]
-            modal_hits = runtime.ocr(roi=BLOCKING_MODAL_ROI, frame=curr)
-            modal_texts = [h.text for h in modal_hits]
-            kind = _matches_blocking_overlay_texts((*prompt_texts, *modal_texts))
+            kind = _matches_blocking_overlay_texts(texts)
             if kind == "guide_confirm":
-                guide_click_xy = _find_guide_confirm_click_xy((*prompt_hits, *modal_hits))
+                if not ignore_cooldown and _popup_cooling(runtime, kind):
+                    return False, curr
+                if _unknown_overlay_unsafe([_overlay_label(t) for t in texts]):
+                    _popup_log(runtime, "引导弹窗存在不安全选项，跳过操作。")
+                    return False, curr
+                guide_click_xy = _find_guide_confirm_click_xy(curr, prompt_hits)
+                if guide_click_xy is None:
+                    _popup_log(runtime, "引导文字与按钮位置未能同时确认，跳过操作。")
+                    prior = traces.get("guide_confirm")
+                    if prior:
+                        prior.fail(runtime, "guide_unverified", curr)
+                    return False, curr
             if kind in ("phone_menu", "quick_food_panel"):
-                kind = _fishing_menu_kind([*modal_hits, *prompt_hits])
-        if kind is None:
-            # A pill was seen but no safe acknowledgement label was read: never click blindly.
-            if not guide_hint_logged and detect_guide_confirm_popup(curr) is not None:
-                guide_hint_logged = True
-                runtime.log("检测到疑似功能引导弹窗，但未识别到安全的确认按钮文字，暂不点击。", detail=True)
-            break
-
-        if kind == "guide_confirm":
-            target_xy = guide_click_xy if guide_click_xy is not None else GUIDE_CONFIRM_BUTTON_POINT
-            if guide_attempts == 0:
-                runtime.click(target_xy[0], target_xy[1], post_delay=0.60)
-            elif guide_attempts == 1:
-                runtime.click(target_xy[0], target_xy[1], post_delay=0.60, hold_alt=True)
-            else:
-                runtime.press_key(VK_ESCAPE, post_delay=0.60)
-            guide_attempts += 1
-            curr = runtime.capture()
-            # Only report a dismissal once the dialog is really gone, so callers keep retrying otherwise.
-            if _matches_guide_confirm_lines(
-                [h.text for h in runtime.ocr(roi=BLOCKING_PROMPT_ROI, frame=curr)]
-            ):
-                continue
-            dismissed_any = True
-            runtime.log("检测到功能引导弹窗遮挡画面，已自动点击确认按钮并继续挂机。", detail=True)
-            continue
+                kind = _fishing_menu_kind(hits)
+            if kind is None:
+                if detect_guide_confirm_popup(curr) is None:
+                    break
+                if _unknown_overlay_unsafe([_overlay_label(t) for t in texts]):
+                    _popup_log(runtime, "检测到不安全选项，跳过点击。")
+                else:
+                    _popup_log(runtime, "未识别到安全的确认按钮文字或标题，跳过点击。")
+                    prior = traces.get("guide_confirm")
+                    trace = prior or _PopupTrace("guide_confirm", curr)
+                    trace.fail(runtime, "ocr_unconfirmed", curr if prior else None)
+                return False, curr
 
         if kind in ("phone_menu", "quick_food_panel"):
             closed, curr = _dismiss_fishing_menu(runtime, kind, curr)
             return dismissed_any or closed, curr
 
-        if kind == "friend_summary":
-            close_xy = visual_close_xy
-            if close_xy is None:
-                close_xy = locate_friend_summary_close_button(curr)
-            if close_xy is None:
-                close_xy = _default_friend_summary_close_xy(runtime)
-            if friend_summary_attempts == 0:
-                runtime.click(close_xy[0], close_xy[1], post_delay=0.55)
-            elif friend_summary_attempts == 1:
-                runtime.click(close_xy[0], close_xy[1], post_delay=0.55, hold_alt=True)
+        if kind in ("guide_confirm", "friend_summary"):
+            is_summary = kind == "friend_summary"
+            target_xy = visual_close_xy if is_summary else guide_click_xy
+            if target_xy is None or runtime.stopped:
+                return False, curr
+            trace = traces.setdefault(kind, _PopupTrace(kind, curr))
+            attempt = trace.attempt
+            if attempt >= 3:
+                trace.fail(runtime, "steps_exhausted", curr)
+                return False, curr
+            source = "verified_x" if is_summary else "verified_pill_ocr"
+            trace.start(runtime, attempt + 1, min(3, attempt + 1 + steps_left),
+                        ("普通点击", "Alt+点击", "Esc")[attempt], target_xy if attempt < 2 else None,
+                        source if attempt < 2 else "keyboard")
+            delay = 0.55 if is_summary else 0.60
+            if attempt < 2:
+                sent = runtime.click(*target_xy, post_delay=delay, hold_alt=attempt == 1)
             else:
-                runtime.press_key(VK_ESCAPE, post_delay=0.55)
-            friend_summary_attempts += 1
+                sent = runtime.press_key(VK_ESCAPE, post_delay=delay)
+            if sent is False or runtime.stopped:
+                trace.fail(runtime, "input_failed")
+                return False, curr
+            # A clear-looking transition is not enough. Observe twice, without sending
+            # another input in between, even on the last permitted attempt.
+            label = _POPUP_LABELS[kind]
+            for check in range(2):
+                if check:
+                    runtime.sleep(0.20)
+                    if runtime.stopped:
+                        return False, curr
+                curr = runtime.capture()
+                if runtime.stopped or _is_map_blocking(runtime, curr):
+                    _popup_log(runtime, "任务已停止或进入地图，本轮不再操作。")
+                    return False, curr
+                visible = _popup_still_visible(runtime, curr, summary=is_summary)
+                if runtime.stopped:
+                    return False, curr
+                if visible:
+                    _popup_log(runtime, f"{label}操作已发送，复查弹窗仍存在。")
+                    if not steps_left or trace.attempt >= 3:
+                        trace.fail(runtime, "popup_still_visible", curr)
+                        return False, curr
+                    break  # Revalidate text and geometry at the top of the next attempt.
+                if _same_popup_layout(trace.before, curr):
+                    trace.fail(runtime, "transition_unconfirmed", curr)
+                    return False, curr
+            if visible:
+                dismissed_any = False
+                continue
             dismissed_any = True
-            runtime.log("检测到「好友互动总结」弹窗遮挡画面，已自动关闭并继续挂机。")
-            curr = runtime.capture()
+            traces.pop(kind, None)
+            _popup_log(runtime, f"已确认{label}弹窗关闭。", detail=False)
             continue
 
         # A stacked guide is handled by the full-screen recovery loop, not by a blind click.
@@ -718,10 +922,11 @@ def dismiss_blocking_popup(
         budget = steps_left + 1
         outcome = _dismiss_reward_layers_inner(
             runtime, curr, hits, max_steps=budget, card_policy="strict" if defer_monthly_card_with_skip else "relaxed",
+            ignore_cooldown=ignore_cooldown,
         )
         curr = outcome.frame
         if outcome.cleared:
-            runtime.log("已点击侧边空白处并复核月卡/季卡或物品奖励弹窗。", detail=True)
+            _popup_log(runtime, "已点击侧边空白处并复核月卡/季卡或物品奖励弹窗。", detail=False)
             return True, curr
         if (
             outcome.clicks > 0
@@ -918,6 +1123,7 @@ def _dismiss_reward_layers_inner(
     runtime: RuntimeProtocol, frame: Frame, hits: Sequence[OCRHit], *,
     max_steps: int = 6, card_policy: Literal["strict", "relaxed", "named"] = "strict",
     is_blocked: Callable[[Frame], bool] | None = None,
+    ignore_cooldown: bool = False,
 ) -> _RewardDismissOutcome:
     """Recheck each click. Full-screen recovery also requires the HUD to return."""
     attempts: Counter[str] = Counter()
@@ -928,6 +1134,7 @@ def _dismiss_reward_layers_inner(
         else _ITEM_OWNED_ROI
     )
     settled_after_click = False
+    trace: _PopupTrace | None = None
     for step in range(max_steps + 1):
         if runtime.stopped:
             return _RewardDismissOutcome(False, frame, sum(attempts.values()), step, unsafe_or_stopped=True)
@@ -945,6 +1152,13 @@ def _dismiss_reward_layers_inner(
             elif not attempts or kind == "monthly_card":
                 return _RewardDismissOutcome(False, frame, sum(attempts.values()), step)
         has_detail = bool(attempts) and _has_reward_item_detail(hits, roi=owned_roi)
+        if detect_friend_summary_popup(frame) is not None or _has_summary_text(texts):
+            return _RewardDismissOutcome(
+                False, frame, sum(attempts.values()), step, handoff_kind="friend_summary", unsafe_or_stopped=unsafe,
+            )
+        if trace is not None:
+            observed = "item_detail" if has_detail else kind
+            _popup_log(runtime, f"{_POPUP_LABELS[trace.kind]}操作已发送，复查结果：{observed or '未识别到已知弹窗'}。")
         if _OVERLAY_SKIP_BUTTONS.intersection(labels):
             handoff_xy = (
                 _unknown_overlay_button_xy(hits, labels, _OVERLAY_SKIP_BUTTONS)
@@ -992,15 +1206,24 @@ def _dismiss_reward_layers_inner(
             )
         limit = _ITEM_DETAIL_MAX_CLICKS if kind == "item_detail" else _DAILY_CARD_MAX_CLICKS
         if step >= max_steps or attempts[kind] >= limit:
+            if trace is not None and not unsafe:
+                trace.fail(runtime, "popup_still_visible" if trace.kind == kind else "steps_exhausted", frame)
             return _RewardDismissOutcome(False, frame, sum(attempts.values()), step)
         if kind == "item_detail":
             runtime.log("领奖后检测到「持有」，点击侧边空白关闭物品详情。", detail=True)
         delay = 0.45 if is_blocked is not None else 0.75
+        hold_alt = is_blocked is not None or kind == "item_detail" or attempts[kind] > 0
+        if trace is None or trace.kind != kind:
+            trace = _PopupTrace(kind, frame)
+        if not ignore_cooldown and _popup_cooling(runtime, kind):
+            return _RewardDismissOutcome(False, frame, sum(attempts.values()), step, unsafe_or_stopped=True)
+        trace.start(runtime, attempts[kind] + 1, limit, "Alt+点击" if hold_alt else "普通点击",
+                    REWARD_BLANK_POINT, "reward_blank")
         clicked = runtime.click(
-            *REWARD_BLANK_POINT, post_delay=0.50 if kind == "item_detail" else delay,
-            hold_alt=is_blocked is not None or kind == "item_detail" or attempts[kind] > 0,
+            *REWARD_BLANK_POINT, post_delay=0.50 if kind == "item_detail" else delay, hold_alt=hold_alt,
         )
         if not clicked or runtime.stopped:
+            trace.fail(runtime, "input_failed")
             return _RewardDismissOutcome(False, frame, sum(attempts.values()), step, unsafe_or_stopped=runtime.stopped)
         attempts[kind] += 1
         settled_after_click = False
@@ -1023,6 +1246,23 @@ def dismiss_reward_layers(
         runtime, frame, hits, max_steps=max_steps, card_policy="strict" if strict_card else "relaxed",
         is_blocked=is_blocked,
     )
+    return outcome.cleared, outcome.frame
+
+
+def dismiss_line_loss_reward(runtime: RuntimeProtocol, frame: Frame) -> tuple[bool, Frame]:
+    """Last-chance OCR only: never use generic acknowledgement or blank prompts here."""
+    if runtime.stopped or _is_map_blocking(runtime, frame) or detect_friend_summary_popup(frame) is not None:
+        return False, frame
+    hits = runtime.ocr(roi=FULL_ROI, frame=frame)
+    labels = [_overlay_label(hit.text) for hit in hits]
+    kind = _matches_blocking_overlay_texts(hit.text for hit in hits)
+    if kind == "reward_overlay":
+        if not any(hit.score >= 0.70 and label in ("获得物品", "恭喜获得", *_ENGLISH_REWARD_TITLES)
+                   for hit, label in zip(hits, labels)):
+            return False, frame
+    elif kind != "monthly_card":
+        return False, frame
+    outcome = _dismiss_reward_layers_inner(runtime, frame, hits, card_policy="strict", ignore_cooldown=True)
     return outcome.cleared, outcome.frame
 
 
@@ -1062,11 +1302,15 @@ def recover_unknown_fishing_overlay(
         if not is_blocked(frame):
             return True
         xy = None
+        if detect_friend_summary_popup(frame) is not None:
+            return False  # Only the validated X handler may interact with the summary.
         if not is_map_overlay_frame(frame):
             hits = runtime.ocr(roi=FULL_ROI, frame=frame)
             labels = [_overlay_label(hit.text) for hit in hits]
             kind = _matches_blocking_overlay_texts(hit.text for hit in hits)
             unsafe = _unknown_overlay_unsafe(labels)
+            if _has_summary_text(hit.text for hit in hits):
+                return False
             if kind == "monthly_card" and _OVERLAY_SKIP_BUTTONS.intersection(labels):
                 # Only the guide can be skipped while it still obscures the card.
                 if not unsafe or _can_claim_daily_card(hits, labels):

@@ -107,6 +107,7 @@ from maapetit.agent.fishing_vision import (
     retract_if_line_still_active,
     run_reel_loop,
 )
+from maapetit.agent.ui_overlays import dismiss_line_loss_reward
 from maapetit.agent.stamina import FoodVision, dismiss_overeat_confirm
 from maapetit.agent.game_keys import Binding
 from maapetit.agent.game_view import DisplayProfile, hud_roi
@@ -862,6 +863,13 @@ class _ContinuousLinePatrol:
             if left > 0:
                 runtime.sleep(PIVOT_ONE_SHOT_PIECE_GAP_S)
 
+    def reset_line_search(self) -> None:
+        """Discard the exhausted search budget after an interruption, not after a single noisy frame."""
+        self.missing_ticks = 0
+        self._missing_recovery_streak = 0
+        self._missing_search_step = 0
+        self._non_progress_search_ticks = 0
+
     def _reset_pivot_lock(self) -> None:
         self.pivot_lock_sign = 0
         self._pivot_lock_ticks = 0
@@ -1161,10 +1169,7 @@ class _ContinuousLinePatrol:
                     return ("route_end", 0.0)
                 self.turnaround_streak += 1
                 self.dead_end_ticks = 0
-                self.missing_ticks = 0
-                self._missing_recovery_streak = 0
-                self._missing_search_step = 0
-                self._non_progress_search_ticks = 0
+                self.reset_line_search()
                 self.last_bearing_deg = 0.0
                 runtime.log("已到达白线终点，平滑旋转 180° 掉头沿白线往返巡逻。", detail=True)
                 # Past a corner the leg ahead is on the side of the bend; a plain end turns either way.
@@ -1247,10 +1252,7 @@ class _ContinuousLinePatrol:
         self._calibrate_camera(last_pivot, plan.bearing_deg, plan.dist_to_line_px)
         approach = self._approach_corner(runtime, adapter, frame, plan, now=now, align_camera=align_camera)
         if approach is not None:
-            self.missing_ticks = 0
-            self._missing_recovery_streak = 0
-            self._missing_search_step = 0
-            self._non_progress_search_ticks = 0
+            self.reset_line_search()
             return approach
 
         need_pivot, yaw_dx = white_line_steer_step(plan.bearing_deg, self.last_bearing_deg, scale=self._steer_scale())
@@ -1989,6 +1991,29 @@ def _reset_patrol_after_overlay(
     popup_state.hidden_hud_miss_streak = 0
     popup_state.hidden_hud_diag_logged = False
     popup_state.retract_attempts = 0
+
+
+def _clear_line_loss_popup(runtime: Runtime, f_vision: FishingVision) -> bool:
+    """One fresh check outside the social cooldown, never a blind click on a lost line."""
+    if runtime.stopped:
+        return False
+    fresh = runtime.capture()
+    if fresh is None or runtime.stopped:
+        return False
+    if has_fishing_blocking_popup_cue(fresh):
+        cleared, latest = dismiss_fishing_blocking_popup(
+            runtime, fresh, defer_monthly_card_with_skip=True, ignore_cooldown=True,
+        )
+    else:
+        cleared, latest = dismiss_line_loss_reward(runtime, fresh)
+    if not cleared or runtime.stopped or latest is None or has_fishing_blocking_popup_cue(latest):
+        return False
+    # Do not reset an exhausted line search while another layer still covers the HUD.
+    if f_vision.tool_tab_ready or f_vision.rod_action_ready:
+        if not is_idle_hud(f_vision, latest) or _is_blurred_rod_occluded(f_vision, latest):
+            runtime.log("弹窗处理后尚未确认钓鱼界面恢复，保留丢线保护。", detail=True)
+            return False
+    return True
 
 
 def _recover_stuck_hidden_hud(
@@ -3002,6 +3027,7 @@ def run_inland_lake_fishing(
         return None
 
     popup_state = _PatrolPopupState()
+    retried_line_loss = False
     budget: TimeBudget | None = None
 
     try:
@@ -3295,6 +3321,8 @@ def run_inland_lake_fishing(
                     enable_sprint=enable_sprint and counters.range_retry is None,
                 )
             if step_status == "moved":
+                if plan.found:
+                    retried_line_loss = False
                 skip_zones = shift_skip_zones(skip_zones, shift_dy=fwd_px, now=task_time.monotonic())
             elif step_status == "turned_around":
                 skip_zones.clear()
@@ -3307,6 +3335,15 @@ def run_inland_lake_fishing(
                     False, counters.catches, counters.casts, counters.eats, patrol.grid_steps, "corner_needs_camera"
                 )
             elif step_status == "line_lost":
+                if not retried_line_loss and _clear_line_loss_popup(runtime, f_vision):
+                    retried_line_loss = True
+                    _reset_patrol_after_overlay(patrol, popup_state)
+                    patrol.reset_line_search()
+                    patrol.restore_pitch_quick(runtime, adapter)
+                    runtime.log("白线丢失前检测到弹窗，已关闭并重新寻找白线。", detail=True)
+                    continue
+                if runtime.stopped:
+                    break
                 counters.stop_reason = "丢失白线"
                 counters.telemetry_stop_reason = "line_lost"
                 sampler.submit(
