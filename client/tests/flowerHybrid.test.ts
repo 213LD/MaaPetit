@@ -154,6 +154,54 @@ describe('flowerHybrid 8-neighbor (3x3) spawn and blocking rules', () => {
     expect(res.unusedB).toBe(1);
   });
 
+  it.each([
+    // The final pass frees a better spot for the isolated white flower.
+    { white: 92, maxUsedWhite: 75, minChecks: 300, minYield: 18.7086 },
+    // No move improves the score here. Save the 78th white flower instead.
+    { white: 86, maxUsedWhite: 77, minChecks: 304, minYield: 18.8634 },
+  ])('relocates or saves an isolated flower with 23 orange and $white white winter adonis', ({
+    white, maxUsedWhite, minChecks, minYield,
+  }) => {
+    const res = solveOptimalFlowerLayout({
+      family: 'winter_adonis',
+      parentA: 'orange',
+      parentB: 'white',
+      targetColor: 'cream',
+      spaceMode: 'unbounded',
+      rows: 7,
+      cols: 7,
+      boundaryMode: 'open_grass',
+      quantityMode: 'fixed_pair',
+      countA: 23,
+      countB: white,
+      totalCount: 23 + white,
+      strictNoByproduct: true,
+      objective: 'max_expected',
+      effectiveRate: 0.08,
+    });
+    const options = {
+      boundaryMode: res.boundaryMode,
+      targetFamily: 'winter_adonis',
+      targetColor: 'cream',
+      baseRate: 0.08,
+      guestWaterCount: 0,
+      npcWaterCount: 0,
+    } as const;
+    const ev = evaluateGarden(res.rows, res.cols, res.cells, options);
+    const est = estimateYieldDistribution(res.rows, res.cols, res.cells, options);
+
+    expect(ev.targetJudgments).toBeGreaterThanOrEqual(minChecks);
+    expect(est.expectedTargetYield).toBeGreaterThanOrEqual(minYield);
+    expect(ev.blockedCount).toBe(0);
+    expect(ev.byproductJudgments).toBe(0);
+    expect(res.usedB).toBeLessThanOrEqual(maxUsedWhite);
+    expect(res.cells.every((cell, i) => !cell || ev.perCell[i].targetJudgments > 0)).toBe(true);
+    expect(res.cells.filter((cell) => cell?.color === 'orange')).toHaveLength(res.usedA);
+    expect(res.cells.filter((cell) => cell?.color === 'white')).toHaveLength(res.usedB);
+    expect(res.unusedA).toBe(23 - res.usedA);
+    expect(res.unusedB).toBe(white - res.usedB);
+  });
+
   it('uses 8-neighbor density in walled 5x5 fill mode with zero blocked flowers and strict byproduct guard', () => {
     const walled5x5 = solveOptimalFlowerLayout({
       family: 'moon_rose',

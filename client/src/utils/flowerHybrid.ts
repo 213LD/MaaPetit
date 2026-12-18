@@ -2354,6 +2354,41 @@ function solveOnCanvas(
     }
   }
 
+  // 最后一轮挪动或换色后，重新检查当前阵型。只处理八邻域无花的孤株，
+  // 避免误删自身没有判定、但仍可作为邻株亲本的花。
+  const hasNeighbor = (idx: number, color?: number) => {
+    const r = Math.floor(idx / cols);
+    const c = idx % cols;
+    return NEIGHBOR_DIRS_8.some(([dr, dc]) => {
+      const nr = r + dr;
+      const nc = c + dc;
+      if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) return false;
+      const neighbor = globalBestGrid[nr * cols + nc];
+      return color === undefined ? neighbor > 0 : neighbor === color;
+    });
+  };
+  for (const from of playableSortedCenter) {
+    const color = globalBestGrid[from];
+    if (color <= 0 || hasNeighbor(from)) continue;
+
+    // 移除孤株不影响其他花的判定或出苗空位。同分时省下一株，增益时再放回。
+    globalBestGrid[from] = 0;
+    globalBestScore = fastEvaluateGrid(globalBestGrid, ctx);
+    const partner = selfCross ? 1 : color === 1 ? 2 : 1;
+    let bestTo = -1;
+    for (const to of playableSortedCenter) {
+      if (globalBestGrid[to] !== 0 || !hasNeighbor(to, partner)) continue;
+      globalBestGrid[to] = color;
+      const score = fastEvaluateGrid(globalBestGrid, ctx);
+      globalBestGrid[to] = 0;
+      if (isBetterScore(score, globalBestScore, strictNoByproduct, objective)) {
+        globalBestScore = score;
+        bestTo = to;
+      }
+    }
+    if (bestTo !== -1) globalBestGrid[bestTo] = color;
+  }
+
   const [usedA, usedB] = countColors(globalBestGrid);
   return { grid: globalBestGrid, score: globalBestScore, usedA, usedB };
 }
