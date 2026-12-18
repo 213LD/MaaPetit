@@ -50,9 +50,10 @@ _HOME_POLL_INTERVAL_S = 0.35
 _HOME_READY_FRAMES = 2
 _HOME_READY_SETTLE_S = 1.0
 _DEFAULT_HOME_MOVEMENTS = (("backward", 2.0), ("right", 0.7), ("backward", 2.5), ("right", 2.0))
-# Six visible friend cards, top to bottom, on the reference screen. Exclude the
-# tabs and the separate "好友申请" entry directly below the list.
+# Baseline without the "挚友" banner. It occupies 50px at the top of some lists,
+# leaving only five full cards before the separate "好友申请" footer.
 _FRIEND_CARD_CENTERS_Y = (135, 229, 323, 417, 511, 605)
+_FRIEND_BANNER_HEIGHT = 50
 _FRIEND_CARD_CLICK_X = 200
 _FRIEND_CARD_TEXT_X = 115
 _FRIEND_CARD_TEXT_WIDTH = 246
@@ -98,7 +99,7 @@ def open_recovery_friend_list(runtime: Runtime, *, expired: Callable[[], bool] =
     if expired() or runtime.stopped:
         return False
     if any(label == "星空好友" and _hit_in_roi(hit, _FRIENDS_TAB_ROI) for label, hit in labels):
-        runtime.log("自动复位：好友栏已打开，直接继续。")
+        runtime.log("自动复位：友呼已打开，直接继续。")
         return True
     phone_open, hit = _phone_grid_matches(labels)
     if not phone_open:
@@ -201,18 +202,56 @@ def _wait_for_visit_rejection_to_clear(runtime: Runtime, *, expired: Callable[[]
     return False
 
 
-def _friend_page(runtime: Runtime, expired: Callable[[], bool]) -> list[tuple[str, int]]:
-    """Read the tab and card text from one frame. Never include the requests footer."""
-    if expired() or runtime.stopped:
-        return []
-    frame = runtime.capture()
-    tabs = _read_labels(runtime, _FRIENDS_TAB_ROI, frame=frame)
-    if expired() or runtime.stopped or sum(label == "星空好友" for label, _ in tabs) != 1:
-        return []
-    labels = _read_labels(runtime, _FRIEND_LIST_ROI, frame=frame)
-    if expired() or runtime.stopped:
-        return []
-    return [(label, hit.center[1]) for label, hit in labels if label and "好友申请" not in label]
+def _visitor_tab_active(frame: Frame) -> bool:
+    # Both titles remain visible. Compare the gold backgrounds in the two
+    # normalized tab interiors, away from their rounded corners.
+    strip = cv2.cvtColor(frame[25:55, 66:412, :3], cv2.COLOR_BGR2HSV)
+    gold = cv2.inRange(strip, np.array([12, 80, 130], np.uint8), np.array([42, 255, 255], np.uint8)) > 0
+    return bool(gold[:, :144].mean() > 0.55 and gold[:, -144:].mean() < 0.20)
+
+
+def _is_friend_banner(label: str, y: int) -> bool:
+    # The list OCR crop truncates the beginning of "挚友将在友呼列表中置顶显示".
+    return 90 <= y <= 122 and ("友呼列表" in label or "置顶显示" in label)
+
+
+def _friend_page(
+    runtime: Runtime, expired: Callable[[], bool], *, entering: bool = False,
+) -> list[tuple[str, int]]:
+    """Retry only on entry. Never switch tabs during a scroll or a visit."""
+    visitors = retries = 0
+    polls = 8 if entering else 1
+    for poll in range(polls):
+        if expired() or runtime.stopped:
+            return []
+        if poll:
+            runtime.sleep(0.25)
+            if expired() or runtime.stopped:
+                return []
+        frame = runtime.capture()
+        tabs = [hit for label, hit in _read_labels(runtime, _FRIENDS_TAB_ROI, frame=frame) if label == "星空好友"]
+        if expired() or runtime.stopped:
+            return []
+        if len(tabs) != 1:
+            visitors = 0
+            continue
+        if _visitor_tab_active(frame):
+            visitors += 1
+            if visitors == 2 and retries < 2 and poll + 1 < polls:
+                runtime.log("自动复位：仍在「星空过客」，重试切换「星空好友」。")
+                if expired() or runtime.stopped or not runtime.click(*tabs[0].center, post_delay=0.65):
+                    return []
+                retries += 1
+                visitors = 0
+            continue
+        visitors = 0
+        labels = _read_labels(runtime, _FRIEND_LIST_ROI, frame=frame)
+        if expired() or runtime.stopped:
+            return []
+        rows = [(label, hit.center[1]) for label, hit in labels if label and "好友申请" not in label]
+        if any(not _is_friend_banner(label, y) for label, y in rows):
+            return rows
+    return []
 
 
 def _page_shift(before: list[tuple[str, int]], after: list[tuple[str, int]]) -> int | None:
@@ -220,7 +259,7 @@ def _page_shift(before: list[tuple[str, int]], after: list[tuple[str, int]]) -> 
     # repeat in many rows. Don't infer movement from the requested swipe length.
     def unique(page: list[tuple[str, int]]) -> dict[str, int]:
         counts = Counter(label for label, _ in page)
-        return {label: y for label, y in page if counts[label] == 1}
+        return {label: y for label, y in page if counts[label] == 1 and not _is_friend_banner(label, y)}
 
     old, new = unique(before), unique(after)
     deltas = [old[key] - new[key] for key in old.keys() & new.keys()]
@@ -263,24 +302,34 @@ def _scroll_friends(
     return None
 
 
-def _rewind_friends(runtime: Runtime, expired: Callable[[], bool]) -> bool:
-    """The game remembers its scroll position. Require two stationary drags at the top."""
-    runtime.log("自动复位：正在将好友列表滚回顶部。")
+def _rewind_friends(runtime: Runtime, expired: Callable[[], bool]) -> int | None:
+    """Return the first card center only after two stationary drags at the top."""
     still = 0
-    for _ in range(_MAX_FRIEND_SCROLLS):
-        before = _friend_page(runtime, expired)
+    for index in range(_MAX_FRIEND_SCROLLS):
+        before = _friend_page(runtime, expired, entering=index == 0)
+        if expired() or runtime.stopped:
+            return None
+        if not before:
+            runtime.log("自动复位：未确认切到「星空好友」或未读到好友卡片，未发送拜访请求。")
+            return None
+        if index == 0:
+            runtime.log("自动复位：正在将好友列表滚回顶部。")
         result = _scroll_friends(runtime, before, expired, rewind=True)
         if expired() or runtime.stopped:
-            return False
+            return None
         if result is None:
             runtime.log("自动复位：无法确认好友列表回顶，未发送拜访请求。")
-            return False
-        _, shift = result
+            return None
+        after, shift = result
         still = still + 1 if shift == 0 else 0
         if still == 2:
-            return True
+            first = _FRIEND_CARD_CENTERS_Y[0]
+            if any(_is_friend_banner(label, y) for label, y in before + after):
+                runtime.log("自动复位：检测到挚友置顶提示，从提示下方的第一张好友卡片开始。")
+                return first + _FRIEND_BANNER_HEIGHT
+            return first
     runtime.log("自动复位：达到回顶滚动上限，未发送拜访请求。")
-    return False
+    return None
 
 
 def _click_friend_card(
@@ -292,11 +341,12 @@ def _click_friend_card(
         return False
     frame = runtime.capture()
     tabs = [label for label, _ in _read_labels(runtime, _FRIENDS_TAB_ROI, frame=frame)]
-    if expired() or runtime.stopped or tabs.count("星空好友") != 1:
+    if expired() or runtime.stopped or tabs.count("星空好友") != 1 or _visitor_tab_active(frame):
         return False
     roi = (_FRIEND_CARD_TEXT_X, center_y - _FRIEND_CARD_HALF_HEIGHT,
            _FRIEND_CARD_TEXT_WIDTH, _FRIEND_CARD_HALF_HEIGHT * 2)
-    texts = {label for label, _ in _read_labels(runtime, roi, frame=frame) if label}
+    texts = {label for label, hit in _read_labels(runtime, roi, frame=frame)
+             if label and not _is_friend_banner(label, hit.center[1])}
     if expired() or runtime.stopped or not texts or any("好友申请" in label for label in texts):
         return False
     if page is not None and not any(label in texts and abs(y - center_y) < _FRIEND_CARD_HALF_HEIGHT
@@ -363,13 +413,13 @@ def request_recovery_planet_visit(runtime: Runtime, *, expired: Callable[[], boo
         return False
     if not _click_friend_ui_label(runtime, "星空好友", _FRIENDS_TAB_ROI, expired=expired):
         return False
-    if not _rewind_friends(runtime, expired):
+    next_y = _rewind_friends(runtime, expired)
+    if next_y is None:
         return False
     page = None
     scrolls = 0
     # Keep the next unvisited card's center in viewport coordinates. A partial
     # last page need not move by an integral number of rows.
-    next_y = _FRIEND_CARD_CENTERS_Y[0]
     for index in range(_MAX_VISIT_ATTEMPTS):
         while next_y > _FRIEND_CARD_CENTERS_Y[-1] + 6:
             if expired() or runtime.stopped:

@@ -33,7 +33,9 @@ Each task row offers inline controls on the right and additional actions in its 
 
 ## Auto-Recovery
 
-By default, the task scrolls to the top of the friends list and verifies each selection before requesting a visit. After an explicit rejection, it waits for the message to clear and moves to the next friend, scrolling as needed. Each recovery attempts up to 30 friends. Unconfirmed selections, uncertain scroll positions and visit timeouts stop the task without resending the request.
+By default, the task visits a friend. If the visitors tab stays active after the task clicks the friends tab, it retries the switch up to twice. Once the list loads, the task scrolls to the top, skips the close friends notice if present, and starts with the first friend. It verifies each selection before requesting a visit.
+
+After an explicit rejection, it waits for the message to clear and moves to the next friend, scrolling as needed. Each recovery attempts up to 30 friends. Unconfirmed selections, uncertain scroll positions and visit timeouts stop the task without resending the request.
 
 On Windows, enable **Use a Star Code for Auto-Recovery**, enter eight letters or digits including at least one letter, and keep the game in the foreground. The task temporarily uses the clipboard and returns home after confirming arrival. Invalid codes, failed visits and timeouts stop the task without trying friends. This setting does not affect coastal patrol recovery.
 
