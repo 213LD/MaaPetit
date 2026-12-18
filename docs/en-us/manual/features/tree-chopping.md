@@ -161,7 +161,7 @@ White furniture such as loungers is mistaken for the white line at night. Keep f
 
 While running, the task switches to the top-down view and walks along the line. At each chopping spot it steps up, chops, picks up the logs, and moves on; chopped spots are never chopped twice. The camera turns with the line at each corner.
 
-The task stops when it reaches the end of the line, when the game reports multiplayer vitality is used up, when stamina runs out and there is no food to eat, or when you click **Stop Tasks** (or press `F11`).
+The task stops when it reaches the end of the line, when the game reports multiplayer vitality is used up, when stamina runs out and there is no food to eat, when it walks 100 steps in a row without chopping a tree (usually because it left the route or the road is a closed loop), or when you click **Stop Tasks** (or press `F11`).
 
 ## Options
 
@@ -187,6 +187,7 @@ The white line and the sand tiles change color with the game's light: more orang
 | --- | --- |
 | The log says no white line was found under the character (未在角色脚下找到白线) | Stand on the white line at the start and turn the camera so the line runs up the screen before starting. The line is not recognized when the camera is turned too far. |
 | The task stops halfway | Check whether the line is broken or missing a print there, and whether furniture or decorations block the road. |
+| The log says no tree was chopped in 100 steps in a row (连续 100 步没有砍到树) | The character probably left the route, or the road is a closed loop. Check the line where it stopped, and do not leave a long stretch of road between two trees. |
 | A tree is not chopped | Check that its chopping spot is flush against the road, is not too close to a corner, and has at least one empty tile between it and the previous spot on the same side. |
 | Logs are not all picked up | Place shrubs or dig a water channel on the three tiles behind the tree, see [Shrubs Behind Trees](#shrubs-behind-trees). |
 | Trees are missed in the evening or at night | Check that **In-game Daylight** matches the Weather Clock setting in the game; see [Setting the Daylight Hours](#setting-the-daylight-hours). |

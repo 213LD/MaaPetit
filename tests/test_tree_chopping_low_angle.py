@@ -525,6 +525,116 @@ class LowAngleRoiAndGeometryTest(unittest.TestCase):
             mod._ensure_stamina = orig_eat
             mod.dismiss_fishing_blocking_popup = orig_popup
 
+    def test_low_angle_step_budget_starts_over_at_every_tree(self) -> None:
+        from unittest.mock import patch
+
+        from maapetit.agent.action.tree_chopping import TreeChoppingResult
+        from maapetit.agent.action.tree_chopping_low_angle import run_low_angle_backward_route
+        import maapetit.agent.action.tree_chopping_low_angle as mod
+        from maapetit.agent.network_recovery import NetworkOk
+
+        wl, soil, chop = _blank_masks()
+        wl[585:720, 630:650] = 255  # Straight on past the bottom edge: the line never ends.
+        soil[580:720, 590:690] = 255
+        stub_seg = _StubSegmenter(
+            ViewGenSegResult(
+                white_line_mask=wl,
+                soil_mask=soil,
+                chop_tile_mask=chop,
+                water_mask=np.zeros_like(wl),
+                white_line_px=int(np.count_nonzero(wl)),
+                soil_px=int(np.count_nonzero(soil)),
+                chop_tile_px=0,
+                water_px=0,
+            )
+        )
+
+        class _StubSampler:
+            def submit(self, *_a: object, **_kw: object) -> bool:
+                return True
+
+            def maybe_capture_lighting_shift(self, _frame: np.ndarray) -> bool:
+                return False
+
+        class _Runtime:
+            stopped = False
+            controller = object()
+            capture_horizontal_scale = 1.0
+
+            def __init__(self) -> None:
+                self.logs: list[str] = []
+
+            def capture(self) -> np.ndarray:
+                return np.zeros((720, 1280, 3), dtype=np.uint8)
+
+            def sleep(self, _s: float) -> None:
+                pass
+
+            def log(self, msg: str, **_kw: object) -> None:
+                self.logs.append(msg)
+
+        class _Adapter:
+            def check(self) -> None:
+                pass
+
+            def release(self) -> None:
+                pass
+
+        class _NetGuard:
+            def check_and_recover(self, _runtime: object, frame: np.ndarray, **_kw: object) -> object:
+                return NetworkOk(frame)
+
+        def _run(tree_every: int, max_trees: int) -> tuple[TreeChoppingResult, list[str]]:
+            """A task tile reaches the feet row on every `tree_every`-th look (`0`: never); each chop succeeds."""
+            looks = 0
+
+            def _pick(_fresh: object) -> tuple[LowAngleChopTile | None, None]:
+                nonlocal looks
+                looks += 1
+                if tree_every and looks % tree_every == 0:
+                    return (LowAngleChopTile((540.0, CHOP_TARGET_Y), -100.0, 0.0, "left", 2000), None)
+                return (None, None)
+
+            runtime = _Runtime()
+            with (
+                patch.object(mod, "ensure_axe_equipped", return_value=True),
+                patch.object(mod, "_ensure_walk_mode"),
+                patch.object(mod, "_hold_binding_timed"),
+                patch.object(mod, "_ensure_stamina", side_effect=lambda _r, _a, _v, _fv, f, **_kw: (True, 0, f)),
+                patch.object(mod, "_pick_ready_and_approach_tile", side_effect=_pick),
+                patch.object(mod, "_execute_side_chop", return_value=("ok", 0, None)),
+            ):
+                res = run_low_angle_backward_route(
+                    runtime,  # type: ignore[arg-type]
+                    _Adapter(),  # type: ignore[arg-type]
+                    object(),  # type: ignore[arg-type]
+                    pitch_u=0.0,
+                    max_trees=max_trees,
+                    max_steps_without_tree=10,
+                    food_vision=object(),  # type: ignore[arg-type]
+                    pickup_detector=object(),  # type: ignore[arg-type]
+                    reconnect_guard=_NetGuard(),  # type: ignore[arg-type]
+                    segmenter=stub_seg,
+                    sample_collector=_StubSampler(),  # type: ignore[arg-type]
+                )
+            return res, runtime.logs
+
+        # Two backward steps between trees: 15 trees take 30 steps, three times the budget.
+        res, logs = _run(3, max_trees=15)
+        self.assertEqual(
+            (res.succeeded, res.stop_reason, res.trees_chopped, res.grid_steps),
+            (True, "max_trees_reached", 15, 30),
+            logs[-3:],
+        )
+        # No tree at all: the run stops after 10 steps.
+        res, logs = _run(0, max_trees=0)
+        self.assertEqual(
+            (res.succeeded, res.stop_reason, res.trees_chopped, res.grid_steps),
+            (False, "steps_without_tree", 0, 10),
+            logs[-3:],
+        )
+        self.assertIn("连续 10 步没有砍到树", logs[-1])
+
     def test_bundled_viewgen_onnx_loads_and_infers(self) -> None:
         if not Path(CHOP_VIEWGEN_MODEL_PATH).is_file():
             self.skipTest("chop_viewgen_seg.onnx not deployed yet")

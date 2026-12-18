@@ -29,7 +29,12 @@ from maapetit.agent.tree_chopping_line import (
 )
 from maapetit.agent.tree_chopping_vision import PLAYER_TILE_CENTER_XY, TreeChoppingVision
 
-from .test_tree_chopping import _VirtualTileWorld, _assert_each_spur_chopped_once_facing_it, _install_swing_recorder
+from .test_tree_chopping import (
+    _VirtualTileWorld,
+    _assert_each_spur_chopped_once_facing_it,
+    _install_swing_recorder,
+    _road_with_a_task_tile_every_third_row,
+)
 
 OX, OY = PLAYER_TILE_CENTER_XY
 
@@ -528,7 +533,7 @@ class LineRouteLoopTests(unittest.TestCase):
     def setUp(self) -> None:
         self.vision = TreeChoppingVision()
 
-    def _run(self, world: _VirtualTileWorld) -> TreeChoppingResult:
+    def _run(self, world: _VirtualTileWorld, *, max_steps_without_tree: int = 200) -> TreeChoppingResult:
         with _patched_camera(world):
             return run_tree_chopping_loop(
                 world,
@@ -538,7 +543,7 @@ class LineRouteLoopTests(unittest.TestCase):
                 line_detector="cv",
                 chop_hits=3,
                 walk_step_s=0.22,
-                max_grid_steps=200,
+                max_steps_without_tree=max_steps_without_tree,
             )
 
     def _assert_done(self, res: TreeChoppingResult, world: _VirtualTileWorld, trees: int, end_xy) -> None:
@@ -621,6 +626,26 @@ class LineRouteLoopTests(unittest.TestCase):
         self._assert_done(res, world, 5, (0, -9))
         self.assertEqual(world.swings, 16)
         self.assertTrue(any("没有树" in m for m in world.logs), world.logs)
+
+    def test_step_budget_starts_over_at_every_tree_so_a_long_route_is_walked_to_its_end(self) -> None:
+        # Live 12-17 run: one 600-step budget for the whole run stopped it at its 205th tree, mid-route.
+        cells, spur_to_tree = _road_with_a_task_tile_every_third_row(24)
+        world = _line_world(cells, spur_to_tree)
+        res = self._run(world, max_steps_without_tree=10)
+        self._assert_done(res, world, 8, (0, -24))
+        self.assertGreater(res.grid_steps, 30)  # Three budgets' worth of steps in all.
+
+    def test_task_tiles_without_trees_do_not_start_the_step_budget_over(self) -> None:
+        # Only a tree coming down counts: a loop road walked round again, its trees already down, has to stop.
+        cells, _ = _road_with_a_task_tile_every_third_row(40)
+        world = _line_world(cells, {}, swing_lunge_cells=0.45, trunk_radius_cells=1.4)
+        res = self._run(world, max_steps_without_tree=10)
+        self.assertEqual(
+            (res.succeeded, res.stop_reason, res.trees_chopped, res.grid_steps),
+            (False, "steps_without_tree", 0, 10),
+        )
+        self.assertGreaterEqual(sum("没有树" in m for m in world.logs), 2, world.logs)
+        self.assertIn("连续 10 步没有砍到树", world.logs[-1])
 
     def test_camera_turning_by_itself_and_a_fast_gliding_walk_stay_on_the_line(self) -> None:
         cases = (
@@ -795,7 +820,7 @@ class LineRouteLoopTests(unittest.TestCase):
         with _patched_camera(world):
             return run_tree_chopping_loop(
                 world, world, self.vision, route_style="line", chop_hold_s=3.5, walk_step_s=0.22,
-                max_grid_steps=200, **kwargs,
+                max_steps_without_tree=200, **kwargs,
             )
 
     def test_one_long_press_gives_every_tree_four_swings(self) -> None:
