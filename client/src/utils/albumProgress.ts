@@ -20,11 +20,19 @@ export const ALBUM_SECTIONS: readonly { key: AlbumSectionKey; tabs: readonly Alb
 
 type Id = number | string;
 
+export interface AlbumSuggestion {
+  tab: AlbumTab;
+  index: number;
+  raw: string;
+  candidates: string[];
+}
+
 export interface AlbumTabSummary {
   tab: AlbumTab;
   matched: number;
   expected: number;
   unmatched: string[];
+  suggestions: AlbumSuggestion[];
 }
 
 export class AlbumMismatchError extends Error {
@@ -136,6 +144,29 @@ function isEditDistanceOne(a: string, b: string): boolean {
   return true;
 }
 
+/** Suggestions never resolve an ID. A user choice must go through the normal planner again. */
+function suggestNames(
+  tab: AlbumTab,
+  raw: string,
+  entries: readonly [string, Id][],
+  matched: ReadonlySet<Id>,
+): string[] {
+  const name = foldVariants(normalizeName(raw));
+  if (name.length < 2) return [];
+  const knownFish = tab === 'fish' ? findFishCreatureId(name) : undefined;
+  const options = new Map<Id, { label: string; rank: number }>();
+  for (const [label, id] of entries) {
+    if (matched.has(id)) continue;
+    const candidate = foldVariants(normalizeName(label));
+    const known = id === knownFish || candidate === name;
+    if (!known && !isEditDistanceOne(name, candidate)) continue;
+    // Prioritize known OCR variants, then a substitution over adding/removing a character.
+    const rank = known ? 0 : candidate.length === name.length ? 1 : 2;
+    if (rank < (options.get(id)?.rank ?? Infinity)) options.set(id, { label, rank });
+  }
+  return [...options.values()].sort((a, b) => a.rank - b.rank).slice(0, 6).map(({ label }) => label);
+}
+
 function resolveTab(
   tab: AlbumTab,
   results: AlbumResults,
@@ -168,7 +199,8 @@ function resolveTab(
 
   const ids = new Set<Id>();
   const unmatched: string[] = [];
-  for (const raw of names) {
+  const missing: number[] = [];
+  for (const [index, raw] of names.entries()) {
     const clean = normalizeName(raw);
     if (!clean) continue;
     const alias = OCR_ALIASES.get(clean);
@@ -179,25 +211,31 @@ function resolveTab(
       matchedId = findFishCreatureId(clean);
     }
     if (allowFuzzy && matchedId === undefined && clean.length >= 3) {
-      let fuzzyMatch: Id | undefined;
-      let ambiguous = false;
+      // Allow short names only for one extra edge letter (z香鱼), not an interior edit.
+      // Include longer competing names in the same uniqueness check before accepting it.
+      const folded = foldVariants(clean);
+      const edge = /^(?:[a-zA-Z](\p{Script=Han}{2,})|(\p{Script=Han}{2,})[a-zA-Z])$/u.exec(folded);
+      const edgeId = edge ? byVariant.get(edge[1] ?? edge[2]) : undefined;
+      let fuzzyMatch = edgeId;
       for (const [candidate, candidateId] of normalizedEntries) {
-        if (candidate.length >= 3 && isEditDistanceOne(clean, candidate)) {
-          if (fuzzyMatch !== undefined && fuzzyMatch !== candidateId) {
-            ambiguous = true;
-            break;
-          }
-          fuzzyMatch = candidateId;
+        if (candidate.length < 3 || candidateId === fuzzyMatch) continue;
+        const near = edgeId === undefined
+          ? isEditDistanceOne(clean, candidate)
+          : isEditDistanceOne(folded, foldVariants(candidate));
+        if (!near) continue;
+        if (fuzzyMatch !== undefined) {
+          fuzzyMatch = null;
+          break;
         }
+        fuzzyMatch = candidateId;
       }
-      if (!ambiguous && fuzzyMatch !== undefined) {
-        matchedId = fuzzyMatch;
-      }
+      matchedId = fuzzyMatch;
     }
     if (matchedId != null) {
       ids.add(matchedId);
     } else {
       unmatched.push(raw.trim());
+      missing.push(index);
     }
   }
 
@@ -208,6 +246,11 @@ function resolveTab(
       matched: ids.size,
       expected: count,
       unmatched,
+      suggestions: missing.flatMap((index) => {
+        const raw = names[index];
+        const candidates = suggestNames(tab, raw, entries, ids);
+        return candidates.length ? [{ tab, index, raw, candidates }] : [];
+      }),
     },
   };
 }

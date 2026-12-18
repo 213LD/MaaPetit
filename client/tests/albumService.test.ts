@@ -114,7 +114,8 @@ vi.mock('@/utils/piEnv', () => ({
   buildPiEnvVars: mocks.buildPiEnvVars,
 }));
 
-import { applyAlbumPlan, retryAlbum, startAlbum, stopAlbum, useAlbum } from '@/services/albumService';
+import { applyAlbumChoices, applyAlbumPlan, confirmPendingAlbumOverwrite, retryAlbum, startAlbum, stopAlbum, useAlbum } from '@/services/albumService';
+import { clearCorrections, correctionCount, recallChoices } from '@/utils/albumCorrections';
 import { planAlbumSync } from '@/utils/albumProgress';
 
 class MemoryStorage implements Storage {
@@ -150,6 +151,7 @@ describe('albumService lifecycle', () => {
       lines: [],
       lastPlan: null,
       pendingPlan: null,
+      review: null,
     });
   });
 
@@ -233,6 +235,134 @@ describe('albumService lifecycle', () => {
     expect(JSON.parse(storage.getItem(key)!)).toContain('41052');
     expect(JSON.parse(storage.getItem('maapetit-cuisine-owned-v1')!)).toEqual(['海鲜大铺面']);
     expect(useAlbum.getState().lastPlan?.totalUnmatched).toBe(1);
+  });
+
+  it('rechecks choices in stages, keeps the cache unchanged and asks before deleting', async () => {
+    const key = 'maapetit-flower-owned-v1';
+    storage.setItem(key, '["daisy:white"]');
+    storage.setItem('maapetit-album-session-v1', 'a'.repeat(32));
+    useAlbum.setState({ overwrite: true });
+    const results = {
+      fish: { count: 2, names: ['银鯧', '赤紅'] },
+      flower: { count: 1, names: ['錯雏菊'] },
+    };
+    mocks.apiGet.mockResolvedValue({ status: 'succeeded', lines: [], results });
+    await retryAlbum();
+    const first = useAlbum.getState().review!;
+    expect(first.rows[0].candidates[0]).toBe('赤魟');
+    expect(first.rows[1].candidates).toContain('黄雏菊');
+    applyAlbumChoices(first, new Map([[0, '黄雏菊']]));
+    expect(useAlbum.getState().review).toBe(first);
+    applyAlbumChoices(first, new Map([[0, '赤魟']]));
+    expect(storage.getItem('maapetit-creature-owned-v1')).toBeNull();
+    const second = useAlbum.getState().review!;
+    expect(second.rows.map((r) => r.raw)).toEqual(['錯雏菊']);
+    applyAlbumChoices(second, new Map([[0, '黄雏菊']]));
+    expect(storage.getItem(key)).toBe('["daisy:white"]');
+    expect(useAlbum.getState().review).toBeNull();
+    expect(useAlbum.getState().pendingPlan?.totalRemoved).toBe(1);
+    confirmPendingAlbumOverwrite();
+    expect(JSON.parse(storage.getItem(key)!)).toEqual(['daisy:yellow']);
+    expect(JSON.parse(storage.getItem('maapetit-creature-owned-v1')!)).toHaveLength(2);
+    expect(results.fish.names).toEqual(['银鯧', '赤紅']);
+    expect(results.flower.names).toEqual(['錯雏菊']);
+  });
+
+  it('only adds selected names, rejecting duplicate or stale choices and unrelated guesses', async () => {
+    const key = 'maapetit-flower-owned-v1';
+    storage.setItem('maapetit-album-session-v1', 'b'.repeat(32));
+    const results = { flower: { count: 4, names: ['白雏菊', '錯雏菊', '某雏菊', '无相关候选XYZ'] } };
+    mocks.apiGet.mockResolvedValue({ status: 'succeeded', lines: [], results });
+    await retryAlbum();
+    const first = useAlbum.getState().review!;
+    expect(first.rows).toHaveLength(2);
+    expect(first.rows[0].candidates).not.toContain('白雏菊');
+    expect(first.rows[0].candidates.length).toBeLessThanOrEqual(6);
+    applyAlbumChoices(first, new Map([[0, '黄雏菊'], [1, '黄雏菊']]));
+    expect(JSON.parse(storage.getItem(key)!)).toEqual(['daisy:white']);
+    applyAlbumChoices(first, new Map([[1, '黄雏菊']]));
+    expect(JSON.parse(storage.getItem(key)!)).toEqual(['daisy:white', 'daisy:yellow']);
+    expect(useAlbum.getState().lastPlan?.totalUnmatched).toBe(2);
+    mocks.apiGet.mockResolvedValue(null);
+    await retryAlbum();
+    expect(useAlbum.getState().review).toBeNull();
+    applyAlbumChoices(first, new Map([[0, '红雏菊']]));
+    expect(JSON.parse(storage.getItem(key)!)).toEqual(['daisy:white', 'daisy:yellow']);
+  });
+
+  it('offers cached names on task failure but only adds the choices, never replacing progress', async () => {
+    const key = 'maapetit-flower-owned-v1';
+    storage.setItem(key, '["daisy:white"]');
+    useAlbum.setState({ overwrite: true });
+    mocks.waitForTaskResult.mockResolvedValueOnce('failed');
+    mocks.apiGet.mockResolvedValue({ status: 'failed', lines: ['扫描中断'], results: {
+      flower: { count: 2, names: ['青雏菊', '錯雏菊'] },
+    } });
+    await startAlbum();
+    expect(useAlbum.getState().review?.rows[0].raw).toBe('錯雏菊');
+    await retryAlbum();
+    expect(storage.getItem(key)).toBe('["daisy:white"]');
+    applyAlbumChoices(useAlbum.getState().review!, new Map([[0, '黄雏菊']]), true);
+    expect(correctionCount()).toBe(0);
+    expect(JSON.parse(storage.getItem(key)!)).toEqual(['daisy:white', 'daisy:yellow']);
+    expect(useAlbum.getState().pendingPlan).toBeNull();
+    expect(useAlbum.getState().review).toBeNull();
+  });
+
+  it('remembers only opted-in successful choices and never bypasses overwrite checks', async () => {
+    const key = 'maapetit-flower-owned-v1';
+    storage.setItem('maapetit-album-session-v1', 'a'.repeat(32));
+    const results = { flower: { count: 1, names: ['錯雏菊'] } };
+    mocks.apiGet.mockResolvedValue({ status: 'succeeded', lines: [], results });
+    await retryAlbum();
+    applyAlbumChoices(useAlbum.getState().review!, new Map([[0, '黄雏菊']]));
+    expect(correctionCount()).toBe(0);
+    await retryAlbum();
+    applyAlbumChoices(useAlbum.getState().review!, new Map([[0, '黄雏菊']]), true);
+    expect(correctionCount()).toBe(1);
+    storage.removeItem(key);
+    await retryAlbum();
+    expect(useAlbum.getState().review).toBeNull();
+    expect(storage.getItem(key)).toBe('["daisy:yellow"]');
+    expect(useAlbum.getState().lines.join(' ')).toContain('已应用 1 条');
+    expect(results.flower.names).toEqual(['錯雏菊']);
+    useAlbum.setState({ overwrite: true });
+    await retryAlbum();
+    expect(useAlbum.getState().review?.rows[0].raw).toBe('錯雏菊');
+    expect(useAlbum.getState().pendingPlan).toBeNull();
+    clearCorrections();
+    useAlbum.setState({ overwrite: false });
+    await retryAlbum();
+    expect(useAlbum.getState().review?.rows).toHaveLength(1);
+    expect(storage.getItem(key)).toBe('["daisy:yellow"]');
+  });
+
+  it('does not learn a selection when saving progress fails', async () => {
+    storage.setItem('maapetit-album-session-v1', 'a'.repeat(32));
+    const results = { flower: { count: 1, names: ['錯雏菊'] } };
+    mocks.apiGet.mockResolvedValue({ status: 'succeeded', lines: [], results });
+    await retryAlbum();
+    const review = useAlbum.getState().review!;
+    vi.spyOn(storage, 'setItem').mockImplementationOnce(() => { throw new Error('quota'); });
+    applyAlbumChoices(review, new Map([[0, '黄雏菊']]), true);
+    expect(useAlbum.getState().review).toBe(review);
+    expect(correctionCount()).toBe(0);
+    expect(storage.getItem('maapetit-flower-owned-v1')).toBeNull();
+  });
+
+  it('ignores malformed, stale, wrong-tab, ambiguous and colliding memories', () => {
+    const key = 'maapetit-album-corrections-v1';
+    const row = { tab: 'flower' as const, raw: '錯雏菊', index: 0, candidates: ['黄雏菊'] };
+    const item = { tab: row.tab, raw: row.raw, label: '黄雏菊' };
+    const results = { flower: { count: 2, names: [row.raw, '某雏菊'] } };
+    for (const bad of ['{', '[null]', '{}', JSON.stringify([{ ...item, tab: 'fish' }]),
+      JSON.stringify([{ ...item, label: '无效名称' }]), JSON.stringify([item, item])]) {
+      storage.setItem(key, bad);
+      expect(recallChoices(results, [row])).toEqual([]);
+    }
+    storage.setItem(key, JSON.stringify([item, { ...item, raw: '某雏菊' }]));
+    expect(recallChoices(results, [row, { ...row, raw: '某雏菊', index: 1 }])).toEqual([]);
+    expect(recallChoices({ flower: { count: 2, names: [row.raw, row.raw] } }, [row])).toEqual([]);
   });
 
   it('sends stop action with observed runId when user aborts via stopAlbum()', async () => {

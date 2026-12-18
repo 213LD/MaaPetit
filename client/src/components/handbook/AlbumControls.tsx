@@ -11,6 +11,8 @@ import {
   Square,
 } from 'lucide-react';
 import {
+  applyAlbumChoices,
+  type AlbumReview,
   cancelPendingAlbumOverwrite,
   confirmPendingAlbumOverwrite,
   retryAlbum,
@@ -20,13 +22,16 @@ import {
   useAlbum,
 } from '@/services/albumService';
 import { ALBUM_SECTIONS, type AlbumSectionKey } from '@/utils/albumProgress';
+import { clearCorrections, correctionCount } from '@/utils/albumCorrections';
 import { DialogFrame } from '../ui/DialogFrame';
 
 export function AlbumControls() {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const [memoryError, setMemoryError] = useState(false);
+  const saved = open ? correctionCount() : 0;
   const overwriteConfirmRef = useRef<HTMLDivElement>(null);
-  const { busy, stopping, speed, overwrite, sections, lines, lastPlan, pendingPlan } = useAlbum();
+  const { busy, stopping, speed, overwrite, sections, lines, lastPlan, pendingPlan, review } = useAlbum();
   const choices = [t('album.safe'), t('album.normal'), t('album.fast'), t('album.turbo')];
   const sectionLabels: Record<AlbumSectionKey, string> = {
     creature: t('album.sectionCreature'),
@@ -177,13 +182,34 @@ export function AlbumControls() {
                 type="checkbox"
                 checked={overwrite}
                 disabled={busy}
-                onChange={(event) => useAlbum.setState({ overwrite: event.target.checked })}
+                onChange={(event) => useAlbum.setState({ overwrite: event.target.checked, review: null })}
                 className="mt-0.5 accent-accent"
               />
               <span className="font-medium text-text-primary">{t('album.replace')}</span>
             </label>
             <p className="text-text-muted leading-relaxed pl-5">{t('album.warning')}</p>
           </div>
+
+          {saved > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-text-secondary">
+              <span>{t('album.memoryCount', { count: saved })}</span>
+              <button type="button" className="mp-btn mp-btn-sm" disabled={busy || !!pendingPlan}
+                onClick={() => {
+                  try {
+                    clearCorrections();
+                    setMemoryError(false);
+                    useAlbum.setState({ review: null, lines: [...lines, t('album.memoryCleared')] });
+                  } catch {
+                    setMemoryError(true);
+                  }
+                }}>
+                {t('album.clearMemory')}
+              </button>
+              {memoryError && <span role="alert">{t('album.memoryFailed')}</span>}
+            </div>
+          )}
+
+          {review && !busy && !pendingPlan && <AlbumReviewPanel review={review} />}
 
           {pendingPlan && (
             <div
@@ -263,5 +289,71 @@ export function AlbumControls() {
         </div>
       </DialogFrame>
     </>
+  );
+}
+
+function AlbumReviewPanel({ review }: { review: AlbumReview }) {
+  const { t } = useTranslation();
+  const [remember, setRemember] = useState(false);
+  const [choices, setChoices] = useState(new Map<number, string>());
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    setRemember(false);
+    setChoices(new Map());
+    panel.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [review]);
+
+  return (
+    <div ref={panel} className="rounded-[8px] border border-warning/50 bg-bg-canvas p-3 space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-semibold">{t('album.reviewTitle', { count: review.rows.length })}</span>
+        <button
+          type="button"
+          className="mp-btn mp-btn-sm mp-btn-primary"
+          disabled={!choices.size}
+          onClick={() => applyAlbumChoices(review, choices, remember)}
+        >
+          {t('album.reviewApply', { count: choices.size })}
+        </button>
+      </div>
+      <p className="text-text-muted leading-relaxed">{t(review.report.status === 'failed' ? 'album.reviewFailedHint' : 'album.reviewHint')}</p>
+      {!review.overwrite && review.report.status === 'succeeded' && (
+        <label className="flex items-start gap-2 cursor-pointer select-none">
+          <input type="checkbox" className="mt-0.5 accent-accent" checked={remember}
+            onChange={(event) => setRemember(event.target.checked)} />
+          {t('album.rememberChoices')}
+        </label>
+      )}
+      <div className="max-h-52 overflow-y-auto divide-y divide-border">
+        {review.rows.map(({ tab, raw, index, candidates }, i) => (
+          <fieldset key={`${tab}:${index}`} className="min-w-0 py-2">
+            <legend className="text-text-secondary break-all">{t(`album.${tab}`)} · {raw}</legend>
+            <div className="flex flex-wrap gap-2">
+              {candidates.map((name) => {
+                const selected = choices.get(i) === name;
+                const taken = [...choices].some(([j, value]) => j !== i && review.rows[j]?.tab === tab && value === name);
+                return (
+                  <label key={name} className={clsx('mp-btn mp-btn-sm', taken ? 'opacity-50' : 'cursor-pointer')}>
+                    <input
+                      type="checkbox"
+                      className="accent-accent"
+                      checked={selected}
+                      disabled={taken}
+                      onChange={() => {
+                        const next = new Map(choices);
+                        if (selected) next.delete(i);
+                        else next.set(i, name);
+                        setChoices(next);
+                      }}
+                    />
+                    {name}
+                  </label>
+                );
+              })}
+            </div>
+          </fieldset>
+        ))}
+      </div>
+    </div>
   );
 }

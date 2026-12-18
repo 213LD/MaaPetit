@@ -75,6 +75,35 @@ afterEach(() => {
 });
 
 describe('albumProgress', () => {
+  it.each(['z香鱼', '香鱼A', 'ｚ香鱼'])('accepts a unique outside letter only in incremental mode: %s', (raw) => {
+    const results = { fish: { count: 1, names: [raw] } };
+    const plan = planAlbumSync(results, false);
+    expect(plan.changes[0]?.next).toEqual(['41024']);
+    expect(() => planAlbumSync(results, true)).toThrow();
+    expect(results.fish.names).toEqual([raw]);
+  });
+
+  it.each(['zz香鱼', '香z鱼', 'z香鱼b', 'n鱼', 'x雏菊', '香鱼zz', 'z香渔'])('does not chain OCR guesses: %s', (raw) => {
+    const plan = planAlbumSync({ fish: { count: 1, names: [raw] } }, false);
+    expect(plan.totalMatched).toBe(0);
+  });
+
+  it('does not silently choose between a stray prefix and a misread first character', () => {
+    const plan = planAlbumSync({ star: { count: 1, names: ['n海胆'] } }, false);
+    expect(plan.totalMatched).toBe(0);
+    expect(plan.summaries[0].suggestions[0].candidates).toEqual(expect.arrayContaining(['海胆', '绿海胆']));
+  });
+
+  it.each([
+    { names: ['n海胆', '绿海胆'], remaining: ['海胆'] },
+    { names: ['海胆', 'n海胆'], remaining: ['绿海胆'] },
+    { names: ['n海胆', '海胆', '绿海胆'], remaining: [] },
+  ])('excludes IDs already recognized anywhere on this tab: $names', ({ names, remaining }) => {
+    const plan = planAlbumSync({ star: { count: names.length, names } }, false);
+    expect(plan.totalMatched).toBe(names.length - 1);
+    expect(plan.summaries[0].suggestions.flatMap((row) => row.candidates)).toEqual(remaining);
+  });
+
   it('merges all four storage groups incrementally and preserves existing manual entries', () => {
     const existingCreature = creatures.find(
       (c) =>
