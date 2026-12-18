@@ -41,6 +41,21 @@ def test_inventory_assets_and_card_recognition():
     assert vision.stacks(np.zeros((720, 1280, 3), np.uint8)) == []
 
 
+@pytest.mark.parametrize("sy", [1., .9])
+def test_inventory_cards_stay_separate_across_a_thin_toolbar_edge(sy):
+    vision = FlowerVision(sy)
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    height = round(80*sy)
+    y = 720 - round(110*sy)
+    cards = [(30 + 87*i, y, 80, height) for i in range(12)]
+    for x, top, w, h in cards:
+        frame[top:top+h, x:x+w] = (75, 83, 90)
+    # At 1080p the toolbar edge can join all cards after resizing to 720p.
+    frame[y+round(45*sy), 30:] = (80, 86, 84)
+    frame[y:y+height, -35:] = (75, 83, 90)  # Clipped card at the right edge.
+    assert vision.card_boxes(frame) == cards
+
+
 def test_stock_ending_in_narrow_one_on_wide_card():
     vision = FlowerVision()
     tile = np.full((80, 80, 3), (75, 83, 90), np.uint8)
@@ -274,13 +289,18 @@ def test_shortage_in_later_cells_blocks_whole_layout_and_reports_each_color(monk
     action.write_json.assert_not_called()
 
 
-@pytest.mark.parametrize("pages", [
-    [[]], [[stack(None)]], [[stack(1)], [stack(2)]],
+@pytest.mark.parametrize(("pages", "message"), [
+    ([[]], "未识别到花卡"),
+    ([[], []], "未识别到花卡"),
+    ([[], [stack(1, name="黄百合")]], "白百合需 1 株，识别到 0 株，缺 1 株"),
+    ([[stack(None)]], "白百合需 1 株，库存数量未读清"),
+    ([[stack(1)], [stack(2)]], "白百合的两次库存读数不一致"),
 ])
-def test_unconfirmed_stock_never_starts_placement(monkeypatch, pages):
+def test_unconfirmed_stock_never_starts_placement(monkeypatch, pages, message):
     run = layout_with_inventory(monkeypatch, pages)
-    with pytest.raises(PlacementError, match="白百合"):
+    with pytest.raises(PlacementError, match=message):
         run.run(dict(mode="place", rows=1, cols=1, cells=["白百合"]))
+    run.prepare_camera.assert_not_called()
     run.place.assert_not_called()
     run.find_site.assert_not_called()
     action.write_json.assert_not_called()
@@ -577,7 +597,10 @@ def test_failed_or_stopped_scan_never_writes(monkeypatch):
     run.vision = Mock()
     run.pages = Mock(return_value=["page"])
     run.vision.stacks.return_value = []
-    with pytest.raises(PlacementError):
+    with pytest.raises(PlacementError, match="未识别到花卡"):
+        run.scan("page", "test")
+    run.vision.stacks.return_value = [stack(None)]
+    with pytest.raises(PlacementError, match="没有识别到可靠的花卉数量"):
         run.scan("page", "test")
     run.rt.stopped = True
     run.vision.stacks.return_value = [stack(9)]

@@ -330,6 +330,8 @@ class FlowerVision:
     def card_boxes(self, frame) -> list[tuple[int, int, int, int]]:
         """Full cards only, including flowers whose name or count is unreadable."""
         mask = _mask(frame[594:], (64, 73, 80), (86, 94, 102))
+        # A thin horizontal toolbar edge can join adjacent cards after resizing.
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 1), np.uint8))
         return [(x, y+594, w, h) for x, y, w, h in _rects(mask)
                 if 75*self.sx <= w <= 83*self.sx and 76*self.sy <= h <= 84*self.sy]
 

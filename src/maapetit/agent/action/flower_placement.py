@@ -581,11 +581,18 @@ class FlowerPlacement:
                 frame = page
 
     def read_inventory(self, frame, required: Counter[str] | None = None):
-        stacks = (stack for page in self.pages(frame) for stack in self.vision.stacks(page))
-        stock = inventory_counts(stacks, required)
-        if self.rt.stopped:
-            raise TaskStopped("已停止扫描。")
-        return stock
+        def stacks():
+            found = False
+            for page in self.pages(frame):
+                for stack in self.vision.stacks(page):
+                    found = True
+                    yield stack
+            if self.rt.stopped:
+                raise TaskStopped("已停止扫描。")
+            if not found:
+                raise PlacementError("未识别到花卡，无法确认库存。请确认花卉栏中有花苞或花株后重试。")
+
+        return inventory_counts(stacks(), required)
 
     def scan(self, frame, scan_id):
         self.log("正在扫描花卉栏，合计各花色的花苞与花株。")
