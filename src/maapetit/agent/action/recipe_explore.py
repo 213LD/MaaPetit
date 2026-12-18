@@ -5,7 +5,7 @@ from maapetit.agent.progress_overlay import progress_overlay
 from maapetit.agent.recipe_history import history_path, load_names, save_names
 from maapetit.agent.recipe_result import finish_cooking, RejectedIngredient, rejected_ingredient
 from maapetit.agent.recipe_inventory import (
-    FREE_SLOT_LIMIT, INVENTORY_TABS, QUALITY_KEYS, QUALITY_LABELS, category_index, inventory_tabs,
+    FREE_SLOT_LIMIT, INVENTORY_TABS, QUALITY_KEYS, QUALITY_LABELS, SLOT_QUALITY, category_index, inventory_tabs,
     single_portion, usable_stock, within_reserve, slot_ranks, stack_count, batch_candidates, conflicting_plan, alternative_recipes,
 )
 from maapetit.agent.recipe_vision import (
@@ -339,9 +339,66 @@ def clear_ingredients(rt, vision, capture, frame):
     return True
 
 
-def catalog_cards(frame):
-    """Locate complete recipe cards by their cream frame and pending ribbon."""
-    mask = _color_mask(frame[85:658, :430], (201, 232, 233), (245, 255, 255))
+CATALOG_COLUMNS = (97, 229, 360)
+BRIGHT_CARD_BOUNDS = ((201, 232, 233), (245, 255, 255))
+DIMMED_CARD_BOUNDS = ((124, 134, 137), (170, 180, 183))
+
+
+def _locked_padlocks(frame) -> list[tuple[int, int]]:
+    """Find padlock centres on the three columns of level-gated cards."""
+    mask = _color_mask(frame[85:658, :430], (58, 98, 128), (76, 112, 146))
+    padlocks: list[tuple[int, int]] = []
+    for contour in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        x, y, w, h = cv2.boundingRect(contour)
+        if not (14 <= w <= 23 and 17 <= h <= 26):
+            continue
+        cx = x + w // 2
+        if min(abs(cx - col) for col in (99, 231, 362)) <= 4:
+            padlocks.append((cx, y + 85 + h // 2))
+    return padlocks
+
+
+def _dimmed_frame_edges_ok(mask, x, y, w, h):
+    """Require rectangular rim coverage so irregular grey background blobs cannot false-match."""
+    box = mask[y:y+h, x:x+w]
+    edges = (
+        box[20:h-20, :6],
+        box[25:h-20, w-6:],
+        box[h-6:, 15:w-15],
+        box[:6, 15:w-35],
+    )
+    return all(edge.size and cv2.countNonZero(edge) / edge.size >= 0.70 for edge in edges)
+
+
+def _dimmed_catalog_cards(frame, bright=()) -> list[tuple[int, int]]:
+    """Locate complete dimmed mastered cards, excluding bright cards and level-locked padlocks."""
+    region = frame[85:658, :430]
+    dimmed = _color_mask(region, *DIMMED_CARD_BOUNDS)
+    padlocks: list[tuple[int, int]] | None = None
+    cards: list[tuple[int, int]] = []
+    for contour in cv2.findContours(dimmed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        x, y, w, h = cv2.boundingRect(contour)
+        if not (114 <= w <= 127 and 136 <= h <= 148):
+            continue
+        cx, cy = x + w // 2, y + 85 + 64
+        if min(abs(cx - col) for col in CATALOG_COLUMNS) > 8:
+            continue
+        if any(abs(cx - bx) <= 12 and abs(cy - by) <= 12 for bx, by, *_ in bright):
+            continue
+        if not _dimmed_frame_edges_ok(dimmed, x, y, w, h):
+            continue
+        if padlocks is None:
+            padlocks = _locked_padlocks(frame)
+        if any(x <= px <= x + w and y + 85 <= py <= y + 85 + h for px, py in padlocks):
+            continue
+        cards.append((cx, cy))
+    return sorted(cards, key=lambda c: (c[1] // 15, c[0]))
+
+
+def catalog_cards(frame, *, include_dimmed=False):
+    """Locate complete bright recipe cards; optionally include dimmed mastered cards."""
+    region = frame[85:658, :430]
+    mask = _color_mask(region, *BRIGHT_CARD_BOUNDS)
     cards = []
     for contour in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
         x, y, w, h = cv2.boundingRect(contour)
@@ -351,6 +408,8 @@ def catalog_cards(frame):
         ribbon = frame[cy+45:cy+69, cx-52:cx+42]
         pending = cv2.countNonZero(_color_mask(ribbon, (125,130,45), (204,194,109))) > 750
         cards.append((cx, cy, pending))
+    if include_dimmed:
+        cards.extend((cx, cy, False) for cx, cy in _dimmed_catalog_cards(frame, cards))
     return sorted(cards, key=lambda c: (c[1] // 15, c[0]))
 
 
@@ -387,15 +446,7 @@ def catalog_thumb(frame):
 
 def locked_rows(frame):
     """Find padlocks centred on the three columns of level-gated cards."""
-    mask = _color_mask(frame[85:658, :430], (58, 98, 128), (76, 112, 146))
-    rows = []
-    for contour in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
-        x, y, w, h = cv2.boundingRect(contour)
-        if not (14 <= w <= 23 and 17 <= h <= 26):
-            continue
-        if min(abs(x + w // 2 - col) for col in (99, 231, 362)) <= 4:
-            rows.append(y + 85 + h // 2)
-    return sorted(rows)
+    return sorted(py for _, py in _locked_padlocks(frame))
 
 
 def catalog_moved(before, after, down):
@@ -403,7 +454,7 @@ def catalog_moved(before, after, down):
     if first and last and abs((first[1] - first[0]) - (last[1] - last[0])) <= 12:
         return (last[0] - first[0]) * (1 if down else -1) > 3
     # Ignore animated backgrounds, selection borders and incidental OCR changes.
-    cards = catalog_cards(before)
+    cards = catalog_cards(before, include_dimmed=True)
     if not cards:
         locks = locked_rows(before)
         other = locked_rows(after)
@@ -447,7 +498,7 @@ def catalog_walk(rt, capture, frame, down):
             furthest = position
         else:
             # Detect cycles if the thumb disappears against a bright background.
-            cards = catalog_cards(frame)
+            cards = catalog_cards(frame, include_dimmed=True)
             signature = tuple((x, y // 5, cv2.resize(card_image(frame, x, y), (4, 4)).tobytes())
                               for x, y, _ in cards) or tuple(locked_rows(frame))
             if signature in untracked:
@@ -461,7 +512,7 @@ def catalog_walk(rt, capture, frame, down):
         if frame is None:
             edge = catalog_thumb(current)
             if (not rt.stopped and edge and (edge[1] < 651 if down else edge[0] > 94)
-                    and catalog_cards(current)):
+                    and catalog_cards(current, include_dimmed=True)):
                 raise InventoryStalled("菜谱滚动未到边界，保留原待掌握记录。")
             return
 
@@ -471,7 +522,7 @@ CATALOG_TABS = (("简单", "simple", 80), ("招牌", "signature", 282), ("宴客
 
 def category_locked(frame, read):
     # An entirely gated tab has a level message instead of the card grid.
-    if catalog_cards(frame) or locked_rows(frame):
+    if catalog_cards(frame, include_dimmed=True) or locked_rows(frame):
         return False
     message = "".join(read(frame, (60, 360, 315, 50)))
     return "烹饪能力" in message and "级后解锁" in message
@@ -479,20 +530,24 @@ def category_locked(frame, read):
 
 def settled_catalog(rt, capture, frame):
     """Wait for inertial scrolling to finish before taking card coordinates."""
+    prev_cards = catalog_cards(frame, include_dimmed=True)
+    prev_thumb = catalog_thumb(frame)
     for _ in range(5):
         if rt.stopped:
             raise InventoryStalled("已停止扫描。")
         rt.sleep(.10)
         fresh = capture()
-        if catalog_cards(frame) == catalog_cards(fresh) and catalog_thumb(frame) == catalog_thumb(fresh):
+        fresh_cards = catalog_cards(fresh, include_dimmed=True)
+        fresh_thumb = catalog_thumb(fresh)
+        if prev_cards == fresh_cards and prev_thumb == fresh_thumb:
             return fresh
-        frame = fresh
+        frame, prev_cards, prev_thumb = fresh, fresh_cards, fresh_thumb
     return frame
 
 
 def scan_catalog(rt, vision, is_catalog, selected, pending, show, *, recipes=None,
                  records=None, read=None, on_record=None, missed=None):
-    """In unlock mode, inspect only cards with a pending ribbon. Only deduplicate by confirmed name, never by icon."""
+    """In unlock mode, inspect only cards with a pending ribbon; dimmed mastered cards are never clicked. Only deduplicate by confirmed name, never by icon."""
     if records is None:
         records = {}
 
@@ -558,11 +613,21 @@ def scan_catalog(rt, vision, is_catalog, selected, pending, show, *, recipes=Non
         for page, frame in enumerate(catalog_walk(rt, capture, frame, True), 1):
             frame = settled_catalog(rt, capture, frame)
             cards = catalog_cards(frame)
-            if not cards and len(locked_rows(frame)) < 2:
+            dimmed = [] if cards else _dimmed_catalog_cards(frame)
+            if not cards and not dimmed and len(locked_rows(frame)) < 2:
                 rt.sleep(.25)
                 frame = capture()
                 cards = catalog_cards(frame)
+                dimmed = [] if cards else _dimmed_catalog_cards(frame)
             if not cards:
+                if dimmed:
+                    if pending:
+                        rt.log(f"「{label}」第 {page} 屏发现 0 张待掌握卡片。")
+                        show(f"{title} · 第 {page} 屏\n本屏没有待掌握菜谱")
+                    else:
+                        rt.log(f"「{label}」第 {page} 屏仅检测到 {len(dimmed)} 张缺料灰暗卡片，跳过点击。")
+                        show(f"{title} · 第 {page} 屏\n本屏仅含已掌握缺料菜谱，跳过")
+                    continue
                 if read and category_locked(frame, read):
                     locked = True
                     break
@@ -805,15 +870,43 @@ class _ExploreSession:
         self.rt.log(message)
         return False
 
-    def supported(self, dish):
+    def unsupported_reason(self, dish):
         groups = self.slots.get(dish, [])
         recipe = self.recipes[dish]
         unlock = self.unlocks.get(dish)
-        return bool(
-            groups and len(groups) == len(recipe["ingredients"])
-            and recipe["appliance"] in APPLIANCES and unlock and "邻友" not in unlock
-            and all(slot_ranks(slot["quality"], self.limit) for slot in recipe["ingredients"])
-        )
+        if unlock and "邻友" in unlock:
+            return "需先获取食谱（邻友或任务解锁）"
+        if not (groups and len(groups) == len(recipe["ingredients"]) and recipe["appliance"] in APPLIANCES and unlock):
+            return "配方或解锁资料尚不完整"
+        missing_qualities = [
+            slot["quality"]
+            for slot in recipe["ingredients"]
+            if not slot_ranks(slot["quality"], self.limit)
+        ]
+        if missing_qualities:
+            known = [SLOT_QUALITY.index(q) for q in missing_qualities if q in SLOT_QUALITY]
+            if not known:
+                return "配方食材品质定义不受支持"
+            needed_rank = max(known)
+            needed = QUALITY_LABELS[needed_rank]
+            current = QUALITY_LABELS[self.limit]
+            requested = (
+                "white"
+                if self.params.get("ordinary_only") is True
+                else normalize_cook_max_quality(self.params.get("max_quality"))
+            )
+            requested_limit = QUALITY_KEYS.index(requested)
+            configured = QUALITY_LABELS[requested_limit]
+            rare_blocked = needed_rank >= 2 and self.params.get("confirm_rare") is not True
+            if rare_blocked and requested_limit >= needed_rank:
+                return f"需要{needed}食材，但未开启「允许自动消耗紫色及以上食材」（当前实际上限：{current}）"
+            if rare_blocked:
+                return f"需要{needed}食材，当前「食材品质上限」为{configured}且未开启「允许自动消耗紫色及以上食材」"
+            return f"需要{needed}食材，当前「食材品质上限」为{configured}"
+        return None
+
+    def supported(self, dish):
+        return self.unsupported_reason(dish) is None
 
     def free_capture(self):
         frame = self.rt.capture()
@@ -897,8 +990,9 @@ class _ExploreSession:
         rt.log(f"正在探索：{name}")
         recipe = self.recipes[name]
         groups = self.slots.get(name, [])
-        if not self.supported(name):
-            return self.stop("该菜需要食谱、更高的食材品质上限或补齐配方资料。")
+        reason = self.unsupported_reason(name)
+        if reason:
+            return self.stop(f"「{name}」无法自动探索：{reason}。")
 
         show(f"自由烹饪 · {name}" if self.free_target else f"正在进入「{name}」的选料页")
         if entry:
@@ -1281,9 +1375,10 @@ class _ExploreSession:
             completed = skipped = 0
             if self.pending_batch:
                 for dish in catalog:
-                    if not self.supported(dish):
+                    reason = self.unsupported_reason(dish)
+                    if reason:
                         skipped += 1
-                        rt.log(f"跳过「{dish}」，需要食谱、更高的食材品质上限或更多配方资料。")
+                        rt.log(f"跳过「{dish}」：{reason}。")
                         continue
                     try:
                         result = self.explore_one(expected=dish)

@@ -18,10 +18,10 @@ from maapetit.agent.recipe_inventory import (
 )
 
 from maapetit.agent.action.recipe_explore import (
-    automatic_quality, finish_batch, settled_catalog, portion_confirmed, confirm_selection, ingredient_missing, InventoryStalled, inventory_pages, inventory_thumb,
+    _ExploreSession, automatic_quality, finish_batch, settled_catalog, portion_confirmed, confirm_selection, ingredient_missing, InventoryStalled, inventory_pages, inventory_thumb,
     back_to_catalog, clear_ingredients, scan_free_inventory, prepare_appliance,
     select_inventory_tab, tab_position,
-    RecipeExploreAction, catalog_cards, scan_catalog,
+    RecipeExploreAction, catalog_cards, category_locked, scan_catalog,
     shift_catalog, catalog_moved, catalog_walk, locked_rows, wait_for_cooking,
 )
 from maapetit.agent.cooking_vision import IngredientSlotInspection
@@ -891,3 +891,231 @@ class RecipeHintTests(unittest.TestCase):
         self.assertTrue(prepare_appliance(rt, Mock(side_effect=[opened, closed]), lambda _: ["烤箱"], "oven"))
         rt.click.assert_called_once_with(827, 666)
         self.assertFalse(prepare_appliance(rt, lambda: opened, lambda _: ["烤箱"], "oven"))
+
+    @staticmethod
+    def _draw_bright_card(frame, x, y, *, pending=False):
+        frame[y:y+143, x:x+120] = (224, 248, 254)
+        frame[y+7:y+135, x+6:x+114] = (187, 181, 132)
+        if pending:
+            frame[y+109:y+133, x+8:x+102] = (157, 168, 80)
+
+    @staticmethod
+    def _draw_dimmed_card(frame, x, y, *, locked=False, icon_color=(120, 120, 110)):
+        frame[y:y+143, x:x+121] = (147, 156, 159)
+        frame[y+7:y+118, x+7:x+114] = icon_color
+        if locked:
+            cx, cy = x + 62, y + 64
+            frame[cy-10:cy+11, cx-9:cx+9] = (66, 105, 137)
+
+    def test_catalog_cards_recognizes_dimmed_mastered_cards_but_excludes_padlocks_and_noise(self):
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        # Top-left bright card clipped at top edge (too short to be complete, like issue #798 screen 7).
+        frame[90:185, 40:158] = (224, 248, 254)
+        # Row 2: col 1 dimmed mastered, col 2 dimmed level-locked (has padlock), col 3 dimmed mastered.
+        self._draw_dimmed_card(frame, 37, 196)
+        self._draw_dimmed_card(frame, 168, 196, locked=True)
+        self._draw_dimmed_card(frame, 300, 196)
+        # Row 3: irregular grey blobs (misaligned and column-aligned with broken rim) must be ignored.
+        frame[360:502, 110:230] = (147, 156, 159)
+        frame[360:370, 120:220] = (40, 40, 40)
+        frame[360:503, 300:421] = (147, 156, 159)
+        frame[360:366, 320:380] = (40, 40, 40)
+
+        # Default catalog_cards() returns only bright cards; include_dimmed=True adds dimmed mastered cards.
+        self.assertEqual(catalog_cards(frame), [])
+        self.assertEqual(catalog_cards(frame, include_dimmed=True), [(97, 260, False), (360, 260, False)])
+        self.assertEqual(len(locked_rows(frame)), 1)
+
+        # Bright and dimmed cards coexist without duplicating the bright card.
+        mixed = np.zeros((720, 1280, 3), dtype=np.uint8)
+        self._draw_bright_card(mixed, 37, 92)
+        self._draw_dimmed_card(mixed, 37, 296)
+        self._draw_dimmed_card(mixed, 300, 296)
+        self.assertEqual(catalog_cards(mixed), [(97, 156, False)])
+        self.assertEqual(
+            catalog_cards(mixed, include_dimmed=True),
+            [(97, 156, False), (97, 360, False), (360, 360, False)],
+        )
+
+    @patch("maapetit.agent.action.recipe_explore.shift_catalog")
+    def test_dimmed_catalog_tracks_movement_settlement_and_walk_without_thumb(self, shift):
+        page1 = np.zeros((720, 1280, 3), dtype=np.uint8)
+        self._draw_dimmed_card(page1, 37, 196, icon_color=(120, 110, 90))
+        self._draw_dimmed_card(page1, 300, 196, icon_color=(90, 120, 110))
+        page1_bg = page1.copy()
+        page1_bg[400:600, 40:400] = 110
+
+        page2 = np.zeros((720, 1280, 3), dtype=np.uint8)
+        self._draw_dimmed_card(page2, 37, 260, icon_color=(70, 95, 130))
+        self._draw_dimmed_card(page2, 300, 260, icon_color=(130, 80, 100))
+
+        self.assertFalse(catalog_moved(page1, page1_bg, True))
+        self.assertTrue(catalog_moved(page1, page2, True))
+        self.assertFalse(category_locked(page1, lambda *_: ["烹饪能力达到8级后解锁"]))
+
+        # settled_catalog waits until dimmed card positions stop shifting even without a thumb.
+        rt = Mock(stopped=False)
+        capture = Mock(side_effect=[page2, page2])
+        self.assertIs(settled_catalog(rt, capture, page1), page2)
+        self.assertEqual(capture.call_count, 2)
+
+        # Distinct all-dimmed pages walk cleanly; repeated all-dimmed pages raise a cycle stall.
+        shift.side_effect = [page2, None]
+        self.assertEqual(len(list(catalog_walk(Mock(stopped=False), lambda: page2, page1, True))), 2)
+        shift.side_effect = [page1, None]
+        with self.assertRaisesRegex(InventoryStalled, "重复页面"):
+            list(catalog_walk(Mock(stopped=False), lambda: page1, page1, True))
+
+        # Mid-track thumb with dimmed cards still catches a stalled scroll before the edge.
+        stalled = self.catalog_position(300)
+        self._draw_dimmed_card(stalled, 37, 196)
+        shift.side_effect = [None]
+        with self.assertRaisesRegex(InventoryStalled, "未到边界"):
+            list(catalog_walk(Mock(stopped=False), lambda: stalled, stalled, True))
+
+    @patch("maapetit.agent.action.recipe_explore.CATALOG_TABS", (("招牌", "signature", 282),))
+    @patch("maapetit.agent.action.recipe_explore.settled_catalog", side_effect=lambda rt, capture, frame: frame)
+    @patch("maapetit.agent.action.recipe_explore.catalog_walk")
+    def test_scan_catalog_completes_on_dimmed_tail_page_without_clicking_dimmed_cards(self, walk, settle):
+        tail = self.catalog_position(517)
+        # Clipped top pending card + two dimmed mastered cards + one dimmed padlock card.
+        tail[90:185, 40:158] = (224, 248, 254)
+        self._draw_dimmed_card(tail, 37, 196)
+        self._draw_dimmed_card(tail, 168, 196, locked=True)
+        self._draw_dimmed_card(tail, 300, 196)
+
+        # Both pending=True (batch unlock) and pending=False (full catalog) complete without stalling
+        # and never click dimmed mastered or locked cards.
+        for pending in (True, False):
+            rt, vision, show = Mock(stopped=False), Mock(), Mock()
+            rt.capture.return_value = tail
+            walk.side_effect = [[tail], [tail]]
+            records, missed = {}, []
+            names = list(scan_catalog(
+                rt, vision, lambda _: True, Mock(), pending, show, records=records, missed=missed,
+            ))
+            self.assertEqual(names, [])
+            self.assertEqual(records, {})
+            self.assertEqual(missed, [])
+            self.assertEqual([c.args for c in rt.click.call_args_list], [(282, 50)])
+
+        # On a mixed page, bright cards are still clicked and scanned normally while dimmed cards are skipped.
+        for pending, expected_name in ((False, "亮卡菜"), (True, "待掌握菜")):
+            mixed = self.catalog_position(517)
+            self._draw_bright_card(mixed, 37, 92, pending=pending)
+            self._draw_dimmed_card(mixed, 37, 296)
+            self._draw_dimmed_card(mixed, 168, 296, locked=True)
+            self._draw_dimmed_card(mixed, 300, 296)
+            state = {"clicked": None}
+            rt, vision, show = Mock(stopped=False), Mock(), Mock()
+            vision.detect_explore_button.return_value = object() if pending else None
+            vision.detect_cook_button.return_value = None if pending else object()
+
+            def click(x, y, **kwargs):
+                if y != 50:
+                    state["clicked"] = (x, y)
+                return True
+
+            def capture(base=mixed):
+                cur = base.copy()
+                if state["clicked"] is not None:
+                    x, y = state["clicked"]
+                    cur[y-52:y+36, x-66:x-58] = cur[y-52:y+36, x+59:x+67] = (50, 120, 180)
+                return cur
+
+            rt.click.side_effect = click
+            rt.capture.side_effect = capture
+            walk.side_effect = [[mixed], [mixed]]
+            records, missed = {}, []
+            names = list(scan_catalog(
+                rt, vision, lambda _: True, lambda _: expected_name, pending, show,
+                records=records, missed=missed,
+            ))
+            self.assertEqual(names, [expected_name])
+            self.assertEqual(records, {expected_name: pending})
+            self.assertEqual(missed, [])
+            self.assertEqual([c.args for c in rt.click.call_args_list if c.args[1] != 50], [(97, 156)])
+
+    def test_unsupported_reason_distinguishes_quality_cap_rare_consent_and_unlock(self):
+        recipes = {r["name"]: r for r in json.loads((ROOT / "resource/data/cuisine_recipes.json").read_text(encoding="utf-8"))}
+        slots = json.loads((ROOT / "resource/data/cuisine_slot_items.json").read_text(encoding="utf-8"))
+        unlocks = json.loads((ROOT / "resource/data/cuisine_unlocks.json").read_text(encoding="utf-8"))
+
+        def make_session(params):
+            session = _ExploreSession(Mock(stopped=False), params, Mock())
+            session.recipes = recipes
+            session.slots = slots
+            session.unlocks = unlocks
+            return session
+
+        # confirm_rare=True but max_quality=blue (issue #798 user configuration)
+        s_blue = make_session({"mode": "current", "max_quality": "blue", "confirm_rare": True})
+        reason_blue = s_blue.unsupported_reason("蒜香流心奶面包")
+        self.assertIsNotNone(reason_blue)
+        self.assertIn("需要紫色食材", reason_blue)
+        self.assertIn("当前「食材品质上限」为蓝色", reason_blue)
+        self.assertNotIn("未开启", reason_blue)
+        self.assertFalse(s_blue.supported("蒜香流心奶面包"))
+
+        # max_quality=purple but confirm_rare=False on purple dish
+        s_no_rare = make_session({"mode": "current", "max_quality": "purple", "confirm_rare": False})
+        reason_no_rare = s_no_rare.unsupported_reason("蒜香流心奶面包")
+        self.assertIsNotNone(reason_no_rare)
+        self.assertIn("需要紫色食材", reason_no_rare)
+        self.assertIn("未开启「允许自动消耗紫色及以上食材」", reason_no_rare)
+        self.assertIn("当前实际上限：蓝色", reason_no_rare)
+
+        # max_quality=purple and confirm_rare=False on gold dish must report configured limit (purple), not clamped (blue)
+        reason_purple_gold = s_no_rare.unsupported_reason("梦幻奇迹蒜龙虾")
+        self.assertIsNotNone(reason_purple_gold)
+        self.assertIn("需要金色食材", reason_purple_gold)
+        self.assertIn("当前「食材品质上限」为紫色且未开启「允许自动消耗紫色及以上食材」", reason_purple_gold)
+        self.assertNotIn("为蓝色", reason_purple_gold)
+
+        # max_quality=gold and confirm_rare=False on gold dish
+        s_gold_no_rare = make_session({"mode": "current", "max_quality": "gold", "confirm_rare": False})
+        reason_gold_no_rare = s_gold_no_rare.unsupported_reason("梦幻奇迹蒜龙虾")
+        self.assertIsNotNone(reason_gold_no_rare)
+        self.assertIn("需要金色食材", reason_gold_no_rare)
+        self.assertIn("未开启「允许自动消耗紫色及以上食材」", reason_gold_no_rare)
+        self.assertIn("当前实际上限：蓝色", reason_gold_no_rare)
+
+        # max_quality=blue and confirm_rare=False on purple & gold dishes
+        s_both = make_session({"mode": "current", "max_quality": "blue", "confirm_rare": False})
+        reason_blue_purple = s_both.unsupported_reason("蒜香流心奶面包")
+        self.assertIsNotNone(reason_blue_purple)
+        self.assertIn("需要紫色食材", reason_blue_purple)
+        self.assertIn("当前「食材品质上限」为蓝色且未开启「允许自动消耗紫色及以上食材」", reason_blue_purple)
+        reason_gold = s_both.unsupported_reason("梦幻奇迹蒜龙虾")
+        self.assertIsNotNone(reason_gold)
+        self.assertIn("需要金色食材", reason_gold)
+        self.assertIn("当前「食材品质上限」为蓝色且未开启「允许自动消耗紫色及以上食材」", reason_gold)
+
+        # max_quality=purple and confirm_rare=True on gold dish -> quality cap only
+        s_ok = make_session({"mode": "current", "max_quality": "purple", "confirm_rare": True})
+        reason_purple_only = s_ok.unsupported_reason("梦幻奇迹蒜龙虾")
+        self.assertIsNotNone(reason_purple_only)
+        self.assertIn("需要金色食材", reason_purple_only)
+        self.assertIn("当前「食材品质上限」为紫色", reason_purple_only)
+        self.assertNotIn("未开启", reason_purple_only)
+
+        # ordinary_only=True overrides max_quality to white
+        s_ordinary = make_session({"mode": "current", "max_quality": "gold", "confirm_rare": True, "ordinary_only": True})
+        reason_ordinary = s_ordinary.unsupported_reason("蒜香流心奶面包")
+        self.assertIsNotNone(reason_ordinary)
+        self.assertIn("需要紫色食材", reason_ordinary)
+        self.assertIn("当前「食材品质上限」为白色", reason_ordinary)
+        self.assertNotIn("未开启", reason_ordinary)
+
+        # confirm_rare=True and max_quality=purple -> supported on purple dish
+        self.assertIsNone(s_ok.unsupported_reason("蒜香流心奶面包"))
+        self.assertTrue(s_ok.supported("蒜香流心奶面包"))
+
+        # Neighbor recipe unlock
+        neighbor = next(name for name, u in unlocks.items() if "邻友" in u and name in recipes)
+        self.assertIn("需先获取食谱", s_ok.unsupported_reason(neighbor))
+
+        # Incomplete metadata
+        s_missing = make_session({"mode": "current", "max_quality": "purple", "confirm_rare": True})
+        s_missing.slots = {k: v for k, v in slots.items() if k != "蒜香流心奶面包"}
+        self.assertIn("配方或解锁资料尚不完整", s_missing.unsupported_reason("蒜香流心奶面包"))
