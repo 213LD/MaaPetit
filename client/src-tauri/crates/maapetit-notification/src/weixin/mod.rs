@@ -135,6 +135,7 @@ impl Pending {
 
 struct ActiveBinding {
     automatic: bool,
+    consent_revision: u64,
     id: String,
     identity: [u8; 32],
 }
@@ -210,6 +211,7 @@ impl Sessions {
         self.pending = None;
         self.active = Some(ActiveBinding {
             automatic: binding.automatic,
+            consent_revision: 0,
             id: id.clone(),
             identity: binding.identity(),
         });
@@ -541,14 +543,34 @@ pub async fn restore() -> Result<Value> {
     transaction(Sessions::restore).await
 }
 
-/// Capture a desktop recipient at run start. Delivery rechecks the binding and consent.
+impl ActiveBinding {
+    fn set_consent(&mut self, enabled: bool) {
+        if self.automatic != enabled {
+            self.consent_revision += 1;
+            self.automatic = enabled;
+        }
+    }
+
+    fn permits_automatic(&self, handle: &str) -> bool {
+        self.automatic && self.automatic_handle() == handle
+    }
+
+    fn automatic_handle(&self) -> String {
+        format!("{}:{}", self.id, self.consent_revision)
+    }
+}
+
+/// Capture the current binding and consent for one automatic event.
 pub fn automatic_recipient() -> Option<String> {
+    if option_env!("VITE_CLAWBOT_LAB") == Some("1") {
+        return None;
+    }
     let state = STATE.lock().ok()?;
     state
         .active
         .as_ref()
         .filter(|active| active.automatic)
-        .map(|active| active.id.clone())
+        .map(ActiveBinding::automatic_handle)
 }
 
 pub async fn set_automatic(id: String, enabled: bool) -> Result<()> {
@@ -557,7 +579,7 @@ pub async fn set_automatic(id: String, enabled: bool) -> Result<()> {
             binding.automatic = enabled;
             store.save(&binding)
         })?;
-        state.active.as_mut().ok_or(CHANGED)?.automatic = enabled;
+        state.active.as_mut().ok_or(CHANGED)?.set_consent(enabled);
         Ok(())
     })
     .await
@@ -577,6 +599,17 @@ pub(super) async fn prepare(
     manual: bool,
 ) -> Result<reqwest::RequestBuilder> {
     transaction(move |state| {
+        let id = if !manual {
+            state
+                .active
+                .as_ref()
+                .filter(|active| active.permits_automatic(&id))
+                .ok_or(CHANGED)?
+                .id
+                .clone()
+        } else {
+            id
+        };
         state.with_binding(&id, |_, binding| binding.text_request(&text, manual))
     })
     .await
@@ -645,7 +678,11 @@ pub(super) async fn send(id: &str, req: reqwest::RequestBuilder) -> SendOutcome 
     if outcome == SendOutcome::Revoked {
         let id = id.to_owned();
         let suspended = transaction(move |state| {
-            if let Some(active) = state.active.as_ref().filter(|active| active.id == id) {
+            if let Some(active) = state
+                .active
+                .as_ref()
+                .filter(|active| active.id == id || active.automatic_handle() == id)
+            {
                 let identity = active.identity;
                 *state = Sessions::default();
                 vault::with_held(|store| {
@@ -906,9 +943,29 @@ mod tests {
     }
 
     #[test]
+    fn automatic_delivery_requires_the_current_consent_even_for_the_same_binding() {
+        let mut binding = ActiveBinding {
+            consent_revision: 0,
+            automatic: true,
+            id: "bound".into(),
+            identity: [0; 32],
+        };
+        let first = binding.automatic_handle();
+        binding.set_consent(true);
+        assert!(binding.permits_automatic(&first));
+        assert!(!binding.permits_automatic("bound"));
+        binding.set_consent(false);
+        assert!(!binding.permits_automatic(&first));
+        binding.set_consent(true);
+        assert!(!binding.permits_automatic(&first));
+        assert!(binding.permits_automatic(&binding.automatic_handle()));
+    }
+
+    #[test]
     fn replacing_requires_the_current_handle_and_explicit_confirmation() {
         let mut state = Sessions {
             active: Some(ActiveBinding {
+                consent_revision: 0,
                 automatic: false,
                 id: "old".into(),
                 identity: [0; 32],

@@ -15,7 +15,7 @@ import {
   sanitizeAggregatorItemSubscriptions,
   saveAggregatorItemSubscriptions,
   toDateTimeLocalValue,
-} from '../src/components/aggregator/aggregatorItemSubscriptions';
+} from '@/aggregator/aggregatorItemSubscriptions';
 import { getConfiguredExternalNotificationConfigs } from '../src/utils/notificationConfig';
 import { defaultExternalNotificationSettings } from '../src/types/config';
 

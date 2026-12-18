@@ -12,7 +12,7 @@ import {
   sanitizeAggregatorVegetablePriceSubscriptions,
   selectAggregatorVegetablePriceAlertBatch,
   saveAggregatorVegetablePriceSubscriptions,
-} from '../src/components/aggregator/aggregatorVegetablePriceSubscriptions';
+} from '@/aggregator/aggregatorVegetablePriceSubscriptions';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -208,11 +208,31 @@ describe('aggregator vegetable price subscriptions', () => {
     expect(failed.hasMore).toBe(true);
   });
 
+  it('returns an accepted price for persistence when the view unmounts during delivery', async () => {
+    const checkedAt = Date.parse('2026-12-14T12:01:00+08:00');
+    const subscription = { id: 'wheat', crop: '小麦' };
+    let active = true;
+    const result = await dispatchAggregatorVegetablePriceSubscriptions(
+      [subscription],
+      checkedAt,
+      async () => ({
+        items: [{ id: 1, crops_data: '小麦:24' }] as never,
+        stale: false,
+        windowKey: aggregatorWindowKey('vegetable_prices', checkedAt),
+      }),
+      async () => { active = false; return true; },
+      () => 'notice',
+      () => [subscription],
+      { isActive: () => active },
+    );
+    expect(result.delivered).toMatchObject([{ subscription, price: 24 }]);
+  });
+
   it('blocks duplicate or lower-price re-alerts in the same window via session highs while allowing new highs', async () => {
     const checkedAt = Date.parse('2026-12-14T13:00:00+08:00');
     const windowKey = aggregatorWindowKey('vegetable_prices', checkedAt);
     const subscription = { id: 'wheat', crop: '小麦' };
-    const sentHighs = new Map([['wheat', { windowKey, price: 24 }]]);
+    const sentHighs = new Map([['wheat', { windowKey, price: 23 }]]);
     const sendAlert = vi.fn(async () => true);
 
     const lower = await dispatchAggregatorVegetablePriceSubscriptions(
@@ -226,6 +246,15 @@ describe('aggregator vegetable price subscriptions', () => {
     );
     expect(lower.delivered).toEqual([]);
     expect(sendAlert).not.toHaveBeenCalled();
+
+    for (const price of [23, 24]) {
+      const result = await dispatchAggregatorVegetablePriceSubscriptions(
+        [subscription], checkedAt,
+        async () => ({ items: [{ id: 1, crops_data: '小麦:' + price }] as never, windowKey }),
+        sendAlert, () => 'body', () => [subscription], { sentHighs },
+      );
+      expect(result.delivered.map(alert => alert.price)).toEqual(price === 23 ? [] : [24]);
+    }
 
     const nextWindowAt = Date.parse('2026-12-14T20:30:00+08:00');
     const nextWindowKey = aggregatorWindowKey('vegetable_prices', nextWindowAt);

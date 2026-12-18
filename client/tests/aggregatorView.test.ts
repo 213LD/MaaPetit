@@ -7,7 +7,7 @@ import cn from '../src/i18n/locales/zh-CN';
 import tw from '../src/i18n/locales/zh-TW';
 import ja from '../src/i18n/locales/ja-JP';
 import ko from '../src/i18n/locales/ko-KR';
-import type { AggregatorFetchResponse } from '../src/types/aggregator';
+import type { AggregatorFetchResponse } from '../src/market/contract';
 import { getAggregatorErrorKey } from '../src/components/aggregator/aggregatorUtils';
 
 describe('aggregator errors shown to users', () => {

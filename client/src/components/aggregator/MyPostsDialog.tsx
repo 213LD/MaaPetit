@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { RefreshCw } from 'lucide-react';
 import { aggregatorMutate } from '@/services/aggregatorService';
-import type { AggregatorChannel } from '@/types/aggregator';
+import type { AggregatorChannel } from '@/market/contract';
 import { AggregatorDialog, buttonClass, primaryClass } from './AggregatorDialog';
 import { AggregatorItemVisual } from './AggregatorItemVisual';
 import { resolveAggregatorItemIcons } from './aggregatorIcons';

@@ -39,8 +39,6 @@ pub(crate) struct Run {
     id: RunId,
     instance: String,
     pub(super) trigger: Trigger,
-    #[serde(skip)]
-    pub(super) weixin: Option<String>,
     pub(super) started_at: i64,
 }
 
@@ -66,7 +64,6 @@ impl Run {
             id: RunId(uuid::Uuid::new_v4().to_string()),
             instance: instance.into(),
             trigger,
-            weixin: maapetit_notification::weixin::automatic_recipient(),
             started_at: chrono::Utc::now().timestamp_millis(),
         }
     }

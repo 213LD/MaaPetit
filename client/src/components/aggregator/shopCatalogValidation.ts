@@ -1,5 +1,5 @@
 import { searchShopItemCatalog, splitShopItemNames } from '@/services/aggregatorService';
-import type { ShopItemCatalogEntry } from '@/types/aggregator';
+import type { ShopItemCatalogEntry } from '@/market/contract';
 
 export interface CatalogItemCheckResult {
   input: string;

@@ -20,7 +20,7 @@ import type {
   AggregatorItem,
   AggregatorListData,
   AggregatorMutateResponse,
-} from '@/types/aggregator';
+} from '@/market/contract';
 import { isTauri } from '@/utils/paths';
 import { matchesPinyinQuery } from '@/utils/pinyinSearch';
 import {

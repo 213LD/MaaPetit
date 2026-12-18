@@ -3,7 +3,7 @@ import { AlertCircle, Camera, Info, Keyboard, Plus, Star, Trash2 } from 'lucide-
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { aggregatorMutate, captureShopItemFromGame, createAggregatorIdentityProfileId, formatAggregatorIdentityLabel, getAggregatorIdentity, getAggregatorIdentityStore, getShopOcrHotkey, releaseShopOcrSession, saveAggregatorIdentityStore, setShopOcrHotkey, getAggregatorClientToken, normalizeStarCode, setAggregatorOwnerToken, splitShopItemNames } from '@/services/aggregatorService';
-import type { AggregatorChannel, AggregatorIdentity, AggregatorIdentityProfile, AggregatorItem, AggregatorMutateRequest } from '@/types/aggregator';
+import type { AggregatorChannel, AggregatorIdentity, AggregatorIdentityProfile, AggregatorItem, AggregatorMutateRequest } from '@/market/contract';
 import { AggregatorDialog, Field, inputClass, buttonClass, primaryClass } from './AggregatorDialog';
 import { CatalogItemNameInput } from './CatalogItemNameInput';
 import { SelectDropdown } from '@/components/ui/SelectDropdown';

@@ -1,4 +1,4 @@
-import type { AggregatorItem } from '@/types/aggregator';
+import type { AggregatorItem } from '@/market/contract';
 
 export type ShopFilterGroupKey =
   | 'categories'

@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import AggregatorPage from '../src/components/AggregatorPage';
 import { aggregatorWindowKey } from '../src/services/aggregatorService';
-import type { AggregatorChannel, AggregatorItem } from '../src/types/aggregator';
+import type { AggregatorChannel, AggregatorItem } from '../src/market/contract';
 
 const fixture = vi.hoisted(() => ({
   channel: 'shop' as AggregatorChannel,
@@ -75,8 +75,8 @@ vi.mock('../src/components/aggregator/aggregatorUtils', async importOriginal => 
   };
 });
 
-vi.mock('../src/components/aggregator/aggregatorFavorites', async importOriginal => {
-  const actual = await importOriginal<typeof import('../src/components/aggregator/aggregatorFavorites')>();
+vi.mock('@/aggregator/aggregatorFavorites', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/aggregator/aggregatorFavorites')>();
   return {
     ...actual,
     loadAggregatorFavorites: () => fixture.favorites,

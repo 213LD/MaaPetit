@@ -1,11 +1,10 @@
 import { useEffect, useRef } from 'react';
-import { useAppStore } from '@/stores/appStore';
-import type { AggregatorListData } from '@/types/aggregator';
+import { beginSubscriptionNotification } from './subscriptionNotification';
+import type { AggregatorListData } from '@/market/contract';
 import i18n from '@/i18n';
 import { aggregatorFetch } from '@/services/aggregatorService';
 import { isTauri } from '@/utils/paths';
-import { dispatchExternalNotification } from '@/utils/sendExternalNotification';
-import { getConfiguredExternalNotificationConfigs } from '@/utils/notificationConfig';
+
 import { loggers } from '@/utils/logger';
 import {
   buildAggregatorVegetablePriceAlertText,
@@ -13,7 +12,7 @@ import {
   loadAggregatorVegetablePriceSubscriptions,
   saveAggregatorVegetablePriceSubscriptions,
   type VegetablePriceSessionHigh,
-} from '@/components/aggregator/aggregatorVegetablePriceSubscriptions';
+} from '@/aggregator/aggregatorVegetablePriceSubscriptions';
 
 const CHECK_INTERVAL_MS = 5 * 60_000;
 const MIN_WAKE_INTERVAL_MS = 30_000;
@@ -32,12 +31,18 @@ export function useAggregatorVegetablePriceSubscriptionNotifier(): void {
     const checkSubscriptions = async () => {
       const checkedAt = Date.now();
       if (!active || running.current || checkedAt < retryAt.current || checkedAt - lastCheckAt.current < MIN_WAKE_INTERVAL_MS) return;
-      if (!getConfiguredExternalNotificationConfigs(useAppStore.getState().externalNotification).length) return;
+
       const subscriptions = loadAggregatorVegetablePriceSubscriptions();
       if (!subscriptions.length) return;
 
       running.current = true;
+      let notification: Awaited<ReturnType<typeof beginSubscriptionNotification>> = null;
+      let checked = false;
       try {
+        notification = await beginSubscriptionNotification('vegetablePrice');
+        if (!notification || !active) return;
+        checked = true;
+        const plan = notification;
         const result = await dispatchAggregatorVegetablePriceSubscriptions(
           subscriptions,
           checkedAt,
@@ -56,17 +61,9 @@ export function useAggregatorVegetablePriceSubscriptionNotifier(): void {
               windowKey: response.windowKey,
             };
           },
-          async (content) => {
-            const latestConfigs = getConfiguredExternalNotificationConfigs(useAppStore.getState().externalNotification);
-            if (!latestConfigs.length) return false;
-            return dispatchExternalNotification(
-              latestConfigs,
-              i18n.t('aggregator.priceSubscriptions.notificationTitle'),
-              content,
-              'run',
-              { multilineContent: true },
-            );
-          },
+          // Keep the high-water mark for uncertain sends too. A higher price
+          // or a new market window remains a distinct notification.
+          async (content) => (await plan.submit(i18n.t('aggregator.priceSubscriptions.notificationTitle'), content)) !== false,
           (batch) => buildAggregatorVegetablePriceAlertText(batch, {
             allCrops: i18n.t('aggregator.priceSubscriptions.allCrops'),
             highestPrice: i18n.t('aggregator.priceSubscriptions.highestPrice'),
@@ -84,8 +81,6 @@ export function useAggregatorVegetablePriceSubscriptionNotifier(): void {
             },
           },
         );
-        if (!active) return;
-
         if (result.delivered.length) {
           for (const alert of result.delivered) {
             sentHighBySubscription.current.set(alert.subscription.id, {
@@ -113,8 +108,14 @@ export function useAggregatorVegetablePriceSubscriptionNotifier(): void {
         retryAt.current = Date.now() + RETRY_INTERVAL_MS;
         loggers.app.warn('聚合站菜价提醒暂时无法发送:', error);
       } finally {
-        running.current = false;
-        if (active) lastCheckAt.current = Date.now();
+        try {
+          await notification?.cancel();
+        } catch (error) {
+          loggers.app.warn('聚合站通知计划暂时无法释放:', error);
+        } finally {
+          running.current = false;
+        }
+        if (active && checked) lastCheckAt.current = Date.now();
       }
     };
 

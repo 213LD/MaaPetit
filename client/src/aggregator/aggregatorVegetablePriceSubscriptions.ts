@@ -1,5 +1,5 @@
-import type { AggregatorItem } from '@/types/aggregator';
-import { aggregatorWindowKey, CROP_PRICE_RANGES, isValidCropPrice, isValidStarCode, normalizeStarCode, parseCropsData } from '@/services/aggregatorService';
+import type { AggregatorItem } from '@/market/contract';
+import { aggregatorWindowKey, CROP_PRICE_RANGES, isValidCropPrice, isValidStarCode, normalizeStarCode, parseCropsData } from '@/market/listingRules';
 
 export interface AggregatorVegetablePriceSubscription {
   id: string;
@@ -248,8 +248,8 @@ export async function dispatchAggregatorVegetablePriceSubscriptions(
     return { delivered: [], hadFailures, hasMore: false, sendFailed: false };
   }
 
+  // Once handed to the host, an accepted price must be saved even if the view unmounts.
   const delivered = await sendAlert(formatAlerts(batch), batch);
-  if (!isActive()) return { delivered: [], hadFailures: false, hasMore: false, sendFailed: false };
   if (!delivered) {
     return { delivered: [], hadFailures, hasMore: true, sendFailed: true };
   }

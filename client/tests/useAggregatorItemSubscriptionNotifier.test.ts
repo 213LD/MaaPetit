@@ -26,22 +26,13 @@ const hookHarness = vi.hoisted(() => {
 const notifier = vi.hoisted(() => ({
   fetch: vi.fn(),
   dispatch: vi.fn(),
-  settings: {
-    delivery: { enable: true },
-    configs: [{ id: 'hook', type: 'customWebhook', url: 'https://example.com', headers: '', body: '' }],
-  },
+  begin: vi.fn(),
   windowListeners: new Map<string, () => void>(),
   documentListeners: new Map<string, () => void>(),
 }));
 
 vi.mock('react', () => ({ useRef: hookHarness.useRef, useEffect: hookHarness.useEffect }));
-vi.mock('@/stores/appStore', () => ({ useAppStore: { getState: () => ({ externalNotification: notifier.settings }) } }));
 vi.mock('@/utils/paths', () => ({ isTauri: () => true }));
-vi.mock('@/utils/sendExternalNotification', () => ({ dispatchExternalNotification: notifier.dispatch }));
-vi.mock('@/utils/notificationConfig', () => ({
-  getConfiguredExternalNotificationConfigs: (settings: typeof notifier.settings) =>
-    settings.delivery.enable ? settings.configs.filter((config) => config.url.trim()) : [],
-}));
 vi.mock('@/services/aggregatorService', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/services/aggregatorService')>();
   return {
@@ -52,7 +43,55 @@ vi.mock('@/services/aggregatorService', async (importOriginal) => {
 });
 vi.mock('@/utils/logger', () => ({ loggers: { app: { warn: vi.fn() } } }));
 
-import { useAggregatorItemSubscriptionNotifier } from '@/utils/useAggregatorItemSubscriptionNotifier';
+vi.mock('@/components/app/subscriptionNotifications/subscriptionNotification', () => ({
+  beginSubscriptionNotification: notifier.begin,
+}));
+
+import { useAggregatorItemSubscriptionNotifier } from '@/components/app/subscriptionNotifications/useAggregatorItemSubscriptionNotifier';
+
+const bridge = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  beginNotificationDispatch: vi.fn(() => 7),
+  finishNotificationDispatch: vi.fn(),
+}));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: bridge.invoke }));
+vi.mock('@/stores/appStore', () => ({ useAppStore: { getState: () => bridge } }));
+
+describe('subscription receipts', () => {
+  async function start() {
+    const { beginSubscriptionNotification } = await vi.importActual<
+      typeof import('@/components/app/subscriptionNotifications/subscriptionNotification')
+    >('@/components/app/subscriptionNotifications/subscriptionNotification');
+    bridge.invoke.mockResolvedValueOnce({ token: 'once', recipients: [{ id: 'wx', type: 'clawbotLive' }] });
+    return (await beginSubscriptionNotification('shopping'))!;
+  }
+
+  it.each(['unknown', 'partial'] as const)('does not retry a %s submission or report success', async (status) => {
+    const plan = await start();
+    const receipt = { id: 'wx', type: 'clawbotLive', status, success: false, safeErrorCode: 'weixin_candidate' };
+    bridge.invoke.mockResolvedValueOnce([receipt]);
+    expect(await plan.submit('title', 'body')).toBe('unconfirmed');
+    expect(bridge.finishNotificationDispatch).toHaveBeenCalledWith(7, [receipt], 'run');
+  });
+
+  it('keeps revoked targets retryable and closes their pending history', async () => {
+    const plan = await start();
+    bridge.invoke.mockResolvedValueOnce([]);
+    expect(await plan.submit('title', 'body')).toBe(false);
+    expect(bridge.finishNotificationDispatch).toHaveBeenCalledWith(7, [
+      expect.objectContaining({ id: 'wx', status: 'not_attempted', success: false }),
+    ], 'run');
+  });
+
+  it('does not resubmit after losing the host reply', async () => {
+    const plan = await start();
+    bridge.invoke.mockRejectedValueOnce(new Error('IPC interrupted'));
+    expect(await plan.submit('title', 'body')).toBe('unconfirmed');
+    expect(bridge.finishNotificationDispatch).toHaveBeenCalledWith(7, [
+      expect.objectContaining({ id: 'wx', status: 'unknown', success: false }),
+    ], 'run');
+  });
+});
 
 const storageKey = 'maapetit.aggregator.itemSubscriptions';
 
@@ -63,7 +102,6 @@ afterEach(() => {
   vi.clearAllMocks();
   notifier.windowListeners.clear();
   notifier.documentListeners.clear();
-  notifier.settings.delivery.enable = true;
 });
 
 describe('aggregator item subscription notifier', () => {
@@ -91,6 +129,7 @@ describe('aggregator item subscription notifier', () => {
       windowKey: 'shop_items',
       data: { items: [{ id: 1, item_name: '小麦', star_code: 'AA11BB22' }] },
     });
+    notifier.begin.mockResolvedValue({ submit: notifier.dispatch, cancel: vi.fn() });
     notifier.dispatch.mockResolvedValue(true);
 
     hookHarness.begin();
@@ -110,7 +149,7 @@ describe('aggregator item subscription notifier', () => {
     expect(notifier.dispatch).toHaveBeenCalledTimes(1);
   });
 
-  it('rechecks notification settings after completing the shop lookup', async () => {
+  it.each([false, 'unconfirmed'] as const)('persists only attempted reminders after a %s result', async (outcome) => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
     vi.setSystemTime(Date.parse('2026-12-14T09:00:00+08:00'));
     const subscription = { id: 'due', itemName: '小麦', remindAt: Date.now() - 1 };
@@ -130,23 +169,25 @@ describe('aggregator item subscription notifier', () => {
       addEventListener: (name: string, listener: () => void) => notifier.documentListeners.set(name, listener),
       removeEventListener: vi.fn(),
     });
-    notifier.fetch.mockImplementation(async () => {
-      notifier.settings.delivery.enable = false;
-      return { stale: false, windowKey: 'shop_items', data: { items: [] } };
-    });
-    notifier.dispatch.mockImplementation(async (configs: unknown[]) => configs.length > 0);
+    notifier.fetch.mockResolvedValue({ stale: false, windowKey: 'shop_items', data: { items: [] } });
+    notifier.begin.mockResolvedValue({ submit: notifier.dispatch, cancel: vi.fn() });
+    notifier.dispatch.mockResolvedValue(outcome);
 
     hookHarness.begin();
     useAggregatorItemSubscriptionNotifier();
     hookHarness.flush();
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(notifier.dispatch).toHaveBeenCalledWith(
-      [],
-      expect.any(String),
-      expect.any(String),
-      'run',
-      { multilineContent: true },
-    );
+    expect(notifier.begin).toHaveBeenCalledWith('shopping');
+    expect(notifier.dispatch).toHaveBeenCalledWith(expect.any(String), expect.any(String));
+    if (outcome === false) {
+      expect(localStorage.setItem).not.toHaveBeenCalled();
+    } else {
+      const [key, value] = vi.mocked(localStorage.setItem).mock.calls[0];
+      expect(key).toBe(storageKey);
+      expect(JSON.parse(value)).toEqual([{ ...subscription, sentAt: Date.now(), unconfirmed: true }]);
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(notifier.dispatch).toHaveBeenCalledTimes(1);
+    }
   });
 });

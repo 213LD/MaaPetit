@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import type { AggregatorFetchResponse, AggregatorItem, AggregatorListData } from '../src/types/aggregator';
+import type { AggregatorFetchResponse, AggregatorItem, AggregatorListData } from '../src/market/contract';
 import {
   clearShopFilterGroup,
   collectAggregatorShopFacets,

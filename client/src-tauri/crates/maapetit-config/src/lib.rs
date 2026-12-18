@@ -4,6 +4,10 @@ mod error;
 mod keychain;
 mod redact;
 pub use error::CommitError;
+mod notification_revisions;
+pub use notification_revisions::{
+    channels as notification_channels, preference as notification_preference,
+};
 mod config_secrets;
 mod credential;
 

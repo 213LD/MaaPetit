@@ -1,5 +1,5 @@
 import { aggregatorFetch, getAggregatorOwnerTokens, MY_POSTS_TOKENS_PER_GROUP, parseCropsData, setAggregatorOwnerToken } from '@/services/aggregatorService';
-import type { AggregatorAction, AggregatorChannel, AggregatorMutateRequest, AggregatorOwnerTokens, MyPostsData } from '@/types/aggregator';
+import type { AggregatorAction, AggregatorChannel, AggregatorMutateRequest, AggregatorOwnerTokens, MyPostsData } from '@/market/contract';
 import type { AggregatorIconInput } from './aggregatorIcons';
 import { AGGREGATOR_CHANNELS, CHANNEL_OWNER_ENDPOINT } from './aggregatorUtils';
 

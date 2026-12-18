@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { searchShopItemCatalog } from '@/services/aggregatorService';
-import type { ShopItemCatalogEntry } from '@/types/aggregator';
+import type { ShopItemCatalogEntry } from '@/market/contract';
 import { inputClass } from './AggregatorDialog';
 
 /** Single-line item name input with debounced upstream catalog autocomplete. */

@@ -7,7 +7,7 @@ use super::{
     schedule, RunPlan,
 };
 use maapetit_config::AppConfigState;
-use maapetit_maa::{self as maa, EventBus, MaaState, TaskStart};
+use maapetit_maa::{self as maa, EventBus, MaaState};
 use std::{sync::Arc, time::Duration};
 
 /// Borrow host-owned services for the lifetime of a scheduled run.
@@ -104,35 +104,12 @@ impl Runner {
     async fn launch(&self, id: &str, permit: maa::Reservation) -> Result<maa::TaskGroup, String> {
         let snapshot = self.config.snapshot();
         let saved = Saved::resolve(&self.config, &snapshot, id)?;
-        let project = saved.options.project;
-        let config = &snapshot.value;
-        let reminders = super::preflight::reminders(
-            project.options,
-            &config["globalOptionValues"]["GameKeysMove"],
-            items(&saved.instance["tasks"]),
-        );
-        if !reminders.is_empty() {
-            return Err(format!("运行前检查需要确认: {reminders:?}"));
-        }
-        let queue = saved.options.compile(saved.instance, None)?;
-        let agents = super::project_agents(project.agents)?;
-        let plan = RunPlan::parse(
-            &self.config,
-            TaskStart {
-                instance_id: id.to_owned(),
-                tasks: queue.tasks,
-                agent_configs: Some(agents),
-                cwd: String::new(),
-                tcp_compat_mode: config["settings"]["tcpCompatMode"] == true,
-                pi_envs: Some(super::pi::environment(&saved, &self.maa)?),
-                reset_state: true,
-                controller_info: None,
-            },
-        )?;
+        let (request, launch) = saved.scheduled_start(&self.maa)?;
+        let plan = RunPlan::parse(&self.config, request)?;
         let run_id = permit.id();
         permit.check()?;
         saved
-            .connect(&self.maa, &self.events, run_id, queue.launch)
+            .connect(&self.maa, &self.events, run_id, launch)
             .await?;
         permit.check()?;
         let paths = saved.resource_paths()?;
@@ -267,8 +244,10 @@ impl Runner {
                     while sending.try_join_next().is_some() {}
                     if sending.is_empty() {
                         let summary = Summary::progress(mode, start, &run, task);
-                        let config = Arc::clone(&self.config);
-                        sending.spawn(async move { summary.send(&config).await });
+                        if let Some(plan) = summary.plan(&self.config) {
+                            let config = Arc::clone(&self.config);
+                            sending.spawn(async move { summary.send(&config, plan).await });
+                        }
                     }
                 }
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -290,6 +269,7 @@ impl Runner {
         if let Ok(group) = &result {
             summary.final_fishing(&record, group);
         }
+        let notification = summary.plan(&self.config);
         drop(fishing);
         drop(result);
         let outcome = record.outcome.preference();
@@ -300,8 +280,8 @@ impl Runner {
             self.events.emit(maa::CoreEvent::ExitAfterRun {
                 instance_id: id.to_owned(),
             });
-        } else if !self.maa.runs.is_closed() {
-            summary.send(&self.config).await;
+        } else if let Some(plan) = notification.filter(|_| !self.maa.runs.is_closed()) {
+            summary.send(&self.config, plan).await;
         }
     }
 }

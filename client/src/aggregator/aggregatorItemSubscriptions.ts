@@ -1,12 +1,13 @@
-import type { AggregatorItem } from '@/types/aggregator';
-import { isValidStarCode, normalizeStarCode } from '@/services/aggregatorService';
-import { loadAggregatorFavorites } from './aggregatorFavorites';
+import type { AggregatorItem } from '@/market/contract';
+import { isValidStarCode, normalizeStarCode } from '@/market/listingRules';
+import { loadAggregatorFavorites } from '@/aggregator/aggregatorFavorites';
 
 export interface AggregatorItemSubscription {
   id: string;
   itemName: string;
   remindAt: number;
   sentAt?: number;
+  unconfirmed?: true;
 }
 
 const STORAGE_KEY = 'maapetit.aggregator.itemSubscriptions';
@@ -36,6 +37,7 @@ function sanitizeSubscription(value: unknown): AggregatorItemSubscription | null
   if (!raw.id || !itemName || !Number.isFinite(remindAt) || remindAt <= 0) return null;
   const result: AggregatorItemSubscription = { id: raw.id.slice(0, 96), itemName, remindAt };
   if (Number.isFinite(Number(raw.sentAt)) && Number(raw.sentAt) > 0) result.sentAt = Number(raw.sentAt);
+  if (result.sentAt && raw.unconfirmed === true) result.unconfirmed = true;
   return result;
 }
 
@@ -177,13 +179,14 @@ export function buildAggregatorReminderItemText(
 export interface DueSubscriptionDispatchResult {
   sentIds: string[];
   retryIds: string[];
+  unconfirmed?: boolean;
 }
 
 export async function dispatchDueAggregatorItemSubscriptions(
   subscriptions: readonly AggregatorItemSubscription[],
   now: number,
   lookup: (itemName: string) => Promise<readonly AggregatorItem[]>,
-  notify: (content: string) => Promise<boolean>,
+  notify: (content: string) => Promise<boolean | 'unconfirmed'>,
   formatItem = buildAggregatorReminderItemText,
   filterPending: (items: readonly AggregatorItemSubscription[]) => readonly AggregatorItemSubscription[] = (items) => items,
 ): Promise<DueSubscriptionDispatchResult> {
@@ -209,12 +212,16 @@ export async function dispatchDueAggregatorItemSubscriptions(
   const sendItems = ready.filter(({ subscription }) => pendingKeys.has(`${subscription.id}\u0000${subscription.remindAt}`));
   if (!sendItems.length) return { sentIds: [], retryIds };
 
-  let delivered = false;
+  let delivered: boolean | 'unconfirmed';
   try {
     delivered = await notify(sendItems.map(({ text }) => text).join('\n\n'));
   } catch {
     delivered = false;
   }
   if (!delivered) return { sentIds: [], retryIds: [...new Set([...retryIds, ...sendItems.map(({ subscription }) => subscription.id)])] };
-  return { sentIds: sendItems.map(({ subscription }) => subscription.id), retryIds };
+  return {
+    sentIds: sendItems.map(({ subscription }) => subscription.id),
+    retryIds,
+    unconfirmed: delivered === 'unconfirmed',
+  };
 }

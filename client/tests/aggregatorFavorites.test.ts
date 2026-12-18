@@ -5,7 +5,7 @@ import {
   MAX_FAVORITES,
   normalizeFavoriteName,
   toggleAggregatorFavorite,
-} from '../src/components/aggregator/aggregatorFavorites';
+} from '@/aggregator/aggregatorFavorites';
 
 const storageKey = 'maapetit.aggregator.favorites';
 let values: Map<string, string>;

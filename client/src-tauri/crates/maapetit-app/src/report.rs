@@ -263,7 +263,11 @@ struct Text {
 
 impl Text {
     fn get(self, zh: &'static str, en: &'static str) -> &'static str {
-        if self.zh { zh } else { en }
+        if self.zh {
+            zh
+        } else {
+            en
+        }
     }
 
     fn duration(self, seconds: u64) -> String {
@@ -371,17 +375,11 @@ impl Text {
             .map(|&(metric, label)| self.metric(stats, metric, label))
             .collect();
         if detailed {
+            quality.push(self.metric(stats, Metric::Radiant, self.get("炫彩", "Radiant")));
             quality.push(self.metric(stats, Metric::GoldEdge, self.get("金边", "Gold border")));
             quality.push(self.metric(stats, Metric::New, self.get("新鱼种", "New species")));
         }
-        let plain_quality = quality.join(" · ");
-        lines.with_qq(plain_quality, |_| {
-            quality.insert(
-                2,
-                self.metric(stats, Metric::Radiant, self.get("炫彩", "Radiant")),
-            );
-            quality.join(" · ")
-        });
+        lines.push(quality.join(" · "));
         if !detailed {
             return;
         }
@@ -471,7 +469,7 @@ impl Text {
 mod tests {
     use super::*;
     use chrono::Utc;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     fn example_report(progress: bool) -> RunReport {
         let start = Utc
@@ -610,9 +608,12 @@ mod tests {
         let (title, plain, qq) =
             report.render_delivery(&Utc, Some("zh-CN"), true, true, Some(&stats), true);
         assert_eq!(
-            (title, plain),
+            (title, plain.clone()),
             report.render(&Utc, Some("zh-CN"), true, true, Some(&stats))
         );
+        assert!(plain.contains("金品质 0 · 紫品质 4 · 炫彩 0 · 金边 0 · 新鱼种 0"));
+        assert!(plain.contains("虹鳟 ×2、太阳鱼 ×1、彩石鳑鲏 ×1"));
+        assert!(plain.contains("已达到 3 分钟"));
         assert_eq!(
             qq.unwrap(),
             concat!(
@@ -642,19 +643,17 @@ mod tests {
             (&report, true, true, false),
             (&progress_report, true, true, true),
         ] {
-            assert!(
-                report
-                    .render_delivery(
-                        &Utc,
-                        Some("zh-CN"),
-                        detailed,
-                        include,
-                        Some(&stats),
-                        markdown
-                    )
-                    .2
-                    .is_none()
-            );
+            assert!(report
+                .render_delivery(
+                    &Utc,
+                    Some("zh-CN"),
+                    detailed,
+                    include,
+                    Some(&stats),
+                    markdown
+                )
+                .2
+                .is_none());
         }
 
         for (language, reason) in [

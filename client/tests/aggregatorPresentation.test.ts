@@ -6,7 +6,7 @@ import AggregatorPage from '../src/components/AggregatorPage';
 import { aggregatorWindowKey } from '../src/services/aggregatorService';
 import { getItemDisplayPrice } from '../src/components/aggregator/aggregatorUtils';
 import { mergeVegetablePlayers } from '../src/services/aggregatorService';
-import type { AggregatorItem } from '../src/types/aggregator';
+import type { AggregatorItem } from '../src/market/contract';
 
 const fixture = vi.hoisted(() => ({ channel: 'shop', view: 'card', reset: false, response: null as unknown, owners: {} as Record<string, string>, now: Date.parse('2026-12-08T12:00:00+08:00') }));
 vi.mock('react', async importOriginal => {

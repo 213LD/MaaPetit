@@ -90,8 +90,8 @@ import {
 import { resolveRestoredWindowBounds } from '@/utils/windowBounds';
 import { loadLastPage } from '@/utils/pageMemory';
 import { LoadingScreen } from './components/app';
-import { useAggregatorItemSubscriptionNotifier } from '@/utils/useAggregatorItemSubscriptionNotifier';
-import { useAggregatorVegetablePriceSubscriptionNotifier } from '@/utils/useAggregatorVegetablePriceSubscriptionNotifier';
+import { useAggregatorItemSubscriptionNotifier } from '@/components/app/subscriptionNotifications/useAggregatorItemSubscriptionNotifier';
+import { useAggregatorVegetablePriceSubscriptionNotifier } from '@/components/app/subscriptionNotifications/useAggregatorVegetablePriceSubscriptionNotifier';
 import { DebugOverlaySyncBridge } from '@/components/DebugOverlaySyncBridge';
 import { RadiantCatchAurora } from '@/components/RadiantCatchAurora';
 

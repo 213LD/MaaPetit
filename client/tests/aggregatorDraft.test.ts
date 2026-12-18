@@ -14,7 +14,7 @@ vi.mock('react', async importOriginal => {
 });
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/components/ui/Modal', () => ({ ModalPortal: ({ children }: { children: unknown }) => children, useModalFocusTrap: vi.fn() }));
-import type { AggregatorChannel, AggregatorIdentity } from '../src/types/aggregator';
+import type { AggregatorChannel, AggregatorIdentity } from '../src/market/contract';
 import {
   PUBLISH_DRAFT_STORAGE_KEY, buildPublishDraftIfDirty, clearPublishDraft, hasUnsavedPublishDraft,
   loadPublishDraft, resolvePublishDraftIdentity, retainUnsentVegetableRows, savePublishDraft,

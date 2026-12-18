@@ -1,4 +1,4 @@
-import type { AggregatorChannel, AggregatorIdentity } from '@/types/aggregator';
+import type { AggregatorChannel, AggregatorIdentity } from '@/market/contract';
 import { normalizeStarCode } from '@/services/aggregatorService';
 import { DEFAULT_VEGETABLE_CROPS, FEATURED_FLOWER_TYPES, type VegetableRowInput } from './aggregatorUtils';
 

@@ -1,5 +1,5 @@
 import iconPaths from '@/data/aggregatorWikiIcons.json';
-import type { AggregatorChannel } from '@/types/aggregator';
+import type { AggregatorChannel } from '@/market/contract';
 import { getApiBase } from '@/utils/backendApi';
 import { isTauri } from '@/utils/paths';
 import { invoke } from '@tauri-apps/api/core';

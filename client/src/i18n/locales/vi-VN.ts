@@ -448,7 +448,7 @@ export default {
     "openSite": "Mở trang gốc",
     "subscriptions": {
         "title": "Nhắc mua hàng",
-        "hint": "Lời nhắc được kiểm tra khi ứng dụng đang chạy và gửi qua kênh QQ Bot hoặc webhook đã bật. Mặc định là 09:00 ngày mai.",
+        "hint": "Lời nhắc được kiểm tra khi ứng dụng đang chạy và gửi qua kênh WeChat, QQ Bot hoặc Webhook đã bật. Mặc định là 09:00 ngày mai.",
         "itemName": "Tên vật phẩm",
         "itemPlaceholder": "Nhập hoặc tìm vật phẩm",
         "remindAt": "Thời điểm nhắc",
@@ -473,7 +473,7 @@ export default {
         "notificationNoListings": "Hiện chưa có tin đăng nào.",
         "notificationNoStarCodes": "Đã tìm thấy tin đăng nhưng không có mã sao nào.",
         "notificationStarCodes": "Mã sao",
-        "notificationSetupNotice": "Bật thông báo bên ngoài và cấu hình QQ Bot hoặc webhook trong Cài đặt thông báo để nhận lời nhắc.",
+        "notificationSetupNotice": "Bật thông báo bên ngoài và cấu hình WeChat, QQ Bot hoặc Webhook trong Cài đặt thông báo để nhận lời nhắc.",
         "openNotificationSettings": "Mở Cài đặt thông báo"
     },
     "favorites": "Yêu thích",

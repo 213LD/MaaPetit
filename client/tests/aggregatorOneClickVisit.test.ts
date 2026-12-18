@@ -5,7 +5,7 @@ import AggregatorPage, { StarVisitButton } from '../src/components/AggregatorPag
 import { aggregatorWindowKey } from '../src/services/aggregatorService';
 import { useAppStore } from '../src/stores/appStore';
 import { useStarVisitStore } from '../src/services/starVisitService';
-import type { AggregatorChannel, AggregatorItem } from '../src/types/aggregator';
+import type { AggregatorChannel, AggregatorItem } from '../src/market/contract';
 import type { ProjectInterface } from '../src/types/interface';
 
 const fixture = vi.hoisted(() => ({

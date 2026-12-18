@@ -1,17 +1,16 @@
 import { useEffect, useRef } from 'react';
-import { useAppStore } from '@/stores/appStore';
-import type { AggregatorListData } from '@/types/aggregator';
+import { beginSubscriptionNotification } from './subscriptionNotification';
+import type { AggregatorListData } from '@/market/contract';
 import i18n from '@/i18n';
 import { aggregatorFetch, aggregatorWindowKey } from '@/services/aggregatorService';
 import { isTauri } from '@/utils/paths';
-import { dispatchExternalNotification } from '@/utils/sendExternalNotification';
-import { getConfiguredExternalNotificationConfigs } from '@/utils/notificationConfig';
+
 import {
   buildAggregatorReminderItemText,
   dispatchDueAggregatorItemSubscriptions,
   loadAggregatorItemSubscriptions,
   saveAggregatorItemSubscriptions,
-} from '@/components/aggregator/aggregatorItemSubscriptions';
+} from '@/aggregator/aggregatorItemSubscriptions';
 import { loggers } from '@/utils/logger';
 
 const CHECK_INTERVAL_MS = 30_000;
@@ -28,14 +27,17 @@ export function useAggregatorItemSubscriptionNotifier(): void {
 
     const checkSubscriptions = async () => {
       if (!active || running.current || Date.now() < retryAt.current) return;
-      const settings = useAppStore.getState().externalNotification;
-      if (!getConfiguredExternalNotificationConfigs(settings).length) return;
+
       const subscriptions = loadAggregatorItemSubscriptions()
         .filter((item) => !sentDuringSession.current.has(item.id));
       if (!subscriptions.some((item) => !item.sentAt && item.remindAt <= Date.now())) return;
 
       running.current = true;
+      let notification: Awaited<ReturnType<typeof beginSubscriptionNotification>> = null;
       try {
+        notification = await beginSubscriptionNotification('shopping');
+        if (!notification || !active) return;
+        const plan = notification;
         const result = await dispatchDueAggregatorItemSubscriptions(
           subscriptions,
           Date.now(),
@@ -51,16 +53,9 @@ export function useAggregatorItemSubscriptionNotifier(): void {
             }
             return response.data.items ?? [];
           },
-          (content) => {
-            const latestConfigs = getConfiguredExternalNotificationConfigs(useAppStore.getState().externalNotification);
-            return dispatchExternalNotification(
-              latestConfigs,
-              i18n.t('aggregator.subscriptions.notificationTitle'),
-              content,
-              'run',
-              { multilineContent: true },
-            );
-          },
+          (content) => active
+            ? plan.submit(i18n.t('aggregator.subscriptions.notificationTitle'), content)
+            : Promise.resolve(false),
           (itemName, listings) => buildAggregatorReminderItemText(itemName, listings, {
             noListings: i18n.t('aggregator.subscriptions.notificationNoListings'),
             noStarCodes: i18n.t('aggregator.subscriptions.notificationNoStarCodes'),
@@ -81,7 +76,9 @@ export function useAggregatorItemSubscriptionNotifier(): void {
           const current = loadAggregatorItemSubscriptions();
           const scheduledTimes = new Map(subscriptions.map((item) => [item.id, item.remindAt]));
           const sentAt = Date.now();
-          const updated = current.map((item) => sentIds.has(item.id) && scheduledTimes.get(item.id) === item.remindAt && !item.sentAt ? { ...item, sentAt } : item);
+          const updated = current.map((item) => sentIds.has(item.id) && scheduledTimes.get(item.id) === item.remindAt && !item.sentAt
+            ? { ...item, sentAt, unconfirmed: result.unconfirmed ? true as const : undefined }
+            : item);
           if (!saveAggregatorItemSubscriptions(updated)) {
             loggers.app.warn('购物提醒已发送，但本机未能保存提醒状态。');
             retryAt.current = Date.now() + RETRY_INTERVAL_MS;
@@ -93,7 +90,13 @@ export function useAggregatorItemSubscriptionNotifier(): void {
         retryAt.current = Date.now() + RETRY_INTERVAL_MS;
         loggers.app.warn('聚合站购物提醒暂时无法发送:', error);
       } finally {
-        running.current = false;
+        try {
+          await notification?.cancel();
+        } catch (error) {
+          loggers.app.warn('聚合站通知计划暂时无法释放:', error);
+        } finally {
+          running.current = false;
+        }
       }
     };
 

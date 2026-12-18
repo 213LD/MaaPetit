@@ -1,11 +1,18 @@
 //! ProjectInterface environment for all saved runs.
-use super::prepare::Saved;
 use maapetit_maa::{get_version, MaaState};
 use serde_json::Value;
 use std::collections::HashMap;
 
 /// Map BCP 47 preferences to the project's translation keys.
-fn language(locale: &str) -> &'static str {
+pub(super) fn language(preference: Option<&str>) -> &'static str {
+    let system;
+    let locale = match preference {
+        None | Some("system") => {
+            system = sys_locale::get_locale().unwrap_or_default();
+            &system
+        }
+        Some(locale) => locale,
+    };
     let mut parts = locale.split(['-', '_']);
     match parts.next() {
         Some("zh") if parts.any(|part| part == "TW" || part == "Hant") => "zh_tw",
@@ -33,18 +40,13 @@ fn translate(value: &mut Value, translations: &Value) {
 
 /// Resolve controller and resource against the exact snapshot that compiled the queue.
 pub(super) fn environment(
-    saved: &Saved<'_>,
     maa: &MaaState,
+    locale: &str,
+    translations: &Value,
+    controller: &Value,
+    resource: &Value,
+    project_version: Option<&str>,
 ) -> Result<HashMap<String, String>, String> {
-    let locale = match saved.snapshot.value["settings"]["language"].as_str() {
-        None | Some("system") => language(&sys_locale::get_locale().unwrap_or_default()),
-        Some(pref) => language(pref),
-    };
-    let translations = saved
-        .store
-        .translations()
-        .get(locale)
-        .unwrap_or(&Value::Null);
     let resolved = |definition: &Value| {
         let mut value = definition.clone();
         translate(&mut value, translations);
@@ -60,10 +62,10 @@ pub(super) fn environment(
         ("PI_CLIENT_VERSION".into(), env!("CARGO_PKG_VERSION").into()),
         ("PI_CLIENT_MAAFW_VERSION".into(), version),
         ("PI_CLIENT_LANGUAGE".into(), locale.into()),
-        ("PI_CONTROLLER".into(), resolved(saved.options.controller)),
-        ("PI_RESOURCE".into(), resolved(saved.options.resource)),
+        ("PI_CONTROLLER".into(), resolved(controller)),
+        ("PI_RESOURCE".into(), resolved(resource)),
     ]);
-    if let Some(version) = saved.options.project.version {
+    if let Some(version) = project_version {
         env.insert("PI_VERSION".into(), version.into());
     }
     Ok(env)
@@ -76,9 +78,9 @@ mod tests {
 
     #[test]
     fn localize_nested_project_fields() {
-        assert_eq!(language("vi-VN"), "vi_vn");
-        assert_eq!(language("zh-Hant-TW"), "zh_tw");
-        assert_eq!(language("fr-FR"), "en_us");
+        assert_eq!(language(Some("vi-VN")), "vi_vn");
+        assert_eq!(language(Some("zh-Hant-TW")), "zh_tw");
+        assert_eq!(language(Some("fr-FR")), "en_us");
         let mut data = json!({"label":"$title","items":["$missing", 2, "plain"]});
         translate(&mut data, &json!({"title":"Tiếng Việt"}));
         assert_eq!(

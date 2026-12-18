@@ -8,7 +8,7 @@ import {
   MAX_VEGETABLE_PRICE_SUBSCRIPTIONS,
   removeAggregatorVegetablePriceSubscription,
   type AggregatorVegetablePriceSubscription,
-} from './aggregatorVegetablePriceSubscriptions';
+} from '@/aggregator/aggregatorVegetablePriceSubscriptions';
 import { buttonClass, Field, primaryClass } from './AggregatorDialog';
 import { SelectDropdown } from '../ui/SelectDropdown';
 

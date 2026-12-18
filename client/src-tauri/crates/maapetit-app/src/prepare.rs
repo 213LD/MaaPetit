@@ -119,11 +119,11 @@ fn named<'a>(candidates: &'a [Value], name: &Value) -> Result<&'a Value, String>
 
 /// All effects of one preparation use the same immutable selection and action arguments.
 pub(super) struct Saved<'a> {
-    pub(super) store: &'a AppConfigState,
-    pub(super) snapshot: &'a Snapshot,
+    store: &'a AppConfigState,
+    snapshot: &'a Snapshot,
     id: &'a str,
-    pub(super) instance: &'a Value,
-    pub(super) options: Options<'a>,
+    instance: &'a Value,
+    options: Options<'a>,
 }
 
 impl<'a> Saved<'a> {
@@ -155,6 +155,57 @@ impl<'a> Saved<'a> {
                 global: &config["globalOptionValues"],
             },
         })
+    }
+
+    fn agents(&self) -> Result<Vec<maa::AgentConfig>, String> {
+        Ok(super::project_agents(self.options.project.agents)?)
+    }
+
+    fn queue(&self, selected: Option<&[String]>) -> Result<super::options::Queue, String> {
+        self.options.compile(self.instance, selected)
+    }
+
+    fn environment(
+        &self,
+        maa: &MaaState,
+    ) -> Result<std::collections::HashMap<String, String>, String> {
+        let locale = super::pi::language(self.snapshot.value["settings"]["language"].as_str());
+        super::pi::environment(
+            maa,
+            locale,
+            self.store.translation_for(locale),
+            self.options.controller,
+            self.options.resource,
+            self.options.project.version,
+        )
+    }
+
+    pub(super) fn scheduled_start(
+        &self,
+        maa: &MaaState,
+    ) -> Result<(maa::TaskStart, Option<u16>), String> {
+        let project = self.options.project;
+        let config = &self.snapshot.value;
+        let reminders = super::preflight::reminders(
+            project.options,
+            &config["globalOptionValues"]["GameKeysMove"],
+            items(&self.instance["tasks"]),
+        );
+        if !reminders.is_empty() {
+            return Err(format!("运行前检查需要确认: {reminders:?}"));
+        }
+        let queue = self.queue(None)?;
+        let request = maa::TaskStart {
+            instance_id: self.id.to_owned(),
+            tasks: queue.tasks,
+            agent_configs: Some(self.agents()?),
+            cwd: String::new(),
+            tcp_compat_mode: config["settings"]["tcpCompatMode"] == true,
+            pi_envs: Some(self.environment(maa)?),
+            reset_state: true,
+            controller_info: None,
+        };
+        Ok((request, queue.launch))
     }
 
     pub(super) fn check_current(&self) -> Result<(), String> {
@@ -274,7 +325,7 @@ pub async fn saved(
         return Err("所选任务或配置已变化".into());
     }
     let saved = Saved::resolve(store, &snapshot, id)?;
-    let queue = saved.options.compile(saved.instance, Some(selected))?;
+    let queue = saved.queue(Some(selected))?;
     let ids: Vec<_> = selected.iter().map(|id| Some(id.as_str())).collect();
     store.check_task_secrets(id, &ids)?;
     for task in &queue.tasks {
@@ -302,18 +353,18 @@ impl super::RunPlan {
                 return Err("提交前配置已变化".into());
             }
             let saved = Saved::resolve(store, &snapshot, &request.instance_id)?;
-            request.pi_envs = Some(super::pi::environment(&saved, maa)?);
+            request.pi_envs = Some(saved.environment(maa)?);
             // Saved runs use the same project defaults as schedules. Explicit requests
             // still go through the allowlist in RunPlan::parse.
             if request.agent_configs.is_none() {
-                request.agent_configs = Some(super::project_agents(saved.options.project.agents)?);
+                request.agent_configs = Some(saved.agents()?);
             }
             let ids = request
                 .tasks
                 .iter()
                 .map(|task| task.selected_task_id.clone().ok_or("缺少任务标识"))
                 .collect::<Result<Vec<_>, _>>()?;
-            let queue = saved.options.compile(saved.instance, Some(&ids))?;
+            let queue = saved.queue(Some(&ids))?;
             for (target, mut compiled) in request.tasks.iter_mut().zip(queue.tasks) {
                 if target.selected_task_id != compiled.selected_task_id
                     || target.entry != compiled.entry

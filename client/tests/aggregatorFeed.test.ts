@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AggregatorFetchRequest, AggregatorFetchResponse, AggregatorListData } from '../src/types/aggregator';
+import type { AggregatorFetchRequest, AggregatorFetchResponse, AggregatorListData } from '../src/market/contract';
 
 // A small hook adapter runs this hook's asynchronous state/effects in Node, with
 // the same stable refs, dependency comparison and cleanup on each render. The
