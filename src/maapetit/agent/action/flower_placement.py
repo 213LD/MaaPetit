@@ -519,8 +519,7 @@ class FlowerPlacement:
                    for s in self.vision.stacks(frame)):
             raise PlacementError("未确认预览花卉已收回，请核对仓库和地图。")
 
-    def find_site(self, rows, cols, obstacles) -> list[Point | None]:
-        self.log(f"正在拖花定位 {rows}×{cols} 阵型，摆放前只检查四角。请松开鼠标。")
+    def find_site(self, rows, cols, obstacles, *, preferred_names=()) -> list[Point | None]:
         base = self.park(clear_grid=True)
         self.check_bar(base)
         self.map_frame = base
@@ -530,7 +529,9 @@ class FlowerPlacement:
         stacks = [s for s in self.vision.stacks(base) if s.count]
         if not stacks:
             raise PlacementError("没有可用于检查四角的花卉卡片。")
-        source = min(stacks, key=lambda s: abs(s.center[0]-640))
+        # Use a visible parent when possible. The preview is recalled without paging.
+        source = min(stacks, key=lambda s: (s.name not in preferred_names, abs(s.center[0]-640)))
+        self.log(f"正在用{source.name}预览 {rows}×{cols} 阵型，检查四角后收回。请松开鼠标。")
         blocked: set[int] = set()
         unreadable: int | None = None
 
@@ -779,7 +780,8 @@ class FlowerPlacement:
         self.drag_top = drag_top_limit(self.rt.controller.resolution[1], self.rt.viewport)
         self.drag_bottom = 720 - drag_margin(self.rt.controller.resolution[1], self.rt.viewport)
         self.prepare_camera(params["rows"], params["cols"])
-        sites = self.find_site(params["rows"], params["cols"], params.get("obstacles", []))
+        sites = self.find_site(params["rows"], params["cols"], params.get("obstacles", []),
+                               preferred_names=required.keys())
         # Recheck the calibrated targets in memory before the first drop. A
         # one-pixel adjustment can change which side of a HUD label is closer.
         assert self.preview_grid is not None

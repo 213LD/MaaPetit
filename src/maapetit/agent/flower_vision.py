@@ -50,13 +50,22 @@ def _intersections(area):
     peaks = (score > .62) & (score == cv2.dilate(score, np.ones((13, 13), np.uint8)))
     peaks &= white[7:-7, 7:-7] > 68
     row, col = np.nonzero(peaks)
-    windows = np.lib.stride_tricks.sliding_window_view(white, (9, 9))[row+3, col+3].astype(np.int16)
-    bright = windows > windows.min(axis=(1, 2), keepdims=True)+38
+    patches = np.lib.stride_tricks.sliding_window_view(white, (15, 15))[row, col].astype(np.int16)
+    # White junctions on pale paving have little contrast in all three channels.
+    # Keep the original cutoff on darker ground and still require a filled diamond.
+    background = patches[:, 3:-3, 3:-3].min(axis=(1, 2), keepdims=True)
+    pale = background >= 120
+    lit = patches > background + np.where(pale, 20, 38)
+    bright = lit[:, 3:-3, 3:-3]
     filled = bright.sum(axis=(1, 2))
     # A boundary can brighten a whole row without defining a grid. Always
     # include the smaller solid diamonds visible at full zoom-out.
     core = bright[:, 2:7, 2:7].sum(axis=(1, 2))
     keep = (filled >= 49) | ((filled >= 32) & (core >= 22))
+    # A thick crossing can fill the core too. Outside the diamond the four
+    # arms should narrow to the template's three-pixel line width or less.
+    arms = lit[:, [1, -2], 3:-3].sum(axis=(1, 2)) + lit[:, 3:-3, [1, -2]].sum(axis=(1, 2))
+    keep &= ~pale.ravel() | (arms <= 4*3)
     return np.column_stack((col, row))[keep] + 7
 
 
@@ -141,15 +150,25 @@ def camera_moved(before, current) -> bool:
     return len(shifts) >= 3 and bool(np.abs(np.median(shifts, axis=0)).max() >= 4)
 
 
-def _preview_span(mask, width: float, height: float, left: int, top: int) -> Point | None:
+def _preview_span(mask, width: float, height: float, left: int, top: int, *,
+                  require_outline=False) -> Point | None:
     # Require both pairs of opposing edges to span a full coarse square.
-    center: list[int] = []
-    for axis, length, span, origin in ((0, width, height, left), (1, height, width, top)):
+    bounds: list[tuple[int, int]] = []
+    for axis, length, span in ((0, width, height), (1, height, width)):
         edges = np.flatnonzero(mask.sum(axis=axis) >= .42*span)
         if len(edges) < 2 or not .82*length <= edges[-1]-edges[0] <= 1.12*length:
             return None
-        center.append(origin + int((edges[0]+edges[-1]+1)//2))
-    return center[0], center[1]
+        bounds.append((int(edges[0]), int(edges[-1])))
+    (x0, x1), (y0, y1) = bounds
+    if require_outline:
+        # The relaxed green mask can also match foliage. Require a hollow
+        # square with at least one edge's worth of pixels in each corner.
+        tile = mask[y0:y1+1, x0:x1+1]
+        size = round(min(tile.shape)/8)
+        ends = (slice(size), slice(-size, None))
+        if tile.mean() > .5 or any(tile[y, x].sum() < size for x in ends for y in ends):
+            return None
+    return left+(x0+x1+1)//2, top+(y0+y1+1)//2
 
 
 def _edge_preview(mask, grid: Grid, left: int, top: int) -> bool:
@@ -202,6 +221,13 @@ def preview_center(frame, expected: Point, grid: Grid, *, blocked=False) -> Poin
         # Only relax the threshold if the bright outline is incomplete. Otherwise
         # shaded grass around a small preview can merge into the square.
         center = _preview_span(green & (g >= 104), width, height, left, top)
+    if center is None and not blocked:
+        # Pale ground shows through the translucent outline, raising its blue
+        # component. Only accept a full green outline against a neutral background.
+        pale = (b >= 96) & (abs(g-b) <= 24) & (abs(r-b) <= 24)
+        if pale.mean() >= .35:
+            outline = (g >= 128) & (20*b <= 9*g) & (g-r >= 35) & (5*r >= 2*g)
+            center = _preview_span(outline, width, height, left, top, require_outline=True)
     # A yellow patch above the top row can pull the measured outline up
     # even when its overall span looks plausible. Recheck on the local grid.
     if center and not (y < 100 and abs(center[1]-y) > .20*height):

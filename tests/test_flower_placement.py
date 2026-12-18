@@ -336,17 +336,18 @@ def test_placement_preserves_empty_first_row_and_obstacles():
         parse_targets({**params, "rows": 3}, ["白百合"])
 
 
-def lattice(step, rotation, vertical, radius=6, *, ground=(90, 95, 16)):
+def lattice(step, rotation, vertical, radius=6, *, ground=(90, 95, 16),
+            major=(183, 171, 164), minor=(125, 122, 66)):
     img = np.full((720, 1280, 3), ground, np.uint8)
     cx, cy = 640, 360
     for j in range(-4, 5):
         for k in range(-4, 5):
             x, y = int(cx+(j-.5)*step), int(cy+(k-.5)*step)
-            for dx, color in [(0, (183, 171, 164)), (step//2, (125, 122, 66))]:
+            for dx, color in [(0, major), (step//2, minor)]:
                 cv2.line(img, (x+dx, y), (x+dx, y+step), color, 1)
                 cv2.line(img, (x, y+dx), (x+step, y+dx), color, 1)
             pts = np.int32([[x-radius, y], [x, y+radius], [x+radius, y], [x, y-radius]])
-            cv2.fillConvexPoly(img, pts, (183, 171, 164))
+            cv2.fillConvexPoly(img, pts, major)
     matrix = cv2.getRotationMatrix2D((cx, cy), rotation, 1.)
     matrix[1] *= vertical
     matrix[1, 2] += cy*(1-vertical)
@@ -385,6 +386,32 @@ def test_dirt_boundary_does_not_hide_smaller_grid_junctions():
     assert grid is not None
     assert grid.center == pytest.approx(SCREEN_CENTER, abs=1)
     assert grid.point(-4, -3) == pytest.approx((472, 234), abs=1)
+
+
+@pytest.mark.parametrize("sy", [1., .9])
+def test_pale_ground_recovers_faint_diamonds_but_not_plain_crossings(sy):
+    def pale(radius):
+        frame = lattice(40, 0, sy, radius=radius, ground=(159, 162, 166),
+                        major=(196, 193, 190), minor=(172, 174, 177))
+        return cv2.GaussianBlur(frame, (3, 3), .45)
+
+    grid = grid_near(pale(4), SCREEN_CENTER, sy)
+    assert grid is not None
+    assert grid.center == pytest.approx(SCREEN_CENTER, abs=1)
+    assert grid.pitch == pytest.approx(40, abs=1)
+    assert grid.down[1] == pytest.approx(40*sy, abs=1)
+    assert grid_near(pale(0), SCREEN_CENTER, sy) is None
+
+
+@pytest.mark.parametrize("step_y", [40, 36])
+def test_pale_ground_rejects_uniform_thick_crossings(step_y):
+    frame = np.full((720, 1280, 3), (159, 162, 166), np.uint8)
+    color = (196, 193, 190)
+    for i in range(-4, 6):
+        x, y = 620 + 40*i, 360 - step_y//2 + step_y*i
+        cv2.line(frame, (x, 150), (x, 570), color, 3)
+        cv2.line(frame, (430, y), (850, y), color, 3)
+    assert grid_near(frame, SCREEN_CENTER, step_y/40) is None
 
 
 @pytest.mark.parametrize("sy", [1., .9])
@@ -535,7 +562,7 @@ def test_exact_combined_stock_allows_placement_without_changing_board(monkeypatc
     run.run(dict(mode="place", rows=1, cols=4,
                  cells=["白百合", None, "黄百合", "白百合"]))
     run.prepare_camera.assert_called_once()
-    run.find_site.assert_called_once()
+    run.find_site.assert_called_once_with(1, 4, [], preferred_names={"白百合", "黄百合"})
     assert [call.args[0].name for call in run.place.call_args_list] == ["白百合", "黄百合", "白百合"]
     action.write_json.assert_not_called()
 
@@ -1166,6 +1193,52 @@ def preview_frame(center, *, height=50, color=(50, 218, 109)):
     return frame
 
 
+@pytest.mark.parametrize("height", [40, 36])
+def test_pale_ground_requires_a_green_outline_at_the_expected_tile(height):
+    point = (671, 361)
+    grid = Grid(point, (40., 0.), (0., float(height)))
+    ground = (162, 166, 170)
+    frame = np.full((720, 1280, 3), ground, np.uint8)
+    top, bottom = point[1]-height//2, point[1]+height//2
+    assert preview_center(frame, point, grid) is None
+    cv2.rectangle(frame, (651, top), (691, bottom), (94, 225, 145), 2)
+    assert preview_center(frame, point, grid) == point
+    assert preview_center(frame, point, grid, blocked=True) is None
+    assert preview_center(frame, grid.point(1, 0), grid) is None
+    frame[bottom-2:] = ground
+    assert preview_center(frame, point, grid) is None
+
+
+def test_pale_ground_preview_does_not_accept_yellow_marks_or_grass():
+    point = SCREEN_CENTER
+    grid = Grid(point, (50., 0.), (0., 50.))
+    assert preview_center(preview_frame(point, color=(94, 225, 145)), point, grid) is None
+    frame = np.full((720, 1280, 3), (160, 165, 168), np.uint8)
+    cv2.rectangle(frame, (615, 335), (665, 385), (94, 225, 222), 2)
+    assert preview_center(frame, point, grid) is None
+
+
+@pytest.mark.parametrize("shape", ["circle", "striped_circle", "solid_square", "missing_corners"])
+def test_pale_ground_green_patches_do_not_authorize_a_drop(shape):
+    frame = np.full((720, 1280, 3), (162, 166, 170), np.uint8)
+    color = (94, 225, 145)
+    if shape == "solid_square":
+        cv2.rectangle(frame, (620, 340), (660, 380), color, -1)
+    elif shape == "missing_corners":
+        frame[351:370, [620, 660]] = color
+        frame[[340, 380], 631:650] = color
+    else:
+        cv2.circle(frame, SCREEN_CENTER, 21, color, -1)
+        if shape == "striped_circle":
+            # A partial conflict overlay falls short of a confirmed red tile.
+            stripes = np.indices((40, 40)).sum(axis=0) % 12 < 4
+            frame[340:380, 620:660][stripes] = (50, 73, 206)
+    run = preview_fixture()
+    run.preview_grid = Grid(SCREEN_CENTER, (40., 0.), (0., 40.))
+    run.rt.capture.side_effect = lambda: frame
+    assert run.preview_tile(SCREEN_CENTER) is None
+
+
 @pytest.mark.parametrize("height", [50, 45])
 def test_drag_preview_requires_four_green_edges_at_the_expected_tile(height):
     grid = Grid((405, 54), (50., 0.), (0., float(height)))
@@ -1327,6 +1400,26 @@ def preview_fixture(*, mock_grid=True):
     rt.capture.side_effect = lambda: preview_frame(rt.cursor_position())
     rt.drag_with_preview.side_effect = lambda start, check, **kwargs: check()
     return run
+
+
+@pytest.mark.parametrize(("preferred", "expected"), [
+    ({"白冰凌花", "橙冰凌花", "奶黄冰凌花"}, (591, 650)),
+    ({"白冰凌花"}, (765, 650)),
+    ({"奶黄冰凌花"}, (678, 650)),
+])
+def test_site_preview_prefers_a_visible_recipe_stack_without_paging(preferred, expected):
+    run = preview_fixture()
+    run.vision.stacks.return_value = [
+        Stack("橙冰凌花", False, 11, (591, 650)),
+        Stack("红冰凌花", False, 13, (678, 650)),
+        Stack("白冰凌花", False, 47, (765, 650)),
+        Stack("奶黄冰凌花", True, None, (620, 650)),
+    ]
+    run.find_site(3, 3, [], preferred_names=preferred)
+    assert run.rt.drag_with_preview.call_args.args[0] == expected
+    assert run.rt.drag_with_preview.call_args.kwargs["cancel_key"] == "stow_tool"
+    run.rt.swipe.assert_not_called()
+    assert run.placed == 0
 
 
 def test_drag_precedes_grid_read_and_only_the_four_corners_are_probed():
