@@ -29,7 +29,7 @@ import numpy as np
 from maapetit.agent.img_types import Frame, MaskBool
 from maapetit.agent.flick_calibration import FlickCalibration, FlickTrial, GainHistory
 from maapetit.agent.coastal_ai import get_coastal_segmenter, get_fish_detector, get_reticle_classifier
-from maapetit.agent import debug_hud
+from maapetit.agent import debug_hud, video_annotations
 from maapetit.agent.daily.runtime import RESOURCE
 from maapetit.agent.time_budget import timed_fn
 
@@ -1971,6 +1971,7 @@ def plan_coastal_contour_2d(
 
     tx_full, ty_full = _march_arc(eff_look_px)
     px_far, py_far = _march_arc(max(eff_look_px, float(preview_px)))
+    video_annotations.publish("path", [player_xy, (tx_full, ty_full), (px_far, py_far)])
 
     bearing_deg = math.degrees(math.atan2(tx_full - float(player_xy[0]), float(player_xy[1]) - ty_full))
     preview_bearing_deg = math.degrees(math.atan2(px_far - float(player_xy[0]), float(player_xy[1]) - py_far))

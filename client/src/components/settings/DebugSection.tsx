@@ -23,6 +23,7 @@ import { SwitchButton } from '@/components/FormControls';
 import { HelpTip } from '@/components/ui/HelpTip';
 import { SelectDropdown } from '@/components/ui/SelectDropdown';
 import { ExportLogsModal } from './ExportLogsModal';
+import { TaskVideoSettings } from './TaskVideoSettings';
 import type { DebugOverlayPosition } from '@/types/config';
 
 const RETENTION_DAY_OPTIONS = [7, 14, 30, 90] as const;
@@ -721,6 +722,7 @@ export function DebugSection() {
             <SwitchButton value={tcpCompatMode} onChange={(v) => setTcpCompatMode(v)} />
           </div>
         </div>
+        <TaskVideoSettings devMode={devMode} />
       </div>
 
       <ConfirmDialog

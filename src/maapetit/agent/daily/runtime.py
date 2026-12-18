@@ -10,6 +10,7 @@ import cv2
 
 from maa.define import OCRResult, RecognitionDetail, Rect
 
+from maapetit.agent import video_annotations
 from maapetit.agent.diagnostics import FailureEvidence
 from maapetit.agent.time_budget import timed as _budget_timed
 from maapetit.agent.img_types import Frame
@@ -442,12 +443,15 @@ class Runtime:
                             raise
         else:
             succeeded = bool(self.controller.post_click(cx, cy).wait().succeeded)
+        if succeeded:
+            video_annotations.publish("click", [(x, y)])
         if succeeded and post_delay > 0:
             self.sleep(post_delay)
         return succeeded
 
     def click_box(self, box: tuple[int, int, int, int], *, post_delay: float = 0.45) -> bool:
         x, y, w, h = box
+        video_annotations.publish("boxes", [box])
         return self.click(x + w // 2, y + h // 2, post_delay=post_delay)
 
     def click_panel(self, x: int, y: int, *, post_delay: float = 0.45) -> bool:
@@ -480,6 +484,8 @@ class Runtime:
             )
         else:
             succeeded = bool(self.controller.post_click(cx, cy).wait().succeeded)
+        if succeeded:
+            video_annotations.publish("click", [viewport.to_reference(cx, cy)])
         if succeeded and post_delay > 0:
             self.sleep(post_delay)
         return succeeded
@@ -530,6 +536,8 @@ class Runtime:
                     release_fallback=(lambda: adapter.force_release_mouse(contact)) if adapter is not None else None,
                 )
             )
+        if succeeded:
+            video_annotations.publish("path", [(x1, y1), (x2, y2)])
         if succeeded and post_delay > 0:
             self.sleep(post_delay)
         return succeeded

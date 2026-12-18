@@ -1628,6 +1628,18 @@ export default {
     saveDraw: 'デバッグ画像を保存',
     saveDrawHint:
       '認識と操作のデバッグ画像をログフォルダに保存します（再起動後は自動的にオフになります）',
+    videoPreview: 'ライブ映像のフローティングウィンドウ',
+    videoPreviewHint: '移動やサイズ変更ができるウィンドウでタスクの画面、認識範囲と操作を表示します。',
+    saveReplay: '最近のデバッグ動画を保存',
+    saveReplayHint: 'タスクの終了、失敗、手動停止時に動画とログを保存します。各回の最後の1～30分を1～20件保持します。',
+    clipCount: '保存数',
+    clipUnit: '件',
+    clipLength: '動画の長さ',
+    minuteUnit: '分',
+    openVideos: 'フォルダーを開く',
+    clearVideos: '動画ファイルを削除',
+    clearVideosConfirm: '保存済みのデバッグ動画 {{count}} 件と対応するログ（{{size}}）を削除しますか？',
+    videosCleared: '動画ファイルを削除し、{{size}} 解放しました',
     tcpCompatMode: '通信互換モード',
     tcpCompatModeHint:
       'タスク開始後にアプリがすぐにクラッシュする場合は有効にしてください。この場合のみ使用し、それ以外は性能に影響します',

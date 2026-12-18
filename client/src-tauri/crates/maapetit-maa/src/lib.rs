@@ -15,6 +15,8 @@ pub use screenshot_service::{screenshot_subscribe, screenshot_unsubscribe};
 pub use commands::discovery::{AdbDevice, GamescopeInstance, Win32Window};
 pub use commands::library_diagnostics::FailureNotice;
 pub use commands::library_path::maa_library_filename;
+#[cfg(windows)]
+pub use commands::maa_agent::child_process_job;
 pub use commands::maa_agent::{resolve_agent_exec_path, stop_agent, terminate_agent_processes};
 pub use commands::maa_core::{
     check_version, connect_controller, create_instance, destroy_instance, destroy_resource,

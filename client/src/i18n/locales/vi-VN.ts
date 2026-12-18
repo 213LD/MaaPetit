@@ -1615,6 +1615,18 @@ export default {
     saveDraw: 'Lưu ảnh gỡ lỗi',
     saveDrawHint:
       'Lưu ảnh gỡ lỗi nhận dạng và thao tác vào thư mục nhật ký (tự tắt khi khởi động lại)',
+    videoPreview: 'Cửa sổ video trực tiếp',
+    videoPreviewHint: 'Xem hình ảnh, vùng nhận diện và thao tác của tác vụ trong cửa sổ có thể di chuyển và đổi kích thước.',
+    saveReplay: 'Lưu video gỡ lỗi gần đây',
+    saveReplayHint: 'Lưu video và nhật ký khi tác vụ hoàn tất, thất bại hoặc dừng. Giữ 1–20 video, mỗi video gồm 1–30 phút cuối.',
+    clipCount: 'Giữ lại',
+    clipUnit: 'video',
+    clipLength: 'Thời lượng mỗi video',
+    minuteUnit: 'phút',
+    openVideos: 'Mở thư mục',
+    clearVideos: 'Xóa tệp video',
+    clearVideosConfirm: 'Xóa {{count}} video gỡ lỗi đã lưu và nhật ký tương ứng ({{size}})?',
+    videosCleared: 'Đã xóa tệp video và giải phóng {{size}}',
     tcpCompatMode: 'Chế độ tương thích giao tiếp',
     tcpCompatModeHint:
       'Hãy thử bật nếu ứng dụng bị thoát ngay sau khi bắt đầu tác vụ. Chỉ dùng trong trường hợp này vì có thể làm giảm hiệu năng',

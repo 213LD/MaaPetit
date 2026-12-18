@@ -5,6 +5,8 @@
 
 mod core_bridge;
 mod mac_update;
+mod recording_files;
+pub(crate) mod task_video;
 pub(crate) mod minimap;
 mod minimap_logic;
 pub(crate) mod overlay;
@@ -24,6 +26,9 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         core_bridge::read_album_sync,
         core_bridge::get_redeem_codes_state,
         core_bridge::set_redeem_code_status,
+        task_video::task_video_settings,
+        task_video::task_recordings,
+        task_video::task_recording_directory,
         core_bridge::get_fishing_stats,
         core_bridge::get_fishing_stats_readonly,
         core_bridge::clear_fishing_stats,

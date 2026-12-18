@@ -34,7 +34,7 @@ mod agent_job {
     use log::warn;
     use std::ffi::c_void;
     use std::mem::size_of;
-    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::process::Child;
     use std::sync::OnceLock;
     use windows::core::PCWSTR;
@@ -72,6 +72,17 @@ mod agent_job {
         }
     }
 
+    /// A per-child job for helpers with a shorter lifetime than the agent host.
+    /// Dropping the returned handle also stops descendants of a venv launcher.
+    pub fn child_process_job(child: &Child) -> Result<OwnedHandle, windows::core::Error> {
+        let job = create_kill_on_close_job()?;
+        // SAFETY: the new, non-inheritable job handle has exactly one owner.
+        let owner = unsafe { OwnedHandle::from_raw_handle(job.0) };
+        // SAFETY: both handles remain live for the duration of this call.
+        unsafe { AssignProcessToJobObject(job, HANDLE(child.as_raw_handle()))? };
+        Ok(owner)
+    }
+
     /// 将 Agent 子进程绑定到 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object。
     /// 即使客户端因托盘退出、重启、崩溃或强制结束而跳过 Rust 析构，操作系统也会自动终止所有 Agent。
     pub(super) fn assign_child(child: &Child) {
@@ -95,6 +106,9 @@ mod agent_job {
         }
     }
 }
+
+#[cfg(windows)]
+pub use agent_job::child_process_job;
 
 const CLIENT_EVENT_PREFIX: &str = "__MAAPETIT_EVENT_V1__";
 const MAX_CLIENT_EVENT_BYTES: usize = 8 * 1024;
@@ -779,6 +793,9 @@ async fn start_single_agent(
 
         #[cfg(not(windows))]
         let mut cmd = Command::new(&exec_path);
+
+        #[cfg(windows)]
+        cmd.env("MAAPETIT_VIDEO_CHANNEL", crate::MaaState::video_channel(&instance_id));
 
         cmd.args(&args)
             .current_dir(&cwd)

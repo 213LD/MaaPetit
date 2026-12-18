@@ -1629,6 +1629,18 @@ export default {
     saveDraw: 'Save Debug Images',
     saveDrawHint:
       'Save recognition and action debug images to log directory (auto-disabled on restart)',
+    videoPreview: 'Live video overlay',
+    videoPreviewHint: 'Show task frames, detections and actions in a movable, resizable window.',
+    saveReplay: 'Save recent debug videos',
+    saveReplayHint: 'Save footage and logs when a task finishes, fails or stops. Keep 1–20 clips with the last 1–30 minutes of each run.',
+    clipCount: 'Keep',
+    clipUnit: 'clips',
+    clipLength: 'Duration per clip',
+    minuteUnit: 'min',
+    openVideos: 'Open folder',
+    clearVideos: 'Clear video files',
+    clearVideosConfirm: 'Delete {{count}} saved debug videos and their logs ({{size}})?',
+    videosCleared: 'Cleared video files and freed {{size}}',
     tcpCompatMode: 'Communication Compat Mode',
     tcpCompatModeHint:
       'Try enabling this if the app crashes immediately after starting tasks. Only use in this case, as it may reduce performance',

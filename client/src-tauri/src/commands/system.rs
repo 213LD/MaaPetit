@@ -19,6 +19,9 @@ fn listener(state: &Web) -> Option<(u16, bool)> {
 /// 各子步骤均幂等，可安全在 `restart_app`、`restart_as_admin` 与 `RunEvent::Exit` 中重复调用。
 pub fn cleanup_before_exit(app_handle: &tauri::AppHandle) {
     super::mac_update::cancel_mac_update();
+    if let Some(video) = app_handle.try_state::<super::task_video::VideoHub>() {
+        video.shutdown();
+    }
     if let Some(server) = app_handle
         .try_state::<Web>()
         .and_then(|web| web.lock().ok()?.take())

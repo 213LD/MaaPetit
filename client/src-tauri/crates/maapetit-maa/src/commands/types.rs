@@ -380,6 +380,30 @@ pub struct MaaState {
 }
 
 impl MaaState {
+    /// Per-client, per-instance scope for optional local geometry annotations.
+    pub fn video_channel(id: &str) -> String {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut key = DefaultHasher::new();
+        id.hash(&mut key);
+        format!("MaaPetitVideo-{}-{:016x}", std::process::id(), key.finish())
+    }
+
+    /// Sample the controller cache without a new capture or a lock over native work.
+    pub fn debug_video_frame(&self, id: &str) -> Option<(i32, i32, usize, Vec<u8>)> {
+        let (controller, index) = {
+            let instances = self.instances.try_lock().ok()?;
+            let instance = instances.get(id)?;
+            (instance.controller.clone()?, instance.task_run_state.current_task_index)
+        };
+        let frame = controller.cached_image().ok()?;
+        let (w, h) = (frame.width(), frame.height());
+        if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) || frame.channels() != 3 {
+            return None;
+        }
+        let bytes = frame.raw_data()?;
+        (bytes.len() == (w * h * 3) as usize).then(|| (w, h, index, bytes.to_vec()))
+    }
+
     /// 清理所有实例的 agent 子进程
     pub fn cleanup_all_agent_children(&self) {
         let agents: Vec<_> = {

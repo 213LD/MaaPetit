@@ -1622,6 +1622,18 @@ export default {
     saveDraw: '디버그 이미지 저장',
     saveDrawHint:
       '인식 및 작업의 디버그 이미지를 로그 폴더에 저장합니다 (재시작 후 자동으로 비활성화됨)',
+    videoPreview: '실시간 영상 오버레이',
+    videoPreviewHint: '위치와 크기를 조절할 수 있는 창에 작업 화면과 인식 영역, 조작을 표시합니다.',
+    saveReplay: '최근 디버그 영상 저장',
+    saveReplayHint: '작업이 완료되거나 실패하거나 중지되면 영상과 로그를 저장합니다. 최근 1~20개 영상에 각각 마지막 1~30분을 저장합니다.',
+    clipCount: '보관 개수',
+    clipUnit: '개',
+    clipLength: '영상 길이',
+    minuteUnit: '분',
+    openVideos: '폴더 열기',
+    clearVideos: '영상 파일 삭제',
+    clearVideosConfirm: '저장한 디버그 영상 {{count}}개와 해당 로그({{size}})를 삭제할까요?',
+    videosCleared: '영상 파일을 삭제하여 {{size}} 확보했습니다',
     tcpCompatMode: '통신 호환 모드',
     tcpCompatModeHint:
       '작업 시작 후 앱이 즉시 충돌하면 활성화해 보세요. 이 경우에만 사용하세요, 성능에 영향을 줄 수 있습니다',

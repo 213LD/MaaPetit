@@ -32,6 +32,7 @@ fn relative_path(name: &str) -> Result<PathBuf, String> {
         "config",
         "cache",
         "logs",
+        "recordings",
         "debug",
         "debug_exports",
         ".git",
@@ -43,6 +44,13 @@ fn relative_path(name: &str) -> Result<PathBuf, String> {
         return Err(format!("更新包文件路径无效：{name}"));
     }
     Ok(parts.iter().collect())
+}
+
+#[test]
+fn patches_cannot_replace_local_recordings() {
+    assert!(relative_path("Recordings/task-video/settings.json").is_err());
+    assert!(relative_path("recordings/task-video/clip.mp4").is_err());
+    assert!(relative_path("resource/task-video.ico").is_ok());
 }
 
 pub(super) fn checked_join(root: &Path, name: &str) -> Result<PathBuf, String> {
