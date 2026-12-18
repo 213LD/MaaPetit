@@ -4046,6 +4046,7 @@ export default {
     retry: '重放上次结果',
     retryTip: '读取上一次扫描缓存重新匹配并保存，无需重新操作游戏',
     summaryTitle: '本次匹配摘要',
+    blockedUnmatched: '未匹配',
     unmatchedHint: '有 {{count}} 条名称未能自动匹配（已跳过并保留其余结果）：',
     confirmOverwrite: '确认覆盖保存',
     pendingTrigger: '待确认覆盖',

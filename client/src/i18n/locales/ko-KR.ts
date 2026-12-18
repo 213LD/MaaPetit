@@ -4064,6 +4064,7 @@ export default {
     retry: '이전 결과 다시 적용',
     retryTip: '게임을 다시 조작하지 않고 마지막 스캔 캐시를 다시 대조해 저장합니다',
     summaryTitle: '이번 매칭 요약',
+    blockedUnmatched: '미매칭',
     unmatchedHint: '{{count}}개 이름은 자동 매칭에 실패했습니다 (건너뛰고 나머지 저장됨):',
     confirmOverwrite: '덮어쓰기 저장 확인',
     pendingTrigger: '덮어쓰기 확인 대기',

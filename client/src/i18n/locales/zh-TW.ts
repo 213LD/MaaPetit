@@ -4031,6 +4031,7 @@ export default {
     retry: '重播上次結果',
     retryTip: '讀取上一次掃描快取重新比對並儲存，無需重新操作遊戲',
     summaryTitle: '本次比對摘要',
+    blockedUnmatched: '未比對到',
     unmatchedHint: '有 {{count}} 筆名稱未能自動比對（已略過並保留其餘結果）：',
     confirmOverwrite: '確認覆蓋儲存',
     pendingTrigger: '待確認覆蓋',

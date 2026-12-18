@@ -4116,6 +4116,7 @@ export default {
     retry: 'Replay last cache',
     retryTip: 'Re-match and apply the last cached scan without controlling the game again',
     summaryTitle: 'Match summary',
+    blockedUnmatched: 'Unmatched',
     unmatchedHint: '{{count}} OCR entries could not be matched automatically (skipped; matched entries saved):',
     confirmOverwrite: 'Confirm Overwrite',
     pendingTrigger: 'Confirm Overwrite',

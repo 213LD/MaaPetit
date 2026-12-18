@@ -1,6 +1,7 @@
 import i18n from '@/i18n';
 import { dispatchWorkbenchProgressReload } from '@/hooks/useSaveWorkbenchProgress';
-import { creatures } from './handbookCreatures';
+import { creatures, findFishCreatureId } from './handbookCreatures';
+import { FISH_TRAD_TO_SIMP } from './fishRarity';
 import { CROP_CATALOG } from './cropPlantingData';
 import { CUISINE_RECIPES, LEGACY_RECIPE_ID_MAP } from './cuisineRecipes';
 import { flowerTargets } from './handbookFlowers';
@@ -24,6 +25,20 @@ export interface AlbumTabSummary {
   matched: number;
   expected: number;
   unmatched: string[];
+}
+
+export class AlbumMismatchError extends Error {
+  readonly mismatches: AlbumTabSummary[];
+
+  constructor(mismatches: AlbumTabSummary[]) {
+    const first = mismatches[0];
+    super(i18n.t('album.mismatch', {
+      tab: i18n.t(`album.${first.tab}`),
+      found: first.matched,
+      expected: first.expected,
+    }));
+    this.mismatches = mismatches;
+  }
 }
 
 export interface AlbumStorageChange {
@@ -54,6 +69,34 @@ const OCR_ALIASES = new Map<string, string>([
   ['彩虹鱵', '彩虹鱥'],
   ['彩虹鱼', '彩虹鱥'],
 ]);
+
+// Only character variants found in album names. Keep lookalike guesses out of overwrite mode.
+const ALBUM_TRAD_TO_SIMP: Readonly<Record<string, string>> = {
+  ...FISH_TRAD_TO_SIMP,
+  叢: '丛', 絲: '丝', 兩: '两', 豐: '丰', 鄉: '乡', 亞: '亚', 優: '优', 偽: '伪',
+  蘭: '兰', 軍: '军', 沖: '冲', 涼: '凉', 鳳: '凤', 擊: '击', 劍: '剑', 醫: '医',
+  葉: '叶', 號: '号', 園: '园', 殼: '壳', 壺: '壶', 夾: '夹', 婦: '妇', 宮: '宫',
+  寬: '宽', 對: '对', 壽: '寿', 層: '层', 巖: '岩', 慶: '庆', 異: '异', 報: '报',
+  擁: '拥', 撻: '挞', 撈: '捞', 搖: '摇', 斕: '斓', 斷: '断', 無: '无', 時: '时',
+  曉: '晓', 機: '机', 雜: '杂', 極: '极', 槍: '枪', 樹: '树', 夢: '梦', 檳: '槟',
+  氣: '气', 漢: '汉', 湯: '汤', 溝: '沟', 潔: '洁', 濃: '浓', 滿: '满', 漿: '浆',
+  靈: '灵', 燦: '灿', 燉: '炖', 熗: '炝', 熾: '炽', 爛: '烂', 燒: '烧', 燴: '烩',
+  愛: '爱', 牽: '牵', 獨: '独', 貍: '狸', 貓: '猫', 環: '环', 畫: '画', 暢: '畅',
+  盤: '盘', 碩: '硕', 禮: '礼', 禿: '秃', 種: '种', 篤: '笃', 筍: '笋', 紗: '纱',
+  細: '细', 絨: '绒', 絢: '绚', 絳: '绛', 繡: '绣', 綺: '绮', 緋: '绯', 維: '维',
+  綿: '绵', 綠: '绿', 緣: '缘', 網: '网', 膽: '胆', 勝: '胜', 脈: '脉', 腳: '脚',
+  艷: '艳', 莧: '苋', 蘋: '苹', 薈: '荟', 蕁: '荨', 蓮: '莲', 獲: '获', 蘿: '萝',
+  螢: '萤', 營: '营', 薩: '萨', 蔥: '葱', 蟲: '虫', 蝦: '虾', 蟻: '蚁', 蠶: '蚕',
+  蟶: '蛏', 蛺: '蛱', 蝸: '蜗', 貝: '贝', 賽: '赛', 轟: '轰', 輻: '辐', 過: '过',
+  跡: '迹', 醬: '酱', 釀: '酿', 鈴: '铃', 鋪: '铺', 鍋: '锅', 鋸: '锯', 鍬: '锹',
+  長: '长', 陸: '陆', 雛: '雏', 霧: '雾', 靚: '靓', 頂: '顶', 頸: '颈', 顏: '颜',
+  風: '风', 飯: '饭', 飲: '饮', 餃: '饺', 餅: '饼', 駐: '驻', 髏: '髅', 鮑: '鲍',
+  鮮: '鲜', 鳥: '鸟', 鵝: '鹅', 鶴: '鹤', 鷹: '鹰', 麥: '麦', 龜: '龟', 麵: '面',
+};
+
+function foldVariants(name: string): string {
+  return Array.from(name, (ch) => ALBUM_TRAD_TO_SIMP[ch] ?? ch).join('');
+}
 
 function normalizeName(raw: string): string {
   return raw
@@ -110,11 +153,16 @@ function resolveTab(
   }
 
   const byNormalized = new Map<string, Id>();
+  // A folded name shared by distinct IDs must not fall through to fuzzy matching.
+  const byVariant = new Map<string, Id | null>();
   const normalizedEntries: [string, Id][] = [];
   for (const [label, id] of entries) {
     const norm = normalizeName(label);
     if (!norm) continue;
     byNormalized.set(norm, id);
+    const folded = foldVariants(norm);
+    const previous = byVariant.get(folded);
+    byVariant.set(folded, previous === undefined || previous === id ? id : null);
     normalizedEntries.push([norm, id]);
   }
 
@@ -124,7 +172,12 @@ function resolveTab(
     const clean = normalizeName(raw);
     if (!clean) continue;
     const alias = OCR_ALIASES.get(clean);
-    let matchedId = byNormalized.get(clean) ?? (alias ? byNormalized.get(normalizeName(alias)) : undefined);
+    let matchedId = byNormalized.get(clean) ?? (alias ? byNormalized.get(alias) : undefined)
+      ?? byVariant.get(foldVariants(clean));
+    // Fishing lookalikes (e.g. 赤紅 → 赤魟) are only safe for incremental scans.
+    if (tab === 'fish' && allowFuzzy && matchedId === undefined) {
+      matchedId = findFishCreatureId(clean);
+    }
     if (allowFuzzy && matchedId === undefined && clean.length >= 3) {
       let fuzzyMatch: Id | undefined;
       let ambiguous = false;
@@ -141,7 +194,7 @@ function resolveTab(
         matchedId = fuzzyMatch;
       }
     }
-    if (matchedId !== undefined) {
+    if (matchedId != null) {
       ids.add(matchedId);
     } else {
       unmatched.push(raw.trim());
@@ -262,17 +315,8 @@ export function planAlbumSync(results: AlbumResults, overwrite: boolean): AlbumS
 
   // Overwrite safety: verify exact match on every scanned tab before allowing destructive replace.
   if (overwrite) {
-    for (const summary of summaries) {
-      if (summary.matched !== summary.expected) {
-        throw new Error(
-          i18n.t('album.mismatch', {
-            tab: i18n.t(`album.${summary.tab}`),
-            found: summary.matched,
-            expected: summary.expected,
-          }),
-        );
-      }
-    }
+    const mismatches = summaries.filter((summary) => summary.matched !== summary.expected);
+    if (mismatches.length) throw new AlbumMismatchError(mismatches);
   }
 
   const groupSpecs: {

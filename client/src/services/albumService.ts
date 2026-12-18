@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import { randomUUID } from '@/utils/randomUUID';
 import {
+  AlbumMismatchError,
   commitAlbumSync,
   planAlbumSync,
   type AlbumResults,
@@ -113,6 +114,25 @@ export function cancelPendingAlbumOverwrite(): void {
   }));
 }
 
+function applyAlbumResults(results: AlbumResults, lines: string[]): void {
+  try {
+    applyAlbumPlan(planAlbumSync(results, useAlbum.getState().overwrite), lines);
+  } catch (error) {
+    if (error instanceof AlbumMismatchError) {
+      // Keep the toast short, but show every blocked tab in the scan/replay log.
+      const details = error.mismatches.map(({ tab, matched, expected, unmatched }) => {
+        const counts = `${i18n.t(`album.${tab}`)} ${matched}/${expected}`;
+        if (!unmatched.length) return counts;
+        const names = unmatched.slice(0, 20).map((name) => name.replace(/\s+/g, ' ').slice(0, 64));
+        if (unmatched.length > names.length) names.push('…');
+        return `${counts} · ${i18n.t('album.blockedUnmatched')}: ${names.join('、')}`;
+      });
+      useAlbum.setState({ lines: [...lines, details.join('\n')], lastPlan: null });
+    }
+    throw error;
+  }
+}
+
 export async function retryAlbum(): Promise<void> {
   if (useAlbum.getState().busy) return;
   useAlbum.setState({ busy: true, pendingPlan: null });
@@ -120,8 +140,7 @@ export async function retryAlbum(): Promise<void> {
     const session = localStorage.getItem(LAST_SESSION_KEY);
     const report = session ? await readAlbumReport(session) : null;
     if (!report?.results) throw new Error(i18n.t('album.noCache'));
-    const plan = planAlbumSync(report.results, useAlbum.getState().overwrite);
-    applyAlbumPlan(plan, report.lines);
+    applyAlbumResults(report.results, report.lines);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     useAlbum.setState((state) => ({ lines: [...state.lines, message] }));
@@ -199,8 +218,7 @@ export async function startAlbum(): Promise<void> {
         if (signal.aborted) return;
         if (report) useAlbum.setState({ lines: report.lines });
         if (!report?.results) throw new Error(i18n.t('album.failed'));
-        const plan = planAlbumSync(report.results, useAlbum.getState().overwrite);
-        applyAlbumPlan(plan, report.lines);
+        applyAlbumResults(report.results, report.lines);
       },
       onError: (message, aborted) => {
         finished = true;

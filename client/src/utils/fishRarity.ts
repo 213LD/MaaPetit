@@ -162,7 +162,7 @@ const NORMAL_FISH_NAMES = new Set<string>([
   '云果的草鱼',
 ]);
 
-const TRAD_TO_SIMP: Record<string, string> = {
+export const FISH_TRAD_TO_SIMP: Readonly<Record<string, string>> = {
   魚: '鱼',
   鮭: '鲑',
   鯧: '鲳',
@@ -302,7 +302,7 @@ export function normalizeFishLookupName(name: string): string {
   }
   let simplified = '';
   for (const ch of trimmed) {
-    simplified += TRAD_TO_SIMP[ch] ?? ch;
+    simplified += FISH_TRAD_TO_SIMP[ch] ?? ch;
   }
   return OCR_FISH_ALIASES[simplified] ?? simplified;
 }

@@ -65,6 +65,7 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 
+vi.mock('@/i18n', async () => (await import('./stubs/localeI18n')).localeI18nModule('zh-CN'));
 vi.mock('sonner', () => ({
   toast: {
     success: mocks.toastSuccess,
@@ -113,7 +114,7 @@ vi.mock('@/utils/piEnv', () => ({
   buildPiEnvVars: mocks.buildPiEnvVars,
 }));
 
-import { applyAlbumPlan, startAlbum, stopAlbum, useAlbum } from '@/services/albumService';
+import { applyAlbumPlan, retryAlbum, startAlbum, stopAlbum, useAlbum } from '@/services/albumService';
 import { planAlbumSync } from '@/utils/albumProgress';
 
 class MemoryStorage implements Storage {
@@ -198,6 +199,40 @@ describe('albumService lifecycle', () => {
     expect(mocks.maaService.destroyInstance).toHaveBeenCalledWith('maapetit-album-sync');
     expect(mocks.toastError).not.toHaveBeenCalled();
     expect(JSON.parse(storage.getItem('maapetit-cuisine-owned-v1')!)).toEqual([sampleDishes[0].id]);
+  });
+
+  it('reports all blocked tabs on scan and replay without overwriting manual progress', async () => {
+    const key = 'maapetit-creature-owned-v1';
+    storage.setItem(key, '["41052"]');
+    const results = {
+      fish: { count: 2, names: ['银鯧', '赤紅'] },
+      star: { count: 2, names: ['普通黃道蟹'] },
+      flower: { count: 1, names: ['錯雏菊'] },
+      dishes: { count: 1, names: ['海鮮大铺面'] },
+    };
+    mocks.waitForTaskResult.mockResolvedValueOnce('succeeded');
+    mocks.apiGet.mockResolvedValue({ status: 'succeeded', lines: ['扫描完成'], results });
+    useAlbum.setState({ overwrite: true, lastPlan: planAlbumSync(results, false) });
+
+    for (const run of [startAlbum, retryAlbum]) {
+      await run();
+      const { lines, lastPlan, pendingPlan } = useAlbum.getState();
+      expect(lastPlan).toBeNull();
+      expect(pendingPlan).toBeNull();
+      expect(lines).toEqual([
+        '扫描完成',
+        '水生 1/2 · 未匹配: 赤紅\n海岸 1/2\n花 0/1 · 未匹配: 錯雏菊',
+        expect.stringContaining('覆盖模式已拦截'),
+      ]);
+      expect(storage.getItem(key)).toBe('["41052"]');
+      expect(storage.getItem('maapetit-cuisine-owned-v1')).toBeNull();
+    }
+
+    useAlbum.setState({ overwrite: false });
+    await retryAlbum();
+    expect(JSON.parse(storage.getItem(key)!)).toContain('41052');
+    expect(JSON.parse(storage.getItem('maapetit-cuisine-owned-v1')!)).toEqual(['海鲜大铺面']);
+    expect(useAlbum.getState().lastPlan?.totalUnmatched).toBe(1);
   });
 
   it('sends stop action with observed runId when user aborts via stopAlbum()', async () => {

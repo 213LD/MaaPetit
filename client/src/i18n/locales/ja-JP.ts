@@ -4076,6 +4076,7 @@ export default {
     retry: '前回の結果を再適用',
     retryTip: 'ゲームを再操作せず、前回のスキャンキャッシュを再照合して保存します',
     summaryTitle: '今回の照合結果',
+    blockedUnmatched: '未一致',
     unmatchedHint: '{{count}} 件の名前を自動照合できませんでした（スキップして残りを保存）：',
     confirmOverwrite: '上書き保存を確定',
     pendingTrigger: '上書き確認待ち',
