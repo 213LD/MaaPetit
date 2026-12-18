@@ -936,8 +936,12 @@ class SunHoursOptionTests(unittest.TestCase):
         cases = {c["name"]: c for c in task_cfg["option"]["TreeChopping_Route"]["cases"]}
         self.assertEqual(
             cases["line"]["option"],
-            ["TreeChopping_SunHours", "TreeChopping_ChopHold", "TreeChopping_AutoEat"],
+            ["TreeChopping_LineWalk", "TreeChopping_ChopHold", "TreeChopping_AutoEat"],
         )
+        # The daylight hours only apply to the forward walk.
+        walk = {c["name"]: c for c in task_cfg["option"]["TreeChopping_LineWalk"]["cases"]}
+        self.assertEqual(walk["forward"]["option"], ["TreeChopping_SunHours"])
+        self.assertNotIn("option", walk["side_left"])
         opt = task_cfg["option"]["TreeChopping_SunHours"]
         defaults = [(i["name"], i["default"]) for i in opt["inputs"]]
         self.assertEqual(defaults, [("sunrise", "07:00"), ("sunset", "16:00")])

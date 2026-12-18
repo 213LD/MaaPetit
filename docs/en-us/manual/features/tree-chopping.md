@@ -99,6 +99,23 @@ When the road runs to the right of a tree, the shrubs go in the three tiles of t
 - Keep chopping spots off right-angle turns and Z bends; put them on straight stretches.
 - One road only: no forks, and no loop where the ends meet.
 
+## All Trees on One Side: Sideways
+
+When every tree along the route is on the same side of the walking direction, you can set **Walking Mode** to **Sideways**. The camera turns toward the trees and the character strafes along the white line with `D` (trees on the left) or `A` (trees on the right). The crowns of this row are drawn above their trunks, so they never cover this row's chopping spots, even with trees only one tile apart.
+
+> [!IMPORTANT]
+> The two walking modes need different spacing:
+>
+> - Facing forward (`W`): neighboring trees in the same row must be far enough apart that one tree's crown does not cover the next tree's chopping spot.
+> - Sideways (`A` / `D`): trees in the same row may stand close together, but neighboring rows must be far enough apart that the next row's crowns do not cover this row's chopping spots, that is, **at least 5 empty tiles between two rows of trees**.
+
+- The layout is the same as above: a one-tile white-line road, chopping spots flush against it, trees flush against the spots, except that every chopping spot is on the same side of the road. Leave at least one empty tile between two spots on that side.
+- Only right-angle turns are recognized; do not use Z bends. Keep chopping spots away from corners.
+- Start standing on the white line at the route start, with the camera facing forward (the line running up the screen) or already facing the trees (trees at the top of the screen). When it faces forward, the camera turns 90° by itself.
+- The road and the chopping spots are read against the white line and the soil of the same frame, the same way by day, at night and on snow, so the daylight hours are not needed.
+- At a chopping spot the character steps toward it, faces the tree, swings and picks up, then steps back onto the line. A spot already chopped or without a tree also gets one swing, which only costs a few seconds.
+- The task ends at the route's end, or after 32 tiles without any chopping spot. Routes of any length are fine, there is no step limit; only 100 steps in a row without chopping (most likely stuck) stop it early.
+
 ## Common Mistakes
 
 ### Fork
@@ -168,7 +185,8 @@ The task stops when it reaches the end of the line, when the game reports multip
 | Option | Default | Description |
 | --- | --- | --- |
 | **Route Layout** | `Tilled Soil Road + Green Field Line (Recommended)` | Follows a white line with built-in AI-enhanced segmentation for both the white line and sand chop tiles (automatically falls back to classic vision if a model is unavailable). Use the blind route for regular rows or map selection for level orchards without guide tiles. |
-| **In-game Daylight (Sunrise / Sunset)** | `07:00` / `16:00` | The sunrise and sunset set in the game's Weather Clock → Daylight, in server time. Keep the default if you never changed it; see [Setting the Daylight Hours](#setting-the-daylight-hours). |
+| **Walking Mode** | `Facing forward, W to walk (default)` | With every tree on one side of the road, choose **Sideways: trees on the left (D)** or **…on the right (A)**; see [All Trees on One Side: Sideways](#all-trees-on-one-side-sideways). |
+| **In-game Daylight (Sunrise / Sunset)** | `07:00` / `16:00` | Used only when facing forward. The sunrise and sunset set in the game's Weather Clock → Daylight, in server time. Keep the default if you never changed it; see [Setting the Daylight Hours](#setting-the-daylight-hours). |
 | **Swing Hold Time (s)** | `3.5` | Seconds the attack button is held at each tree, about one swing per 0.95 s, so 3.5 s gives 4 swings. Raise it if pickup starts before the tree falls; lower it if the axe keeps swinging after the tree is down. Accepts 1 to 15. |
 | **Auto-Eat Food at 0 Stamina** | `On` | Presses `Z` to eat quick-bar food when out of stamina, then finishes the remaining swing time; stops safely when no food is left. |
 
@@ -188,6 +206,8 @@ The white line and the sand tiles change color with the game's light: more orang
 | The log says no white line was found under the character (未在角色脚下找到白线) | Stand on the white line at the start and turn the camera so the line runs up the screen before starting. The line is not recognized when the camera is turned too far. |
 | The task stops halfway | Check whether the line is broken or missing a print there, and whether furniture or decorations block the road. |
 | The log says no tree was chopped in 100 steps in a row (连续 100 步没有砍到树) | The character probably left the route, or the road is a closed loop. Check the line where it stopped, and do not leave a long stretch of road between two trees. |
+| Crowns hide the chopping spots ahead, trees one tile apart are missed | With every tree on one side of the road and at least 5 empty tiles between two rows of trees, set **Walking Mode** to Sideways; see [All Trees on One Side: Sideways](#all-trees-on-one-side-sideways). |
+| Sideways mode says no horizontal road was found under the feet (脚下没认出横着的路) | Stand on the white line at the start, turn the camera so the trees are at the top of the screen (or the line runs up the screen), and check that **Walking Mode** names the side the trees are on. |
 | A tree is not chopped | Check that its chopping spot is flush against the road, is not too close to a corner, and has at least one empty tile between it and the previous spot on the same side. |
 | Logs are not all picked up | Place shrubs or dig a water channel on the three tiles behind the tree, see [Shrubs Behind Trees](#shrubs-behind-trees). |
 | Trees are missed in the evening or at night | Check that **In-game Daylight** matches the Weather Clock setting in the game; see [Setting the Daylight Hours](#setting-the-daylight-hours). |
