@@ -219,17 +219,31 @@ impl Runner {
             let mut timeouts = super::no_catch::Episodes::default();
             let mut stopping = None;
             let mut retry = tokio::time::Instant::now();
-            let mut detached = false;
+            let mut force_killed = false;
             while group.running() {
                 if group.stopped() {
                     #[cfg(windows)]
                     group.release_power();
                     let now = tokio::time::Instant::now();
                     let since = *stopping.get_or_insert(now);
-                    if !detached && now.duration_since(since) >= Duration::from_secs(5) {
-                        detached = true;
-                        if let Err(error) = maa::stop_agent(&self.maa, id) {
-                            log::warn!("Agent cleanup for {id}: {error}");
+                    if !force_killed && now.duration_since(since) >= Duration::from_secs(5) {
+                        force_killed = true;
+                        // Terminate child processes first without destroying BoundAgentClient
+                        // while MaaTasker is still running, avoiding native IPC use-after-free.
+                        let maa = Arc::clone(&self.maa);
+                        let instance_id = id.to_owned();
+                        match tokio::task::spawn_blocking(move || {
+                            maa::terminate_agent_processes(&maa, &instance_id)
+                        })
+                        .await
+                        {
+                            Ok(Ok(())) => {}
+                            Ok(Err(error)) => {
+                                log::warn!("Agent process termination for {id}: {error}");
+                            }
+                            Err(error) => {
+                                log::warn!("Agent process termination task for {id}: {error}");
+                            }
                         }
                     }
                     if now >= retry {
@@ -255,10 +269,14 @@ impl Runner {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
             // The group still owns the activity guard, so a successor cannot lose its agents.
-            if !detached {
-                if let Err(error) = maa::stop_agent(&self.maa, id) {
-                    log::warn!("Agent cleanup for {id}: {error}");
-                }
+            // Disconnect/destroy BoundAgentClient only after `group.running()` is false, and
+            // run the blocking SDK teardown off Tokio worker threads.
+            let maa = Arc::clone(&self.maa);
+            let instance_id = id.to_owned();
+            match tokio::task::spawn_blocking(move || maa::stop_agent(&maa, &instance_id)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => log::warn!("Agent cleanup for {id}: {error}"),
+                Err(error) => log::warn!("Agent cleanup task for {id}: {error}"),
             }
         }
         let record = run.finish(result.as_ref().map_err(|&outcome| outcome));

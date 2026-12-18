@@ -131,12 +131,14 @@ pub(super) async fn read_album_sync(
         .await
         .map(Json)
         .map_err(|e| {
-            let status = if e.contains("会话无效") {
-                StatusCode::BAD_REQUEST
-            } else {
-                StatusCode::INTERNAL_SERVER_ERROR
+            let status = match e {
+                maapetit_account::AlbumSyncError::InvalidSession => StatusCode::BAD_REQUEST,
+                maapetit_account::AlbumSyncError::Io(_)
+                | maapetit_account::AlbumSyncError::InvalidData(_) => {
+                    StatusCode::INTERNAL_SERVER_ERROR
+                }
             };
-            (status, e)
+            (status, e.to_string())
         })
 }
 

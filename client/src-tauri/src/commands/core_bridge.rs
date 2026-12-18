@@ -100,7 +100,9 @@ pub async fn get_account_state() -> Result<Value, String> {
 
 #[tauri::command]
 pub async fn read_album_sync(session: String) -> Result<Option<Value>, String> {
-    maapetit_account::read_album_sync(session).await
+    maapetit_account::read_album_sync(session)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

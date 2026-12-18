@@ -344,10 +344,16 @@ impl TaskGroup {
         let jobs = match super::maa_agent::start_tasks(events, &reservation.state, request).await {
             Ok(jobs) => jobs,
             Err(error) => {
-                if let Err(cleanup) =
-                    super::maa_agent::stop_agent(&reservation.state, &reservation.instance)
+                let state = Arc::clone(&reservation.state);
+                let instance = reservation.instance.clone();
+                match tokio::task::spawn_blocking(move || {
+                    super::maa_agent::stop_agent(&state, &instance)
+                })
+                .await
                 {
-                    log::warn!("Agent cleanup failed: {cleanup}");
+                    Ok(Err(cleanup)) => log::warn!("Agent cleanup failed: {cleanup}"),
+                    Err(join_err) => log::warn!("Agent cleanup join failed: {join_err}"),
+                    Ok(Ok(())) => {}
                 }
                 reservation.check()?;
                 return Err(error);

@@ -1,4 +1,6 @@
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { WORKBENCH_PROGRESS_RELOAD_EVENT } from '@/hooks/useSaveWorkbenchProgress';
 import { getRecipeName, LEGACY_RECIPE_ID_MAP } from '@/utils/cuisineRecipes';
 import { CROP_CATALOG, type CropDef } from '@/utils/cropPlanting';
 import { cropDetails, dreamcrownNotes, recipesForCrop } from '@/utils/handbookCrops';
@@ -157,6 +159,26 @@ function resolveNoteLocale(language: string): NoteLocale | null {
 
 export function CropHandbookDetail({ crop, owned, onToggle, onRadiant, onRecipe }: Props) {
   const { t, i18n } = useTranslation();
+  const [, setRecipeRev] = useState(0);
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const onReload = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === 'maapetit-cuisine-owned-v1') {
+        setRecipeRev((rev) => rev + 1);
+      }
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === 'maapetit-cuisine-owned-v1') {
+        setRecipeRev((rev) => rev + 1);
+      }
+    };
+    window.addEventListener(WORKBENCH_PROGRESS_RELOAD_EVENT, onReload);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(WORKBENCH_PROGRESS_RELOAD_EVENT, onReload);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
   const lang = i18n.language || 'zh-CN';
   const isZh = lang.toLowerCase().startsWith('zh');
   const noteLocale = resolveNoteLocale(lang);

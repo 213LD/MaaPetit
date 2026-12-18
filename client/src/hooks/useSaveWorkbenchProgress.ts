@@ -35,8 +35,7 @@ export function useSaveWorkbenchProgress<T>(
 
   useEffect(() => {
     if (!reload || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
-    const handleReload = (event: Event) => {
-      if ((event as CustomEvent<string>).detail !== key) return;
+    const runReload = () => {
       try {
         const latest = reload.load();
         saved.current = latest;
@@ -46,8 +45,20 @@ export function useSaveWorkbenchProgress<T>(
         setFailed(true);
       }
     };
+    const handleReload = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== key) return;
+      runReload();
+    };
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== key) return;
+      runReload();
+    };
     window.addEventListener(WORKBENCH_PROGRESS_RELOAD_EVENT, handleReload);
-    return () => window.removeEventListener(WORKBENCH_PROGRESS_RELOAD_EVENT, handleReload);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener(WORKBENCH_PROGRESS_RELOAD_EVENT, handleReload);
+      window.removeEventListener('storage', handleStorage);
+    };
   }, [key, reload?.load, reload?.apply]);
 
   useEffect(() => {
