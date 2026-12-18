@@ -1,6 +1,5 @@
 import { useModalFocusTrap } from './ui/Modal';
 import { DialogFrame } from './ui/DialogFrame';
-import { MobileNavTrigger } from './shell/MobileNavTrigger';
 import { FlowerFormula, FlowerHandbookDetail } from './handbook/FlowerHandbookDetail';
 import { FlowerBreedBoard } from './FlowerBreedBoard';
 import { FlowerPlacementPanel, useFlowerScan } from './FlowerPlacementPanel';
@@ -1118,7 +1117,6 @@ export function FlowerWorkbenchModal({
         <>
           <header className="mp-page-header">
             <div className="mp-page-header-left">
-              <MobileNavTrigger />
               {backBanner && <span className="hidden md:inline-flex shrink-0">{backBanner}</span>}
               <div role="tablist" aria-label={t('flowerWorkbench.title')} className="mp-rail min-w-0">
                 <div className="mp-rail-scroll">

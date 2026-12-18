@@ -1,6 +1,5 @@
 import { useModalFocusTrap } from './ui/Modal';
 import { DialogFrame } from './ui/DialogFrame';
-import { MobileNavTrigger } from './shell/MobileNavTrigger';
 import { CropHandbookDetail } from './handbook/CropHandbookDetail';
 import { HandbookBack, HandbookChoice, HandbookLayoutToggle, HandbookProgressPill, HandbookSearch,
   WorkbenchNavigationBack, handbookControl, handbookSelected, type HandbookLayout, type ProgressFilter } from './handbook/HandbookUI';
@@ -387,7 +386,6 @@ export function CropWorkbenchModal({
         <>
           <header className="mp-page-header">
             <div className="mp-page-header-left">
-              <MobileNavTrigger />
               {backBanner && <span className="hidden md:inline-flex shrink-0">{backBanner}</span>}
               <div role="tablist" aria-label={t('cropWorkbench.title')} className="mp-rail min-w-0">
                 <div className="mp-rail-scroll">

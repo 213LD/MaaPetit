@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useModalFocusTrap } from './ui/Modal';
 import { DialogFrame } from './ui/DialogFrame';
-import { MobileNavTrigger } from './shell/MobileNavTrigger';
 import { ConfirmDialog } from './ConfirmDialog';
 import { CookingHandbookDetail } from './handbook/CookingHandbookDetail';
 import { HandbookBack, HandbookLayoutToggle, HandbookProgressPill, WorkbenchNavigationBack, handbookSelected, type HandbookLayout } from './handbook/HandbookUI';
@@ -646,7 +645,6 @@ export function CookingWorkbenchModal({
         <>
           <header className="mp-page-header">
             <div className="mp-page-header-left">
-              <MobileNavTrigger />
               {backBanner && <span className="hidden md:inline-flex shrink-0">{backBanner}</span>}
               <div role="tablist" aria-label={t('cookingWorkbench.title')} className="mp-rail min-w-0">
                 <div className="mp-rail-scroll">

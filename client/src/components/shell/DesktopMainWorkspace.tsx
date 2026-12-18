@@ -69,7 +69,6 @@ import type { SavedTask } from '@/types/config';
 import type { PresetItem } from '@/types/interface';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { useShell } from './ShellContext';
-import { MobileNavTrigger } from './MobileNavTrigger';
 import { MobileSheet } from './MobileSheet';
 import { SelectionIndicator } from '@/components/ui/SelectionIndicator';
 
@@ -1027,13 +1026,12 @@ export function DesktopMainWorkspace() {
 
   return (
     <div key="main-view" className="mp-motion-scope flex-1 min-h-0 flex flex-col overflow-hidden bg-bg-canvas">
-      {/* Chapter 8 Scheme A 56px Page Header (Mobile: compact 52px header with ☰ + flow picker + ⋯ + Start/Stop) */}
+      {/* Chapter 8 Scheme A 56px Page Header (Mobile: compact 52px header with flow picker + ⋯ + Start/Stop) */}
       <header className={clsx('mp-page-header', !isMobile && '!px-5')}>
         <div
           id="tab-bar-area"
           className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden"
         >
-          <MobileNavTrigger />
           {isMobile ? (
             hasFlows && activeInstance ? (
               <button

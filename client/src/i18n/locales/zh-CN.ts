@@ -2965,6 +2965,7 @@ export default {
       settings: '设置',
       expandSidebar: '展开侧边栏',
       collapseSidebar: '收起侧边栏',
+      sidebarLabel: '导航',
       newInstance: '新建自动流',
       running: '运行中',
     },

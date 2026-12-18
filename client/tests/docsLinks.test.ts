@@ -94,7 +94,7 @@ describe('in-app docs center entry points wiring', () => {
 
   it('wires global docs center entries in sidebar and About section', () => {
     const sidebar = read('../src/components/shell/DesktopSidebar.tsx');
-    expect(sidebar).toContain("data-testid={mobileRow ? 'mobile-sidebar-docs-entry' : 'sidebar-docs-entry'}");
+    expect(sidebar).toContain('data-testid="sidebar-docs-entry"');
     expect(sidebar).toContain("openDocsPage('', language)");
 
     const about = read('../src/components/settings/AboutSection.tsx');

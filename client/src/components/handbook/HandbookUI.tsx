@@ -3,7 +3,6 @@ import { ArrowLeft, Check, Grid2X2, List, Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 import { ModalPortal, useModalFocusTrap } from '../ui/Modal';
-import { MobileNavTrigger } from '../shell/MobileNavTrigger';
 import { HandbookItemIcon } from './HandbookItemIcon';
 
 export type HandbookLayout = 'grid' | 'list';
@@ -120,7 +119,6 @@ export function HandbookModal({
       <div className="flex-1 min-h-0 flex flex-col bg-bg-canvas text-text-primary overflow-hidden">
         <header className="mp-page-header">
           <div className="mp-page-header-left">
-            <MobileNavTrigger />
             {backBanner && <span className="hidden md:inline-flex shrink-0">{backBanner}</span>}
             {headerLeft ? (
               headerLeft

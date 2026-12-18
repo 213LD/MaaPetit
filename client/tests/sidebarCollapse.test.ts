@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const css = readFileSync(new URL('../src/maapetit.css', import.meta.url), 'utf8');
@@ -14,10 +16,26 @@ const statusBar = readFileSync(
   new URL('../src/components/shell/StatusBar.tsx', import.meta.url),
   'utf8',
 );
+const appShell = readFileSync(
+  new URL('../src/components/shell/DesktopAppShell.tsx', import.meta.url),
+  'utf8',
+);
 const connectPopover = readFileSync(
   new URL('../src/components/shell/ConnectPopover.tsx', import.meta.url),
   'utf8',
 );
+
+const SRC_DIR = fileURLToPath(new URL('../src/', import.meta.url));
+
+function listSourceFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return listSourceFiles(path);
+    return /\.tsx?$/.test(entry.name) ? [path] : [];
+  });
+}
+
+const LOCALE_FILES = ['zh-CN', 'en-US', 'zh-TW', 'ja-JP', 'ko-KR'] as const;
 
 describe('desktop navigation collapse', () => {
   it('defines the collapsed width and hover-revealed seam handle styles', () => {
@@ -32,46 +50,168 @@ describe('desktop navigation collapse', () => {
     );
   });
 
-  it('shares collapsed state from ShellContext with default expanded', () => {
-    expect(shell).toContain('sidebarCollapsed: boolean;');
-    expect(shell).toContain('toggleSidebarCollapsed: () => void;');
-    expect(shell).toContain('const [sidebarCollapsed, setSidebarCollapsed] = useState(false);');
-    expect(shell).toContain(
-      'const toggleSidebarCollapsed = useCallback(() => setSidebarCollapsed((prev) => !prev), []);',
+  it('animates the rail width and cross-fades the two states instead of snapping', () => {
+    expect(css).toMatch(/--mp-rail-duration:\s*240ms;/);
+    expect(css).toMatch(/\.mp-nav-rail\s*\{[^}]*transition:\s*width var\(--mp-rail-duration\) var\(--mp-ease\);/s);
+    // Expanded-only content fades out first, collapsed-only markers fade in after the rail settles.
+    expect(css).toMatch(
+      /\.mp-nav-fade\s*\{[^}]*transition:\s*opacity 160ms var\(--mp-ease\) 90ms,\s*max-width var\(--mp-rail-duration\) var\(--mp-ease\);/s,
+    );
+    expect(css).toMatch(
+      /\.mp-nav-shell\[data-nav-collapsed='true'\] \.mp-nav-fade\s*\{[^}]*max-width:\s*0;[^}]*opacity:\s*0;[^}]*transition:\s*opacity 100ms var\(--mp-ease\) 0ms,/s,
+    );
+    expect(css).toMatch(
+      /\.mp-nav-shell\[data-nav-collapsed='true'\] \.mp-nav-fade-collapsed\s*\{[^}]*opacity:\s*1;[^}]*transition:\s*opacity 120ms var\(--mp-ease\) 110ms;/s,
+    );
+    // The seam handle swaps its two direction glyphs by opacity over one grid cell.
+    expect(css).toMatch(/\.mp-nav-swap\s*\{[^}]*grid-area:\s*1 \/ 1;/s);
+    expect(css).toMatch(/\.mp-nav-swap-collapsed\s*\{[^}]*grid-area:\s*1 \/ 1;[^}]*opacity:\s*0;/s);
+    // Status bar seam block and connection pill interpolate with the rail.
+    expect(css).toMatch(
+      /\.mp-nav-seam\s*\{[^}]*transition:\s*width var\(--mp-rail-duration\) var\(--mp-ease\),/s,
+    );
+    expect(css).toMatch(
+      /\.mp-nav-shell\[data-nav-collapsed='true'\] \.mp-nav-conn\s*\{[^}]*min-width:\s*24px;/s,
     );
   });
 
-  it('renders a localized sidebar seam toggle and icon-only collapsed items', () => {
-    expect(sidebar).toMatch(/sidebarCollapsed,\s*toggleSidebarCollapsed,/);
+  it('drops the collapse motion when the app switch or the system preference turns it off', () => {
+    expect(css).toMatch(
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{\s*:is\(\.mp-nav-rail,[\s\S]*?transition:\s*none !important;/s,
+    );
+    expect(css).toMatch(
+      /html\[data-mp-motion='off'\]\s*:is\(\.mp-nav-rail,[\s\S]*?transition:\s*none !important;/s,
+    );
+    expect(css).toMatch(
+      /:is\(\.mp-nav-rail,[\s\S]*?\.mp-nav-swap,\s*\.mp-nav-swap-collapsed\)\s*\{\s*transition:\s*none !important;/s,
+    );
+  });
+
+  it('scopes the shared collapse rhythm to one shell wrapper', () => {
+    expect(appShell).toContain('sidebarCollapsed,');
+    expect(appShell).toContain('mp-nav-shell h-full min-w-0 flex flex-col min-h-0');
+    expect(appShell).toContain("data-nav-collapsed={sidebarCollapsed ? 'true' : 'false'}");
+    expect(sidebar).toContain('mp-nav-rail relative shrink-0');
+  });
+
+  it('does not change the seam handle or sidebar geometry by window width', () => {
+    expect(css).not.toContain('[data-narrow');
+    expect(css).not.toContain('[data-overlay');
+  });
+
+  it('uses the breakpoint only for automatic collapse and lets manual toggles override it', () => {
+    expect(shell).toContain("export const NAV_AUTO_COLLAPSE_QUERY = '(max-width: 1023px)';");
+    expect(shell).toContain('const autoCollapsed = useMediaQuery(NAV_AUTO_COLLAPSE_QUERY);');
+    expect(shell).toContain('const [sidebarCollapsed, setSidebarCollapsed] = useState(autoCollapsed);');
+    expect(shell).toMatch(
+      /useEffect\(\(\) => \{\s*setSidebarCollapsed\(autoCollapsed\);\s*\}, \[autoCollapsed\]\);/,
+    );
+    expect(shell).toMatch(
+      /const toggleSidebarCollapsed = useCallback\(\s*\(\) => setSidebarCollapsed\(\(prev\) => !prev\),\s*\[\],\s*\);/,
+    );
+    for (const removed of [
+      'narrowNav',
+      'sidebarExpandedOverlay',
+      'setSidebarExpandedOverlay',
+      'setManualCollapsed',
+      'NARROW_NAV_QUERY',
+    ]) {
+      expect(shell).not.toContain(removed);
+    }
+  });
+
+  it('no longer ships the mobile drawer state or the hamburger trigger', () => {
+    for (const removed of ['mobileDrawerOpen', 'setMobileDrawerOpen', 'toggleMobileDrawer']) {
+      expect(shell).not.toContain(removed);
+    }
+    expect(sidebar).not.toContain('createPortal');
+    expect(sidebar).not.toContain('mobile-nav-drawer');
+    expect(sidebar).not.toContain('mobile-sidebar-autoflow-entry');
+
+    const triggerPath = join(SRC_DIR, 'components/shell/MobileNavTrigger.tsx');
+    expect(existsSync(triggerPath)).toBe(false);
+
+    const offenders = listSourceFiles(SRC_DIR)
+      .filter((file) => readFileSync(file, 'utf8').includes('MobileNavTrigger'))
+      .map((file) => relative(SRC_DIR, file));
+    expect(offenders).toEqual([]);
+  });
+
+  it('keeps one inline sidebar with no narrow-window overlay panel', () => {
     expect(sidebar).toContain('id="desktop-sidebar"');
+    expect(sidebar).toContain("data-collapsed={collapsed ? 'true' : 'false'}");
     expect(sidebar).toContain("? 'w-[var(--mp-sidebar-collapsed-width)]'");
     expect(sidebar).toContain(": 'w-[var(--mp-sidebar-width)]'");
+    expect(sidebar).toContain('const collapsed = sidebarCollapsed;');
+    for (const removed of [
+      'data-narrow',
+      'data-overlay',
+      'useModalFocusTrap',
+      'fixed inset-0 z-0 bg-black/25',
+      'absolute inset-y-0 left-0 z-10 w-[var(--mp-sidebar-width)]',
+      'role={overlayOpen ?',
+    ]) {
+      expect(sidebar).not.toContain(removed);
+    }
+  });
+
+  it('keeps the seam toggle and localizes both of its directions', () => {
+    expect(sidebar).toContain('const {');
+    expect(sidebar).toMatch(/navigateRootPage,\s*sidebarCollapsed,\s*toggleSidebarCollapsed,/);
     expect(sidebar).toContain('<div className="mp-sidebar-toggle-zone">');
     expect(sidebar).toContain('data-testid="sidebar-collapse-toggle"');
     expect(sidebar).toContain("t('redesign.nav.expandSidebar', '展开侧边栏')");
     expect(sidebar).toContain("t('redesign.nav.collapseSidebar', '收起侧边栏')");
-    expect(sidebar).toContain('aria-expanded={!sidebarCollapsed}');
+    expect(sidebar).toContain('aria-expanded={!collapsed}');
     expect(sidebar).toContain('aria-controls="desktop-sidebar"');
-    expect(sidebar).toContain('<PanelLeftClose className="w-3.5 h-3.5" />');
-    expect(sidebar).toContain('<PanelLeftOpen className="w-3.5 h-3.5" />');
+    // Both glyphs stay mounted and cross-fade, so the handle never reflows mid-animation.
+    expect(sidebar).toContain('<PanelLeftClose className="mp-nav-swap w-3.5 h-3.5" aria-hidden="true" />');
+    expect(sidebar).toContain(
+      '<PanelLeftOpen className="mp-nav-swap-collapsed w-3.5 h-3.5" aria-hidden="true" />',
+    );
+  });
+
+  it('asks the navigation indicator to visit entries in their rendered order', () => {
+    expect(sidebar).toMatch(
+      /<SelectionIndicator\s+containerRef={asideRef}\s+activeKey={currentPage}\s+variant="nav"\s+traverseOrdered\s+\/>/s,
+    );
+  });
+
+  it('renders every entry through the one shared rail row instead of per-state utility swaps', () => {
+    expect(sidebar).toContain("const RAIL_ROW = 'mp-nav-row';");
+    expect(sidebar).toContain("const RAIL_ICON = 'w-[18px] h-[18px] shrink-0';");
+    expect(sidebar).toContain("const RAIL_GLYPH = 'w-[17px] h-[17px] shrink-0';");
+    expect(sidebar).toContain("const RAIL_LABEL = 'mp-nav-fade flex-1 min-w-0 truncate';");
     expect(sidebar).toContain('title={collapsed ? label : undefined}');
-    expect(sidebar).toContain(
-      "<span className={collapsed ? 'sr-only' : 'flex-1 min-w-0 truncate'}>{label}</span>",
+    expect(sidebar).toContain('<span className={RAIL_LABEL}>{label}</span>');
+    expect(sidebar).toContain("<span className={RAIL_LABEL}>{t('settings.title', '设置')}</span>");
+    expect(sidebar).toContain("<NavGroupHeading label={t('redesign.nav.planning', '规划')} />");
+    // Expanded and collapsed states now share one row layout, so the label never enters/leaves the DOM.
+    expect(sidebar).not.toContain("'sr-only' : 'flex-1 min-w-0 truncate'");
+    expect(sidebar).not.toContain("collapsed ? RAIL_ROW");
+    expect(sidebar).not.toContain("'w-4 h-4 shrink-0'");
+    expect(css).toMatch(/\.mp-nav-row\s*\{[^}]*height:\s*2rem;[^}]*padding-inline:\s*7px;[^}]*gap:\s*8px;/s);
+    expect(css).toMatch(
+      /\.mp-nav-shell\[data-nav-collapsed='true'\] \.mp-nav-row\s*\{[^}]*padding-inline:\s*7px 0;[^}]*gap:\s*0;/s,
     );
-    expect(sidebar).toContain(
-      "<NavGroupHeading label={t('redesign.nav.planning', '规划')} collapsed={collapsed} />",
+    // The pinned 自动流 entry keeps its taller expanded row and interpolates down to 32px.
+    expect(sidebar).toContain('mp-nav-row mp-nav-row-primary');
+    expect(css).toMatch(/\.mp-nav-row-primary\s*\{[^}]*height:\s*2\.25rem;/s);
+    expect(css).toMatch(
+      /\.mp-nav-shell\[data-nav-collapsed='true'\] \.mp-nav-row-primary\s*\{[^}]*height:\s*2rem;/s,
     );
-    expect(sidebar).toContain("collapsed ? 'relative justify-center px-0' : 'gap-2 px-2'");
+    // Both running-states stay mounted and cross-fade rather than swapping JSX branches.
     expect(sidebar).toContain(
-      'className="absolute right-1 top-1 w-1.5 h-1.5 rounded-full bg-accent task-running-indicator"',
+      'mp-nav-fade-collapsed absolute right-1 top-1 w-1.5 h-1.5 rounded-full bg-accent task-running-indicator',
     );
-    expect(sidebar).toContain('{navContent(false, sidebarCollapsed)}');
-    expect(sidebar).toContain('{navContent(true)}');
+    expect(sidebar).toContain('mp-nav-fade mp-nav-fade-badge');
+    expect(css).toMatch(/\.mp-nav-fade-badge\s*\{\s*--mp-nav-fade-open:\s*96px;/s);
   });
 
   it('turns collapsed group headings into a centered hairline instead of removing them', () => {
-    expect(sidebar).toContain('function NavGroupHeading({ label, collapsed }');
-    expect(sidebar).toContain('<div className="h-5 flex items-center justify-center" aria-hidden="true">');
+    expect(sidebar).toContain('function NavGroupHeading({ label }: { label: string })');
+    expect(sidebar).toContain('className="mp-nav-fade absolute inset-y-0 left-2 right-0 flex items-center');
+    expect(sidebar).toContain('mp-nav-fade-collapsed absolute inset-0 flex items-center justify-center');
     expect(sidebar).toContain('<span className="mp-nav-group-rule" />');
     expect(sidebar).not.toContain('{!collapsed && (');
     expect(css).toMatch(
@@ -86,24 +226,46 @@ describe('desktop navigation collapse', () => {
     expect(css).not.toMatch(/\.mp-sidebar-toggle\s*\{[^}]*background:\s*var\(--mp-btn-bg\);/s);
   });
 
-  it('keeps StatusBar trigger behavior while showing only the state dot when collapsed', () => {
-    expect(statusBar).toMatch(
-      /'w-\[var\(--mp-sidebar-collapsed-width\)\] justify-center px-0'\s*:\s*'w-\[var\(--mp-sidebar-width\)\] justify-start px-3'/,
-    );
+  it('keeps StatusBar trigger behavior while collapsing the connection pill to its state dot', () => {
+    expect(statusBar).toMatch(/'w-\[var\(--mp-sidebar-collapsed-width\)\]'\s*:\s*'w-\[var\(--mp-sidebar-width\)\]'/);
     expect(statusBar).toContain('id="connection-panel"');
     expect(statusBar).toContain('data-connect-trigger="true"');
     expect(statusBar).toContain('onClick={(e) => toggleConnectPopover(e.currentTarget)}');
     expect(statusBar).toContain('connectionPill.className');
     expect(statusBar).toContain('connectionPill.dotClassName');
-    expect(statusBar).toContain("sidebarCollapsed && '!w-6 !px-0 !gap-0 justify-center'");
-    expect(statusBar).toContain(
-      '{!sidebarCollapsed && <span className="truncate">{connectionPill.label}</span>}',
-    );
+    // The label and chevron stay mounted and fold in with the seam instead of unmounting.
+    expect(statusBar).toContain('mp-nav-rail mp-nav-seam');
+    expect(statusBar).toContain("className={clsx('mp-conn-pill mp-nav-conn', connectionPill.className)}");
+    expect(statusBar).toContain('mp-nav-fade mp-nav-fade-conn');
+    expect(statusBar).toContain('<span className="min-w-0 truncate">{connectionPill.label}</span>');
+    expect(statusBar).not.toContain('!sidebarCollapsed &&');
     expect(statusBar).toContain('aria-label={sidebarCollapsed ? connectionPill.label : undefined}');
+  });
+
+  it('keeps the daily-reset readout on the narrow status bar now that the drawer is gone', () => {
+    // The removed mobile drawer was the only <768px readout; assert the narrow status bar carries it.
+    const mobileBranch = statusBar.slice(
+      statusBar.indexOf('if (isMobile) {'),
+      statusBar.indexOf('return (\n    <footer className="h-8'),
+    );
+    expect(mobileBranch).toContain("t('redesign.status.dailyReset', { time: resetCountdown })");
+    expect(mobileBranch).toContain("'mp-conn-pill min-w-0 mr-auto !h-7'");
+    expect(mobileBranch).not.toContain("'mp-conn-pill min-w-0 flex-1 !h-7'");
+    expect(mobileBranch).toContain('<IntegrityBadge compact />');
   });
 
   it('repositions the open connection popover when the sidebar width changes', () => {
     expect(connectPopover).toMatch(/connectAnchorRef,[\s\S]*sidebarCollapsed,/);
     expect(connectPopover).toMatch(/setConnectionSlotEl,\s*sidebarCollapsed,\s*\]\);/);
+  });
+
+  it('drops the hamburger label from every shipped dictionary', () => {
+    for (const locale of LOCALE_FILES) {
+      const source = readFileSync(
+        new URL(`../src/i18n/locales/${locale}.ts`, import.meta.url),
+        'utf8',
+      );
+      expect(source, locale).not.toContain('openMenu');
+    }
   });
 });

@@ -27,7 +27,6 @@ import { useAppStore } from '@/stores/appStore';
 import { petitServerDayKey } from '@/stores/accountStateStore';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { useOptionalShell } from '@/components/shell/ShellContext';
-import { MobileNavTrigger } from '@/components/shell/MobileNavTrigger';
 import { MobileSheet } from '@/components/shell/MobileSheet';
 import { useExplorationStore } from '@/services/explorationService';
 import { isTauri } from '@/utils/paths';
@@ -662,7 +661,6 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
       {/* Chapter 8 Unified 56px Page Header (Mobile: compact 52px header + subbar for account/date controls) */}
       <header className="mp-page-header">
         <div className="mp-page-header-left">
-          <MobileNavTrigger />
           {!isDesktopShell && (
             <button
               type="button"

@@ -13,7 +13,6 @@ import {
 } from 'lucide-react';
 import { maskUid } from '@/utils/photoAlbum';
 import type { PhotoAlbumAccount } from '@/services/photoAlbumService';
-import { MobileNavTrigger } from '@/components/shell/MobileNavTrigger';
 import { SelectDropdown } from '@/components/ui/SelectDropdown';
 
 export interface PhotoAlbumHeaderProps {
@@ -65,7 +64,6 @@ export function PhotoAlbumHeader({
   return (
     <header className="mp-page-header">
       <div className="mp-page-header-left overflow-hidden">
-        <MobileNavTrigger />
         <h1 className="mp-page-title truncate">{t('photoAlbum.title')}</h1>
         <span
           className="hidden xl:inline-flex items-center gap-1 rounded-full border border-[var(--mp-selected-border)] bg-[var(--mp-accent-soft)] px-2 h-5 text-[11px] font-medium text-accent shrink-0"

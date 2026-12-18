@@ -7,7 +7,6 @@ import {
 import clsx from 'clsx';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { useOptionalShell } from '@/components/shell/ShellContext';
-import { MobileNavTrigger } from '@/components/shell/MobileNavTrigger';
 
 import { useAppStore } from '@/stores/appStore';
 import { useShallow } from 'zustand/react/shallow';
@@ -275,6 +274,10 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
     return items;
   }, [projectInterface?.mirrorchyan_rid, projectInterface?.github, settingsSections.length, tauriRuntime]);
 
+  const settingsNavLayoutKey = `${language}|${tocItems
+    .map((item) => `${item.id}:${t(item.labelKey)}`)
+    .join('|')}`;
+
   // 当前选中的单分组（左侧点击直接切换右侧渲染分组）
   const [failure, setFailure] = useState<FailureFeedback>();
   const [activeSection, setActiveSection] = useState('appearance');
@@ -325,7 +328,6 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
       {/* 顶部导航 */}
       <header className="mp-page-header">
         <div className="mp-page-header-left">
-          <MobileNavTrigger />
           {!isDesktopShell && (
             <button
               onClick={onClose ?? (() => setCurrentPage('main'))}
@@ -347,7 +349,7 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
         </div>
       </header>
 
-      {/* 移动端：顶部横向可滚动分组条（把 ☰ 唯一留给全局壳层，彻底消除双汉堡） */}
+      {/* 移动端：顶部横向可滚动分组条 */}
       {isMobile && (
         <nav
           aria-label={t('settings.title')}
@@ -380,7 +382,13 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
             aria-label={t('settings.title')}
             className="relative w-[184px] flex-shrink-0 bg-bg-canvas border-r border-border p-3 space-y-0.5 overflow-y-auto"
           >
-            <SelectionIndicator containerRef={settingsNavRef} activeKey={effectiveSection} variant="nav" />
+            <SelectionIndicator
+              containerRef={settingsNavRef}
+              activeKey={effectiveSection}
+              variant="nav"
+              layoutKey={settingsNavLayoutKey}
+              traverseOrdered
+            />
             {tocItems.map((item) => {
               const isActive = effectiveSection === item.id;
               return (

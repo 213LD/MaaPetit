@@ -2992,6 +2992,7 @@ export default {
       settings: '設定',
       expandSidebar: 'サイドバーを展開',
       collapseSidebar: 'サイドバーを折りたたむ',
+      sidebarLabel: 'ナビゲーション',
       newInstance: '新規フロー',
       running: '実行中',
     },

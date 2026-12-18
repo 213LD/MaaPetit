@@ -54,6 +54,7 @@
   /* Responsive desktop shell dimensions (Chapter 8 Scheme 1 / Scheme A) */
   --mp-sidebar-width: 180px;
   --mp-sidebar-collapsed-width: 56px;
+  --mp-rail-duration: 240ms;
   --mp-queue-width: 320px;
   --mp-log-height: 256px;
 }
@@ -1061,6 +1062,137 @@ html.dark .mp-conn-pill-connecting {
   height: 1px;
   border-radius: 1px;
   background: var(--color-border-strong);
+}
+
+/* 导航栏收起/展开过渡：导轨宽度与接缝块按同一曲线插值，展开态内容与收起态标记
+   反向交错淡入淡出，避免两种标记同时出现在画面上。作用域由外层 mp-nav-shell 上的
+   data-nav-collapsed 提供，导航栏与状态栏因此共用同一套节奏。
+   这些规则全部写在 @layer components 里，调用方不要再叠加 px-* / gap-* / transition-*
+   等 utilities，否则同名的 transition 简写会把这里的插值覆盖掉。 */
+.mp-nav-rail {
+  transition: width var(--mp-rail-duration) var(--mp-ease);
+}
+
+/* 导航入口行：两种状态共用同一左侧内边距与行高，收起时只把右侧内边距与图标间距收到 0。
+   7px 让 18px 图标在 56px 图标栏（12px 内边距 + 行内边距）里恰好居中，而左内边距全程不变，
+   于是整个收起过程中图标一动不动，看起来是导轨右边界向图标滑过来。 */
+.mp-nav-row {
+  height: 2rem;
+  overflow: hidden;
+  padding-inline: 7px;
+  gap: 8px;
+  transition:
+    height var(--mp-rail-duration) var(--mp-ease),
+    padding-inline var(--mp-rail-duration) var(--mp-ease),
+    gap var(--mp-rail-duration) var(--mp-ease),
+    background-color 120ms var(--mp-ease),
+    color 120ms var(--mp-ease);
+}
+.mp-nav-shell[data-nav-collapsed='true'] .mp-nav-row {
+  padding-inline: 7px 0;
+  gap: 0;
+}
+
+/* 固定的「自动流」入口展开时高 36px，收起时回到与其它入口一致的 32px 方格。 */
+.mp-nav-row-primary {
+  height: 2.25rem;
+}
+.mp-nav-shell[data-nav-collapsed='true'] .mp-nav-row-primary {
+  height: 2rem;
+}
+
+/* 展开态可见的内容（入口名称、分组标题、运行徽标、连接信息）：收起时先快速隐形，
+   导轨继续滑到 56px；展开时等导轨拉开后再淡入。 */
+.mp-nav-fade {
+  max-width: var(--mp-nav-fade-open, 160px);
+  overflow: hidden;
+  transition:
+    opacity 160ms var(--mp-ease) 90ms,
+    max-width var(--mp-rail-duration) var(--mp-ease);
+}
+.mp-nav-shell[data-nav-collapsed='true'] .mp-nav-fade {
+  max-width: 0;
+  opacity: 0;
+  transition:
+    opacity 100ms var(--mp-ease) 0ms,
+    max-width var(--mp-rail-duration) var(--mp-ease);
+}
+
+/* 收起态才出现的标记（分组细线、运行圆点、展开图标）：与文字反向交错。 */
+.mp-nav-fade-collapsed {
+  opacity: 0;
+  transition: opacity 90ms var(--mp-ease) 0ms;
+}
+.mp-nav-shell[data-nav-collapsed='true'] .mp-nav-fade-collapsed {
+  opacity: 1;
+  transition: opacity 120ms var(--mp-ease) 110ms;
+}
+
+.mp-nav-fade-badge {
+  --mp-nav-fade-open: 96px;
+}
+.mp-nav-fade-conn {
+  --mp-nav-fade-open: 156px;
+}
+
+/* 接缝按钮的两个方向图标叠放在同一位置，只做透明度交叉，按钮尺寸不随状态变化。 */
+.mp-nav-swap {
+  grid-area: 1 / 1;
+  opacity: 1;
+  transition: opacity 160ms var(--mp-ease) 90ms;
+}
+.mp-nav-shell[data-nav-collapsed='true'] .mp-nav-swap {
+  opacity: 0;
+  transition: opacity 100ms var(--mp-ease) 0ms;
+}
+.mp-nav-swap-collapsed {
+  grid-area: 1 / 1;
+  opacity: 0;
+  transition: opacity 90ms var(--mp-ease) 0ms;
+}
+.mp-nav-shell[data-nav-collapsed='true'] .mp-nav-swap-collapsed {
+  opacity: 1;
+  transition: opacity 120ms var(--mp-ease) 110ms;
+}
+
+/* 状态栏接缝块：宽度沿用 .mp-nav-rail 的插值；左右内边距同时从 12px 收到 16px，
+   于是 56px 收起宽度里剩下的 24px 正好容纳 24px 圆点胶囊并居中。 */
+.mp-nav-seam {
+  padding-inline: 12px;
+  transition:
+    width var(--mp-rail-duration) var(--mp-ease),
+    padding-inline var(--mp-rail-duration) var(--mp-ease);
+}
+.mp-nav-shell[data-nav-collapsed='true'] .mp-nav-seam {
+  padding-inline: 16px;
+}
+.mp-nav-conn {
+  min-width: 0;
+  padding-inline: 8px;
+  gap: 6px;
+  justify-content: center;
+  transition:
+    min-width var(--mp-rail-duration) var(--mp-ease),
+    padding-inline 160ms var(--mp-ease),
+    gap 160ms var(--mp-ease),
+    background-color 120ms var(--mp-ease),
+    border-color 120ms var(--mp-ease);
+}
+.mp-nav-shell[data-nav-collapsed='true'] .mp-nav-conn {
+  min-width: 24px;
+  padding-inline: 0;
+  gap: 0;
+}
+
+/* 关闭「界面轻动效」或系统要求减少动态效果时，收起/展开恢复为瞬间切换（含延迟）。 */
+@media (prefers-reduced-motion: reduce) {
+  :is(.mp-nav-rail, .mp-nav-row, .mp-nav-row-primary, .mp-nav-fade, .mp-nav-fade-collapsed, .mp-nav-seam, .mp-nav-conn, .mp-nav-swap, .mp-nav-swap-collapsed) {
+    transition: none !important;
+  }
+}
+html[data-mp-motion='off']
+  :is(.mp-nav-rail, .mp-nav-row, .mp-nav-row-primary, .mp-nav-fade, .mp-nav-fade-collapsed, .mp-nav-seam, .mp-nav-conn, .mp-nav-swap, .mp-nav-swap-collapsed) {
+  transition: none !important;
 }
 
 /* Desktop navigation seam collapse handle (hover/focus reveal, no scrollbar overlap) */

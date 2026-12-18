@@ -8,7 +8,6 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
-import { MobileNavTrigger } from '@/components/shell/MobileNavTrigger';
 import { usePhotoAlbum } from './photoAlbum/usePhotoAlbum';
 import { PhotoAlbumHeader } from './photoAlbum/PhotoAlbumHeader';
 import { PhotoAlbumToolbar } from './photoAlbum/PhotoAlbumToolbar';
@@ -30,7 +29,6 @@ export function PhotoAlbumPage({ open }: PhotoAlbumPageProps) {
       <section className="flex-1 min-h-0 flex flex-col bg-bg-canvas text-text-primary overflow-hidden">
         <header className="mp-page-header">
           <div className="mp-page-header-left">
-            <MobileNavTrigger />
             <h1 className="mp-page-title">{t('photoAlbum.title')}</h1>
           </div>
         </header>

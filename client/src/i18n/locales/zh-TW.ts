@@ -2950,6 +2950,7 @@ export default {
       settings: '設定',
       expandSidebar: '展開側邊欄',
       collapseSidebar: '收起側邊欄',
+      sidebarLabel: '導覽',
       newInstance: '新增自動流',
       running: '執行中',
     },

@@ -2980,6 +2980,7 @@ export default {
       settings: '설정',
       expandSidebar: '사이드바 펼치기',
       collapseSidebar: '사이드바 접기',
+      sidebarLabel: '탐색',
       newInstance: '새 흐름',
       running: '실행 중',
     },
