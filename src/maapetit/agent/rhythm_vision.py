@@ -85,6 +85,17 @@ RETRIG_MIN_PROMINENCE = 3.2
 # (e.g. smooth A->A or D->D same-key repeats whose peak motion hovers around 9.5..10.0).
 RETRIG_SOFT_MOTION = 8.5
 RETRIG_SOFT_PROMINENCE = 2.8
+DUPLICATE_FRAME_DIFF_MAX = 0.5
+RETRIG_LOCAL_ARM_MOTION = 23.0
+RETRIG_LOCAL_SPIKE_MOTION = 25.0
+RETRIG_LOCAL_MIN_PROMINENCE = 7.0
+RETRIG_LOCAL_SOFT_MOTION = 23.0
+RETRIG_LOCAL_SOFT_PROMINENCE = 5.5
+RETRIG_LOCAL_SNAP_MOTION = 38.0
+RETRIG_LOCAL_SNAP_PROMINENCE = 15.0
+RETRIG_LOCAL_ADAPTIVE_ONSET = 38.0
+RETRIG_LOCAL_ADAPTIVE_CAP = 29.0
+RETRIG_LOCAL_STRONG_ONSET = 34.0
 
 # Minimum peak confidence across a contiguous pose run to reject low-confidence IDLE sway flickers.
 POSE_RUN_MIN_PEAK_SCORE = 0.68
@@ -101,6 +112,12 @@ RHYTHM_KEY_HOLD_SEC = 0.022
 
 # Never start a blocking screencap within this window before a scheduled PLAY note.
 PLAY_CAPTURE_LOCKOUT_SEC = 0.095
+
+# Round-1 slow-song opening calibration: on slow tracks (bar >= 2.20s), the "3-2-1"
+# countdown's final "1" occupies Beat 0..0.5, so LISTEN banner appears 1/8 bar late (~7/8 bar).
+INITIAL_BAR_CALIB_MIN_SEC = 2.20
+INITIAL_BAR_CALIB_MAX_EST_SEC = 3.55
+INITIAL_BAR_CALIB_ONSET_LAG_SEC = 0.030
 
 VK_MAP: dict[str, int] = {
     "A": ord("A"),
@@ -121,6 +138,10 @@ class HostSample:
     score: float
     motion: float
     margin: float = 0.0
+    primary_score: float | None = None
+    local_motion: float | None = None
+    is_duplicate: bool = False
+    motion_valid: bool = True
 
 
 @dataclass(frozen=True)
@@ -185,12 +206,15 @@ class RhythmVision:
         self._banner_scale = 1.0
         self._scaled_banners = (self._listen_tpl, self._play_tpl)
         self._host_tpls: dict[str, list[Frame]] = {}
+        self._primary_tpls: dict[str, Frame] = {}
         for pose, names in self._HOST_FILES.items():
             loaded: list[Frame] = []
             for name in names:
                 tpl = _load_bgr_template(image_root / name)
                 if tpl is not None:
                     loaded.append(tpl)
+                    if name == names[0]:
+                        self._primary_tpls[pose] = tpl
             if loaded:
                 self._host_tpls[pose] = loaded
 
@@ -301,16 +325,24 @@ class RhythmVision:
 
     def classify_host_crop_detail(self, crop: Frame) -> tuple[str, float, float]:
         """Search the padded host crop and return `(pose, best_score, margin)`."""
+        return self.classify_host_crop_full(crop)[:3]
+
+    def classify_host_crop_full(self, crop: Frame) -> tuple[str, float, float, float]:
+        """Also return the score of the pose's primary template."""
         best_pose = "IDLE"
         best_score = -1.0
         second_score = -1.0
+        primary_scores: dict[str, float] = {}
         for pose, tpls in self._host_tpls.items():
             pose_best = -1.0
+            primary_tpl = self._primary_tpls.get(pose)
             for tpl in tpls:
                 scores = cv2.matchTemplate(crop, tpl, cv2.TM_CCOEFF_NORMED)
                 val = float(cv2.minMaxLoc(scores)[1])
                 if np.isfinite(val) and val > pose_best:
                     pose_best = val
+                if tpl is primary_tpl:
+                    primary_scores[pose] = val
             if pose_best > best_score:
                 second_score = best_score
                 best_score = pose_best
@@ -319,8 +351,186 @@ class RhythmVision:
                 second_score = pose_best
         margin = max(0.0, best_score - second_score) if second_score > -1.0 else max(0.0, best_score)
         if best_score < HOST_MIN_CONFIDENCE:
-            return ("IDLE", best_score, 0.0)
-        return (best_pose, best_score, margin)
+            return ("IDLE", best_score, 0.0, primary_scores.get("IDLE", best_score))
+        return (best_pose, best_score, margin, primary_scores.get(best_pose, best_score))
+
+
+@dataclass(frozen=True)
+class _RetrigProfile:
+    t_play: float
+    use_local: bool
+    med_dt: float
+    idle_guard_win: float
+    rebound_win: float
+    min_retrig_gap: float
+    snap_thr: float
+    snap_prom_thr: float
+    soft_dip_thr: float
+    soft_recovery_thr: float
+    soft_max_score_thr: float
+    strong_onset_thr: float
+
+
+def _evaluate_retrigger(
+    tail_samples: list[HostSample],
+    start_idx: int,
+    *,
+    pose: str,
+    sample: HostSample,
+    p_score: float,
+    mot: float,
+    valley_motion: float,
+    pre_peak: float,
+    pre_trough: float,
+    pre_trough_t: float,
+    has_recent_trough: bool,
+    cur_trough_score: float,
+    hard_motion_hit: bool,
+    soft_dip_hit: bool,
+    last_note_t: float,
+    has_notes: bool,
+    cfg: _RetrigProfile,
+) -> tuple[float, float, float] | None:
+    """Verify a gated same-pose retrigger impulse and return `(event_t, peak_mot, rebound_peak_t)`."""
+    # Causal post-impulse check:
+    # 1. Must NOT drop into IDLE during the immediate post-impulse window (rejects exit-to-idle).
+    # 2. Scan the contiguous same-pose run up to `rebound_win` so smooth A->A / D->D
+    #    retriggers (~0.18-0.25s rebound) are verified without bleeding into a subsequent
+    #    different pose (e.g. A->A->D).
+    near_samples = [
+        tail_samples[m]
+        for m in range(start_idx + 1, len(tail_samples))
+        if sample.t < tail_samples[m].t <= sample.t + cfg.idle_guard_win
+    ]
+    if not near_samples or any(fs.pose == "IDLE" for fs in near_samples):
+        return None
+
+    same_future: list[HostSample] = []
+    for m in range(start_idx + 1, len(tail_samples)):
+        wm = tail_samples[m]
+        if wm.t <= sample.t:
+            continue
+        if wm.t > sample.t + cfg.rebound_win:
+            break
+        if wm.pose != pose:
+            break
+        if not wm.is_duplicate:
+            same_future.append(wm)
+    if not same_future:
+        return None
+
+    trough_score = cur_trough_score
+    trough_t = pre_trough_t if (has_recent_trough and pre_trough < p_score) else sample.t
+    best_recovery_gain = max(0.0, p_score - trough_score)
+    rebound_peak_t = sample.t
+    max_mot = mot
+    fall_samples: list[tuple[float, float]] = [(sample.t, mot)]
+    rise_samples: list[tuple[float, float]] = [] if trough_t > sample.t else [(sample.t, mot)]
+    rising_after_trough = 0
+    prev_after = trough_score
+    for fs in same_future:
+        fs_p = fs.primary_score if fs.primary_score is not None else fs.score
+        fs_mot = fs.local_motion if cfg.use_local and fs.local_motion is not None else fs.motion
+        if fs_p < trough_score - 0.002:
+            # Only treat an immediate wind-up frame (within `idle_guard_win`) as
+            # part of THIS impulse's trough; a deeper dip further ahead belongs to
+            # a separate upcoming retrigger, so stop scanning before stealing it.
+            if fs.t <= sample.t + cfg.idle_guard_win:
+                trough_score = fs_p
+                trough_t = fs.t
+                best_recovery_gain = 0.0
+                rebound_peak_t = fs.t
+                if fs.motion_valid:
+                    fall_samples.append((fs.t, fs_mot))
+                rise_samples.clear()
+                rising_after_trough = 0
+                prev_after = trough_score
+            else:
+                break
+        else:
+            if fs_p > prev_after:
+                rising_after_trough += 1
+            prev_after = fs_p
+            if fs.motion_valid:
+                rise_samples.append((fs.t, fs_mot))
+            gain = fs_p - trough_score
+            if gain > best_recovery_gain:
+                best_recovery_gain = gain
+                rebound_peak_t = fs.t
+            if fs.motion_valid and fs_p >= p_score:
+                max_mot = max(max_mot, fs_mot)
+
+    max_same_score = max(p_score, trough_score + best_recovery_gain)
+    dip_from_peak = max(0.0, pre_peak - trough_score)
+    rise_win = [(t_, m_) for t_, m_ in rise_samples if t_ <= rebound_peak_t + 0.01]
+    fall_t, fall_m = max(fall_samples, key=lambda x: x[1]) if fall_samples else (sample.t, mot)
+    rise_t, rise_m = max(rise_win, key=lambda x: x[1]) if rise_win else (trough_t, 0.0)
+    early_decay = soft_dip_hit and (trough_t - sample.t) > 0.045
+    end_of_bar = (cfg.t_play - sample.t) <= 0.26
+
+    if hard_motion_hit:
+        first_sf = same_future[0]
+        first_sf_p = first_sf.primary_score if first_sf.primary_score is not None else first_sf.score
+        rebounded = (
+            (dip_from_peak >= 0.075 and best_recovery_gain >= 0.055)
+            or (
+                dip_from_peak >= 0.105
+                and best_recovery_gain >= 0.042
+                and rising_after_trough >= 3
+            )
+        )
+        if not rebounded and end_of_bar and cfg.use_local:
+            rebounded = (
+                max(fall_m, rise_m) >= cfg.strong_onset_thr
+                and dip_from_peak >= 0.14
+                and best_recovery_gain >= 0.035
+                and rising_after_trough >= 2
+            )
+        strong_snap = (
+            pre_peak >= 0.85
+            and dip_from_peak >= 0.02
+            and max_mot >= cfg.snap_thr
+            and (max_mot - valley_motion) >= cfg.snap_prom_thr
+            and max_same_score >= 0.78
+            and (best_recovery_gain >= 0.035 or max_same_score >= (p_score + 0.02))
+            and first_sf_p >= (p_score - 0.015)
+        )
+    else:
+        # Softer motion trigger requires an unmistakable deep V-dip and full rebound.
+        rebounded = (
+            not early_decay
+            and dip_from_peak >= cfg.soft_dip_thr
+            and best_recovery_gain >= cfg.soft_recovery_thr
+            and max_same_score >= cfg.soft_max_score_thr
+        )
+        strong_snap = False
+
+    enough_evidence = (
+        len(same_future) >= 2
+        or (cfg.med_dt >= 0.034 and (rebounded or strong_snap))
+    )
+    if not (enough_evidence and (rebounded or strong_snap)):
+        return None
+
+    # Anchor RETRIG on the dominant motion impulse around the V-trough:
+    # snap-up exit for W/D, or onset reset frame for A-style impulses.
+    if rebounded and cfg.use_local:
+        if rise_m > fall_m * 0.92 and rise_m >= 24.0:
+            cands = [t_ for t_, m_ in rise_win if m_ >= max(24.0, rise_m * 0.78)]
+            event_t = cands[0] if cands else rise_t
+        elif fall_m >= 25.0 and trough_t > sample.t:
+            cands = [t_ for t_, m_ in fall_samples if m_ >= max(25.0, fall_m * 0.85)]
+            event_t = cands[0] if cands else fall_t
+        else:
+            event_t = max(sample.t, trough_t)
+    elif rebounded:
+        event_t = max(sample.t, trough_t)
+    else:
+        event_t = sample.t
+
+    if has_notes and (event_t - last_note_t) < cfg.min_retrig_gap:
+        return None
+    return (event_t, max(max_mot, fall_m, rise_m), rebound_peak_t)
 
 
 def parse_listen_notes(
@@ -343,15 +553,33 @@ def parse_listen_notes(
     min_retrig_gap = max(0.100, min(0.155, bar_dur * 0.070))
     confirm_win = max(0.068, min(0.115, bar_dur * 0.052))
     # Same-key A/D repeats can take ~0.18-0.25s to rebound from wind-up trough back to full pose.
-    rebound_win = max(confirm_win, min(0.28, bar_dur * 0.13))
+    rebound_win = max(confirm_win, min(0.30, bar_dur * 0.14))
     idle_guard_win = min(confirm_win, 0.078)
 
-    window = [
+    tail_samples = [
         s for s in samples
-        if (t_listen + start_skip) <= s.t <= (t_play - end_margin)
+        if (t_listen + start_skip) <= s.t <= t_play
+    ]
+    window = [
+        s for s in tail_samples
+        if s.t <= (t_play - end_margin)
     ]
     if len(window) < 2:
         return []
+    use_local = any(s.local_motion is not None for s in window)
+    arm_thr = RETRIG_LOCAL_ARM_MOTION if use_local else RETRIG_ARM_MOTION
+    spike_thr = RETRIG_LOCAL_SPIKE_MOTION if use_local else RETRIG_SPIKE_MOTION
+    prom_thr = RETRIG_LOCAL_MIN_PROMINENCE if use_local else RETRIG_MIN_PROMINENCE
+    soft_thr = RETRIG_LOCAL_SOFT_MOTION if use_local else RETRIG_SOFT_MOTION
+    soft_prom_thr = RETRIG_LOCAL_SOFT_PROMINENCE if use_local else RETRIG_SOFT_PROMINENCE
+    snap_thr = RETRIG_LOCAL_SNAP_MOTION if use_local else 13.0
+    snap_prom_thr = RETRIG_LOCAL_SNAP_PROMINENCE if use_local else 5.2
+    adaptive_onset = RETRIG_LOCAL_ADAPTIVE_ONSET if use_local else 11.0
+    adaptive_cap = RETRIG_LOCAL_ADAPTIVE_CAP if use_local else 10.2
+    soft_dip_thr = 0.08 if use_local else 0.10
+    soft_recovery_thr = 0.08 if use_local else 0.095
+    soft_max_score_thr = 0.91 if use_local else 0.86
+    strong_onset_thr = RETRIG_LOCAL_STRONG_ONSET if use_local else 13.0
 
     # Estimate median inter-frame dt to distinguish 50-60 FPS vs slower ~22-28 FPS machines.
     dts = sorted(
@@ -360,6 +588,20 @@ def parse_listen_notes(
         if 0.004 <= (window[k].t - window[k - 1].t) <= 0.20
     )
     med_dt = dts[len(dts) // 2] if dts else 0.033
+    retrig_cfg = _RetrigProfile(
+        t_play=t_play,
+        use_local=use_local,
+        med_dt=med_dt,
+        idle_guard_win=idle_guard_win,
+        rebound_win=rebound_win,
+        min_retrig_gap=min_retrig_gap,
+        snap_thr=snap_thr,
+        snap_prom_thr=snap_prom_thr,
+        soft_dip_thr=soft_dip_thr,
+        soft_recovery_thr=soft_recovery_thr,
+        soft_max_score_thr=soft_max_score_thr,
+        strong_onset_thr=strong_onset_thr,
+    )
 
     notes: list[RhythmNote] = []
     # If the host is ALREADY holding a pose at the very start of the bar (carryover from a
@@ -369,8 +611,9 @@ def parse_listen_notes(
     if first_s.pose != "IDLE" and (first_s.t - t_listen) <= min(0.24, bar_dur * 0.11):
         cur_active = first_s.pose
         last_note_t = t_listen
-        onset_peak_motion = max(12.0, first_s.motion)
-        active_peak_score = first_s.score
+        first_mot = first_s.local_motion if use_local and first_s.local_motion is not None else first_s.motion
+        onset_peak_motion = max(35.0 if use_local else 12.0, first_mot)
+        active_peak_score = first_s.primary_score if first_s.primary_score is not None else first_s.score
     else:
         cur_active = "IDLE"
         last_note_t = -1e9
@@ -388,6 +631,8 @@ def parse_listen_notes(
     for j in range(1, len(window)):
         s = window[j]
         pose = s.pose
+        p_score = s.primary_score if s.primary_score is not None else s.score
+        mot = s.local_motion if use_local and s.local_motion is not None else s.motion
         if pose == "IDLE":
             cur_active = "IDLE"
             motion_armed = False
@@ -432,150 +677,167 @@ def parse_listen_notes(
                     last_note_t = s.t
                     motion_armed = False
                     valley_motion = 999.0
-                    onset_peak_motion = s.motion
-                    active_peak_score = s.score
+                    onset_peak_motion = mot
+                    active_peak_score = p_score
                     recent_trough_score = 1.0
                     recent_trough_t = -1e9
                     retrig_settle_t = -1e9
         else:
             dt_since_note = s.t - last_note_t
-            # Update peak score and onset motion peak right after note entry.
-            if s.score > active_peak_score:
-                active_peak_score = s.score
-                recent_trough_score = s.score
-                recent_trough_t = s.t
-            elif dt_since_note >= 0.045:
-                # Record wind-up score dip (expire stale troughs older than 0.16s).
-                if (s.t - recent_trough_t) > 0.16 or s.score < recent_trough_score:
-                    recent_trough_score = s.score
-                    recent_trough_t = s.t
-
-            if dt_since_note < 0.045 or s.t < retrig_settle_t:
-                if s.motion > onset_peak_motion:
-                    onset_peak_motion = s.motion
+            pre_peak = active_peak_score
+            pre_trough = recent_trough_score
+            pre_trough_t = recent_trough_t
+            if s.is_duplicate:
                 continue
 
-            if s.motion < valley_motion:
-                valley_motion = s.motion
+            settling = dt_since_note < 0.045 or s.t < retrig_settle_t
+            if settling and s.motion_valid:
+                onset_peak_motion = max(onset_peak_motion, mot)
+            elif s.motion_valid:
+                valley_motion = min(valley_motion, mot)
 
-            # Arm retrigger as soon as motion dips into a local valley (even a single settled
-            # frame at ~74ms between two rapid 200-272ms identical notes).
-            adaptive_arm = max(RETRIG_ARM_MOTION, onset_peak_motion * 0.60)
-            if not motion_armed and (
-                s.motion < RETRIG_ARM_MOTION
-                or (
-                    onset_peak_motion >= 11.0
-                    and s.motion <= adaptive_arm
-                    and s.motion <= 10.2
+                # Arm retrigger as soon as motion dips into a local valley (even a single settled
+                # frame at ~74ms between two rapid 200-272ms identical notes).
+                adaptive_arm = max(arm_thr, onset_peak_motion * 0.60)
+                if not motion_armed and (
+                    mot < arm_thr
+                    or (onset_peak_motion >= adaptive_onset and mot <= adaptive_arm and mot <= adaptive_cap)
+                ):
+                    motion_armed = True
+
+                has_recent_trough = (s.t - pre_trough_t) <= 0.16
+                cur_trough_score = min(p_score, pre_trough) if has_recent_trough else p_score
+                cur_dip = max(0.0, pre_peak - cur_trough_score)
+                hard_motion_hit = mot >= spike_thr and (mot - valley_motion) >= prom_thr
+                soft_dip_hit = (
+                    not hard_motion_hit
+                    and mot >= soft_thr
+                    and (mot - valley_motion) >= soft_prom_thr
+                    and pre_peak >= 0.84
+                    and cur_dip >= soft_dip_thr
                 )
-            ):
-                motion_armed = True
 
-            has_recent_trough = (s.t - recent_trough_t) <= 0.14
-            cur_trough_score = min(s.score, recent_trough_score) if has_recent_trough else s.score
-            cur_dip = max(0.0, active_peak_score - cur_trough_score)
-            hard_motion_hit = (
-                s.motion >= RETRIG_SPIKE_MOTION
-                and (s.motion - valley_motion) >= RETRIG_MIN_PROMINENCE
-            )
-            soft_dip_hit = (
-                not hard_motion_hit
-                and s.motion >= RETRIG_SOFT_MOTION
-                and (s.motion - valley_motion) >= RETRIG_SOFT_PROMINENCE
-                and active_peak_score >= 0.84
-                and cur_dip >= 0.10
-            )
-
-            if motion_armed and (hard_motion_hit or soft_dip_hit) and dt_since_note >= min_retrig_gap:
-                # Causal post-impulse check:
-                # 1. Must NOT drop into IDLE during the immediate post-impulse window (rejects exit-to-idle).
-                # 2. Scan the contiguous same-pose run up to `rebound_win` so smooth A->A / D->D
-                #    retriggers (~0.18-0.25s rebound) are verified without bleeding into a subsequent
-                #    different pose (e.g. A->A->D).
-                near_samples = [
-                    window[m]
-                    for m in range(j + 1, len(window))
-                    if window[m].t <= s.t + idle_guard_win
-                ]
-                same_future: list[HostSample] = []
-                for m in range(j + 1, len(window)):
-                    wm = window[m]
-                    if wm.t > s.t + rebound_win:
-                        break
-                    if wm.pose != pose:
-                        break
-                    same_future.append(wm)
-
-                drops_to_idle = any(fs.pose == "IDLE" for fs in near_samples)
-                if near_samples and not drops_to_idle and same_future:
-                    trough_score = cur_trough_score
-                    trough_t = recent_trough_t if (has_recent_trough and recent_trough_score < s.score) else s.t
-                    best_recovery_gain = max(0.0, s.score - trough_score)
-                    rebound_peak_t = s.t
-                    best_motion = s.motion
-                    for fs in same_future:
-                        if fs.score < trough_score:
-                            # Only treat an immediate wind-up frame (within `idle_guard_win`) as
-                            # part of THIS impulse's trough; a deeper dip further ahead belongs to
-                            # a separate upcoming retrigger, so stop scanning before stealing it.
-                            if fs.t <= s.t + idle_guard_win:
-                                trough_score = fs.score
-                                trough_t = fs.t
-                                best_recovery_gain = 0.0
-                                rebound_peak_t = fs.t
-                            else:
-                                break
-                        else:
-                            gain = fs.score - trough_score
-                            if gain > best_recovery_gain:
-                                best_recovery_gain = gain
-                                rebound_peak_t = fs.t
-                            if fs.motion > best_motion and fs.score >= s.score:
-                                best_motion = fs.motion
-
-                    max_same_score = max(s.score, trough_score + best_recovery_gain)
-                    dip_from_peak = max(0.0, active_peak_score - trough_score)
-                    if hard_motion_hit:
-                        rebounded = dip_from_peak >= 0.08 and best_recovery_gain >= 0.055
-                        strong_snap = (
-                            max(s.motion, best_motion) >= 13.0
-                            and (max(s.motion, best_motion) - valley_motion) >= 5.2
-                            and max_same_score >= 0.78
-                            and (best_recovery_gain >= 0.035 or max_same_score >= (s.score + 0.02))
-                            and same_future[0].score >= s.score
-                        )
-                    else:
-                        # Softer motion trigger requires an unmistakable deep V-dip and full rebound.
-                        rebounded = (
-                            dip_from_peak >= 0.10
-                            and best_recovery_gain >= 0.095
-                            and max_same_score >= 0.86
-                        )
-                        strong_snap = False
-
-                    enough_evidence = (
-                        len(same_future) >= 2
-                        or (med_dt >= 0.034 and (rebounded or strong_snap))
+                if motion_armed and (hard_motion_hit or soft_dip_hit) and dt_since_note >= min_retrig_gap:
+                    retrig = _evaluate_retrigger(
+                        tail_samples,
+                        j,
+                        pose=pose,
+                        sample=s,
+                        p_score=p_score,
+                        mot=mot,
+                        valley_motion=valley_motion,
+                        pre_peak=pre_peak,
+                        pre_trough=pre_trough,
+                        pre_trough_t=pre_trough_t,
+                        has_recent_trough=has_recent_trough,
+                        cur_trough_score=cur_trough_score,
+                        hard_motion_hit=hard_motion_hit,
+                        soft_dip_hit=soft_dip_hit,
+                        last_note_t=last_note_t,
+                        has_notes=bool(notes),
+                        cfg=retrig_cfg,
                     )
-                    if enough_evidence and (rebounded or strong_snap):
-                        # Anchor RETRIG timestamp at the wind-up trough/exit (`max(s.t, trough_t)`):
-                        # neither an early pre-trough wind-up frame nor the late rebound peak (+80..150ms).
-                        event_t = max(s.t, trough_t) if rebounded else s.t
-                        if not notes or (event_t - last_note_t) >= min_retrig_gap:
-                            notes.append(RhythmNote(offset=event_t - t_listen, key=pose, kind="RETRIG"))
-                            last_note_t = event_t
-                            motion_armed = False
-                            valley_motion = 999.0
-                            onset_peak_motion = max(s.motion, best_motion)
-                            # Do NOT teleport the future rebound peak backward into `active_peak_score`
-                            # while `j` is still in the trough; let `active_peak_score` climb naturally
-                            # through `rebound_peak_t` so the same rebound wave can never double-fire.
-                            active_peak_score = s.score
-                            recent_trough_score = s.score
-                            recent_trough_t = s.t
-                            retrig_settle_t = max(s.t, rebound_peak_t - 0.04)
+                    if retrig is not None:
+                        event_t, peak_mot, rebound_peak_t = retrig
+                        notes.append(RhythmNote(offset=event_t - t_listen, key=pose, kind="RETRIG"))
+                        last_note_t = event_t
+                        motion_armed = False
+                        valley_motion = 999.0
+                        onset_peak_motion = peak_mot
+                        # Do NOT teleport the future rebound peak backward into `active_peak_score`
+                        # while `j` is still in the trough; let `active_peak_score` climb naturally
+                        # through `rebound_peak_t` so the same rebound wave can never double-fire.
+                        active_peak_score = p_score
+                        recent_trough_score = p_score
+                        recent_trough_t = s.t
+                        retrig_settle_t = max(s.t, rebound_peak_t - 0.04)
+                        continue
+
+            if p_score > active_peak_score:
+                active_peak_score = p_score
+                recent_trough_score = p_score
+                recent_trough_t = s.t
+            elif dt_since_note >= 0.045 and ((s.t - recent_trough_t) > 0.18 or p_score < recent_trough_score):
+                recent_trough_score = p_score
+                recent_trough_t = s.t
 
     return notes
+
+
+def _grid_residuals(
+    offsets: list[float],
+    bar_sec: float,
+    delta: float,
+    subdiv: int,
+) -> tuple[list[float], list[int], float]:
+    """Compute per-note deviations from an evenly subdivided beat grid."""
+    step = bar_sec / subdiv
+    errs: list[float] = []
+    slots: list[int] = []
+    for off in offsets:
+        t = off + delta - INITIAL_BAR_CALIB_ONSET_LAG_SEC
+        slot = round(t / step)
+        errs.append(abs(t - slot * step))
+        slots.append(slot)
+    return errs, slots, step
+
+
+def _calibrate_initial_listen_notes(
+    notes: list[RhythmNote],
+    bar_dur: float,
+) -> tuple[list[RhythmNote], float]:
+    """Compensate Round-1 truncation on slow songs where countdown `1` delays LISTEN by 1/8 bar.
+
+    Only accepts the 7/8-bar hypothesis (with bounded PLAY-relative slack for entry polling lag)
+    when notes align markedly better on an 8th-note grid than both a full-bar 8th-note grid
+    and a full-bar 16th-note grid. Fast songs (< 2.20s) and ambiguous patterns remain untouched.
+    """
+    if bar_dur < INITIAL_BAR_CALIB_MIN_SEC or len(notes) < 2:
+        return notes, bar_dur
+
+    offsets = [n.offset for n in notes]
+    first_off_ratio = offsets[0] / bar_dur
+    if not (0.08 <= first_off_ratio <= 0.24):
+        return notes, bar_dur
+
+    errs0, _, _ = _grid_residuals(offsets, bar_dur, 0.0, 8)
+    mean0 = sum(errs0) / len(errs0)
+    errs0_16, _, _ = _grid_residuals(offsets, bar_dur, 0.0, 16)
+    mean0_16 = sum(errs0_16) / len(errs0_16)
+
+    base_bar1 = bar_dur * (8.0 / 7.0)
+    best: tuple[float, float, float, float, float, list[int], float] | None = None
+    for i in range(-10, 31):
+        bar_est = base_bar1 + i * 0.005
+        delta = bar_est - bar_dur
+        if delta <= 0.0 or bar_est > INITIAL_BAR_CALIB_MAX_EST_SEC:
+            continue
+        errs1, slots1, step1 = _grid_residuals(offsets, bar_est, delta, 8)
+        m1 = sum(errs1) / len(errs1)
+        mx1 = max(errs1)
+        obj = m1 + 0.35 * mx1 + 0.15 * abs(bar_est - base_bar1)
+        if best is None or obj < best[0]:
+            best = (obj, bar_est, delta, m1, mx1, slots1, step1)
+
+    if best is None:
+        return notes, bar_dur
+
+    _, best_bar_est, best_delta, mean1, max1, slots1, step1 = best
+    if not (
+        slots1[0] >= 2
+        and mean1 <= min(0.035, step1 * 0.10)
+        and max1 <= min(0.052, step1 * 0.15)
+        and mean1 + 0.025 < mean0
+        and mean1 < mean0 * 0.50
+        and mean1 < mean0_16
+    ):
+        return notes, bar_dur
+
+    calibrated = [
+        RhythmNote(key=n.key, offset=n.offset + best_delta, kind=n.kind)
+        for n in notes
+    ]
+    return calibrated, best_bar_est
 
 
 def _compute_fps_invariant_motion(
@@ -584,6 +846,15 @@ def _compute_fps_invariant_motion(
     crop: Frame,
 ) -> float:
     """Compute mean absdiff against the frame closest to a 33.3ms lookback."""
+    return _compute_fps_invariant_motion_metrics(history, now_t, crop)[0]
+
+
+def _compute_fps_invariant_motion_metrics(
+    history: deque[tuple[float, Frame]],
+    now_t: float,
+    crop: Frame,
+) -> tuple[float, float, bool]:
+    """Return mean and local p90 motion when the lookback frame is available."""
     best_ref: tuple[float, Frame] | None = None
     best_err = 999.0
     for prev_t, prev_crop in reversed(history):
@@ -597,14 +868,27 @@ def _compute_fps_invariant_motion(
             best_err = err
             best_ref = (dt, prev_crop)
     if best_ref is None:
-        return 0.0
+        return (0.0, 0.0, False)
     dt, ref_crop = best_ref
-    raw = float(np.mean(cv2.absdiff(crop, ref_crop)))
+    diff = cv2.absdiff(crop, ref_crop)
+    px_sum = diff.sum(axis=2, dtype=np.uint16)
+    n_px = int(px_sum.size)
+    if n_px == 0:
+        return (0.0, 0.0, False)
+    mean_raw = float(px_sum.sum()) / (n_px * 3.0)
+    cumsum = np.bincount(px_sum.ravel(), minlength=766).cumsum()
+    pos = 0.90 * (n_px - 1)
+    lo = int(pos)
+    hi = min(n_px - 1, lo + 1)
+    v_lo, v_hi = (int(x) for x in np.searchsorted(cumsum, (lo + 1, hi + 1)))
+    p90_raw = (v_lo + (pos - lo) * (v_hi - v_lo)) / 3.0
     # Only gently dampen wide capture stalls (>55ms); 33..55ms single-frame steps capture
     # the same animation impulse amplitude and must not be deflated.
     if dt > MOTION_NORM_START_DT:
-        raw *= MOTION_NORM_START_DT / dt
-    return raw
+        scale = MOTION_NORM_START_DT / dt
+        mean_raw *= scale
+        p90_raw *= scale
+    return (mean_raw, p90_raw, True)
 
 
 def _precision_wait(
@@ -662,6 +946,7 @@ def run_rhythm_session(
 
     listen_samples: list[HostSample] = []
     crop_history: deque[tuple[float, Frame]] = deque(maxlen=24)
+    prev_motion_crop: Frame | None = None
     pending_notes: list[RhythmNote] = []
     next_note_idx = 0
 
@@ -670,16 +955,33 @@ def run_rhythm_session(
     bar_durations: list[float] = []
 
     def _record_host(frame: Frame, ts: float) -> None:
+        nonlocal prev_motion_crop
         crop = vision.extract_host_crop(frame)
         if crop is None:
             return
-        pose, score, margin = vision.classify_host_crop_detail(crop)
+        classify_full = getattr(vision, "classify_host_crop_full", None)
+        if callable(classify_full):
+            pose, score, margin, primary_score = classify_full(crop)
+        else:
+            pose, score, margin = vision.classify_host_crop_detail(crop)
+            primary_score = score
         pad = HOST_POSE_SEARCH_PAD
         motion_crop = crop[pad:-pad, pad:-pad]
-        motion = _compute_fps_invariant_motion(crop_history, ts, motion_crop)
-        crop_history.append((ts, motion_crop))
+        is_duplicate = (
+            prev_motion_crop is not None
+            and float(np.mean(cv2.absdiff(motion_crop, prev_motion_crop))) < DUPLICATE_FRAME_DIFF_MAX
+        )
+        if is_duplicate:
+            motion, local_motion, motion_valid = 0.0, 0.0, False
+        else:
+            prev_motion_crop = motion_crop
+            motion, local_motion, motion_valid = _compute_fps_invariant_motion_metrics(crop_history, ts, motion_crop)
+            crop_history.append((ts, motion_crop))
         listen_samples.append(
-            HostSample(t=ts, pose=pose, score=score, motion=motion, margin=margin)
+            HostSample(
+                t=ts, pose=pose, score=score, motion=motion, margin=margin, primary_score=primary_score,
+                local_motion=local_motion, is_duplicate=is_duplicate, motion_valid=motion_valid,
+            )
         )
 
     def _tap_key(key: str) -> bool:
@@ -787,6 +1089,7 @@ def run_rhythm_session(
                     phase_entered_at = ts
                     listen_samples.clear()
                     crop_history.clear()
+                    prev_motion_crop = None
                     pending_notes = []
                     next_note_idx = 0
                 elif fast_phase == "PLAY":
@@ -795,12 +1098,21 @@ def run_rhythm_session(
                     t_play = ts
                     phase_entered_at = ts
                     if prev_phase == "LISTEN" and t_listen > 0.0:
-                        bar_dur = ts - t_listen
+                        raw_bar_dur = ts - t_listen
+                        sample_count = len(listen_samples)
+                        eff_fps = (sample_count / raw_bar_dur) if raw_bar_dur > 0.1 else 0.0
+                        pending_notes = parse_listen_notes(listen_samples, t_listen, t_play)
+                        bar_dur = raw_bar_dur
+                        cal_delta = 0.0
+                        if rounds == 0 and initial_phase == "LISTEN":
+                            pending_notes, cal_bar_dur = _calibrate_initial_listen_notes(
+                                pending_notes, raw_bar_dur
+                            )
+                            if cal_bar_dur > raw_bar_dur:
+                                cal_delta = cal_bar_dur - raw_bar_dur
+                                bar_dur = cal_bar_dur
                         if 0.8 <= bar_dur <= 6.0:
                             bar_durations.append(bar_dur)
-                        sample_count = len(listen_samples)
-                        eff_fps = (sample_count / bar_dur) if bar_dur > 0.1 else 0.0
-                        pending_notes = parse_listen_notes(listen_samples, t_listen, t_play)
                         next_note_idx = 0
                         rounds += 1
                         if log_fn is not None:
@@ -810,15 +1122,17 @@ def run_rhythm_session(
                                 for n in pending_notes
                             )
                             detail_suffix = f" [{offs}]" if offs else ""
+                            cal_suffix = f"，首轮校准+{cal_delta * 1000:.0f}ms" if cal_delta > 0.0 else ""
                             log_fn(
                                 f"节奏挑战第 {rounds} 轮：识别到 {seq}"
-                                f"（小节 {bar_dur:.2f}s，{eff_fps:.0f}fps{detail_suffix}）。"
+                                f"（小节 {bar_dur:.2f}s，{eff_fps:.0f}fps{cal_suffix}{detail_suffix}）。"
                             )
                     else:
                         pending_notes = []
                         next_note_idx = 0
                     listen_samples.clear()
                     crop_history.clear()
+                    prev_motion_crop = None
         else:
             if (ts - last_verified_banner_at) >= NO_BANNER_EXIT_SEC:
                 return RhythmSessionResult(
