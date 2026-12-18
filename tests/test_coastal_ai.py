@@ -34,6 +34,35 @@ class _FakeNet:
         return arr
 
 
+class TestReticleThreads(unittest.TestCase):
+    @patch.object(ai_mod, "_dml_enabled", return_value=False)
+    @patch.object(sys, "platform", "linux")
+    def test_cpu_budget(self, _dml):
+        model = ai_mod._model_id_from_path(ai_mod.RETICLE_CLS_MODEL_PATH)
+        with patch.object(os, "sched_getaffinity", create=True) as affinity:
+            for n, expected in ((1, 0), (4, 0), (7, 0), (8, 4), (20, 4)):
+                affinity.return_value = set(range(n))
+                self.assertEqual(ai_mod._cpu_threads_for_model(model), expected)
+            for path in (ai_mod.FISH_MODEL_PATH, ai_mod.COASTAL_SEG_MODEL_PATH):
+                self.assertEqual(ai_mod._cpu_threads_for_model(ai_mod._model_id_from_path(path)), 0)
+            affinity.side_effect = OSError
+            self.assertEqual(ai_mod._cpu_threads_for_model(model), 0)
+
+    @patch.object(os, "sched_getaffinity", None, create=True)
+    @patch.object(os, "cpu_count", return_value=16)
+    @patch.object(ai_mod, "_dml_enabled", return_value=False)
+    def test_platform_defaults(self, dml, cpus):
+        with patch.object(sys, "platform", "darwin"):
+            self.assertEqual(ai_mod._cpu_threads_for_model("coastal/reticle_cls"), 0)
+        with patch.object(sys, "platform", "win32"):
+            self.assertEqual(ai_mod._cpu_threads_for_model("coastal/reticle_cls"), 4)
+            dml.return_value = True
+            self.assertEqual(ai_mod._cpu_threads_for_model("coastal/reticle_cls"), 0)
+            dml.return_value = False
+            cpus.return_value = None
+            self.assertEqual(ai_mod._cpu_threads_for_model("coastal/reticle_cls"), 0)
+
+
 class TestCoastalAIHelpers(unittest.TestCase):
     def test_fish_detection_keeps_water_between_actual_quest_glyphs(self) -> None:
         if not hasattr(cv_mod.cv2, "rectangle"):
