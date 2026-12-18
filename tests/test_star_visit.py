@@ -158,6 +158,53 @@ def test_main_menu_to_multiplayer_to_use_tab():
     assert rt.click.call_args_list[-1].args == (552, 170)
 
 
+@pytest.mark.parametrize("marker", ["回家", "phone"])
+@pytest.mark.parametrize("width", [1920, 2560])
+def test_visit_from_guest_hud_after_closing_nested_menus(marker, width):
+    viewport = GameViewport((width, 1080), 0, 1080)
+    rt = Mock(stopped=False, frame_viewport=viewport)
+    overlay, phone, guest, loading = (np.zeros_like(screen()) for _ in range(4))
+    blank = screen()
+    rt.capture.side_effect = [overlay, phone, guest, loading, blank]
+
+    def find(pattern, *, frame, roi, anchor="auto", **kwargs):
+        if frame is guest and anchor == "hud" and roi == star._RETURN_HOME_ROI and pattern == marker == "回家":
+            return OCRHit(marker, (855, 60, 32, 18))
+        return None
+
+    def phone_labels(*, frame, **kwargs):
+        hits = [OCRHit("Esc", (20, 5, 38, 20))]
+        if frame is guest:
+            hits.append(OCRHit("267 ms", (30, 65, 45, 15)))
+        return hits
+
+    rt.find_text.side_effect = find
+    rt.ocr.side_effect = phone_labels
+    assert star.open_panel(rt) is blank
+    assert [c.args for c in rt.press_key.call_args_list] == [("menu",), ("menu",)]
+    rt.click.assert_called_once_with(viewport.hud_x(130), 40, hold_alt=True)
+
+
+def test_unknown_screen_limits_escape_and_never_clicks():
+    rt = Mock(stopped=False)
+    rt.capture.return_value = np.zeros_like(screen())
+    rt.find_text.return_value = None
+    rt.ocr.return_value = []
+    assert star.open_panel(rt) is None
+    assert rt.press_key.call_count == 3
+    rt.click.assert_not_called()
+
+
+def test_deadline_during_hud_search_prevents_escape():
+    rt = Mock(stopped=False)
+    rt.capture.return_value = np.zeros_like(screen())
+    rt.find_text.return_value = None
+    rt.ocr.return_value = []
+    assert star.open_panel(rt, expired=lambda: rt.find_text.called) is None
+    rt.press_key.assert_not_called()
+    rt.click.assert_not_called()
+
+
 def test_shared_visit_restores_caller_state_when_stopped():
     rt = Mock(stopped=False, allow_background=True)
     session = Mock()
@@ -260,6 +307,7 @@ def test_clipboard_notice_preserves_nontext_and_hides_code(formats, hint):
         assert not star.visit_by_star_code(rt, "ABCD1234")
     message = rt.log.call_args.args[0]
     assert hint in message and "纯文本" in message and "ABCD1234" not in message
+    assert "复制目标星空码" in message and "一键前往" in message
     cb.user.GetClipboardData.assert_not_called()
     cb.replace.assert_not_called()
     rt.click.assert_not_called()

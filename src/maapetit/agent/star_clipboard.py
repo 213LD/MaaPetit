@@ -10,6 +10,7 @@ import time
 
 _OPEN_RETRIES = 5
 _OPEN_RETRY_DELAY = 0.03
+_COPY_HINT = "聚合站用户可先复制目标星空码，再点「一键前往」。"
 _HISTORY_EXCLUSION_FORMATS = (
     "CanIncludeInClipboardHistory",
     "CanUploadToCloudClipboard",
@@ -24,12 +25,12 @@ def _check_formats(formats: set[int], ignore_formats: frozenset[int] = frozenset
     # CF_HDROP takes priority over file preview bitmaps. CF_BITMAP, CF_DIB
     # and CF_DIBV5 are the standard Windows screenshot formats.
     if 15 in formats:
-        raise ClipboardNotice("剪贴板中有文件。请先完成文件粘贴，再复制一段纯文本后重试。")
+        raise ClipboardNotice("剪贴板中有文件。请先完成文件粘贴，再复制一段纯文本后重试。" + _COPY_HINT)
     if formats & {2, 8, 17}:
-        raise ClipboardNotice("剪贴板中有图片。请先保存图片，再复制一段纯文本后重试。")
+        raise ClipboardNotice("剪贴板中有图片。请先保存图片，再复制一段纯文本后重试。" + _COPY_HINT)
     remaining = formats - ignore_formats
     if remaining and (13 not in remaining or not remaining <= {1, 7, 13, 16}):
-        raise ClipboardNotice("剪贴板含非纯文本内容。请先保存所需内容，再复制一段纯文本后重试。")
+        raise ClipboardNotice("剪贴板含非纯文本内容。请先保存所需内容，再复制一段纯文本后重试。" + _COPY_HINT)
 
 
 class TextClipboard:
