@@ -18,9 +18,12 @@ from __future__ import annotations
 from collections import Counter, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
+import json
 import math
+import os
 from pathlib import Path
 import statistics
+import tempfile
 from typing import Any, Literal, assert_never
 import time as wall_time
 
@@ -83,6 +86,7 @@ from maapetit.agent.fishing_shared import (
 from maapetit.agent.fishing_stats import FishingSessionTracker
 from maapetit.agent.fishing_stop import (
     FishingStopController,
+    FishingStopPolicy,
     format_stop_reason_tag,
     parse_fishing_stop_policy,
 )
@@ -122,6 +126,7 @@ from maapetit.agent.inland_ai import (
 from maapetit.agent.inland_fishing_vision import (
     INLAND_AI_CONF_FISH,
     INLAND_AI_ESCAPE_CONF_FISH,
+    INLAND_CORNER_TURN_MIN_DEG,
     INLAND_LOWER_READY_MIN_Y,
     INLAND_READY_MAX_DIST_PX,
     SKIP_ZONE_OUT_OF_RANGE_TTL_S,
@@ -150,9 +155,13 @@ from maapetit.agent.navigation.line_contour import (
     smooth_white_line_turnaround,
     white_line_corner_ahead_px,
     white_line_corner_leg_slope,
+    white_line_corner_turn_deg,
     white_line_pivot_dx,
+    white_line_rejoin_offset_px,
     white_line_steer_step,
 )
+from maapetit.agent.runtime_paths import data_directory
+from maapetit.paths import app_root
 from maapetit.agent.navigation.line_route import (
     ensure_walk_mode,
     light_zh,
@@ -252,8 +261,31 @@ PIVOT_EXIT_MEASURED_DEG: float = 3.0
 PIVOT_ONE_SHOT_FRACTION: float = 0.9
 PIVOT_ONE_SHOT_MIN_DEG: float = 15.0
 PIVOT_ONE_SHOT_PIECE_DX: int = 300
-PIVOT_ONE_SHOT_PIECE_GAP_S: float = 0.03
-PIVOT_ONE_SHOT_SETTLE_S: float = 0.20
+PIVOT_ONE_SHOT_PIECE_GAP_S: float = 0.018
+PIVOT_ONE_SHOT_SETTLE_S: float = 0.15
+# Confirmed sharp corners (`at_corner`) turn directly through the measured leg turn angle (e.g. ±90°)
+# in one chunked sweep instead of creeping in small 300 px increments.
+CORNER_DIRECT_TURN_FRACTION: float = 0.98
+CORNER_PROBE_DX: int = 360
+FAST_CALIBRATION_MIN_TURN_DEG: float = 8.0
+# Decoupled geometric lane-keeping: camera aligns strictly to the white line's own heading (`line_heading_deg`),
+# while `A`/`D` lateral trim closes signed cross-track offset (`signed_lateral_px`) during parallel `W` walking.
+HEADING_STEER_DEADBAND_DEG: float = 5.0
+HEADING_ALIGN_ENTER_DEG: float = 38.0
+HEADING_ALIGN_EXIT_DEG: float = 7.0
+HEADING_WALK_GAIN_FRACTION: float = 0.55
+HEADING_WALK_MAX_DX: int = 240
+HEADING_LATERAL_DEADBAND_PX: float = 24.0
+STAIRCASE_LATERAL_DEADBAND_PX: float = 28.0
+LATERAL_TRIM_GROUND_PX_PER_S: float = 210.0
+LATERAL_TRIM_MIN_S: float = 0.05
+LATERAL_TRIM_MAX_TICK_S: float = 0.20
+# Alternating diagonal staircase (repeated 90-deg white-line steps): turn directly onto the corridor trend
+# when entering at an angle, then hold `W` smoothly along the trend instead of stopping on each zig-zag step.
+STAIRCASE_ALIGN_ENTER_DEG: float = 20.0
+STAIRCASE_ALIGN_EXIT_DEG: float = 8.0
+STAIRCASE_STEER_DEADBAND_DEG: float = 6.0
+STAIRCASE_DIRECT_TURN_FRACTION: float = 0.92
 # Walk straight on to a sharp corner (`white_line_corner_ahead_px`) and turn in place there. Turning as soon as the
 # point ahead swung past 58 deg started the turn ~40-70 px (screen) short of the corner, and the character then
 # walked the next leg on the grass inside the bend (issue #619). It goes on in standing `W` taps, which move
@@ -294,19 +326,27 @@ SEARCH_STEP_DX: int = 260
 # seen ahead (further when the line ran straight) before turning round or stopping.
 DEAD_END_CREEP_TICKS: int = 2
 DEAD_END_CREEP_STRAIGHT_TICKS: int = 3
-SHORE_APPROACH_MAX_PULSES: int = 6
-SHORE_APPROACH_FIRST_PULSE_S: float = 0.36
-SHORE_APPROACH_PULSE_S: float = 0.24
+SHORE_APPROACH_MAX_PULSES: int = 5
+SHORE_APPROACH_FIRST_PULSE_S: float = 0.34
+SHORE_APPROACH_PULSE_S: float = 0.22
+SHORE_APPROACH_MIN_PULSE_S: float = 0.12
+SHORE_APPROACH_TURN_OVERHEAD_S: float = 0.10
+SHORE_APPROACH_STEP_OVERHEAD_S: float = 0.04
+SHORE_APPROACH_WALK_PX_PER_S: float = 280.0
 SHORE_APPROACH_SETTLE_S: float = 0.04
 SHORE_AIRWALL_STALL_PX: float = 9.0
 SHORE_AIRWALL_CONFIRM_STREAK: int = 2
-SHORE_ALREADY_AT_EDGE_PX: float = 90.0
+SHORE_ALREADY_AT_EDGE_PX: float = 95.0
+SHORE_EDGE_TARGET_PX: float = 85.0
+SHORE_EDGE_TOUCH_PX: float = 115.0
 SHORE_APPROACH_MAX_DISPLACEMENT_PX: float = 220.0
 SHORE_APPROACH_MAX_LINE_DIST_PX: float = 290.0
 SHORE_APPROACH_CLOSE_FISH_PX: float = 155.0
 SHORE_RETURN_FIRST_PULSE_S: float = 0.34
 SHORE_RETURN_PULSE_S: float = 0.22
+SHORE_RETURN_MAX_FIRST_PULSE_S: float = 0.42
 SHORE_RETURN_DONE_LINE_DIST_PX: float = 55.0
+_SHORE_FORESHORTENING_Y: float = 0.75
 _OPPOSITE_MOVE_KEY: dict[str, str] = {
     "left": "right",
     "right": "left",
@@ -425,6 +465,7 @@ class _ShoreApproachResult:
     cum_dx: float
     cum_dy: float
     hit_airwall: bool
+    water_mask: Frame | None = None
 
 
 def _measure_ground_shift_px(prev_frame: Frame, cur_frame: Frame) -> tuple[float, float]:
@@ -526,7 +567,7 @@ def _measure_shore_distance_px(
     h, w = water_mask.shape[:2]
     px, py = float(player_xy[0]), float(player_xy[1])
     tx, ty = float(target_xy[0]), float(target_xy[1])
-    total = math.hypot(tx - px, ty - py)
+    total = math.hypot(tx - px, (ty - py) / _SHORE_FORESHORTENING_Y)
     if total < 1.0:
         return 0.0
     for i in range(1, 33):
@@ -538,6 +579,78 @@ def _measure_shore_distance_px(
         if water_mask[iy, ix] > 0:
             return total * t
     return None
+
+
+def _shore_move_dir_unit(keys: tuple[str, ...]) -> tuple[float, float]:
+    """Unit ground-plane movement vector `(vx, vy)` for logical movement `keys` (e.g. `left -> (-1, 0)`)."""
+    vx = 0.0
+    vy = 0.0
+    for k in keys:
+        if k == "left":
+            vx -= 1.0
+        elif k == "right":
+            vx += 1.0
+        elif k == "forward":
+            vy -= 1.0
+        elif k == "backward":
+            vy += 1.0
+    norm = math.hypot(vx, vy)
+    return (vx / norm, vy / norm) if norm > 1e-6 else (0.0, 0.0)
+
+
+def _measure_shore_distance_along_keys(
+    keys: tuple[str, ...],
+    water_mask: Frame | None,
+    *,
+    player_xy: tuple[float, float] = (640.0, 450.0),
+    max_ray_px: float = 320.0,
+) -> float | None:
+    """Measure ground-plane distance (1280×720 px) from `player_xy` to first water along the walking direction."""
+    if water_mask is None or water_mask.ndim < 2 or water_mask.size == 0:
+        return None
+    vx, vy = _shore_move_dir_unit(keys)
+    if vx == 0.0 and vy == 0.0:
+        return None
+    h, w = water_mask.shape[:2]
+    px, py = float(player_xy[0]), float(player_xy[1])
+    for i in range(1, 33):
+        dist = max_ray_px * (i / 32.0)
+        dx = vx * dist
+        dy = vy * dist * _SHORE_FORESHORTENING_Y
+        rx = px + dx
+        ry = py + dy
+        if rx < 0.0 or rx >= 1280.0 or ry < 0.0 or ry >= 720.0:
+            break
+        ix = max(0, min(w - 1, int(round(rx * w / 1280.0))))
+        iy = max(0, min(h - 1, int(round(ry * h / 720.0))))
+        if water_mask[iy, ix] > 0:
+            return dist
+    return None
+
+
+def _effective_shore_distance_px(
+    target_xy: tuple[float, float],
+    keys: tuple[str, ...],
+    water_mask: Frame | None,
+) -> float | None:
+    """Closest water distance considering both the actual walking direction and the ray toward the fish."""
+    ray_dist = _measure_shore_distance_px(target_xy, water_mask)
+    dir_dist = _measure_shore_distance_along_keys(keys, water_mask)
+    if ray_dist is None:
+        return dir_dist
+    if dir_dist is None:
+        return ray_dist
+    return min(ray_dist, dir_dist)
+
+
+def _estimate_shore_pulse_s(shore_dist_px: float | None, *, pulse_idx: int) -> float:
+    """Estimate hold duration from measured distance to water edge to avoid long air-wall grinding."""
+    cap = SHORE_APPROACH_FIRST_PULSE_S if pulse_idx == 0 else SHORE_APPROACH_PULSE_S
+    if shore_dist_px is None:
+        return cap
+    gap_px = max(0.0, float(shore_dist_px) - SHORE_EDGE_TARGET_PX)
+    overhead = SHORE_APPROACH_TURN_OVERHEAD_S if pulse_idx == 0 else SHORE_APPROACH_STEP_OVERHEAD_S
+    return max(SHORE_APPROACH_MIN_PULSE_S, min(cap, overhead + gap_px / SHORE_APPROACH_WALK_PX_PER_S))
 
 
 def _approach_shore_airwall(
@@ -552,16 +665,21 @@ def _approach_shore_airwall(
     skip_zones: list[SkipZone],
     water_mask: Frame | None = None,
     segment_frame: Callable[[Frame], InlandSegResult | None] | None = None,
+    detect_fish_with_water: Callable[[Frame, Frame | None], list[FishShadow]] | None = None,
+    plan_line_with_seg: Callable[[Frame, InlandSegResult | None], LineContour2DPlan] | None = None,
 ) -> _ShoreApproachResult:
-    """Walk toward the fish/water until bumped against the shoreline air-wall, then reacquire the fish."""
-    init_shore_dist = _measure_shore_distance_px((target.cx, target.cy), water_mask)
+    """Walk toward the fish/water until reaching the shoreline edge, avoiding unnecessary air-wall grinding."""
+    keys = _choose_shore_approach_keys(target, water_mask=water_mask)
+    init_shore_dist = _effective_shore_distance_px((target.cx, target.cy), keys, water_mask)
     if init_shore_dist is not None:
         if init_shore_dist <= SHORE_ALREADY_AT_EDGE_PX:
-            return _ShoreApproachResult(target, frame, (), 0, 0.0, 0.0, True)
+            return _ShoreApproachResult(target, frame, (), 0, 0.0, 0.0, True, water_mask=water_mask)
     elif target.dist_to_player <= SHORE_APPROACH_CLOSE_FISH_PX:
-        return _ShoreApproachResult(target, frame, (), 0, 0.0, 0.0, False)
+        return _ShoreApproachResult(target, frame, (), 0, 0.0, 0.0, False, water_mask=water_mask)
 
-    keys = _choose_shore_approach_keys(target, water_mask=water_mask)
+    dir_vx, dir_vy = _shore_move_dir_unit(keys)
+    # Screen ground shift is opposite to the character's walking direction.
+    exp_ux, exp_uy = -dir_vx, -dir_vy
     prev_frame = frame
     exp_x, exp_y = float(target.cx), float(target.cy)
     cum_dx = 0.0
@@ -569,11 +687,16 @@ def _approach_shore_airwall(
     moved_pulses = 0
     stall_streak = 0
     hit_airwall = False
+    last_step_dist = 0.0
+    cur_shore_dist = init_shore_dist
+    cur_water_mask = water_mask
 
     for pulse_idx in range(SHORE_APPROACH_MAX_PULSES):
         if runtime.stopped:
-            return _ShoreApproachResult(None, prev_frame, keys, moved_pulses, cum_dx, cum_dy, hit_airwall)
-        dur = SHORE_APPROACH_FIRST_PULSE_S if pulse_idx == 0 else SHORE_APPROACH_PULSE_S
+            return _ShoreApproachResult(
+                None, prev_frame, keys, moved_pulses, cum_dx, cum_dy, hit_airwall, water_mask=cur_water_mask
+            )
+        dur = _estimate_shore_pulse_s(cur_shore_dist, pulse_idx=pulse_idx)
         _hold_keys_pulse(adapter, keys, dur)
         runtime.sleep(SHORE_APPROACH_SETTLE_S)
         cur_frame = runtime.capture()
@@ -581,41 +704,69 @@ def _approach_shore_airwall(
             break
         sdx, sdy = _measure_ground_shift_px(prev_frame, cur_frame)
         step_dist = math.hypot(sdx, sdy)
+        forward_shift = sdx * exp_ux + sdy * exp_uy / _SHORE_FORESHORTENING_Y
         prev_frame = cur_frame
         cum_dx += sdx
         cum_dy += sdy
         exp_x += sdx
         exp_y += sdy
-        if step_dist < SHORE_AIRWALL_STALL_PX:
+        last_step_dist = step_dist
+
+        seg_now: InlandSegResult | None = None
+        cur_water_mask = None
+        cur_shore_dist = None
+        if segment_frame is not None:
+            seg_now = segment_frame(cur_frame)
+            if seg_now is not None and seg_now.water_px >= 2000:
+                cur_water_mask = seg_now.water_mask
+                cur_shore_dist = _effective_shore_distance_px((exp_x, exp_y), keys, cur_water_mask)
+
+        stalled = step_dist < SHORE_AIRWALL_STALL_PX or forward_shift < SHORE_AIRWALL_STALL_PX
+        if stalled:
             stall_streak += 1
-            at_water_edge = False
-            if moved_pulses >= 1 and segment_frame is not None:
-                seg_now = segment_frame(cur_frame)
-                wm_now = seg_now.water_mask if (seg_now is not None and seg_now.water_px >= 2000) else None
-                cur_shore_dist = _measure_shore_distance_px((exp_x, exp_y), wm_now)
-                at_water_edge = cur_shore_dist is not None and cur_shore_dist <= SHORE_ALREADY_AT_EDGE_PX
-            # Pulse 0 often spends most of its duration turning the character 90° from the white-line
-            # heading toward the pond; require a confirming stall (or confirmed water-edge contact after
-            # already stepping) so we don't falsely abort while still standing on the white line.
-            if stall_streak >= SHORE_AIRWALL_CONFIRM_STREAK or at_water_edge:
+            near_edge_stall = cur_shore_dist is not None and cur_shore_dist <= SHORE_EDGE_TOUCH_PX
+            # Once the character has already taken a step (or is already verified right beside water),
+            # a single stalled pulse confirms the air-wall — no need to grind into it a second time.
+            # On pulse 0 away from water (or without segmentation), keep a confirming pulse because
+            # pulse 0 can spend its duration turning the character 90° toward the pond.
+            if moved_pulses >= 1 or stall_streak >= SHORE_AIRWALL_CONFIRM_STREAK or near_edge_stall:
                 hit_airwall = True
                 break
             continue
+
         stall_streak = 0
         moved_pulses += 1
-        plan = plan_line_fn(cur_frame)
+        if cur_shore_dist is not None and cur_shore_dist <= SHORE_ALREADY_AT_EDGE_PX:
+            hit_airwall = True
+            break
+        plan = plan_line_with_seg(cur_frame, seg_now) if plan_line_with_seg is not None else plan_line_fn(cur_frame)
         if not plan.found or plan.dist_to_line_px > SHORE_APPROACH_MAX_LINE_DIST_PX:
             break
         if math.hypot(cum_dx, cum_dy) >= SHORE_APPROACH_MAX_DISPLACEMENT_PX:
             break
-        if water_mask is None and math.hypot(exp_x - 640.0, exp_y - 450.0) <= SHORE_APPROACH_CLOSE_FISH_PX:
+        if cur_water_mask is None and math.hypot(exp_x - 640.0, exp_y - 450.0) <= SHORE_APPROACH_CLOSE_FISH_PX:
             break
 
-    if moved_pulses > 0 or hit_airwall:
-        runtime.sleep(0.08)
-        settled = runtime.capture()
-        if settled is not None:
-            prev_frame = settled
+    if moved_pulses > 0 or hit_airwall or cum_dx != 0.0 or cum_dy != 0.0:
+        if last_step_dist >= SHORE_AIRWALL_STALL_PX:
+            runtime.sleep(0.06)
+            settled = runtime.capture()
+            if settled is not None:
+                dx, dy = _measure_ground_shift_px(prev_frame, settled)
+                cum_dx += dx
+                cum_dy += dy
+                exp_x += dx
+                exp_y += dy
+                prev_frame = settled
+                if segment_frame is not None:
+                    settled_seg = segment_frame(prev_frame)
+                    cur_water_mask = (
+                        settled_seg.water_mask
+                        if (settled_seg is not None and settled_seg.water_px >= 2000)
+                        else None
+                    )
+                else:
+                    cur_water_mask = None
         if cum_dx != 0.0 or cum_dy != 0.0:
             skip_zones[:] = shift_skip_zones(
                 skip_zones, shift_dx=cum_dx, shift_dy=cum_dy, now=task_time.monotonic()
@@ -623,8 +774,13 @@ def _approach_shore_airwall(
         wall_note = "已贴近水边空气墙" if hit_airwall else f"已向水边靠拢 {moved_pulses} 步"
         runtime.log(f"{wall_note}（累计位移 {int(round(math.hypot(cum_dx, cum_dy)))}px），准备瞄准抛竿。", detail=True)
 
+    detected_fishes = (
+        detect_fish_with_water(prev_frame, cur_water_mask)
+        if (detect_fish_with_water is not None and cur_water_mask is not None)
+        else detect_fish(prev_frame)
+    )
     fishes = filter_castable_inland_fishes(
-        detect_fish(prev_frame),
+        detected_fishes,
         target_quality=target_quality,
         skip_zones=skip_zones,
         now=task_time.monotonic(),
@@ -633,7 +789,9 @@ def _approach_shore_airwall(
     if matched is None and fishes:
         ready = [f for f in fishes if is_ready_to_cast_inland(f)]
         matched = ready[0] if ready else fishes[0]
-    return _ShoreApproachResult(matched, prev_frame, keys, moved_pulses, cum_dx, cum_dy, hit_airwall)
+    return _ShoreApproachResult(
+        matched, prev_frame, keys, moved_pulses, cum_dx, cum_dy, hit_airwall, water_mask=cur_water_mask
+    )
 
 
 def _return_to_white_line(
@@ -643,6 +801,7 @@ def _return_to_white_line(
     *,
     plan_line_fn: PlanLineFn,
     skip_zones: list[SkipZone],
+    observation: tuple[Frame, LineContour2DPlan] | None = None,
 ) -> None:
     """Step cleanly back toward the white line after leaving it to fish from the shoreline air-wall."""
     if (
@@ -651,25 +810,50 @@ def _return_to_white_line(
         or (approach.moved_pulses <= 0 and math.hypot(approach.cum_dx, approach.cum_dy) < 15.0)
     ):
         return
-    frame = runtime.capture()
-    if frame is None:
-        return
-    plan = plan_line_fn(frame)
+    if observation is None:
+        frame = runtime.capture()
+        if frame is None:
+            return
+        plan = plan_line_fn(frame)
+    else:
+        frame, plan = observation
     if plan.found and plan.dist_to_line_px <= SHORE_RETURN_DONE_LINE_DIST_PX:
         return
 
     back_keys = tuple(_OPPOSITE_MOVE_KEY[k] for k in approach.keys if k in _OPPOSITE_MOVE_KEY)
     if not back_keys:
         return
-    max_pulses = min(SHORE_APPROACH_MAX_PULSES + 1, max(2, approach.moved_pulses + 2))
+    back_vx, back_vy = _shore_move_dir_unit(back_keys)
+    # Tangential sliding along a bank does not have to be undone by walking inland.
+    away_px = approach.cum_dx * back_vx + approach.cum_dy * back_vy / _SHORE_FORESHORTENING_Y
+    first_dur = (
+        max(
+            SHORE_APPROACH_MIN_PULSE_S,
+            min(SHORE_RETURN_MAX_FIRST_PULSE_S, SHORE_APPROACH_TURN_OVERHEAD_S + away_px / SHORE_APPROACH_WALK_PX_PER_S),
+        )
+        if away_px >= 15.0
+        else SHORE_RETURN_FIRST_PULSE_S
+    )
+    exp_ux, exp_uy = -back_vx, -back_vy
+    return_budget_px = max(
+        35.0,
+        (away_px if away_px >= 15.0 else math.hypot(approach.cum_dx, approach.cum_dy)) + 20.0,
+    )
+    max_pulses = (
+        1
+        if 0.0 < away_px <= 45.0
+        else min(SHORE_APPROACH_MAX_PULSES + 1, max(2, approach.moved_pulses + 2))
+    )
     prev_frame = frame
     cum_dx = 0.0
     cum_dy = 0.0
+    returned_px = 0.0
+    moved_back = 0
     stall_streak = 0
     for pulse_idx in range(max_pulses):
         if runtime.stopped:
             break
-        dur = SHORE_RETURN_FIRST_PULSE_S if pulse_idx == 0 else SHORE_RETURN_PULSE_S
+        dur = first_dur if pulse_idx == 0 else SHORE_RETURN_PULSE_S
         _hold_keys_pulse(adapter, back_keys, dur)
         runtime.sleep(SHORE_APPROACH_SETTLE_S)
         nxt = runtime.capture()
@@ -682,12 +866,18 @@ def _return_to_white_line(
         nxt_plan = plan_line_fn(nxt)
         if nxt_plan.found and nxt_plan.dist_to_line_px <= SHORE_RETURN_DONE_LINE_DIST_PX:
             break
-        if math.hypot(sdx, sdy) < SHORE_AIRWALL_STALL_PX:
+        step_dist = math.hypot(sdx, sdy)
+        fwd_shift = sdx * exp_ux + sdy * exp_uy / _SHORE_FORESHORTENING_Y
+        returned_px += max(0.0, fwd_shift)
+        if returned_px >= return_budget_px:
+            break
+        if step_dist < SHORE_AIRWALL_STALL_PX or fwd_shift < SHORE_AIRWALL_STALL_PX:
             stall_streak += 1
-            if stall_streak >= SHORE_AIRWALL_CONFIRM_STREAK:
+            if moved_back >= 1 or stall_streak >= SHORE_AIRWALL_CONFIRM_STREAK:
                 break
         else:
             stall_streak = 0
+            moved_back += 1
     if cum_dx != 0.0 or cum_dy != 0.0:
         skip_zones[:] = shift_skip_zones(
             skip_zones, shift_dx=cum_dx, shift_dy=cum_dy, now=task_time.monotonic()
@@ -697,6 +887,52 @@ def _return_to_white_line(
 FishDetectorFn = Callable[[Frame], list[FishShadow]]
 PlanLineFn = Callable[[Frame], LineContour2DPlan]
 RouteEndMode = Literal["turnaround", "stop"]
+
+
+def _plan_upcoming_turn_deg(plan: LineContour2DPlan) -> float:
+    """Signed turn angle of an upcoming corner/staircase ahead (`>0` right, `<0` left), or `0.0`."""
+    if not plan.found or plan.at_dead_end:
+        return 0.0
+    corner_turn = white_line_corner_turn_deg(plan)
+    if corner_turn is not None and abs(corner_turn) >= INLAND_CORNER_TURN_MIN_DEG:
+        return float(corner_turn)
+    if plan.staircase_like and plan.line_heading_deg is not None and abs(plan.line_heading_deg) >= INLAND_CORNER_TURN_MIN_DEG:
+        return float(plan.line_heading_deg)
+    if plan.line_heading_deg is not None and abs(plan.line_heading_deg) >= INLAND_CORNER_TURN_MIN_DEG:
+        return float(plan.line_heading_deg)
+    if abs(plan.preview_bearing_deg) >= INLAND_CORNER_TURN_MIN_DEG:
+        return float(plan.preview_bearing_deg)
+    return 0.0
+
+
+def _select_ready_inland_fishes(
+    castable: list[FishShadow],
+    *,
+    frame: Frame,
+    seg_res: InlandSegResult | None,
+    water_mask: Frame | None,
+    approach_shore: bool,
+    plan_frame: Callable[[Frame, InlandSegResult | None], LineContour2DPlan],
+) -> tuple[list[FishShadow], LineContour2DPlan | None]:
+    """Select cast-ready fish, rescuing adjacent-pond fish before an outside corner turns away."""
+    ready = [f for f in castable if is_ready_to_cast_inland(f, water_mask=water_mask)]
+    if ready or not approach_shore or water_mask is None:
+        return (ready, None)
+    plan = plan_frame(frame, seg_res)
+    upcoming_turn_deg = _plan_upcoming_turn_deg(plan)
+    if abs(upcoming_turn_deg) < INLAND_CORNER_TURN_MIN_DEG:
+        return ([], plan)
+    rescued = [
+        f
+        for f in castable
+        if is_ready_to_cast_inland(
+            f,
+            water_mask=water_mask,
+            corner_turn_deg=upcoming_turn_deg,
+            approach_shore=True,
+        )
+    ]
+    return (rescued, plan)
 
 
 def _normalize_route_end_mode(raw: object) -> RouteEndMode:
@@ -745,7 +981,10 @@ class _ContinuousLinePatrol:
         # Last turn-in-place step: (dx, bearing before it, dist_to_line before it, made standing still since the step
         # before and not just after a pause).
         self._last_pivot: tuple[int, float, float, bool] | None = None
+        self._last_pivot_corridor: bool = False
+        self._last_pivot_mode: Literal["bearing", "heading", "staircase"] = "bearing"
         self._cam_px_per_deg_samples: list[float] = []
+        self._fast_px_per_deg: float | None = None
         self._one_shot_done: bool = False
         self._pivot_ticks: int = 0
         self._pivot_flip_streak: int = 0
@@ -764,6 +1003,7 @@ class _ContinuousLinePatrol:
         self._corner_slopes: list[float] = []
         self._corner_skip: bool = False
         self.at_corner: bool = False
+        self._corner_turn_deg: float | None = None
         # When the last step began, and whether this one follows a pause (`CORNER_PAUSE_S`).
         self._last_step_at: float | None = None
         self._after_pause: bool = False
@@ -819,6 +1059,12 @@ class _ContinuousLinePatrol:
         sample = -dx / turned
         if CAM_CALIBRATION_MIN_PX_PER_DEG <= sample <= CAM_CALIBRATION_MAX_PX_PER_DEG:
             self._cam_px_per_deg_samples = (self._cam_px_per_deg_samples + [sample])[-15:]
+            if abs(turned) >= FAST_CALIBRATION_MIN_TURN_DEG:
+                self._fast_px_per_deg = sample
+
+    @property
+    def _direct_turn_px_per_deg(self) -> float | None:
+        return self.cam_px_per_deg if self.cam_px_per_deg is not None else self._fast_px_per_deg
 
     def _steer_scale(self) -> float:
         ppd = self.cam_px_per_deg
@@ -893,6 +1139,7 @@ class _ContinuousLinePatrol:
         """Walk straight on toward a sharp corner ahead; `None` to steer and turn as usual (see `at_corner`)."""
         last_tap, self._corner_last_tap = self._corner_last_tap, None
         self.at_corner = False
+        self._corner_turn_deg = None
         slope = white_line_corner_leg_slope(plan) if (align_camera and not self.pivoting) else None
         # Pale ground beside the line (sand, flowers) pulls a look-ahead point 10-15 px off it in some frames: the next
         # leg then reads tilted, which ~185 px out to the side put the corner 20-50 px off, and one more tap walked past
@@ -900,7 +1147,8 @@ class _ContinuousLinePatrol:
         # median of its frames, counting level (a right angle) once.
         slopes = ([] if self._after_pause else self._corner_slopes) + ([] if slope is None else [slope])
         self._corner_slopes = []
-        ahead = None if slope is None else white_line_corner_ahead_px(plan, leg_slope=statistics.median([*slopes, 0.0]))
+        med_slope = statistics.median([*slopes, 0.0])
+        ahead = None if slope is None else white_line_corner_ahead_px(plan, leg_slope=med_slope)
         if ahead is None:
             self._corner_steps = 0
             self._corner_stalls = 0
@@ -925,6 +1173,7 @@ class _ContinuousLinePatrol:
         # Close enough: one more tap would end farther past the corner than this is short of it.
         if ahead <= CORNER_ARRIVED_PX:
             self.at_corner = True
+            self._corner_turn_deg = white_line_corner_turn_deg(plan, leg_slope=med_slope)
             return None
         self._corner_steps += 1
         if self._corner_steps > CORNER_MAX_STEPS:
@@ -951,14 +1200,66 @@ class _ContinuousLinePatrol:
         runtime.sleep(CORNER_SETTLE_S)  # Let the glide end before the next frame measures it.
         return ("moved", held_s * self._corner_tap_px_per_s)
 
+    def _walk_with_lateral_trim(
+        self,
+        adapter: ForegroundInput,
+        dur: float,
+        trim_key: str | None,
+        trim_s: float,
+    ) -> None:
+        """Keep `W` held for `dur`, overlaying `A`/`D` for `trim_s` to slide parallel onto the white line."""
+        if trim_key is None or trim_s < LATERAL_TRIM_MIN_S * 0.5:
+            adapter.wait(dur, restore=False)
+            return
+        hold_side = min(float(dur), max(LATERAL_TRIM_MIN_S, float(trim_s)))
+        side_b = adapter.bindings.get(trim_key)
+        adapter._down(side_b)
+        try:
+            adapter.wait(hold_side, restore=False)
+        finally:
+            release_binding(adapter, side_b)
+        rem = float(dur) - hold_side
+        if rem > 0.005:
+            adapter.wait(rem, restore=False)
+
+    def _compute_lateral_trim(
+        self,
+        signed_lateral_px: float,
+        *,
+        on_staircase: bool,
+        tick_s: float,
+        careful: bool,
+        from_rest: bool,
+    ) -> tuple[str | None, float, float]:
+        """Return `(trim_key, trim_s, step_dur)` to slide onto the white line without twisting camera yaw."""
+        base_dur = max(float(tick_s), CAREFUL_PULSE_S) if (careful and from_rest) else float(tick_s)
+        deadband = STAIRCASE_LATERAL_DEADBAND_PX if on_staircase else HEADING_LATERAL_DEADBAND_PX
+        lat = float(signed_lateral_px)
+        if abs(lat) <= deadband:
+            return (None, 0.0, base_dur)
+        trim_key = "left" if lat < 0.0 else "right"
+        need_s = max(LATERAL_TRIM_MIN_S, (abs(lat) - 10.0) / LATERAL_TRIM_GROUND_PX_PER_S)
+        dur = min(LATERAL_TRIM_MAX_TICK_S, max(base_dur, need_s)) if (not careful and abs(lat) > 45.0) else base_dur
+        return (trim_key, min(dur, need_s), dur)
+
     def _note_plan(self, plan: LineContour2DPlan) -> None:
         """Remember the latest bend direction and whether the line ran on ahead (for losses and ends)."""
-        b = float(plan.bearing_deg)
-        pb = float(plan.preview_bearing_deg)
+        stair_head = plan.line_heading_deg if plan.line_heading_deg is not None else plan.corridor_bearing_deg
+        if plan.staircase_like and stair_head is not None:
+            b = pb = float(stair_head)
+        elif plan.line_heading_deg is not None:
+            b = float(plan.line_heading_deg)
+            pb = float(plan.preview_bearing_deg)
+        else:
+            b = float(plan.bearing_deg)
+            pb = float(plan.preview_bearing_deg)
         if abs(pb) >= TURN_HINT_PREVIEW_DEG or abs(b) >= TURN_HINT_BEARING_DEG:
             bend = pb if abs(pb) >= abs(b) else b
             self.turn_hint_sign = 1 if bend > 0.0 else -1
             self._turn_hint_ticks = TURN_HINT_TICKS
+        elif abs(b) <= 15.0 and abs(pb) <= 22.0:
+            self.turn_hint_sign = 0
+            self._turn_hint_ticks = 0
         elif self._turn_hint_ticks > 0:
             self._turn_hint_ticks -= 1
         self._last_seen_straight = abs(b) <= 12.0 and abs(pb) <= 18.0 and float(plan.reach_px) >= 235.0
@@ -979,10 +1280,76 @@ class _ContinuousLinePatrol:
         self.walk_seconds += dur
         return dur
 
+    def light_description(self, light: LineLight) -> str:
+        return light_zh(light, self._sunrise_h, self._sunset_h)
+
     def refresh_lighting(self) -> LineLight:
         light = line_light(game_hour_now(), self._sunrise_h, self._sunset_h)
         set_line_light(light)
         return light
+
+    def resume_from_shore(
+        self,
+        runtime: Runtime,
+        adapter: ForegroundInput,
+        approach: _ShoreApproachResult,
+        plan_line_fn: PlanLineFn,
+        skip_zones: list[SkipZone],
+    ) -> None:
+        """Start the next walking leg with a short lateral trim, leaving forward held for patrol."""
+        if runtime.stopped or not approach.keys:
+            return
+        if approach.moved_pulses == 0 and math.hypot(approach.cum_dx, approach.cum_dy) < 15.0:
+            return
+        frame = runtime.capture()
+        if frame is None:
+            return
+        plan = plan_line_fn(frame)
+        back_keys = tuple(_OPPOSITE_MOVE_KEY[k] for k in approach.keys if k in _OPPOSITE_MOVE_KEY)
+        back_vx, back_vy = _shore_move_dir_unit(back_keys)
+        away_px = approach.cum_dx * back_vx + approach.cum_dy * back_vy / _SHORE_FORESHORTENING_Y
+        # Barely stepped off the white line (e.g. <= 28 px) and the route ahead is clear: skip
+        # blind reverse pulses so an upcoming bend/staircase does not push the character off-line.
+        if (
+            away_px <= 28.0
+            and math.hypot(approach.cum_dx, approach.cum_dy) <= 32.0
+            and plan.found
+            and not plan.at_dead_end
+            and not (self.pivoting or self.at_corner or self._corner_last_tap is not None)
+        ):
+            return
+        offset = white_line_rejoin_offset_px(plan)
+        # Only peel away from the bank. A line across the water or a turn already in
+        # progress needs the original recovery before the normal corner controller runs.
+        side = "left" if offset is not None and offset < 0 else "right"
+        if (
+            offset is None or _OPPOSITE_MOVE_KEY[side] not in approach.keys
+            or self.pivoting or self.at_corner or self._corner_last_tap is not None
+        ):
+            _return_to_white_line(
+                runtime, adapter, approach, plan_line_fn=plan_line_fn, skip_zones=skip_zones,
+                observation=(frame, plan),
+            )
+            return
+        if abs(offset) <= SHORE_RETURN_DONE_LINE_DIST_PX:
+            return
+        # Aim inside the usual return tolerance, accounting for diagonal speed normalization.
+        trim = abs(offset) - SHORE_RETURN_DONE_LINE_DIST_PX / 2
+        duration = min(
+            SHORE_RETURN_MAX_FIRST_PULSE_S,
+            math.sqrt(2) * trim / SHORE_APPROACH_WALK_PX_PER_S,
+        )
+        self.straight_ticks = 0
+        self.last_bearing_deg = 0.0
+        self._last_pivot = None
+        self.start_walk(adapter)
+        _hold_keys_pulse(adapter, (side,), duration)
+        self.walk_seconds += duration
+        if skip_zones and not runtime.stopped:
+            after = runtime.capture()
+            if after is not None:
+                dx, dy = _measure_ground_shift_px(frame, after)
+                skip_zones[:] = shift_skip_zones(skip_zones, shift_dx=dx, shift_dy=dy, now=task_time.monotonic())
 
     def start_walk(self, adapter: ForegroundInput) -> None:
         if self.walking:
@@ -1093,6 +1460,7 @@ class _ContinuousLinePatrol:
                     prev_startup_bearing = None
                     startup_flips = 0
                     dx = 210 * (self.pivot_lock_sign if self.pivot_lock_sign != 0 else 1)
+                prev_plan = plan
                 self._cam(runtime.controller, dx, 0)
                 runtime.sleep(0.07)
                 scanned += 1
@@ -1101,6 +1469,15 @@ class _ContinuousLinePatrol:
                     return (False, "empty_frame", None, light)
                 frame = nxt
                 plan = self._plan_fn(frame)
+                if (
+                    prev_plan.found and not prev_plan.at_dead_end and plan.found and not plan.at_dead_end
+                    and not prev_plan.staircase_like and not plan.staircase_like
+                ):
+                    self._calibrate_camera(
+                        (int(dx), float(prev_plan.bearing_deg), float(prev_plan.dist_to_line_px), True),
+                        plan.bearing_deg,
+                        plan.dist_to_line_px,
+                    )
             self.pivot_lock_sign = 0
             self._pivot_lock_ticks = 0
             pitch_to_top_down(runtime, adapter, steps=2, dy_step=160, camera_move_fn=self._cam)
@@ -1135,6 +1512,8 @@ class _ContinuousLinePatrol:
     ) -> tuple[Literal["moved", "pivoted", "turned_around", "route_end", "corner_needs_camera", "line_lost"], float]:
         """Execute one continuous Pure Pursuit step; returns `(status, approx_forward_px)`."""
         last_pivot, self._last_pivot = self._last_pivot, None
+        last_pivot_mode, self._last_pivot_mode = self._last_pivot_mode, "bearing"
+        self._last_pivot_corridor = False
         self._after_pause = self._last_step_at is not None and float(now) - self._last_step_at > CORNER_PAUSE_S
         self._last_step_at = float(now)
         if self._after_pause:
@@ -1254,19 +1633,111 @@ class _ContinuousLinePatrol:
         if plan.reach_px >= 120.0:
             self.turnaround_streak = 0
         self._note_plan(plan)
-        self._calibrate_camera(last_pivot, plan.bearing_deg, plan.dist_to_line_px)
         approach = self._approach_corner(runtime, adapter, frame, plan, now=now, align_camera=align_camera)
         if approach is not None:
             self.reset_line_search()
             return approach
 
-        need_pivot, yaw_dx = white_line_steer_step(plan.bearing_deg, self.last_bearing_deg, scale=self._steer_scale())
-        exit_deg = PIVOT_EXIT_DEG if self.cam_px_per_deg is None else PIVOT_EXIT_MEASURED_DEG
-        if not need_pivot and (self.pivoting or self.at_corner) and abs(plan.bearing_deg) > exit_deg:
-            # Finish the turn standing still instead of walking off diagonally at up to 58 deg; at a corner walked on
-            # to, turn there even when it is not quite that sharp.
-            need_pivot, yaw_dx = True, self._finish_turn_dx(plan.bearing_deg)
-        self.last_bearing_deg = plan.bearing_deg
+        stair_heading = plan.line_heading_deg if plan.line_heading_deg is not None else plan.corridor_bearing_deg
+        on_staircase = bool(plan.staircase_like and stair_heading is not None)
+        on_heading = (
+            (not on_staircase)
+            and (plan.line_heading_deg is not None)
+            and (not self.at_corner)
+            and (white_line_corner_leg_slope(plan) is None)
+        )
+        ctrl_mode: Literal["bearing", "heading", "staircase"] = (
+            "staircase" if on_staircase else ("heading" if on_heading else "bearing")
+        )
+        if on_staircase and stair_heading is not None:
+            ctrl_bearing = float(stair_heading)
+        elif on_heading and plan.line_heading_deg is not None:
+            ctrl_bearing = float(plan.line_heading_deg)
+        else:
+            ctrl_bearing = float(plan.bearing_deg)
+
+        if last_pivot_mode != ctrl_mode:
+            last_pivot = None
+        else:
+            self._calibrate_camera(last_pivot, ctrl_bearing, plan.dist_to_line_px)
+
+        direct_turn_dx: int | None = None
+        can_direct_after_pause = self.cam_px_per_deg is not None and abs(ctrl_bearing) >= 25.0
+        if on_staircase:
+            if abs(ctrl_bearing) >= STAIRCASE_ALIGN_ENTER_DEG:
+                need_pivot = True
+                yaw_dx = white_line_pivot_dx(ctrl_bearing)
+                eff_ppd = self._direct_turn_px_per_deg
+                if (
+                    eff_ppd is not None
+                    and not self._one_shot_done
+                    and (not self._after_pause or can_direct_after_pause)
+                    and self._pivot_flip_streak == 0
+                ):
+                    cand_dx = int(round(abs(ctrl_bearing) * STAIRCASE_DIRECT_TURN_FRACTION * eff_ppd))
+                    if cand_dx > abs(yaw_dx):
+                        direct_turn_dx = cand_dx if ctrl_bearing > 0.0 else -cand_dx
+            elif self.pivoting and abs(ctrl_bearing) > STAIRCASE_ALIGN_EXIT_DEG:
+                need_pivot, yaw_dx = True, self._finish_turn_dx(ctrl_bearing)
+            else:
+                need_pivot = False
+                if abs(ctrl_bearing) <= STAIRCASE_STEER_DEADBAND_DEG:
+                    yaw_dx = 0
+                elif self.cam_px_per_deg is not None:
+                    raw = int(round(ctrl_bearing * HEADING_WALK_GAIN_FRACTION * self.cam_px_per_deg))
+                    raw = max(-HEADING_WALK_MAX_DX, min(HEADING_WALK_MAX_DX, raw))
+                    yaw_dx = raw if abs(raw) >= 12 else 0
+                else:
+                    _, yaw_dx = white_line_steer_step(ctrl_bearing, self.last_bearing_deg, scale=self._steer_scale())
+        elif on_heading:
+            exit_deg = HEADING_ALIGN_EXIT_DEG
+            if abs(ctrl_bearing) >= HEADING_ALIGN_ENTER_DEG:
+                need_pivot = True
+                yaw_dx = white_line_pivot_dx(ctrl_bearing)
+                eff_ppd = self._direct_turn_px_per_deg
+                if (
+                    eff_ppd is not None
+                    and not self._one_shot_done
+                    and (not self._after_pause or can_direct_after_pause)
+                    and self._pivot_flip_streak == 0
+                ):
+                    cand_dx = int(round(abs(ctrl_bearing) * PIVOT_ONE_SHOT_FRACTION * eff_ppd))
+                    if cand_dx > abs(yaw_dx):
+                        direct_turn_dx = cand_dx if ctrl_bearing > 0.0 else -cand_dx
+            elif self.pivoting and abs(ctrl_bearing) > exit_deg:
+                need_pivot, yaw_dx = True, self._finish_turn_dx(ctrl_bearing)
+            else:
+                need_pivot = False
+                if abs(ctrl_bearing) <= HEADING_STEER_DEADBAND_DEG:
+                    yaw_dx = 0
+                elif self.cam_px_per_deg is not None:
+                    raw = int(round(ctrl_bearing * HEADING_WALK_GAIN_FRACTION * self.cam_px_per_deg))
+                    raw = max(-HEADING_WALK_MAX_DX, min(HEADING_WALK_MAX_DX, raw))
+                    yaw_dx = raw if abs(raw) >= 12 else 0
+                else:
+                    _, yaw_dx = white_line_steer_step(ctrl_bearing, self.last_bearing_deg, scale=self._steer_scale())
+        else:
+            need_pivot, yaw_dx = white_line_steer_step(plan.bearing_deg, self.last_bearing_deg, scale=self._steer_scale())
+            exit_deg = PIVOT_EXIT_DEG if self.cam_px_per_deg is None else PIVOT_EXIT_MEASURED_DEG
+            if not need_pivot and (self.pivoting or self.at_corner) and abs(plan.bearing_deg) > exit_deg:
+                # Finish the turn standing still instead of walking off diagonally at up to 58 deg; at a corner walked on
+                # to, turn there even when it is not quite that sharp.
+                need_pivot, yaw_dx = True, self._finish_turn_dx(plan.bearing_deg)
+            if need_pivot and self.at_corner and self._corner_turn_deg is not None:
+                corner_deg = float(self._corner_turn_deg)
+                eff_ppd = self._direct_turn_px_per_deg
+                if (
+                    eff_ppd is not None
+                    and not self._one_shot_done
+                    and not self._after_pause
+                    and self._pivot_flip_streak == 0
+                ):
+                    cand_dx = int(round(abs(corner_deg) * CORNER_DIRECT_TURN_FRACTION * eff_ppd))
+                    if cand_dx > abs(yaw_dx):
+                        direct_turn_dx = cand_dx if corner_deg > 0.0 else -cand_dx
+                elif eff_ppd is None and abs(corner_deg) >= 55.0:
+                    yaw_dx = CORNER_PROBE_DX if corner_deg > 0.0 else -CORNER_PROBE_DX
+        self.last_bearing_deg = ctrl_bearing
         if need_pivot:
             if not align_camera:
                 self._reset_pivot_lock()
@@ -1276,7 +1747,7 @@ class _ContinuousLinePatrol:
                 self._pivot_last_sign = 0
                 self.stop_walk(adapter)
                 return ("corner_needs_camera", 0.0)
-            cur_sign = 1 if plan.bearing_deg >= 0.0 else -1
+            cur_sign = 1 if ctrl_bearing >= 0.0 else -1
             if self.pivoting and self._pivot_last_sign != 0 and cur_sign != self._pivot_last_sign:
                 self._pivot_flip_streak += 1
             elif not self.pivoting:
@@ -1286,30 +1757,37 @@ class _ContinuousLinePatrol:
             # Escape breaker: prevent infinite in-place oscillation if mouse sensitivity / lag causes a limit cycle.
             if self.pivoting and (
                 (
+                    self._pivot_flip_streak >= 1
+                    and abs(ctrl_bearing) <= 12.0
+                )
+                or (
                     self._pivot_flip_streak >= PIVOT_ESCAPE_FLIP_STREAK
-                    and abs(plan.bearing_deg) <= PIVOT_ESCAPE_FLIP_MAX_BEARING_DEG
+                    and abs(ctrl_bearing) <= PIVOT_ESCAPE_FLIP_MAX_BEARING_DEG
                 )
                 or (
                     self._pivot_ticks >= PIVOT_ESCAPE_MAX_TICKS
-                    and abs(plan.bearing_deg) <= PIVOT_ESCAPE_MAX_BEARING_DEG
+                    and abs(ctrl_bearing) <= PIVOT_ESCAPE_MAX_BEARING_DEG
                 )
             ):
                 need_pivot = False
                 yaw_dx = 0
         if need_pivot:
-            if self.pivot_lock_sign == 0:
-                self.pivot_lock_sign = 1 if plan.bearing_deg >= 0.0 else -1
+            if abs(ctrl_bearing) <= 20.0:
+                self._reset_pivot_lock()
+            elif self.pivot_lock_sign == 0:
+                self.pivot_lock_sign = 1 if ctrl_bearing >= 0.0 else -1
                 self._pivot_lock_ticks = 0
                 self._pivot_cum_dx = 0
-            self._pivot_lock_ticks += 1
-            if yaw_dx * self.pivot_lock_sign < 0:
+            if self.pivot_lock_sign != 0:
+                self._pivot_lock_ticks += 1
+            if self.pivot_lock_sign != 0 and yaw_dx * self.pivot_lock_sign < 0:
                 # Only hold monotonic direction during genuine ~80-90° symmetric horizontal-line
                 # flip-flops within a single corner budget (~700 dx / <= 5 ticks). Beyond that,
                 # unlock immediately so Z-bends (L->R) or slight 90° overshoots NEVER spin 180°!
-                if abs(plan.bearing_deg) >= 75.0 and self._pivot_cum_dx < 700 and self._pivot_lock_ticks <= 5:
+                if abs(ctrl_bearing) >= 75.0 and self._pivot_cum_dx < 700 and self._pivot_lock_ticks <= 5:
                     yaw_dx = self.pivot_lock_sign * max(160, abs(yaw_dx))
                 else:
-                    self.pivot_lock_sign = 1 if plan.bearing_deg >= 0.0 else -1
+                    self.pivot_lock_sign = 1 if ctrl_bearing >= 0.0 else -1
                     self._pivot_lock_ticks = 1
                     self._pivot_cum_dx = 0
             if self._pivot_flip_streak > 0:
@@ -1319,8 +1797,10 @@ class _ContinuousLinePatrol:
                     damped = PIVOT_DAMPED_MIN_DX if yaw_dx >= 0 else -PIVOT_DAMPED_MIN_DX
                 yaw_dx = damped
                 one_shot_dx = None
+            elif direct_turn_dx is not None:
+                one_shot_dx = direct_turn_dx
             else:
-                one_shot_dx = self._one_shot_dx(plan.bearing_deg, yaw_dx, last_pivot)
+                one_shot_dx = self._one_shot_dx(ctrl_bearing, yaw_dx, last_pivot)
             if one_shot_dx is not None:
                 yaw_dx = one_shot_dx
             self._pivot_cum_dx += abs(yaw_dx)
@@ -1328,9 +1808,9 @@ class _ContinuousLinePatrol:
                 self._reset_pivot_lock()
             # Left out of the camera measure like the first step after walking: just after a pause the character
             # may still be settling where fishing left it.
-            standing = self.pivoting and not self._after_pause
+            standing = (self.pivoting or self.at_corner) and not self._after_pause
             self.pivoting = True
-            self._pivot_last_sign = 1 if plan.bearing_deg >= 0.0 else -1
+            self._pivot_last_sign = 1 if ctrl_bearing >= 0.0 else -1
             self.stop_walk(adapter)
             self.straight_ticks = 0
             self.sync_sprint(runtime, adapter, frame, now, want=False)
@@ -1339,7 +1819,9 @@ class _ContinuousLinePatrol:
                 self._turn_in_pieces(runtime, yaw_dx)
             else:
                 self._cam(runtime.controller, yaw_dx, 0)
-            self._last_pivot = (int(yaw_dx), float(plan.bearing_deg), float(plan.dist_to_line_px), standing)
+            self._last_pivot = (int(yaw_dx), float(ctrl_bearing), float(plan.dist_to_line_px), standing)
+            self._last_pivot_mode = ctrl_mode
+            self._last_pivot_corridor = on_staircase
             runtime.sleep(PIVOT_ONE_SHOT_SETTLE_S if one_shot_dx is not None else PIVOT_SETTLE_S)
             return ("pivoted", 0.0)
 
@@ -1351,17 +1833,48 @@ class _ContinuousLinePatrol:
         self._missing_recovery_streak = 0
         self._missing_search_step = 0
         self._non_progress_search_ticks = 0
-        if abs(plan.bearing_deg) <= 38.0:
+        if abs(ctrl_bearing) <= 38.0:
             self._reset_pivot_lock()
 
-        careful = (
-            abs(plan.preview_bearing_deg) >= CAREFUL_PREVIEW_DEG
-            or abs(plan.bearing_deg) >= CAREFUL_BEARING_DEG
-            or plan.reach_px < CAREFUL_REACH_PX
-        )
+        if on_staircase:
+            careful = plan.reach_px < CAREFUL_REACH_PX or abs(ctrl_bearing) >= STAIRCASE_ALIGN_ENTER_DEG
+        elif on_heading:
+            far_bend = abs(float(plan.preview_bearing_deg) - float(plan.bearing_deg)) >= 22.0
+            careful = (
+                abs(ctrl_bearing) >= CAREFUL_BEARING_DEG
+                or far_bend
+                or plan.reach_px < CAREFUL_REACH_PX
+            )
+        else:
+            careful = (
+                abs(plan.preview_bearing_deg) >= CAREFUL_PREVIEW_DEG
+                or abs(plan.bearing_deg) >= CAREFUL_BEARING_DEG
+                or plan.reach_px < CAREFUL_REACH_PX
+            )
         from_rest = not self.walking
         self.start_walk(adapter)
-        if (
+        if on_staircase:
+            if (
+                abs(ctrl_bearing) <= 9.0
+                and abs(plan.signed_lateral_px) <= 65.0
+                and plan.dist_to_line_px <= 65.0
+                and plan.reach_px >= 285.0
+            ):
+                self.straight_ticks += 1
+            else:
+                self.straight_ticks = 0
+        elif on_heading:
+            if (
+                abs(ctrl_bearing) <= 10.0
+                and abs(plan.signed_lateral_px) <= 55.0
+                and abs(float(plan.preview_bearing_deg) - float(plan.bearing_deg)) <= 16.0
+                and plan.dist_to_line_px <= 75.0
+                and plan.reach_px >= 235.0
+            ):
+                self.straight_ticks += 1
+            else:
+                self.straight_ticks = 0
+        elif (
             abs(plan.bearing_deg) <= 10.0
             and abs(plan.preview_bearing_deg) <= 16.0
             and plan.dist_to_line_px <= 75.0
@@ -1383,8 +1896,18 @@ class _ContinuousLinePatrol:
         self.sync_sprint(runtime, adapter, frame, now, want=want_sprint)
         if yaw_dx != 0 and align_camera:
             self._cam(runtime.controller, yaw_dx, 0)
-        dur = max(float(tick_s), CAREFUL_PULSE_S) if (careful and from_rest) else float(tick_s)
-        adapter.wait(dur, restore=False)
+        if on_staircase or on_heading:
+            trim_key, trim_s, dur = self._compute_lateral_trim(
+                plan.signed_lateral_px,
+                on_staircase=on_staircase,
+                tick_s=tick_s,
+                careful=careful,
+                from_rest=from_rest,
+            )
+            self._walk_with_lateral_trim(adapter, dur, trim_key, trim_s)
+        else:
+            dur = max(float(tick_s), CAREFUL_PULSE_S) if (careful and from_rest) else float(tick_s)
+            adapter.wait(dur, restore=False)
         if careful:
             self.stop_walk(adapter)
         self.walk_seconds += dur
@@ -2438,7 +2961,7 @@ def _guard_patrol_frame(
         state.hidden_hud_diag_logged = False
 
     now_vitality = task_time.monotonic()
-    if (not patrol.walking) or now_vitality >= state.next_vitality_check_at:
+    if now_vitality >= state.next_vitality_check_at:
         state.next_vitality_check_at = now_vitality + VITALITY_OCR_INTERVAL_S
         if (
             runtime.find_text(
@@ -2490,8 +3013,10 @@ def _run_confirmed_school_session(
     approach_shore: bool,
     segment_frame: Callable[[Frame], InlandSegResult | None],
     plan_frame: Callable[[Frame], LineContour2DPlan],
+    plan_frame_with_seg: Callable[[Frame, InlandSegResult | None], LineContour2DPlan] | None = None,
     detect_fish: FishDetectorFn,
     detect_fish_with_water: Callable[[Frame, Frame | None], list[FishShadow]],
+    detect_patrol_fish_with_water: Callable[[Frame, Frame | None], list[FishShadow]] | None = None,
     detect_weak_fish: Callable[[Frame, Frame], list[FishShadow]] | None = None,
     c_vision: CoastalVision,
     f_vision: FishingVision,
@@ -2520,7 +3045,7 @@ def _run_confirmed_school_session(
     cast_strategy_key: str = "",
     knock_gate: KnockGate | None = None,
 ) -> tuple[Literal["continue", "stop", "stopped", "network_disconnected", "rod_equip_failed"], float]:
-    """Approach shoreline air-wall, chain catches in the same pond, then step back onto the white line."""
+    """Approach shoreline air-wall, chain catches in the same pond, then resume patrol when the route permits."""
     retrying_range = counters.range_retry is not None
     counters.range_retry = None
     cur_target, cur_frame = initial_target, initial_frame
@@ -2540,12 +3065,13 @@ def _run_confirmed_school_session(
                 skip_zones=skip_zones,
                 water_mask=water_mask,
                 segment_frame=segment_frame,
+                detect_fish_with_water=detect_patrol_fish_with_water,
+                plan_line_with_seg=plan_frame_with_seg,
             )
         if runtime.stopped:
             counters.stop_reason = "手动停止"
             return ("stopped", next_skip_until)
-        post_seg = segment_frame(approach_res.frame)
-        post_water = post_seg.water_mask if (post_seg is not None and post_seg.water_px >= 2000) else None
+        post_water = approach_res.water_mask
         if approach_res.target is None or is_fish_separated_by_land_barrier(approach_res.target, post_water):
             with timed("approach"):
                 _return_to_white_line(runtime, adapter, approach_res, plan_line_fn=plan_frame, skip_zones=skip_zones)
@@ -2667,6 +3193,7 @@ def _run_confirmed_school_session(
         chain_frame_at = task_time.monotonic()
         after_seg = segment_frame(after_cap)
         after_water = after_seg.water_mask if (after_seg is not None and after_seg.water_px >= 2000) else None
+        at_shore_now = approach_res is not None and approach_res.hit_airwall
         nearby_ready = [
             f
             for f in filter_castable_inland_fishes(
@@ -2675,7 +3202,7 @@ def _run_confirmed_school_session(
                 skip_zones=skip_zones,
                 now=task_time.monotonic(),
             )
-            if is_ready_to_cast_inland(f, water_mask=after_water)
+            if is_ready_to_cast_inland(f, water_mask=after_water, at_shore=at_shore_now)
         ]
         if not nearby_ready:
             break
@@ -2693,7 +3220,14 @@ def _run_confirmed_school_session(
 
     if approach_res is not None:
         with timed("approach"):
-            _return_to_white_line(runtime, adapter, approach_res, plan_line_fn=plan_frame, skip_zones=skip_zones)
+            if (
+                outcome.status == "network_recovered"
+                or stop_ctrl.check(counters.catches) is not None
+                or stop_ctrl.timed_stop() is not None
+            ):
+                _return_to_white_line(runtime, adapter, approach_res, plan_line_fn=plan_frame, skip_zones=skip_zones)
+            else:
+                patrol.resume_from_shore(runtime, adapter, approach_res, plan_frame, skip_zones)
     return ("continue", next_skip_until)
 
 
@@ -2910,8 +3444,6 @@ def run_inland_lake_fishing(
         if network_guard is None and context is not None
         else (NetworkReconnectGuard() if network_guard is None else network_guard)
     )
-    adaptive_tracker = CoastalAdaptiveTracker()
-
     stop_policy = parse_fishing_stop_policy(params, mode="inland_lake")
     if stop_policy.is_invalid_custom:
         runtime.log("已启用自定义停止条件，但未设置有效的钓获条数或最长执行时长，鱼塘自动钓鱼安全停止。")
@@ -3013,6 +3545,214 @@ def run_inland_lake_fishing(
         else None
     )
 
+    sunrise_h, sunset_h, sun_ok = parse_sun_hours(params.get("sunrise"), params.get("sunset"))
+    if not sun_ok:
+        runtime.log(
+            f"游戏日照设置无效（日出 {params.get('sunrise')!s}，日落 {params.get('sunset')!s}），"
+            "按游戏默认日出 07:00、日落 16:00 识别。"
+        )
+
+    patrol = _ContinuousLinePatrol(
+        plan_fn=_plan_frame,
+        camera_move_fn=lambda *a, **kw: relative_camera(*a, **kw),
+        sunrise_h=sunrise_h,
+        sunset_h=sunset_h,
+        dead_end_confirm_ticks=2 if active_line_model == "v4" else DEAD_END_CONFIRM_TICKS,
+    )
+    if fish_detector_fn is None:
+        saved_ppd = _load_saved_yaw_px_per_deg()
+        if saved_ppd is not None:
+            patrol._cam_px_per_deg_samples = [saved_ppd] * CAM_CALIBRATION_MIN_SAMPLES
+    patrol_ref.append(patrol)
+    try:
+        return _run_inland_session(
+            runtime, adapter, params, patrol,
+            f_vision=f_vision, c_vision=c_vision, fd_vision=fd_vision, detector=detector, net_guard=net_guard,
+            stop_policy=stop_policy, stats_tracker=stats_tracker, maa_task_id=maa_task_id,
+            active_line_model=active_line_model, seg_backend=seg_backend,
+            seg_label=_format_inland_seg_label(active_line_model, inland_seg),
+            segment_frame=_segment_frame, segment_water_only=_segment_water_only, plan_frame=_plan_frame,
+            detect_fish=detect_fish, detect_patrol_fish=lambda img, wm: _detect_fish_with_water(img, wm),
+            detect_escape_fish=lambda img, wm: _detect_fish_with_water(img, wm, for_escape=True),
+            detect_weak_fish=detect_weak_fish,
+        )
+    finally:
+        if fish_detector_fn is None and patrol.cam_px_per_deg is not None:
+            _save_yaw_px_per_deg(patrol.cam_px_per_deg)
+
+
+def _yaw_calibration_path() -> Path:
+    return data_directory(app_root()) / "config" / "pond_yaw_calibration.json"
+
+
+def _load_saved_yaw_px_per_deg() -> float | None:
+    try:
+        data = json.loads(_yaw_calibration_path().read_text(encoding="utf-8"))
+        val = float(data.get("px_per_deg", 0.0))
+        if CAM_CALIBRATION_MIN_PX_PER_DEG <= val <= CAM_CALIBRATION_MAX_PX_PER_DEG:
+            return val
+    except Exception:
+        return None
+    return None
+
+
+def _save_yaw_px_per_deg(ppd: float) -> None:
+    if not (CAM_CALIBRATION_MIN_PX_PER_DEG <= ppd <= CAM_CALIBRATION_MAX_PX_PER_DEG):
+        return
+    path = _yaw_calibration_path()
+    tmp_path: Path | None = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps({"px_per_deg": round(float(ppd), 3)}, ensure_ascii=False)
+        fd, raw_tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
+        tmp_path = Path(raw_tmp)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+        os.replace(tmp_path, path)
+        tmp_path = None
+    except Exception:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+
+def _finish_inland_tracker(
+    runtime: Runtime,
+    tracker: FishingSessionTracker,
+    counters: _SessionCounters,
+    harvest_counts: Counter[str],
+) -> None:
+    finish_status = (
+        "stopped"
+        if runtime.stopped or counters.stop_reason in ("手动停止", "丢失白线")
+        else (
+            "interrupted"
+            if counters.eat_metrics.blocked or counters.telemetry_stop_reason in ("overlay_blocked", "network_disconnected")
+            else "completed"
+        )
+    )
+    tracker.finish(
+        status=finish_status,
+        stop_reason=counters.stop_reason,
+        casts=counters.casts,
+        catches=counters.catches,
+        gold_catches=counters.gold_catches,
+        eats=counters.eats,
+        escaped=counters.escaped,
+        timeouts=counters.misses,
+        fish=harvest_counts,
+    )
+
+
+def _format_inland_startup_log(
+    stop_policy: FishingStopPolicy,
+    *,
+    cast_strategy_label: str,
+    target_quality: str,
+    route_end_mode: str,
+    enable_sprint: bool,
+    footprints_vision: CollectionAssistVision | None,
+    footprints_state: HudFootprintsClaimState,
+    seg_label: str,
+    light_desc: str,
+) -> str:
+    end_mode_zh = "终点自动掉头往返" if route_end_mode == "turnaround" else "到达白线终点停止"
+    quality_zh = {
+        "all": "全部鱼影",
+        "gold_priority": "优先金边",
+        "gold_only": "仅钓金边",
+    }.get(target_quality, target_quality)
+    sprint_zh = "直道自动奔跑" if enable_sprint else "全程步行"
+    if footprints_vision is not None and footprints_vision.ready:
+        fp_zh = (
+            f"，每日 {footprints_state.normalized_scheduled_time} 定时领足迹"
+            if footprints_state.is_scheduled_mode
+            else "，自动领足迹"
+        )
+    else:
+        fp_zh = ""
+    return (
+        f"鱼塘自动钓鱼已启动（{stop_policy.startup_target_note()}，抛竿策略：{cast_strategy_label}，"
+        f"{quality_zh}，{end_mode_zh}，{sprint_zh}{fp_zh}；"
+        f"2D 连续沿线追踪 + {seg_label}，{light_desc}）。"
+    )
+
+
+def _update_inland_patrol_hud(
+    plan: LineContour2DPlan,
+    patrol: _ContinuousLinePatrol,
+    counters: _SessionCounters,
+) -> None:
+    if not debug_hud.is_active():
+        return
+    geom_tag = ""
+    if plan.staircase_like and plan.line_heading_deg is not None:
+        geom_tag = f" stair={plan.line_heading_deg:+.1f}° lat={plan.signed_lateral_px:+.0f}px"
+    elif plan.line_heading_deg is not None:
+        geom_tag = f" head={plan.line_heading_deg:+.1f}° lat={plan.signed_lateral_px:+.0f}px"
+    debug_hud.update_fishing(
+        mode="inland_lake",
+        phase="patrolling",
+        phase_label="鱼塘 2D 沿线巡逻",
+        detail=(
+            f"bearing={plan.bearing_deg:+.1f}° preview={plan.preview_bearing_deg:+.1f}°{geom_tag} "
+            f"reach={int(plan.reach_px)}px {'RUN' if patrol.currently_sprinting else 'WALK'}"
+        ),
+        cast_no=counters.casts,
+        catches=counters.catches,
+    )
+
+
+def _ensure_inland_rod_ready(
+    runtime: Runtime,
+    adapter: ForegroundInput,
+    f_vision: FishingVision,
+    counters: _SessionCounters,
+) -> InlandLakeFishingResult | None:
+    if ensure_fishing_rod_equipped(runtime, adapter, f_vision):
+        return None
+    if not runtime.stopped and _clear_startup_blocking_popup(
+        runtime, f_vision, allow_blurred_rod_hint=False
+    ):
+        if runtime.stopped:
+            counters.stop_reason = "手动停止"
+            counters.telemetry_stop_reason = "stopped"
+            return InlandLakeFishingResult(False, 0, 0, 0, 0, "stopped")
+        if ensure_fishing_rod_equipped(runtime, adapter, f_vision):
+            return None
+    counters.telemetry_stop_reason = "rod_equip_failed"
+    return InlandLakeFishingResult(False, 0, 0, 0, 0, "rod_equip_failed")
+
+
+def _run_inland_session(
+    runtime: Runtime,
+    adapter: ForegroundInput,
+    params: dict[str, Any],
+    patrol: _ContinuousLinePatrol,
+    *,
+    f_vision: FishingVision,
+    c_vision: CoastalVision,
+    fd_vision: FoodVision,
+    detector: DialogueDetector,
+    net_guard: NetworkReconnectGuard,
+    stop_policy: FishingStopPolicy,
+    stats_tracker: FishingSessionTracker | None,
+    maa_task_id: int | None,
+    active_line_model: str,
+    seg_backend: str,
+    seg_label: str,
+    segment_frame: Callable[[Frame], InlandSegResult | None],
+    segment_water_only: Callable[[Frame], InlandSegResult | None],
+    plan_frame: Callable[[Frame, InlandSegResult | None], LineContour2DPlan],
+    detect_fish: FishDetectorFn,
+    detect_patrol_fish: Callable[[Frame, Frame | None], list[FishShadow]],
+    detect_escape_fish: Callable[[Frame, Frame | None], list[FishShadow]],
+    detect_weak_fish: Callable[[Frame, Frame], list[FishShadow]] | None,
+) -> InlandLakeFishingResult:
+    """Run the patrol and fishing lifecycle with the selected vision backends."""
+    adaptive_tracker = CoastalAdaptiveTracker()
     bite_timeout = max(8.0, min(40.0, float(params.get("bite_timeout", 20.0))))
     reel_timeout = max(15.0, min(60.0, float(params.get("reel_timeout", 45.0))))
     # Hook-knock silence window: users may tune it (4-20 s) for slow fish schools.
@@ -3042,21 +3782,6 @@ def run_inland_lake_fishing(
     footprints_state = HudFootprintsClaimState.from_params(params)
     if footprints_vision is not None:
         warn_if_invalid_scheduled_footprints_time(runtime, footprints_state)
-    sunrise_h, sunset_h, sun_ok = parse_sun_hours(params.get("sunrise"), params.get("sunset"))
-    if not sun_ok:
-        runtime.log(
-            f"游戏日照设置无效（日出 {params.get('sunrise')!s}，日落 {params.get('sunset')!s}），"
-            "按游戏默认日出 07:00、日落 16:00 识别。"
-        )
-
-    patrol = _ContinuousLinePatrol(
-        plan_fn=_plan_frame,
-        camera_move_fn=lambda *a, **kw: relative_camera(*a, **kw),
-        sunrise_h=sunrise_h,
-        sunset_h=sunset_h,
-        dead_end_confirm_ticks=2 if active_line_model == "v4" else DEAD_END_CONFIRM_TICKS,
-    )
-    patrol_ref.append(patrol)
     counters = _SessionCounters()
     harvest_counts: Counter[str] = Counter()
     skip_zones: list[SkipZone] = []
@@ -3111,20 +3836,9 @@ def run_inland_lake_fishing(
         budget = start_budget()
         if bool(params.get("knock_sound_gate", False)):
             knock_gate, knock_monitor = _setup_knock_gate(runtime, knock_silence_seconds)
-        if not ensure_fishing_rod_equipped(runtime, adapter, f_vision):
-            if not runtime.stopped and _clear_startup_blocking_popup(
-                runtime, f_vision, allow_blurred_rod_hint=False
-            ):
-                if runtime.stopped:
-                    counters.stop_reason = "手动停止"
-                    counters.telemetry_stop_reason = "stopped"
-                    return InlandLakeFishingResult(False, 0, 0, 0, 0, "stopped")
-                if not ensure_fishing_rod_equipped(runtime, adapter, f_vision):
-                    counters.telemetry_stop_reason = "rod_equip_failed"
-                    return InlandLakeFishingResult(False, 0, 0, 0, 0, "rod_equip_failed")
-            else:
-                counters.telemetry_stop_reason = "rod_equip_failed"
-                return InlandLakeFishingResult(False, 0, 0, 0, 0, "rod_equip_failed")
+        rod_err = _ensure_inland_rod_ready(runtime, adapter, f_vision, counters)
+        if rod_err is not None:
+            return rod_err
 
         if footprints_vision is not None and not runtime.stopped:
             init_cap = runtime.capture()
@@ -3169,26 +3883,18 @@ def run_inland_lake_fishing(
 
         stop_ctrl.start(maa_task_id)
         tracker.try_detect_account(runtime, frame=start_frame)
-        end_mode_zh = "终点自动掉头往返" if route_end_mode == "turnaround" else "到达白线终点停止"
-        quality_zh = {
-            "all": "全部鱼影",
-            "gold_priority": "优先金边",
-            "gold_only": "仅钓金边",
-        }.get(target_quality, target_quality)
-        sprint_zh = "直道自动奔跑" if enable_sprint else "全程步行"
-        seg_zh = _format_inland_seg_label(active_line_model, inland_seg)
-        if footprints_vision is not None and footprints_vision.ready:
-            fp_zh = (
-                f"，每日 {footprints_state.normalized_scheduled_time} 定时领足迹"
-                if footprints_state.is_scheduled_mode
-                else "，自动领足迹"
-            )
-        else:
-            fp_zh = ""
         runtime.log(
-            f"鱼塘自动钓鱼已启动（{stop_policy.startup_target_note()}，抛竿策略：{cast_strategy.label_zh}，"
-            f"{quality_zh}，{end_mode_zh}，{sprint_zh}{fp_zh}；"
-            f"2D 连续沿线追踪 + {seg_zh}，{light_zh(light, sunrise_h, sunset_h)}）。"
+            _format_inland_startup_log(
+                stop_policy,
+                cast_strategy_label=cast_strategy.label_zh,
+                target_quality=target_quality,
+                route_end_mode=route_end_mode,
+                enable_sprint=enable_sprint,
+                footprints_vision=footprints_vision,
+                footprints_state=footprints_state,
+                seg_label=seg_label,
+                light_desc=patrol.light_description(light),
+            )
         )
 
         while not runtime.stopped:
@@ -3270,12 +3976,12 @@ def run_inland_lake_fishing(
 
             if not runtime.stopped:
                 stop_ctrl.patrol()
-            seg_res = _segment_frame(frame)
+            seg_res = segment_frame(frame)
             water_mask = seg_res.water_mask if (seg_res is not None and seg_res.water_px >= 2000) else None
             can_scan_fish = now_t >= skip_fish_until
             castable = (
                 filter_castable_inland_fishes(
-                    _detect_fish_with_water(frame, water_mask=water_mask),
+                    detect_patrol_fish(frame, water_mask),
                     target_quality=target_quality,
                     skip_zones=skip_zones,
                     now=now_t,
@@ -3295,16 +4001,34 @@ def run_inland_lake_fishing(
                     closer = retry.observe(castable, patrol.walk_seconds)
                     castable = [closer] if closer is not None else []
             approaching_fish = counters.range_retry is not None
+            plan: LineContour2DPlan | None = None
             if castable:
-                ready_fishes = [f for f in castable if is_ready_to_cast_inland(f, water_mask=water_mask)]
+                ready_fishes, plan = _select_ready_inland_fishes(
+                    castable,
+                    frame=frame,
+                    seg_res=seg_res,
+                    water_mask=water_mask,
+                    approach_shore=approach_shore,
+                    plan_frame=plan_frame,
+                )
                 if ready_fishes:
                     best_fish = ready_fishes[0]
                     patrol.stop_walk(adapter)
                     patrol.sync_sprint(runtime, adapter, frame, now_t, want=False)
+                    # The patrol frame was captured while still moving. Measure the bank
+                    # on the settled confirmation frame and share that mask with detection.
+                    confirmed_water: Frame | None = None
+
+                    def detect_confirmed(img: Frame) -> list[FishShadow]:
+                        nonlocal confirmed_water
+                        seg = segment_water_only(img)
+                        confirmed_water = seg.water_mask if seg is not None and seg.water_px >= 2000 else None
+                        return detect_patrol_fish(img, confirmed_water)
+
                     confirmed = _confirm_inland_fish(
                         runtime,
                         best_fish,
-                        detect_fish,
+                        detect_confirmed if approach_shore else detect_fish,
                         target_quality=target_quality,
                         skip_zones=skip_zones,
                     )
@@ -3322,14 +4046,14 @@ def run_inland_lake_fishing(
                             patrol,
                             initial_target=confirmed[0],
                             initial_frame=confirmed[1],
-                            water_mask=water_mask,
+                            water_mask=confirmed_water,
                             approach_shore=approach_shore,
-                            segment_frame=_segment_water_only,
-                            plan_frame=_plan_frame,
+                            segment_frame=segment_water_only,
+                            plan_frame=lambda img: plan_frame(img, None),
+                            plan_frame_with_seg=plan_frame,
                             detect_fish=detect_fish,
-                            detect_fish_with_water=lambda img, wm: _detect_fish_with_water(
-                                img, water_mask=wm, for_escape=True
-                            ),
+                            detect_fish_with_water=detect_escape_fish,
+                            detect_patrol_fish_with_water=detect_patrol_fish,
                             detect_weak_fish=detect_weak_fish,
                             c_vision=c_vision,
                             f_vision=f_vision,
@@ -3376,19 +4100,9 @@ def run_inland_lake_fishing(
                 else:
                     approaching_fish = True
 
-            plan = _plan_frame(frame, seg_res=seg_res)
-            if debug_hud.is_active():
-                debug_hud.update_fishing(
-                    mode="inland_lake",
-                    phase="patrolling",
-                    phase_label="鱼塘 2D 沿线巡逻",
-                    detail=(
-                        f"bearing={plan.bearing_deg:+.1f}° preview={plan.preview_bearing_deg:+.1f}° "
-                        f"reach={int(plan.reach_px)}px {'RUN' if patrol.currently_sprinting else 'WALK'}"
-                    ),
-                    cast_no=counters.casts,
-                    catches=counters.catches,
-                )
+            if plan is None:
+                plan = plan_frame(frame, seg_res)
+            _update_inland_patrol_hud(plan, patrol, counters)
 
             with timed("patrol"):
                 step_status, fwd_px = patrol.step(
@@ -3491,26 +4205,7 @@ def run_inland_lake_fishing(
             stop_budget()
         patrol.close(adapter)
         adapter.release()
-        finish_status = (
-            "stopped"
-            if runtime.stopped or counters.stop_reason in ("手动停止", "丢失白线")
-            else (
-                "interrupted"
-                if counters.eat_metrics.blocked or counters.telemetry_stop_reason in ("overlay_blocked", "network_disconnected")
-                else "completed"
-            )
-        )
-        tracker.finish(
-            status=finish_status,
-            stop_reason=counters.stop_reason,
-            casts=counters.casts,
-            catches=counters.catches,
-            gold_catches=counters.gold_catches,
-            eats=counters.eats,
-            escaped=counters.escaped,
-            timeouts=counters.misses,
-            fish=harvest_counts,
-        )
+        _finish_inland_tracker(runtime, tracker, counters, harvest_counts)
         _emit_inland_telemetry(
             counters,
             runtime=runtime,

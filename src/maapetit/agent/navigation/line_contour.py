@@ -39,6 +39,7 @@ from maapetit.agent.tree_chopping_vision import PLAYER_TILE_CENTER_XY, build_pla
 
 DEFAULT_LOOKAHEAD_PX: float = 185.0
 DEFAULT_PREVIEW_PX: float = 285.0
+DEFAULT_FAR_PREVIEW_PX: float = 355.0
 _DOWNSCALE: int = 4
 _FORESHORTENING_Y: float = 0.75
 _REAR_DEAD_END_MIN_PX: int = 900
@@ -78,12 +79,25 @@ _LATERAL_FIT_MIN_ELONGATION: float = 6.0
 _MAX_FRONTIER_BEARING_DEG: float = 100.0
 # A side arm level with the feet runs at least this far sideways; less is a staircase step just walked.
 _SIDE_ARM_MIN_RUN_PX: float = 100.0
-_SIDE_PREF_MIN_BEARING_DEG: float = 12.0
-_SIDE_PREF_PENALTY_DEG: float = 95.0
+_SIDE_PREF_MIN_BEARING_DEG: float = 42.0
+_SIDE_PREF_PENALTY_DEG: float = 38.0
 # A sharp corner ahead: both look-ahead points lie on the next leg, at least this far apart across the screen,
 # and that leg slopes at most this much on screen (turns of ~60-120 deg).
 _CORNER_MIN_RUN_PX: float = 60.0
 _CORNER_MAX_SLOPE: float = 0.45
+_CORNER_FAR_CONFIRM_REACH_PX: float = 325.0
+# Alternating staircase (repeated 90-deg steps forming a diagonal shoreline): sampled evenly past the entry
+# point in ground-plane coordinates; stays inside a narrow corridor while its local tangent flips left & right.
+_STAIRCASE_SAMPLE_STEP_PX: float = 36.0
+_STAIRCASE_SAMPLE_SPAN_PX: float = 360.0
+_STAIRCASE_MIN_REACH_PX: float = 265.0
+_STAIRCASE_MIN_CHORD_PX: float = 175.0
+_STAIRCASE_MAX_CORRIDOR_DEV_PX: float = 60.0
+_STAIRCASE_MAX_FWD_DEV_PX: float = 56.0
+_STAIRCASE_MIN_SIDE_SWING_PX: float = 10.0
+_STAIRCASE_MIN_TURN_FLIP_DEG: float = 18.0
+_STAIRCASE_MAX_CORRIDOR_BEARING_DEG: float = 65.0
+_STAIRCASE_REF_LOOKAHEAD_PX: float = 230.0
 
 
 @dataclass(frozen=True)
@@ -101,6 +115,11 @@ class LineContour2DPlan:
     reach_px: float = 0.0
     rear_px: int = 0
     mask_px: int = 0
+    far_preview_xy: tuple[float, float] = (0.0, 0.0)
+    corridor_bearing_deg: float | None = None
+    staircase_like: bool = False
+    line_heading_deg: float | None = None
+    signed_lateral_px: float = 0.0
 
 
 def _mask_hud_and_player(mask: Frame) -> Frame:
@@ -239,11 +258,16 @@ def _frontier_points(
     band = reached & (dist_map >= target - 2.5) & (dist_map <= target + 2.5)
     if not np.any(band):
         band = reached & (dist_map >= max_d - 1.5)
-    n_lbl, _, _, centroids = cv2.connectedComponentsWithStats(band.astype(np.uint8) * 255, connectivity=8)
+    # Each sampled wavefront covers only a small fraction of the image.
+    pixels = band.astype(np.uint8)
+    x0, y0, width, height = cv2.boundingRect(pixels)
+    n_lbl, _, _, centroids = cv2.connectedComponentsWithStats(
+        pixels[y0 : y0 + height, x0 : x0 + width], connectivity=8
+    )
     out: list[_Frontier] = []
     for lbl in range(1, n_lbl):
-        tx = float(centroids[lbl][0]) * scale
-        ty = float(centroids[lbl][1]) * scale
+        tx = (float(centroids[lbl][0]) + x0) * scale
+        ty = (float(centroids[lbl][1]) + y0) * scale
         bearing = _ground_bearing_deg(tx, ty, player_xy)
         if abs(bearing) > _MAX_FRONTIER_BEARING_DEG:
             continue
@@ -270,6 +294,232 @@ class _Trace:
     dist_to_line: float
     reach_px: float
     dead_end: bool
+    far_preview_xy: tuple[float, float] = (0.0, 0.0)
+    corridor_bearing_deg: float | None = None
+    staircase_like: bool = False
+    line_heading_deg: float | None = None
+    signed_lateral_px: float = 0.0
+
+
+@dataclass(frozen=True)
+class _CorridorGeometry:
+    far_preview_xy: tuple[float, float] = (0.0, 0.0)
+    corridor_bearing_deg: float | None = None
+    staircase_like: bool = False
+    line_heading_deg: float | None = None
+    signed_lateral_px: float = 0.0
+
+
+def _wrap_deg(angle_deg: float) -> float:
+    return (angle_deg + 180.0) % 360.0 - 180.0
+
+
+def _fit_ground_axis(points_g: npt.NDArray[np.float64]) -> tuple[float, float, float, float]:
+    """Return `(mean_x, mean_y, ux, uy)` for the principal axis directed from `points_g[0]` toward `points_g[-1]`."""
+    mx = float(points_g[:, 0].mean())
+    my = float(points_g[:, 1].mean())
+    centered = points_g - np.array([mx, my], dtype=np.float64)
+    _evals, evecs = np.linalg.eigh(centered.T @ centered)
+    ux, uy = float(evecs[0, 1]), float(evecs[1, 1])
+    dx_tot = float(points_g[-1, 0] - points_g[0, 0])
+    dy_tot = float(points_g[-1, 1] - points_g[0, 1])
+    if ux * dx_tot + uy * dy_tot < 0.0:
+        ux, uy = -ux, -uy
+    return (mx, my, ux, uy)
+
+
+def _fit_straight_prefix(
+    pts_fwd: npt.NDArray[np.float64],
+) -> tuple[float, float] | None:
+    """Fit a straight forward leg from the nearest spine points, returning `(heading_deg, signed_lateral_px)`."""
+    n = int(pts_fwd.shape[0])
+    if n < 3:
+        return None
+    for count in range(min(n, 6), 2, -1):
+        sub = pts_fwd[:count]
+        chord = float(math.hypot(sub[-1, 0] - sub[0, 0], sub[-1, 1] - sub[0, 1]))
+        if chord < 90.0:
+            continue
+        mx, my, ux, uy = _fit_ground_axis(sub)
+        proj = sub[:, 0] * ux + sub[:, 1] * uy
+        if float(proj[-1] - proj[0]) < 0.90 * chord or float(np.min(np.diff(proj))) < -12.0:
+            continue
+        perp = (sub[:, 0] - mx) * uy - (sub[:, 1] - my) * ux
+        if float(np.max(np.abs(perp))) > 18.0:
+            continue
+        heading = math.degrees(math.atan2(ux, uy))
+        if abs(heading) > 75.0:
+            continue
+        # Signed lateral offset of the white line relative to the player (negative = line on left -> press A).
+        signed_lat = mx * uy - my * ux
+        # An angled line whose extrapolated axis passes >95 px from the player is the next leg beyond
+        # an upcoming corner, not the straight leg currently beneath the character.
+        if abs(signed_lat) > 165.0 or (abs(heading) > 22.0 and abs(signed_lat) > 95.0):
+            continue
+        return (heading, signed_lat)
+    return None
+
+
+def _analyze_corridor_profile(
+    dist_map: npt.NDArray[np.float32],
+    region: npt.NDArray[np.bool_],
+    *,
+    arc_offset_px: float,
+    reach_px: float,
+    min_d_cells: float,
+    max_d_cells: float,
+    player_xy: tuple[float, float],
+    scale: int,
+    preferred_side_sign: int = 0,
+) -> _CorridorGeometry:
+    """Sample the forward geodesic spine to extract decoupled line heading, lateral offset, and staircase state."""
+    far_preview_xy: tuple[float, float] = (0.0, 0.0)
+    if reach_px >= _CORNER_FAR_CONFIRM_REACH_PX:
+        far_cells = max(48.0, DEFAULT_FAR_PREVIEW_PX - arc_offset_px) / scale
+        far_pt = _best_frontier(
+            _frontier_points(
+                dist_map,
+                region,
+                far_cells,
+                player_xy=player_xy,
+                scale=scale,
+                preferred_side_sign=preferred_side_sign,
+            )
+        )
+        if far_pt is not None:
+            far_preview_xy = (far_pt.x, far_pt.y)
+
+    px, py = player_xy
+    start_arc_px = max(20.0, min_d_cells * scale + 8.0)
+    end_arc_px = min(max_d_cells * scale, start_arc_px + _STAIRCASE_SAMPLE_SPAN_PX)
+    if end_arc_px - start_arc_px < 90.0:
+        return _CorridorGeometry(far_preview_xy=far_preview_xy)
+    spine: list[tuple[float, float]] = []
+    arc_px = start_arc_px
+    while arc_px <= end_arc_px + 6.0 and len(spine) < 12:
+        pt = _best_frontier(
+            _frontier_points(
+                dist_map,
+                region,
+                min(max_d_cells, arc_px / scale),
+                player_xy=player_xy,
+                scale=scale,
+                preferred_side_sign=preferred_side_sign,
+            )
+        )
+        arc_px += _STAIRCASE_SAMPLE_STEP_PX
+        if pt is None:
+            continue
+        gx = pt.x - px
+        gy = (py - pt.y) / _FORESHORTENING_Y
+        if spine and math.hypot(gx - spine[-1][0], gy - spine[-1][1]) < 18.0:
+            continue
+        spine.append((gx, gy))
+
+    if len(spine) < 3:
+        return _CorridorGeometry(far_preview_xy=far_preview_xy)
+
+    pts_fwd = np.asarray(spine, dtype=np.float64)
+    straight_fit = _fit_straight_prefix(pts_fwd)
+    straight_heading = straight_fit[0] if straight_fit is not None else None
+    straight_lat = straight_fit[1] if straight_fit is not None else 0.0
+
+    if reach_px < _STAIRCASE_MIN_REACH_PX or len(spine) < 5:
+        return _CorridorGeometry(
+            far_preview_xy=far_preview_xy,
+            line_heading_deg=straight_heading,
+            signed_lateral_px=straight_lat,
+        )
+
+    chord_len = float(math.hypot(pts_fwd[-1, 0] - pts_fwd[0, 0], pts_fwd[-1, 1] - pts_fwd[0, 1]))
+    if chord_len < _STAIRCASE_MIN_CHORD_PX:
+        return _CorridorGeometry(
+            far_preview_xy=far_preview_xy,
+            line_heading_deg=straight_heading,
+            signed_lateral_px=straight_lat,
+        )
+
+    mx, my, ux, uy = _fit_ground_axis(pts_fwd)
+    axis_bearing = math.degrees(math.atan2(ux, uy))
+    signed_axis_lat = mx * uy - my * ux
+    if abs(axis_bearing) > _STAIRCASE_MAX_CORRIDOR_BEARING_DEG + 3.0 or abs(signed_axis_lat) > 165.0:
+        return _CorridorGeometry(
+            far_preview_xy=far_preview_xy,
+            line_heading_deg=straight_heading,
+            signed_lateral_px=straight_lat,
+        )
+
+    proj = pts_fwd[:, 0] * ux + pts_fwd[:, 1] * uy
+    if float(proj[-1] - proj[0]) < 0.85 * chord_len or float(np.min(np.diff(proj))) < -20.0:
+        return _CorridorGeometry(
+            far_preview_xy=far_preview_xy,
+            line_heading_deg=straight_heading,
+            signed_lateral_px=straight_lat,
+        )
+
+    perp_fwd = (pts_fwd[:, 0] - mx) * uy - (pts_fwd[:, 1] - my) * ux
+    fwd_max_dev = float(np.max(np.abs(perp_fwd)))
+    if fwd_max_dev > _STAIRCASE_MAX_FWD_DEV_PX:
+        return _CorridorGeometry(
+            far_preview_xy=far_preview_xy,
+            line_heading_deg=straight_heading,
+            signed_lateral_px=straight_lat,
+        )
+
+    # When still walking along a straight leg approaching a distant angled staircase, require the player
+    # to reach the entrance corridor before rotating diagonally. Once already beside/at the staircase
+    # (near spine starts close to player and no straight forward prefix under the player), keep
+    # staircase_like active even under bank-side lateral offset so A/D can recenter without mode flicker.
+    approaching_from_straight = (
+        straight_heading is not None
+        and abs(straight_heading) <= 18.0
+        and abs(straight_lat) <= 55.0
+    ) or float(pts_fwd[0, 1]) > 170.0
+    if approaching_from_straight and (abs(axis_bearing) > 22.0 or abs(signed_axis_lat) > 65.0):
+        pts_all = np.vstack([np.array([[0.0, 0.0]], dtype=np.float64), pts_fwd])
+        ax_mx, ax_my, ax_ux, ax_uy = _fit_ground_axis(pts_all)
+        perp_all = (pts_all[:, 0] - ax_mx) * ax_uy - (pts_all[:, 1] - ax_my) * ax_ux
+        if (
+            float(np.max(np.abs(perp_all))) > _STAIRCASE_MAX_CORRIDOR_DEV_PX
+            or abs(signed_axis_lat) > 75.0
+        ):
+            return _CorridorGeometry(
+                far_preview_xy=far_preview_xy,
+                line_heading_deg=straight_heading,
+                signed_lateral_px=straight_lat,
+            )
+
+    # Require genuine alternating left/right zig-zag steps (distinguishes staircase from both
+    # straightaways and single-direction L-corners / smooth arcs).
+    if float(np.max(perp_fwd)) < _STAIRCASE_MIN_SIDE_SWING_PX or float(np.min(perp_fwd)) > -_STAIRCASE_MIN_SIDE_SWING_PX:
+        return _CorridorGeometry(
+            far_preview_xy=far_preview_xy,
+            line_heading_deg=straight_heading,
+            signed_lateral_px=straight_lat,
+        )
+    seg_vecs = np.diff(pts_fwd, axis=0)
+    seg_angles = [math.degrees(math.atan2(float(v[0]), float(v[1]))) for v in seg_vecs]
+    turn_deltas = [_wrap_deg(seg_angles[i + 1] - seg_angles[i]) for i in range(len(seg_angles) - 1)]
+    if not turn_deltas or max(turn_deltas) < _STAIRCASE_MIN_TURN_FLIP_DEG or min(turn_deltas) > -_STAIRCASE_MIN_TURN_FLIP_DEG:
+        return _CorridorGeometry(
+            far_preview_xy=far_preview_xy,
+            line_heading_deg=straight_heading,
+            signed_lateral_px=straight_lat,
+        )
+
+    if abs(axis_bearing) > _STAIRCASE_MAX_CORRIDOR_BEARING_DEG:
+        return _CorridorGeometry(
+            far_preview_xy=far_preview_xy,
+            line_heading_deg=straight_heading,
+            signed_lateral_px=straight_lat,
+        )
+    return _CorridorGeometry(
+        far_preview_xy=far_preview_xy,
+        corridor_bearing_deg=axis_bearing,
+        staircase_like=True,
+        line_heading_deg=axis_bearing,
+        signed_lateral_px=signed_axis_lat,
+    )
 
 
 def _lateral_offset_px(
@@ -535,9 +785,15 @@ def plan_white_line_contour_2d(
         score = dmin + (120.0 if span < 100.0 else 0.0)
         if preferred_side_sign != 0:
             seed_dx = (float(xs[idx]) - px_s) * scale
+            seed_y = float(ys[idx]) * scale
             comp_dx = (float(np.mean(xs)) - px_s) * scale
-            if seed_dx * preferred_side_sign < -18.0 and comp_dx * preferred_side_sign < -35.0:
-                score += 95.0
+            # Only penalize clearly opposite-side arms; never penalize a forward leg nearly dead ahead.
+            if (
+                seed_dx * preferred_side_sign < -45.0
+                and comp_dx * preferred_side_sign < -60.0
+                and (seed_y >= py - 120.0 or abs(seed_dx) >= 95.0)
+            ):
+                score += 65.0
         if score < best_score:
             best_score = score
             best_comp = lbl
@@ -586,14 +842,31 @@ def plan_white_line_contour_2d(
             entry = np.unravel_index(int(np.argmin(d_reg)), d_reg.shape)
             min_d = float(d_reg[entry])
             max_d = float(dist_map[region].max())
+            reach_px = max_d * scale
+            geom = _analyze_corridor_profile(
+                dist_map,
+                region,
+                arc_offset_px=0.0,
+                reach_px=reach_px,
+                min_d_cells=min_d,
+                max_d_cells=max_d,
+                player_xy=(px, py),
+                scale=scale,
+                preferred_side_sign=preferred_side_sign,
+            )
             traced = _Trace(
                 near=near,
                 far=near if far is None else far,
                 seed_xy=(float(entry[1] * scale), float(entry[0] * scale)),
                 dist_to_line=_lateral_offset_px(dist_map, region, min_d, player_xy=(px, py), scale=scale),
-                reach_px=max_d * scale,
+                reach_px=reach_px,
                 # The zone hides the line's first stretch, so measure what is left from the player.
-                dead_end=max_d * scale < _MIN_THROUGH_PLAYER_REACH_PX,
+                dead_end=reach_px < _MIN_THROUGH_PLAYER_REACH_PX,
+                far_preview_xy=geom.far_preview_xy,
+                corridor_bearing_deg=geom.corridor_bearing_deg,
+                staircase_like=geom.staircase_like,
+                line_heading_deg=geom.line_heading_deg,
+                signed_lateral_px=geom.signed_lateral_px,
             )
 
     if traced is None and ends_ahead and rear_px >= _REAR_DEAD_END_MIN_PX:
@@ -636,6 +909,18 @@ def plan_white_line_contour_2d(
                 )
             )
             raw = max_d_cells * scale
+            reach_px = raw + (gap_credit if raw >= 40.0 else 0.0)
+            geom = _analyze_corridor_profile(
+                dist_map,
+                comp_mask,
+                arc_offset_px=gap_credit,
+                reach_px=reach_px,
+                min_d_cells=0.0,
+                max_d_cells=max_d_cells,
+                player_xy=(px, py),
+                scale=scale,
+                preferred_side_sign=preferred_side_sign,
+            )
             traced = _Trace(
                 near=near_d,
                 far=near_d if far_d is None else far_d,
@@ -646,8 +931,13 @@ def plan_white_line_contour_2d(
                     else math.hypot(seed_x - px, max(0.0, seed_y - (py - 80.0)))
                 ),
                 # Total forward reach from the player's feet (counting the player-body occluded straight span).
-                reach_px=raw + (gap_credit if raw >= 40.0 else 0.0),
+                reach_px=reach_px,
                 dead_end=raw < _MIN_FORWARD_REACH_PX,
+                far_preview_xy=geom.far_preview_xy,
+                corridor_bearing_deg=geom.corridor_bearing_deg,
+                staircase_like=geom.staircase_like,
+                line_heading_deg=geom.line_heading_deg,
+                signed_lateral_px=geom.signed_lateral_px,
             )
 
     if traced is None and ends_ahead and rear_px >= _REAR_DEAD_END_MIN_PX:
@@ -717,6 +1007,11 @@ def plan_white_line_contour_2d(
         reach_px=traced.reach_px,
         rear_px=rear_px,
         mask_px=mask_px,
+        far_preview_xy=traced.far_preview_xy,
+        corridor_bearing_deg=traced.corridor_bearing_deg,
+        staircase_like=traced.staircase_like,
+        line_heading_deg=traced.line_heading_deg,
+        signed_lateral_px=traced.signed_lateral_px,
     )
 
 
@@ -755,13 +1050,42 @@ def white_line_steer_step(bearing_deg: float, last_bearing_deg: float, *, scale:
     return (False, dx if abs(dx) >= 12 else 0)
 
 
+def white_line_rejoin_offset_px(plan: LineContour2DPlan) -> float | None:
+    """Signed lateral trim for a forward diagonal step, only on a visible, roughly parallel route.
+
+    A bank-side player can be outside the staircase fit. Use the chord over both previews
+    so that a single zig-zag does not steer the camera or determine the side of the route.
+    """
+    if not plan.found or plan.at_dead_end or white_line_corner_leg_slope(plan) is not None:
+        return None
+    px, py = PLAYER_TILE_CENTER_XY
+    tx, ty = plan.target_xy
+    qx, qy = plan.preview_xy
+    fx, fy = plan.far_preview_xy
+    if (fx, fy) == (0.0, 0.0):
+        fx, fy = qx, qy
+    # A diagonal can close at most one lateral pixel per forward ground pixel.
+    # Require the near point ahead of that step and the rest of the route still advancing.
+    if not (py > ty > qy >= fy) or plan.reach_px < DEFAULT_PREVIEW_PX:
+        return None
+    offsets = (tx - px, qx - px, fx - px)
+    if min(offsets) <= 0.0 <= max(offsets):
+        return None
+    offset = sum(offsets) / len(offsets)
+    if max(abs(offset), plan.dist_to_line_px) > min(DEFAULT_LOOKAHEAD_PX / math.sqrt(2), (py - ty) / _FORESHORTENING_Y):
+        return None
+    if abs(fx - tx) > (ty - fy) / _FORESHORTENING_Y:
+        return None
+    return offset
+
+
 def white_line_corner_leg_slope(plan: LineContour2DPlan, player_xy: tuple[float, float] | None = None) -> float | None:
     """Screen slope (dy/dx) of the leg past a sharp corner ahead, or `None` if none is ahead.
 
     A sharp corner is ahead once both look-ahead points are on the next leg and it runs across the screen: the
-    slope is that of the line through them.
+    slope is that of the line through them. Confirmed alternating staircases glide diagonally past individual steps.
     """
-    if not plan.found or plan.at_dead_end:
+    if not plan.found or plan.at_dead_end or plan.staircase_like:
         return None
     px = float(PLAYER_TILE_CENTER_XY[0]) if player_xy is None else float(player_xy[0])
     tx, ty = plan.target_xy
@@ -771,6 +1095,8 @@ def white_line_corner_leg_slope(plan: LineContour2DPlan, player_xy: tuple[float,
     if abs(run) < _CORNER_MIN_RUN_PX or (tx - px) * run < 0.0:
         return None
     slope = (qy - ty) / run
+    # A farther point may already lie on the *following* leg of a real Z-bend.
+    # Only a confirmed alternating corridor can override the local corner.
     return None if abs(slope) > _CORNER_MAX_SLOPE else slope
 
 
@@ -793,6 +1119,23 @@ def white_line_corner_ahead_px(
     )
     tx, ty = plan.target_xy
     return py - (ty + (px - tx) * (slope if leg_slope is None else leg_slope))
+
+
+def white_line_corner_turn_deg(
+    plan: LineContour2DPlan,
+    player_xy: tuple[float, float] | None = None,
+    *,
+    leg_slope: float | None = None,
+) -> float | None:
+    """Ground-plane camera turn angle (deg, e.g. ±90°) to align parallel with the leg past a sharp corner."""
+    slope = white_line_corner_leg_slope(plan, player_xy)
+    if slope is None:
+        return None
+    eff_slope = slope if leg_slope is None else float(leg_slope)
+    run = plan.preview_xy[0] - plan.target_xy[0]
+    sign = 1.0 if run >= 0.0 else -1.0
+    # Screen vector `(sign, sign * eff_slope)` -> ground vector `(sign, -sign * eff_slope / _FORESHORTENING_Y)`.
+    return math.degrees(math.atan2(sign, -sign * eff_slope / _FORESHORTENING_Y))
 
 
 def should_white_line_sprint(
@@ -818,12 +1161,42 @@ def should_white_line_sprint(
         or stall_ticks > 0
     ):
         return False
+    if plan.staircase_like and (plan.line_heading_deg is not None or plan.corridor_bearing_deg is not None):
+        eff_heading = (
+            float(plan.line_heading_deg)
+            if plan.line_heading_deg is not None
+            else float(plan.corridor_bearing_deg or 0.0)
+        )
+        min_reach = 240.0 if currently_sprinting else 285.0
+        if float(plan.reach_px) < min_reach:
+            return False
+        max_dist = 95.0 if currently_sprinting else 65.0
+        if float(plan.dist_to_line_px) > max_dist or abs(float(plan.signed_lateral_px)) > max_dist:
+            return False
+        max_corridor = 13.0 if currently_sprinting else 9.0
+        if abs(eff_heading) > max_corridor:
+            return False
+        if (not currently_sprinting) and int(straight_ticks) < 3:
+            return False
+        return True
     min_reach = 195.0 if currently_sprinting else 235.0
     if float(plan.reach_px) < min_reach:
         return False
     max_dist = 110.0 if currently_sprinting else 75.0
     if float(plan.dist_to_line_px) > max_dist:
         return False
+    if plan.line_heading_deg is not None:
+        max_lat = 70.0 if currently_sprinting else 55.0
+        if abs(float(plan.signed_lateral_px)) > max_lat:
+            return False
+        max_heading = 14.0 if currently_sprinting else 10.0
+        if abs(float(plan.line_heading_deg)) > max_heading:
+            return False
+        if abs(float(plan.preview_bearing_deg) - float(plan.bearing_deg)) > (20.0 if currently_sprinting else 16.0):
+            return False
+        if (not currently_sprinting) and int(straight_ticks) < 3:
+            return False
+        return True
     max_bearing = 15.0 if currently_sprinting else 10.0
     max_preview = 22.0 if currently_sprinting else 16.0
     if abs(float(plan.bearing_deg)) > max_bearing or abs(float(plan.preview_bearing_deg)) > max_preview:

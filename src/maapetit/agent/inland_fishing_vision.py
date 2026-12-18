@@ -39,6 +39,12 @@ INLAND_SIDE_READY_MIN_Y: float = 275.0
 INLAND_SIDE_READY_MAX_DIST_PX: float = 395.0
 INLAND_LOWER_READY_MIN_Y: float = 430.0
 INLAND_LOWER_READY_MAX_DIST_PX: float = 520.0
+INLAND_CORNER_TURN_MIN_DEG: float = 22.0
+INLAND_CORNER_READY_MIN_Y: float = 135.0
+INLAND_CORNER_READY_MAX_DIST_PX: float = 465.0
+INLAND_CORNER_READY_MIN_SIDE_PX: float = 90.0
+INLAND_AT_SHORE_READY_MIN_Y: float = 185.0
+INLAND_AT_SHORE_READY_MAX_DIST_PX: float = 385.0
 INLAND_BOTTOM_FIRST_Y_WEIGHT: float = 1.5
 
 INLAND_AI_CONF_FISH: float = 0.35
@@ -357,15 +363,38 @@ def is_fish_separated_by_land_barrier(
     return False
 
 
-def is_ready_to_cast_inland(fish: FishShadow, *, water_mask: Frame | None = None) -> bool:
-    """Return True when the fish is inside the asymmetric cast band (tight upper for sunken ponds, unclipped lower)."""
+def is_ready_to_cast_inland(
+    fish: FishShadow,
+    *,
+    water_mask: Frame | None = None,
+    corner_turn_deg: float = 0.0,
+    approach_shore: bool = False,
+    at_shore: bool = False,
+) -> bool:
+    """Return True when the fish is inside the asymmetric cast band (or about to be left behind by a corner turn)."""
     if is_fish_separated_by_land_barrier(fish, water_mask):
         return False
     if fish.cy >= INLAND_READY_MIN_Y and fish.dist_to_player <= INLAND_READY_MAX_DIST_PX:
         return True
     if fish.cy >= INLAND_SIDE_READY_MIN_Y and fish.dist_to_player <= INLAND_SIDE_READY_MAX_DIST_PX:
         return True
-    return fish.cy >= INLAND_LOWER_READY_MIN_Y and fish.dist_to_player <= INLAND_LOWER_READY_MAX_DIST_PX
+    if fish.cy >= INLAND_LOWER_READY_MIN_Y and fish.dist_to_player <= INLAND_LOWER_READY_MAX_DIST_PX:
+        return True
+    if at_shore and fish.cy >= INLAND_AT_SHORE_READY_MIN_Y and fish.dist_to_player <= INLAND_AT_SHORE_READY_MAX_DIST_PX:
+        return True
+    # Outside-corner rescue: when the route ahead turns away from a visible adjacent-pond fish,
+    # rotating the camera first swings the fish off the bottom-side edge forever. Catch it before turning.
+    if (
+        approach_shore
+        and water_mask is not None
+        and abs(corner_turn_deg) >= INLAND_CORNER_TURN_MIN_DEG
+        and fish.cy >= INLAND_CORNER_READY_MIN_Y
+        and fish.dist_to_player <= INLAND_CORNER_READY_MAX_DIST_PX
+    ):
+        dx = float(fish.cx) - float(PLAYER_SCREEN_CENTER[0])
+        if abs(dx) >= INLAND_CORNER_READY_MIN_SIDE_PX and dx * float(corner_turn_deg) < 0.0:
+            return True
+    return False
 
 
 def inland_cancel_cooldown_s(cancel_reason: str | None) -> float:

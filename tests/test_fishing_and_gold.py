@@ -465,12 +465,12 @@ class TestCoastalCastStrategyOption(unittest.TestCase):
         flick = resolve_coastal_cast_strategy("flick_cast")
         self.assertTrue(flick.direct_first_move)
         self.assertTrue(flick.verify_fish_before_release)
-        self.assertFalse(flick.predictive_lead)
+        self.assertTrue(flick.predictive_lead)
 
         recheck = resolve_coastal_cast_strategy("center_recheck")
         self.assertFalse(recheck.direct_first_move)
         self.assertTrue(recheck.verify_fish_before_release)
-        self.assertFalse(recheck.predictive_lead)
+        self.assertTrue(recheck.predictive_lead)
 
         # Previously saved Classic / removed experimental selections fall back to the stable default.
         self.assertEqual(resolve_coastal_cast_strategy("classic"), recheck)

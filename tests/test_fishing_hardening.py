@@ -405,16 +405,18 @@ class TestAimMicroProbeAndCancelPull(unittest.TestCase):
                 self.assertEqual(result.target_is_gold, policy == "gold_only")
                 self.assertIs(result.aim_frame, frames[4 if retry_ret is not None else 2])
 
-    def test_coastal_release_nudges_once_then_waits_for_solid_ring(self) -> None:
+    def test_coastal_release_nudges_up_to_twice_then_waits_for_solid_ring(self) -> None:
         fish = FishShadow(460, 300, 500, 90.0, (445, 290, 30, 20), 160, source="ai_fish")
         shifted = FishShadow(500, 300, 500, 90.0, (485, 290, 30, 20), 160, source="ai_fish")
         original = CastReticle("hit", 400, 300, 0.95, 0.85, 0, 120)
-        centered = CastReticle("hit", 420, 300, 0.95, 0.85, 0, 120)
+        mid = CastReticle("hit", 420, 300, 0.95, 0.85, 0, 120)
+        centered = CastReticle("hit", 448, 300, 0.95, 0.85, 0, 120)
         dashed = CastReticle("miss", 420, 300, 0.95, 0.40, 8, 50)
         relocked = CastReticle("hit", 485, 300, 0.95, 0.85, 0, 120)
         for reticles, detections, final, expected_moves in (
             ([original, original, centered, centered], [[fish], [fish]], centered, 1),
-            ([original, original, centered, centered], [[fish], []], centered, 1),
+            ([original, original, mid, mid, centered, centered], [[fish], [fish], [fish]], centered, 2),
+            ([original, original, mid, mid], [[fish], []], mid, 1),
             ([original, original, dashed, relocked, relocked], [[fish], [shifted], [shifted]], relocked, 2),
         ):
             with self.subTest(reticles=reticles, detections=detections):

@@ -1072,7 +1072,7 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
                 self.assertEqual(len(aim_calls), 1)
                 self.assertEqual(aim_calls[0]["direct_first_move"], expected_direct)
                 self.assertTrue(aim_calls[0]["verify_fish_before_release"])
-                self.assertFalse(aim_calls[0]["predictive_lead"])
+                self.assertTrue(aim_calls[0]["predictive_lead"])
                 self.assertTrue(any(f"抛竿策略：{expected_label}" in msg for msg in world.logs))
 
     def test_knock_sound_option_arms_gate_at_release_and_stops_monitor(self) -> None:
@@ -1421,6 +1421,42 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
                     self.assertLess(aimed[1].dist_to_player, aimed[0].dist_to_player)
                     self.assertEqual(result.catches, int(second_result == "hit_cast"))
                     self.assertEqual(result.casts, result.catches)
+
+    def test_caught_school_resumes_forward_from_bank_but_land_barrier_recovers(self) -> None:
+        fish = FishShadow(920, 350, 800, 52, (895, 330, 50, 40), 300)
+        for barrier in (False, True):
+            world = _VirtualTileWorld(
+                {(0, y): "path" for y in range(0, -9, -1)}, start_xy=(1, -2),
+                axe_equipped=True, route_style="line",
+            )
+            frame = world.capture()
+            approach = ilf._ShoreApproachResult(fish, frame, ("right",), 1, -100, 0, True)
+            patrol = ilf._ContinuousLinePatrol()
+            with (
+                self.subTest(barrier=barrier),
+                patch.object(ilf, "_approach_shore_airwall", return_value=approach),
+                patch.object(ilf, "is_fish_separated_by_land_barrier", return_value=barrier),
+                patch.object(ilf, "_fish_confirmed_target", return_value=ilf._FishAttemptOutcome("caught")) as cast,
+                patch.object(patrol, "restore_pitch_quick"),
+                patch.object(ilf, "_return_to_white_line", wraps=ilf._return_to_white_line) as recover,
+            ):
+                ilf._run_confirmed_school_session(
+                    world, world, patrol, initial_target=fish, initial_frame=frame, water_mask=None,
+                    approach_shore=True, segment_frame=lambda _: None, plan_frame=plan_white_line_contour_2d,
+                    detect_fish=lambda _: [], detect_fish_with_water=lambda *_: [], c_vision=None, f_vision=None,
+                    detector=None, fd_vision=None, adaptive_tracker=None, net_guard=None, tracker=None,
+                    stop_ctrl=SimpleNamespace(check=lambda _: None, timed_stop=lambda: None),
+                    harvest_counts=None, counters=ilf._SessionCounters(), skip_zones=[], target_quality="all",
+                    verify_fish_before_release=True, predictive_lead=False, direct_first_move=False,
+                    bite_timeout=20, reel_timeout=12, auto_eat=False, record_harvest=False,
+                    footprints_vision=None, footprints_state=None,
+                )
+                self.assertEqual(cast.called, not barrier)
+                self.assertEqual(recover.called, barrier)
+                self.assertEqual(patrol.walking, not barrier)
+                self.assertEqual(world.wy < -2, not barrier)
+                self.assertLess(world.wx, 1)
+                patrol.close(world)
 
     def test_range_retry_reuses_white_line_and_shore_approach(self) -> None:
         world = _VirtualTileWorld(
@@ -4153,6 +4189,679 @@ class InlandPatrolOscillationRegressionTests(unittest.TestCase):
             )
             self.assertEqual(st, "ok")
             self.assertEqual(find_calls, 2)
+
+    def test_bank_rejoin_moves_forward_and_inward_without_turning_on_straight_and_stair_routes(self) -> None:
+        import cv2
+
+        for side in (-1, 1):
+            for stair in (False, True):
+                for distance in (80, 120):
+                    with self.subTest(side=side, stair=stair, distance=distance):
+                        world = _VirtualTileWorld(
+                            {(0, y): "path" for y in range(0, -9, -1)},
+                            start_xy=(side * distance / 100, -2.0), axe_equipped=True, route_style="line",
+                        )
+                        mask = np.zeros((720, 1280), dtype=np.uint8)
+                        x = OX - side * distance
+                        points = (
+                            [(x + (35 if i % 2 else -35), 715 - i * 53) for i in range(16)]
+                            if stair else [(x, 719), (x, 0)]
+                        )
+                        cv2.polylines(mask, [np.array(points, dtype=np.int32)], False, 255, 18)
+                        frame = world.capture()
+                        plan = plan_white_line_contour_2d(frame, line_mask=mask)
+                        approach = ilf._ShoreApproachResult(
+                            None, frame, ("right" if side > 0 else "left",), 1, -side * distance, 0, True,
+                        )
+                        patrol = ilf._ContinuousLinePatrol(camera_move_fn=lambda *_: self.fail("unexpected yaw"))
+                        zones = [(300.0, 240.0, float("inf"))]
+                        with patch.object(ilf, "_measure_ground_shift_px", return_value=(side * 48, 36)):
+                            patrol.resume_from_shore(world, world, approach, lambda _: plan, zones)
+                        self.assertLess(world.wy, -2.0)
+                        self.assertLess(abs(world.wx), distance / 100)
+                        self.assertTrue(patrol.walking)
+                        self.assertGreater(patrol.walk_seconds, 0)
+                        self.assertEqual(zones, [(300 + side * 48, 276, float("inf"))])
+                        self.assertEqual({code for code, _ in world.key_holds}, {ord("W"), ord("A" if side > 0 else "D")})
+                        # Only forward remains held during the following frame.
+                        x_after = world.wx
+                        world.wait(0.12)
+                        self.assertEqual(world.wx, x_after)
+                        patrol.close(world)
+
+    def test_bank_rejoin_recovers_before_lost_line_end_corner_or_excessive_offset(self) -> None:
+        from dataclasses import replace
+
+        base = LineContour2DPlan(
+            found=True, at_dead_end=False, target_xy=(540, 300), preview_xy=(540, 200),
+            dist_to_line_px=100, reach_px=400,
+        )
+        for plan in (
+            replace(base, found=False), replace(base, at_dead_end=True), replace(base, reach_px=120),
+            replace(base, dist_to_line_px=200), replace(base, target_xy=(540, 405), preview_xy=(440, 405)),
+            replace(base, target_xy=(740, 300), preview_xy=(740, 200)),
+        ):
+            with self.subTest(plan=plan):
+                world = _VirtualTileWorld({}, start_xy=(1, -2), axe_equipped=True, route_style="line")
+                patrol = ilf._ContinuousLinePatrol()
+                approach = ilf._ShoreApproachResult(None, world.capture(), ("right",), 1, -100, 0, True)
+                plans = iter((plan, replace(base, dist_to_line_px=20)))
+                patrol.resume_from_shore(world, world, approach, lambda _: next(plans), [])
+                self.assertLess(world.wx, 1)
+                self.assertEqual(world.wy, -2)
+                self.assertFalse(patrol.walking)
+
+    def test_shore_rays_use_the_same_ground_distance_for_both_aspect_ratios(self) -> None:
+        for width in (1280, 1152):
+            mask = np.zeros((720, width), dtype=np.uint8)
+            mask[:361, :] = 255
+            toward_fish = ilf._measure_shore_distance_px((640, 210), mask)
+            forward = ilf._measure_shore_distance_along_keys(("forward",), mask)
+            self.assertEqual(toward_fish, 120)
+            self.assertEqual(forward, toward_fish)
+
+    def test_far_preview_on_following_leg_does_not_veto_real_corner(self) -> None:
+        from dataclasses import replace
+
+        plan = replace(_corner_plan(125), far_preview_xy=(OX - 170, OY - 215), reach_px=450)
+        self.assertAlmostEqual(white_line_corner_ahead_px(plan), 125)
+
+    def test_staircase_corridor_classification_distinguishes_staircases_from_true_l_and_big_z_corners(self) -> None:
+        import cv2
+
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+        def _draw(pts: list[tuple[int, int]]) -> np.ndarray:
+            mask = np.zeros((720, 1280), dtype=np.uint8)
+            cv2.polylines(mask, [np.array(pts, dtype=np.int32)], False, 255, 18)
+            return mask
+
+        def _rot(pts: list[tuple[int, int]], yaw_deg: float) -> list[tuple[int, int]]:
+            rad = math.radians(-yaw_deg)
+            c, s = math.cos(rad), math.sin(rad)
+            out: list[tuple[int, int]] = []
+            for x, y in pts:
+                gx = x - OX
+                gy = (OY - y) / 0.75
+                rx = gx * c + gy * s
+                ry = -gx * s + gy * c
+                out.append((int(round(OX + rx)), int(round(OY - ry * 0.75))))
+            return out
+
+        s11: list[tuple[int, int]] = []
+        x, y = OX - 300, OY + 225
+        for _ in range(10):
+            s11.append((x, y))
+            y -= 75
+            s11.append((x, y))
+            x += 100
+
+        for yaw_deg, expected_corr in ((0.0, 40.0), (45.0, -7.0)):
+            with self.subTest(stair="1x1", yaw_deg=yaw_deg):
+                plan = plan_white_line_contour_2d(frame, line_mask=_draw(_rot(s11, yaw_deg)))
+                self.assertTrue(plan.found)
+                self.assertTrue(plan.staircase_like)
+                assert plan.corridor_bearing_deg is not None
+                self.assertAlmostEqual(plan.corridor_bearing_deg, expected_corr, delta=12.0)
+                self.assertIsNone(white_line_corner_ahead_px(plan))
+
+        # True 90-deg / 60-deg L-corners and 3-tile Z-bends must remain non-staircase corners (zero regression).
+        for ahead in (140.0, 80.0, 20.0):
+            with self.subTest(l_corner_ahead=ahead):
+                plan = plan_white_line_contour_2d(frame, line_mask=_corner_mask(ahead, side=1, turn_deg=90.0))
+                self.assertFalse(plan.staircase_like)
+                seen = white_line_corner_ahead_px(plan)
+                assert seen is not None
+                self.assertAlmostEqual(seen, ahead, delta=8.0)
+
+        zbend_big = [(OX, 719), (OX, OY - 80), (OX + 300, OY - 80), (OX + 300, OY - 380)]
+        z_plan = plan_white_line_contour_2d(frame, line_mask=_draw(zbend_big))
+        self.assertFalse(z_plan.staircase_like)
+        z_ahead = white_line_corner_ahead_px(z_plan)
+        assert z_ahead is not None
+        self.assertAlmostEqual(z_ahead, 80.0, delta=8.0)
+
+        straight = np.zeros((720, 1280), dtype=np.uint8)
+        straight[:, OX - 9 : OX + 9] = 255
+        self.assertFalse(plan_white_line_contour_2d(frame, line_mask=straight).staircase_like)
+
+    def test_staircase_patrol_aligns_directly_and_walks_continuously_without_careful_braking(self) -> None:
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        runtime = SimpleNamespace(stopped=False, controller=None, log=lambda *a, **kw: None, sleep=lambda *a, **kw: None)
+        adapter = SimpleNamespace(
+            bindings=SimpleNamespace(get=lambda _name: SimpleNamespace(kind="key", code=0x57)),
+            check=lambda: None,
+            foreground=lambda: True,
+            _down=lambda _b: None,
+            release_key=lambda _code: None,
+            wait=lambda _s, restore=False: None,
+        )
+        cam: list[int] = []
+        patrol = ilf._ContinuousLinePatrol(camera_move_fn=lambda _c, dx, _dy=0: cam.append(int(dx)))
+        patrol._cam_px_per_deg_samples = [18.0, 18.0, 18.0]
+
+        # 1. Entering a 42-deg staircase with calibrated camera turns directly toward the corridor trend in one move.
+        enter_plan = LineContour2DPlan(
+            found=True,
+            at_dead_end=False,
+            bearing_deg=48.0,
+            preview_bearing_deg=39.0,
+            dist_to_line_px=18.0,
+            reach_px=420.0,
+            rear_px=1200,
+            mask_px=12000,
+            corridor_bearing_deg=42.0,
+            staircase_like=True,
+        )
+        status, _ = patrol.step(
+            runtime,
+            adapter,
+            frame,
+            enter_plan,
+            now=1.0,
+            align_camera=True,
+            loop_at_end=True,
+            has_fish_candidate=False,
+            enable_sprint=False,
+        )
+        self.assertEqual(status, "pivoted")
+        self.assertAlmostEqual(sum(cam), round(42.0 * ilf.STAIRCASE_DIRECT_TURN_FRACTION * 18.0), delta=5)
+
+        # 2. Once aligned onto the staircase, zig-zag instantaneous bearings (> CAREFUL thresholds) do NOT release W
+        # or jitter the camera while the corridor trend stays inside the deadband.
+        cam.clear()
+        aligned_plan = LineContour2DPlan(
+            found=True,
+            at_dead_end=False,
+            bearing_deg=24.0,
+            preview_bearing_deg=34.0,
+            dist_to_line_px=25.0,
+            reach_px=380.0,
+            rear_px=1200,
+            mask_px=12000,
+            corridor_bearing_deg=4.5,
+            staircase_like=True,
+        )
+        for i in range(4):
+            status, _ = patrol.step(
+                runtime,
+                adapter,
+                frame,
+                aligned_plan,
+                now=1.3 + i * 0.15,
+                align_camera=True,
+                loop_at_end=True,
+                has_fish_candidate=False,
+                enable_sprint=False,
+            )
+            self.assertEqual(status, "moved")
+            self.assertTrue(patrol.walking)
+        self.assertEqual(cam, [])
+        self.assertTrue(should_white_line_sprint(walking=True, plan=aligned_plan, straight_ticks=patrol.straight_ticks))
+
+    def test_straight_to_long_staircase_to_straight_glides_continuously_without_corner_stops(self) -> None:
+        cells: dict[tuple[int, int], str] = {(0, y): "path" for y in range(0, -3, -1)}
+        x, y = 0, -2
+        for _ in range(5):
+            x += 1
+            cells[(x, y)] = "path"
+            y -= 1
+            cells[(x, y)] = "path"
+        for k in range(1, 4):
+            cells[(x, y - k)] = "path"
+
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        res = InlandLakeFishingLoopTests._run_world(
+            self,  # type: ignore[arg-type]
+            world,
+            params={"route_end_mode": "stop", "max_grid_steps": 120, "no_catch_stop_minutes": 0},
+            fish_detector_fn=lambda _f: [],
+            aim_side_effect=None,
+        )
+        self.assertTrue(res.succeeded)
+        self.assertEqual(res.stop_reason, "到达路线终点")
+        self.assertGreaterEqual(world.wx, 4.0)
+        self.assertLessEqual(world.wy, -6.5)
+        self.assertFalse(any("先走到拐点再原地转向" in msg for msg in world.logs))
+
+    def test_shore_approach_uses_walking_direction_stops_on_water_edge_and_rejects_oblique_slide(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -6, -1)}
+
+        # 1. Player is already right next to the right bank (80 px), even though the oblique ray to the fish
+        # reaches water at > 140 px -> 0 pulses, immediate air-wall skip.
+        wm_close = np.zeros((720, 1280), dtype=np.uint8)
+        wm_close[140:620, 720:1240] = 255  # 80 px to the right of player (640, 450)
+        oblique_fish = FishShadow(
+            cx=820.0, cy=220.0, area_px=900, peak_contrast=74.0,
+            box=(790, 200, 60, 40), dist_to_player=292.0, is_gold=False, source="ai_fish",
+        )
+        world1 = _VirtualTileWorld(cells, start_xy=(0.0, -2.0), axe_equipped=True, route_style="line")
+        frame1 = world1.capture()
+        res1 = ilf._approach_shore_airwall(
+            world1,
+            world1,
+            oblique_fish,
+            frame1,
+            detect_fish=lambda _f: [oblique_fish],
+            plan_line_fn=plan_white_line_contour_2d,
+            target_quality="all",
+            skip_zones=[],
+            water_mask=wm_close,
+        )
+        self.assertTrue(res1.hit_airwall)
+        self.assertEqual(res1.moved_pulses, 0)
+        self.assertIs(res1.water_mask, wm_close)
+
+        # 2. One step reaches the water edge (150 px -> 80 px): stops immediately after 1 step with 0 wall-grind pulses.
+        wm_far = np.zeros((720, 1280), dtype=np.uint8)
+        wm_far[140:620, 790:1240] = 255  # 150 px to the right
+        seg_calls = 0
+
+        def _seg_once(_f: np.ndarray) -> InlandSegResult:
+            nonlocal seg_calls
+            seg_calls += 1
+            return InlandSegResult(
+                white_line_mask=np.zeros((720, 1280), dtype=np.uint8),
+                water_mask=wm_close,
+                white_line_px=0,
+                water_px=int(np.count_nonzero(wm_close)),
+            )
+
+        world2 = _VirtualTileWorld(cells, start_xy=(0.0, -2.0), axe_equipped=True, route_style="line")
+        pulses_held: list[float] = []
+        orig_hold = ilf._hold_keys_pulse
+
+        def _rec_hold(ad, ks, dur: float) -> None:
+            pulses_held.append(dur)
+            orig_hold(ad, ks, dur)
+
+        right_fish = FishShadow(
+            cx=960.0, cy=410.0, area_px=900, peak_contrast=74.0,
+            box=(930, 390, 60, 40), dist_to_player=322.0, is_gold=False, source="ai_fish",
+        )
+        with (
+            patch.object(ilf, "_hold_keys_pulse", side_effect=_rec_hold),
+            patch.object(ilf, "_measure_ground_shift_px", return_value=(-68.0, 0.0)),
+        ):
+            res2 = ilf._approach_shore_airwall(
+                world2,
+                world2,
+                right_fish,
+                world2.capture(),
+                detect_fish=lambda _f: [right_fish],
+                plan_line_fn=plan_white_line_contour_2d,
+                target_quality="all",
+                skip_zones=[],
+                water_mask=wm_far,
+                segment_frame=_seg_once,
+            )
+        self.assertTrue(res2.hit_airwall)
+        self.assertEqual(res2.moved_pulses, 1)
+        self.assertEqual(len(pulses_held), 1)
+        self.assertIsNotNone(res2.water_mask)
+
+        # 3. Oblique shoreline air-wall slide: pressing left expects ground +x shift, so tangential slide (2, 22)
+        # has forward progress 2 px < SHORE_AIRWALL_STALL_PX and stops after 1 confirming stall (not 5 pulses).
+        left_fish = FishShadow(
+            cx=340.0, cy=360.0, area_px=900, peak_contrast=74.0,
+            box=(310, 340, 60, 40), dist_to_player=316.0, is_gold=False, source="ai_fish",
+        )
+        world3 = _VirtualTileWorld(cells, start_xy=(0.0, -2.0), axe_equipped=True, route_style="line")
+        slide_shifts = iter([(60.0, 0.0), (2.0, 22.0), (1.0, 20.0)])
+        slide_pulses = 0
+
+        def _count_hold(ad, ks, dur: float) -> None:
+            nonlocal slide_pulses
+            slide_pulses += 1
+            orig_hold(ad, ks, dur)
+
+        with (
+            patch.object(ilf, "_hold_keys_pulse", side_effect=_count_hold),
+            patch.object(ilf, "_measure_ground_shift_px", side_effect=lambda _a, _b: next(slide_shifts, (0.0, 0.0))),
+        ):
+            res3 = ilf._approach_shore_airwall(
+                world3,
+                world3,
+                left_fish,
+                world3.capture(),
+                detect_fish=lambda _f: [left_fish],
+                plan_line_fn=plan_white_line_contour_2d,
+                target_quality="all",
+                skip_zones=[],
+            )
+        self.assertTrue(res3.hit_airwall)
+        self.assertEqual(res3.moved_pulses, 1)
+        self.assertEqual(slide_pulses, 2)
+
+    def test_decoupled_heading_keeps_camera_parallel_and_uses_ad_trim_when_offset_on_bank(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -8, -1)}
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.9, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        cam_moves: list[int] = []
+        res = InlandLakeFishingLoopTests._run_world(
+            self,  # type: ignore[arg-type]
+            world,
+            params={"route_end_mode": "stop", "max_grid_steps": 80, "no_catch_stop_minutes": 0},
+            fish_detector_fn=lambda _f: [],
+            aim_side_effect=None,
+            on_camera=lambda dx: cam_moves.append(int(dx)),
+        )
+        self.assertTrue(res.succeeded)
+        self.assertEqual(res.stop_reason, "到达路线终点")
+        # White line is vertical (heading ~0°): camera must NOT twist toward the line and overshoot;
+        # A/D lateral trim slides the player smoothly back onto the line while walking parallel.
+        self.assertEqual(cam_moves, [])
+        self.assertAlmostEqual(world.camera_yaw_deg, 0.0, delta=0.5)
+        self.assertLessEqual(abs(world.wx), 0.18)
+        self.assertLessEqual(world.wy, -5.0)
+
+    def test_confirmed_right_angle_corner_turns_90_degrees_in_one_step_when_calibrated(self) -> None:
+        cells = {
+            **{(0, y): "path" for y in range(0, -6, -1)},
+            **{(x, -5): "path" for x in range(1, 7)},
+        }
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        pivots = 0
+        orig_step = ilf._ContinuousLinePatrol.step
+
+        def _calibrated_step(patrol_self, runtime, adapter, frame, plan, **kw):
+            nonlocal pivots
+            if not patrol_self._cam_px_per_deg_samples:
+                patrol_self._cam_px_per_deg_samples = [17.2, 17.2, 17.2]
+            out = orig_step(patrol_self, runtime, adapter, frame, plan, **kw)
+            if out[0] == "pivoted":
+                pivots += 1
+            return out
+
+        with patch.object(ilf._ContinuousLinePatrol, "step", _calibrated_step):
+            res = InlandLakeFishingLoopTests._run_world(
+                self,  # type: ignore[arg-type]
+                world,
+                params={"route_end_mode": "stop", "max_grid_steps": 80, "no_catch_stop_minutes": 0},
+                fish_detector_fn=lambda _f: [],
+                aim_side_effect=None,
+            )
+        self.assertTrue(res.succeeded)
+        self.assertEqual(res.stop_reason, "到达路线终点")
+        self.assertEqual(pivots, 1)
+        self.assertAlmostEqual(world.camera_yaw_deg, 90.0, delta=4.0)
+        self.assertGreater(world.wx, 4.0)
+        self.assertLessEqual(abs(world.wy + 5.0), 0.18)
+
+    def test_staircase_offset_keeps_camera_diagonal_and_recenters_with_ad_without_yaw_drift(self) -> None:
+        import cv2
+
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        s11: list[tuple[int, int]] = []
+        x, y = OX - 300, OY + 225
+        for _ in range(10):
+            s11.append((x, y))
+            y -= 75
+            s11.append((x, y))
+            x += 100
+        rad = math.radians(-45.0)
+        c, s = math.cos(rad), math.sin(rad)
+        shifted_pts = [
+            (
+                int(round(OX + ((px - OX) * c + ((OY - py) / 0.75) * s - 80.0))),
+                int(round(OY - (-(px - OX) * s + ((OY - py) / 0.75) * c) * 0.75)),
+            )
+            for px, py in s11
+        ]
+        mask = np.zeros((720, 1280), dtype=np.uint8)
+        cv2.polylines(mask, [np.array(shifted_pts, dtype=np.int32)], False, 255, 18)
+        plan = plan_white_line_contour_2d(frame, line_mask=mask)
+        self.assertTrue(plan.found)
+        self.assertTrue(plan.staircase_like)
+        assert plan.line_heading_deg is not None
+        self.assertLessEqual(abs(plan.line_heading_deg), 6.0)
+        self.assertLessEqual(plan.signed_lateral_px, -65.0)
+
+        # Patrol step holds W + overlays left (A) without rotating camera yaw.
+        cam: list[int] = []
+        pressed_keys: list[str] = []
+        patrol = ilf._ContinuousLinePatrol(camera_move_fn=lambda _c, dx, _dy=0: cam.append(int(dx)))
+        runtime = SimpleNamespace(stopped=False, controller=None, log=lambda *a, **kw: None, sleep=lambda *a, **kw: None)
+        adapter = SimpleNamespace(
+            bindings=SimpleNamespace(get=lambda name: SimpleNamespace(kind="key", code=name)),
+            check=lambda: None,
+            foreground=lambda: True,
+            _down=lambda b: pressed_keys.append(str(b.code)),
+            release_key=lambda _code: None,
+            wait=lambda _s, restore=False: None,
+        )
+        status, _ = patrol.step(
+            runtime,
+            adapter,
+            frame,
+            plan,
+            now=1.0,
+            align_camera=True,
+            loop_at_end=True,
+            has_fish_candidate=False,
+            enable_sprint=False,
+        )
+        self.assertEqual(status, "moved")
+        self.assertTrue(patrol.walking)
+        self.assertEqual(cam, [])
+        self.assertIn("left", pressed_keys)
+
+    def test_resume_from_shore_skips_tiny_offset_and_return_caps_at_away_distance(self) -> None:
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        angled_stair = LineContour2DPlan(
+            found=True,
+            at_dead_end=False,
+            bearing_deg=-30.0,
+            preview_bearing_deg=-34.0,
+            seed_xy=(568.0, 364.0),
+            target_xy=(518.0, 294.0),
+            preview_xy=(452.0, 237.0),
+            dist_to_line_px=78.0,
+            reach_px=540.0,
+            corridor_bearing_deg=-50.0,
+            staircase_like=True,
+            line_heading_deg=-50.0,
+            signed_lateral_px=84.0,
+        )
+        # 1. Tiny 18px approach right before an angled staircase: resume_from_shore must NOT walk left off-line.
+        world = _VirtualTileWorld({}, start_xy=(0.18, -2.0), axe_equipped=True, route_style="line")
+        patrol = ilf._ContinuousLinePatrol()
+        tiny_approach = ilf._ShoreApproachResult(None, frame, ("right",), 1, -18.0, 0.0, True)
+        patrol.resume_from_shore(world, world, tiny_approach, lambda _: angled_stair, [])
+        self.assertEqual(world.key_holds, [])
+        self.assertAlmostEqual(world.wx, 0.18, delta=1e-6)
+
+        # 2. Larger 60px approach with persistent dist_to_line_px=78px (bend ahead): _return_to_white_line
+        # must cap total return displacement at ~away_px + 20px instead of pulsing 3+ times into grass.
+        pulses: list[float] = []
+        rt = SimpleNamespace(stopped=False, capture=lambda: frame, sleep=lambda _s: None)
+        ad = SimpleNamespace(
+            bindings=SimpleNamespace(get=lambda name: SimpleNamespace(kind="key", code=name)),
+            check=lambda: None,
+            _down=lambda _b: None,
+            release_key=lambda _code: None,
+            wait=lambda s, restore=False: pulses.append(float(s)),
+        )
+        med_approach = ilf._ShoreApproachResult(None, frame, ("right",), 2, -60.0, 0.0, True)
+        with patch.object(ilf, "_measure_ground_shift_px", return_value=(45.0, 0.0)):
+            ilf._return_to_white_line(
+                rt,  # type: ignore[arg-type]
+                ad,  # type: ignore[arg-type]
+                med_approach,
+                plan_line_fn=lambda _: angled_stair,
+                skip_zones=[],
+                observation=(frame, angled_stair),
+            )
+        # 45px per pulse reaches budget (60+20=80px) in 2 pulses instead of looping all 4 pulses.
+        self.assertLessEqual(len(pulses), 2)
+
+    def test_vitality_ocr_is_throttled_during_pivoting(self) -> None:
+        idle_frame = np.full((720, 1280, 3), 120, dtype=np.uint8)
+        find_calls = 0
+        rt = _PopupReplayRuntime(lambda: idle_frame, lambda **_kw: [])
+
+        def _find_text(*_a: object, **_kw: object) -> None:
+            nonlocal find_calls
+            find_calls += 1
+            return None
+
+        patrol = ilf._ContinuousLinePatrol()
+        patrol.walking = False
+        patrol.pivoting = True
+        vision = _PopupVisionStub(idle_frames={id(idle_frame)})
+        counters = ilf._SessionCounters()
+        state = ilf._PatrolPopupState()
+        mono = [100.0]
+        with (
+            patch.object(ilf.task_time, "monotonic", side_effect=lambda: mono[0]),
+            patch.object(rt, "find_text", side_effect=_find_text),
+        ):
+            for _ in range(6):
+                st, _ = ilf._guard_patrol_frame(
+                    rt,  # type: ignore[arg-type]
+                    _PopupAdapterStub(),  # type: ignore[arg-type]
+                    patrol,
+                    idle_frame,
+                    f_vision=vision,  # type: ignore[arg-type]
+                    fd_vision=_DummyFoodVision(),  # type: ignore[arg-type]
+                    detector=_DummyDialogueDetector(),  # type: ignore[arg-type]
+                    net_guard=_DummyNetworkGuard(),  # type: ignore[arg-type]
+                    counters=counters,
+                    skip_zones=[],
+                    auto_eat=False,
+                    popup_state=state,
+                )
+                self.assertEqual(st, "ok")
+                mono[0] += 0.15
+            self.assertEqual(find_calls, 1)
+
+    def test_staircase_direct_turn_after_pause_and_flip_escape(self) -> None:
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        cam: list[int] = []
+        patrol = ilf._ContinuousLinePatrol(camera_move_fn=lambda _c, dx, _dy=0: cam.append(int(dx)))
+        patrol._cam_px_per_deg_samples = [11.0, 11.0, 11.0]
+        patrol._last_step_at = 1.0  # Simulate > CORNER_PAUSE_S pause after fishing.
+        runtime = SimpleNamespace(stopped=False, controller=None, log=lambda *a, **kw: None, sleep=lambda *a, **kw: None)
+        adapter = SimpleNamespace(
+            bindings=SimpleNamespace(get=lambda name: SimpleNamespace(kind="key", code=name)),
+            check=lambda: None,
+            foreground=lambda: True,
+            _down=lambda _b: None,
+            release_key=lambda _code: None,
+            wait=lambda _s, restore=False: None,
+        )
+        stair_plan = LineContour2DPlan(
+            found=True,
+            at_dead_end=False,
+            bearing_deg=-30.0,
+            preview_bearing_deg=-34.0,
+            dist_to_line_px=40.0,
+            reach_px=520.0,
+            corridor_bearing_deg=-50.0,
+            staircase_like=True,
+            line_heading_deg=-50.0,
+            signed_lateral_px=20.0,
+        )
+        status, _ = patrol.step(
+            runtime, adapter, frame, stair_plan,
+            now=10.0, align_camera=True, loop_at_end=True, has_fish_candidate=False, enable_sprint=False,
+        )
+        self.assertEqual(status, "pivoted")
+        # Direct calibrated sweep (~-50 * 0.92 * 11 = -506 px) fires immediately even after a fishing pause.
+        self.assertLessEqual(sum(cam), -450)
+
+        # Next tick oscillates slightly (+10 deg) past zero: single small flip breaks out into walking.
+        cam.clear()
+        small_flip = LineContour2DPlan(
+            found=True,
+            at_dead_end=False,
+            bearing_deg=10.0,
+            preview_bearing_deg=10.0,
+            dist_to_line_px=20.0,
+            reach_px=520.0,
+            corridor_bearing_deg=10.0,
+            staircase_like=True,
+            line_heading_deg=10.0,
+            signed_lateral_px=10.0,
+        )
+        status2, _ = patrol.step(
+            runtime, adapter, frame, small_flip,
+            now=10.2, align_camera=True, loop_at_end=True, has_fish_candidate=False, enable_sprint=False,
+        )
+        self.assertEqual(status2, "moved")
+        self.assertFalse(patrol.pivoting)
+
+    def test_corner_departure_rescues_outside_pond_fish_and_chains_at_shore(self) -> None:
+        water = np.zeros((720, 1280), dtype=np.uint8)
+        water[60:520, 100:540] = 255  # Adjacent pond on the left (100px from white line at x=640)
+        left_corner_fish = FishShadow(
+            cx=254.0, cy=227.0, area_px=1400, peak_contrast=89.0,
+            box=(224, 197, 60, 60), dist_to_player=431.0,
+        )
+        # Normal straight-line patrol waits to get closer.
+        self.assertFalse(is_ready_to_cast_inland(left_corner_fish, water_mask=water))
+        # Turning RIGHT (+45 deg) away from the left pond rescues the fish before the camera swings away.
+        self.assertTrue(
+            is_ready_to_cast_inland(left_corner_fish, water_mask=water, corner_turn_deg=45.0, approach_shore=True)
+        )
+        # Turning LEFT (-45 deg) toward the fish does NOT need early rescue; walking brings us closer.
+        self.assertFalse(
+            is_ready_to_cast_inland(left_corner_fish, water_mask=water, corner_turn_deg=-45.0, approach_shore=True)
+        )
+        # Without shore approach, do not widen cast distance.
+        self.assertFalse(
+            is_ready_to_cast_inland(left_corner_fish, water_mask=water, corner_turn_deg=45.0, approach_shore=False)
+        )
+        # Standing already at shore chains a close upper-pond fish (cy=210, dist=310).
+        high_near_fish = FishShadow(
+            cx=430.0, cy=210.0, area_px=1200, peak_contrast=88.0,
+            box=(400, 185, 60, 50), dist_to_player=310.0,
+        )
+        self.assertFalse(is_ready_to_cast_inland(high_near_fish, water_mask=water))
+        self.assertTrue(is_ready_to_cast_inland(high_near_fish, water_mask=water, at_shore=True))
+
+    def test_preferred_side_sign_never_lets_rear_arm_hijack_forward_leg(self) -> None:
+        import cv2
+
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        mask = np.zeros((720, 1280), dtype=np.uint8)
+        # Character stands 80px left of a dead-straight vertical road going up ahead (bearing ~ +18 deg),
+        # with the previous staircase leg trailing off behind-left (bearing ~ -100 deg).
+        cv2.line(mask, (OX + 80, 0), (OX + 80, OY + 10), 255, 18)
+        cv2.polylines(
+            mask,
+            [np.array([(OX + 80, OY + 10), (OX - 40, OY + 40), (OX - 160, OY + 85), (OX - 320, OY + 120)], dtype=np.int32)],
+            False,
+            255,
+            18,
+        )
+        plan = plan_white_line_contour_2d(frame, line_mask=mask, preferred_side_sign=-1)
+        self.assertTrue(plan.found)
+        self.assertGreater(plan.bearing_deg, 0.0)
+        self.assertLess(abs(plan.bearing_deg), 35.0)
+        self.assertIsNotNone(plan.line_heading_deg)
+        assert plan.line_heading_deg is not None
+        self.assertLess(abs(plan.line_heading_deg), 10.0)
 
 
 class KnockGateSetupTests(unittest.TestCase):
