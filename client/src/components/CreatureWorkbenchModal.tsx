@@ -2,8 +2,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 import { SelectDropdown } from './ui/SelectDropdown';
-import { Check, Pin, RotateCcw, Target } from 'lucide-react';
+import { BookOpen, Check, Pin, RotateCcw, Target } from 'lucide-react';
 import { useHandbookProgress } from '@/hooks/useHandbookProgress';
+import { CreatureAlbum } from './handbook/CreatureAlbum';
+import { albumKindLabel, albumKinds, compareAlbumSlots } from '@/utils/creatureAlbum';
 import { AlbumControls } from './handbook/AlbumControls';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { handbookName } from '@/utils/handbook';
@@ -143,7 +145,8 @@ export function CreatureWorkbenchModal({
   });
   const [mode, setMode] = useState<WorkbenchMode>('browse');
   const [id, setId] = useState(initialCreatureId);
-  const [layout, setLayout] = useState<HandbookLayout>('grid');
+  const [layout, setLayout] = useState<HandbookLayout | 'album'>('grid');
+  const inAlbum = layout === 'album';
   const [page, setPage] = useState(0);
   const [selectedIsletId, setSelectedIsletId] = useState<string>('any');
   const [plannerArea, setPlannerArea] = useState<CreatureAreaFilter>('all');
@@ -191,6 +194,11 @@ export function CreatureWorkbenchModal({
   const creature = id ? creatureById.get(id) : undefined;
   const label = (value: string) => t(`handbook.labels.${value}`, { defaultValue: value });
 
+  const kinds = inAlbum ? albumKinds : creatureKinds;
+  const kindOptions = (['all', ...kinds] as const).map((kind) => ({
+    id: kind,
+    label: inAlbum && kind !== 'all' ? t(albumKindLabel[kind]) : label(kind),
+  }));
   const habitatOptions = useMemo(() => getHabitatsForKind(filters.kind), [filters.kind]);
   const isletAllowedIds = useMemo(() => {
     if (filters.area !== 'starsea' || selectedIsletId === 'any') return undefined;
@@ -255,12 +263,13 @@ export function CreatureWorkbenchModal({
     (filters.starseaScope ?? 'any') !== 'any' ||
     selectedIsletId !== 'any' ||
     (filters.matchMode ?? 'pool') !== 'pool' ||
-    (filters.sortBy ?? 'default') !== 'default';
+    (!inAlbum && (filters.sortBy ?? 'default') !== 'default');
 
   const maxPage = Math.max(0, Math.ceil(visible.length / PAGE_SIZE) - 1);
   const shownPage = Math.min(page, maxPage);
   const set = creature?.set ? creatureSets.get(creature.set) : undefined;
   const members = set ? creatures.filter((item) => item.set === set.id) : [];
+  if (inAlbum) members.sort(compareAlbumSlots);
   const collected = members.filter((item) => owned.has(item.id)).length;
   const encounterIslets = creature ? isletsForCreature(creature.id) : [];
   const isCreatureTargeted = creature ? targetIds.includes(creature.id) : false;
@@ -575,10 +584,7 @@ export function CreatureWorkbenchModal({
                         value={filters.kind}
                         onChange={(value) => change('kind', value)}
                         label={t('handbook.category')}
-                        options={(['all', ...creatureKinds] as const).map((kind) => ({
-                          id: kind,
-                          label: label(kind),
-                        }))}
+                        options={kindOptions}
                       />
                     </div>
                   )}
@@ -633,7 +639,17 @@ export function CreatureWorkbenchModal({
                         )}
                       </button>
                     )}
-                    <HandbookLayoutToggle value={layout} onChange={setLayout} />
+                    <HandbookLayoutToggle value={inAlbum ? null : layout} onChange={setLayout}>
+                      <button
+                        type="button"
+                        aria-pressed={inAlbum}
+                        onClick={() => setLayout('album')}
+                        className={clsx('mp-segmented-item gap-1', inAlbum && 'is-active')}
+                      >
+                        <BookOpen size={14} />
+                        {t('handbook.creatureAlbum')}
+                      </button>
+                    </HandbookLayoutToggle>
                   </div>
                 </div>
 
@@ -643,10 +659,7 @@ export function CreatureWorkbenchModal({
                       value={filters.kind}
                       onChange={(value) => change('kind', value)}
                       label={t('handbook.category')}
-                      options={(['all', ...creatureKinds] as const).map((kind) => ({
-                        id: kind,
-                        label: label(kind),
-                      }))}
+                      options={kindOptions}
                     />
                   )}
 
@@ -737,26 +750,28 @@ export function CreatureWorkbenchModal({
                     }))}
                   />
 
-                  <SelectDropdown
-                    ariaLabel={t('handbook.sortBy')}
-                    value={filters.sortBy ?? 'default'}
-                    onChange={(val) => change('sortBy', val as CreatureSortMode)}
-                    align="start"
-                    minMenuWidth={140}
-                    triggerClassName={SELECT_CLASS}
-                    options={SORT_OPTIONS.map((value) => ({
-                      value,
-                      label: t(
-                        value === 'default'
-                          ? 'handbook.sortDefault'
-                          : value === 'missingFirst'
-                            ? 'handbook.sortMissingFirst'
-                            : value === 'rankDesc'
-                              ? 'handbook.sortRankDesc'
-                              : 'handbook.sortPriceDesc',
-                      ),
-                    }))}
-                  />
+                  {!inAlbum && (
+                    <SelectDropdown
+                      ariaLabel={t('handbook.sortBy')}
+                      value={filters.sortBy ?? 'default'}
+                      onChange={(val) => change('sortBy', val as CreatureSortMode)}
+                      align="start"
+                      minMenuWidth={140}
+                      triggerClassName={SELECT_CLASS}
+                      options={SORT_OPTIONS.map((value) => ({
+                        value,
+                        label: t(
+                          value === 'default'
+                            ? 'handbook.sortDefault'
+                            : value === 'missingFirst'
+                              ? 'handbook.sortMissingFirst'
+                              : value === 'rankDesc'
+                                ? 'handbook.sortRankDesc'
+                                : 'handbook.sortPriceDesc',
+                        ),
+                      }))}
+                    />
+                  )}
 
                   {hasNonDefaultFilters && (
                     <button
@@ -779,12 +794,14 @@ export function CreatureWorkbenchModal({
                       avgPrice: poolSummary.avgPrice,
                     })}
                   </p>
-                  <p className="text-text-muted">{t('handbook.sharedPlanets')}</p>
+                  <p className="text-text-muted">{t(inAlbum ? 'handbook.creatureAlbumHint' : 'handbook.sharedPlanets')}</p>
                 </div>
               </div>
 
               {visible.length ? (
-                layout === 'list' ? (
+                inAlbum ? (
+                  <CreatureAlbum visible={visible} owned={owned} onOpen={setId} onToggle={toggle} />
+                ) : layout === 'list' ? (
                   <div className="@container w-full" data-creature-list-stage="true">
                     <div className="hidden @[940px]:grid @[940px]:grid-cols-[262px_150px_minmax(0,1fr)_96px_38px] @[1120px]:grid-cols-[292px_172px_minmax(0,1fr)_110px_40px] @[1400px]:grid-cols-[332px_196px_minmax(0,1fr)_124px_44px] items-center gap-3 @[1120px]:gap-3.5 @[1400px]:gap-5 px-3.5 @[1120px]:px-4 @[1400px]:px-5 pt-0.5 pb-1.5 text-[11px] font-semibold text-text-muted">
                       <span>{t('handbook.creatures')}</span>
@@ -1049,7 +1066,7 @@ export function CreatureWorkbenchModal({
                 </div>
               )}
 
-              {maxPage > 0 && (
+              {!inAlbum && maxPage > 0 && (
                 <nav
                   aria-label={t('handbook.pagination')}
                   className="mt-auto pt-3 border-t border-border flex flex-wrap items-center justify-center gap-3 text-sm"

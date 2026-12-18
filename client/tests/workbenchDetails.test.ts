@@ -337,3 +337,26 @@ describe('creature planner workbench navigation', () => {
     expect(errors.mock.calls.flat().join(' ')).not.toContain('same key');
   });
 });
+
+describe('creature album layout', () => {
+  it('switches layouts, marks collection progress and opens details from a game slot', async () => {
+    await render(React.createElement(CreatureWorkbenchModal, { open: true, onClose, variant: 'page' }));
+    await click(button('handbook.creatureAlbum'));
+    expect(dom.document.body.elements('details')).toHaveLength(27);
+    expect(dom.document.body.elements('nav')).toHaveLength(0);
+    await click(button('album.star'));
+    expect(dom.document.body.elements('details')).toHaveLength(7);
+    const first = dom.document.body.elements('details')[0];
+    expect(text(first)).toContain('浪潮涌岸·沐雪');
+    const mark = buttons().find((b) => b.getAttribute('aria-label') === 'handbook.markOwned · 拟海螯虾')!;
+    await click(mark);
+    expect(mark.getAttribute('aria-pressed')).toBe('true');
+    expect(text(first)).toContain('1 / 12');
+    await click(button(/^09拟海螯虾/));
+    expect(button(/handbook\.planForCreature/)).toBeDefined();
+    await escape();
+    await click(buttons().find((b) => b.getAttribute('aria-label') === 'handbook.grid')!);
+    expect(dom.document.body.elements('details')).toHaveLength(0);
+    expect(dom.document.body.elements('article')).toHaveLength(36);
+  });
+});
