@@ -2314,6 +2314,93 @@ class FishingStatsPollutedNewCatchesCleanupTests(unittest.TestCase):
 
 
 class FishingStatsGameDayRolloverTests(unittest.TestCase):
+    def test_a_failed_cross_day_close_keeps_the_old_slice_until_it_is_written(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        tz = timezone(timedelta(hours=8))
+        clock = _FakeClock()
+        clock.now = 0.0
+        # 05:59:40 on game day 2026-12-14 (06:00 reset).
+        current_dt = [datetime(2026, 12, 15, 5, 59, 40, tzinfo=tz)]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(fs_mod.FishingSessionTracker, "_now_dt", lambda _self: current_dt[0]):
+                tracker = fs_mod.FishingSessionTracker(
+                    "coastal",
+                    root=root,
+                    min_flush_interval_s=0.0,
+                    clock=clock.monotonic,
+                    account_key="CN:123456789",
+                )
+                tracker.sync(casts=10, catches=8, fish={"沙丁鱼": 8})
+                self.assertTrue(tracker.flush(force=True))
+                old_day, old_session = tracker.day_key, tracker.session_id
+
+                # Cross 06:00 while the disk write fails twice in a row.
+                clock.now = 30.0
+                current_dt[0] = datetime(2026, 12, 15, 6, 0, 10, tzinfo=tz)
+                with patch.object(fs_mod, "try_upsert_fishing_session", return_value=False):
+                    self.assertFalse(tracker.flush(force=True))
+                    self.assertFalse(tracker.flush(force=True))
+
+                self.assertEqual(tracker.day_key, old_day)
+                self.assertEqual(tracker.session_id, old_session)
+                doc = json.loads(fs_mod.stats_path(root, "CN:123456789").read_text(encoding="utf-8"))
+                self.assertNotIn("06", doc["days"][old_day].get("hourly", {}))
+                self.assertEqual(doc["days"][old_day]["sessions"][0]["status"], "running")
+
+                # The next flush writes the old day first without double-counting pre-06:00 seconds,
+                # and only then rotates to the new game day.
+                tracker.flush(force=True)
+                self.assertNotEqual(tracker.day_key, old_day)
+                doc = json.loads(fs_mod.stats_path(root, "CN:123456789").read_text(encoding="utf-8"))
+                self.assertEqual(doc["days"][old_day]["sessions"][0]["status"], "completed")
+                self.assertEqual(doc["days"][old_day]["sessions"][0]["stop_reason"], "跨日切换")
+                self.assertEqual(doc["days"][old_day]["sessions"][0]["duration_secs"], 20)
+                self.assertEqual(doc["days"][old_day]["hourly"]["05"]["active_secs"], 20)
+                self.assertNotIn("06", doc["days"][old_day].get("hourly", {}))
+
+    def test_failed_cross_day_close_blocks_finish_and_hourly_leak(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        tz = timezone(timedelta(hours=8))
+        clock = _FakeClock()
+        clock.now = 0.0
+        current_dt = [datetime(2026, 12, 15, 5, 59, 40, tzinfo=tz)]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(fs_mod.FishingSessionTracker, "_now_dt", lambda _self: current_dt[0]):
+                tracker = fs_mod.FishingSessionTracker(
+                    "coastal",
+                    root=root,
+                    min_flush_interval_s=0.0,
+                    clock=clock.monotonic,
+                    account_key="CN:123456789",
+                )
+                tracker.sync(casts=10, catches=8, fish={"沙丁鱼": 8})
+                self.assertTrue(tracker.flush(force=True))
+                old_day = tracker.day_key
+
+                clock.now = 30.0
+                current_dt[0] = datetime(2026, 12, 15, 6, 0, 10, tzinfo=tz)
+                with patch.object(fs_mod, "try_upsert_fishing_session", return_value=False):
+                    tracker.note_last_catch("金枪鱼", rarity="gold")
+                    self.assertEqual(tracker._hourly_active_secs, {})
+                    self.assertFalse(
+                        tracker.finish(
+                            status="completed",
+                            casts=11,
+                            catches=9,
+                            fish={"沙丁鱼": 8, "金枪鱼": 1},
+                        )
+                    )
+
+                doc = json.loads(fs_mod.stats_path(root, "CN:123456789").read_text(encoding="utf-8"))
+                self.assertEqual(doc["days"][old_day]["summary"]["catches"], 8)
+                self.assertNotIn("06", doc["days"][old_day].get("hourly", {}))
+
     def test_coastal_sync_rolls_over_at_0600_without_duplicating_catches(self) -> None:
         from datetime import datetime, timedelta, timezone
 
