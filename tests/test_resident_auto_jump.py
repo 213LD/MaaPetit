@@ -15,10 +15,12 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import cv2
 import numpy as np
 
 from maapetit.agent.daily import exploration as exp_mod
 from maapetit.agent.game_keys import GameKeys
+from maapetit.agent.jump_vision import has_jump_prompt as detect_jump_prompt
 
 SPACE = 32
 
@@ -31,6 +33,17 @@ START = 10.0
 
 def _flat_frame(color: tuple[int, int, int] = (60, 60, 60)) -> np.ndarray:
     return np.full((720, 1280, 3), color, dtype=np.uint8)
+
+
+def _irregular_yellow_scene(target_ratio: float) -> np.ndarray:
+    scene = _flat_frame()
+    roi = np.zeros((110, 100), dtype=np.uint8)
+    block_width = 78
+    block_height = round((100 * 110 * target_ratio + 30 * 11) / block_width)
+    roi[10:10 + block_height, 11:11 + block_width] = 1
+    roi[10 + block_height // 3:21 + block_height // 3, 11:41] = 0
+    scene[420:530, 1170:1270][roi.astype(bool)] = (51, 191, 242)
+    return scene
 
 
 def _make_exp() -> exp_mod.Exploration:
@@ -130,6 +143,106 @@ def _run_case(
 
 
 class TestResidentAutoJumpLatch(unittest.TestCase):
+    def test_yellow_scene_false_positive_never_sends_space_when_dialogue_is_off(self) -> None:
+        for ratio in (0.29, 0.47, 0.58):
+            with self.subTest(old_roi_ratio=ratio):
+                scene = _irregular_yellow_scene(ratio)
+                exp = _make_exp()
+                exp._detector.detect = Mock(return_value=None)
+                _run_case(
+                    exp,
+                    prompt_fn=lambda _t: detect_jump_prompt(scene),
+                    frame_fn=lambda _t: scene,
+                )
+                exp.controller.post_click_key.assert_not_called()
+                exp._detector.detect.assert_not_called()
+
+    def test_dialogue_guard_updates_timestamp_then_allows_one_later_jump(self) -> None:
+        exp = _make_exp()
+        scene = _flat_frame()
+        ticks = {"last_bubble_time": -1.0, "last_prompt_time": -1.0, "space_time": -1.0}
+        exp._detector.detect = Mock()
+        exp.controller.post_click_key.side_effect = lambda _code: (
+            ticks.__setitem__("space_time", ticks["last_prompt_time"]),
+            exp.controller.post_click_key.return_value,
+        )[1]
+
+        def prompt_fn(t: float) -> bool:
+            ticks["last_prompt_time"] = t
+            return True
+
+        def detect_fn(t: float):
+            if t - START < 1.0:
+                ticks["last_bubble_time"] = t
+                return object()
+            return None
+
+        _run_case(
+            exp, prompt_fn=prompt_fn, frame_fn=lambda _t: scene,
+            detect_fn=detect_fn, duration=2.0,
+        )
+        self.assertGreater(ticks["last_bubble_time"], START)
+        self.assertEqual(exp.controller.post_click_key.call_count, 1)
+        self.assertGreaterEqual(ticks["space_time"] - ticks["last_bubble_time"], 0.55)
+
+    def test_dialogue_on_keeps_existing_jump_path(self) -> None:
+        exp = _make_exp()
+        exp._feature_enabled = lambda name, _default: name in (
+            "MaaPetit_Assist_AutoJump", "MaaPetit_Assist_Dialogue",
+        )
+        exp._detector.detect = Mock(return_value=None)
+        scene = _flat_frame()
+        _run_case(exp, prompt_fn=lambda _t: True, frame_fn=lambda _t: scene)
+        exp.controller.post_click_key.assert_called_once_with(SPACE)
+        # The dialogue feature itself still runs. The candidate does not add another
+        # dialogue rejection once dialogue handling is enabled.
+        self.assertGreater(exp._detector.detect.call_count, 0)
+
+    def test_unready_dialogue_detector_preserves_jump_path(self) -> None:
+        exp = _make_exp()
+        exp._detector.ready = False
+        exp._detector.detect = Mock(return_value=object())
+        scene = _flat_frame()
+        _run_case(exp, prompt_fn=lambda _t: True, frame_fn=lambda _t: scene)
+        exp.controller.post_click_key.assert_called_once_with(SPACE)
+        exp._detector.detect.assert_not_called()
+
+    def test_dialogue_bubble_guards_true_jump_candidate_when_dialogue_is_off(self) -> None:
+        scene = _flat_frame()
+        exp = _make_exp()
+        exp._detector.detect = Mock(return_value=object())
+        _run_case(
+            exp,
+            prompt_fn=lambda _t: True,
+            frame_fn=lambda _t: scene,
+            detect_fn=lambda _t: object(),
+        )
+        exp.controller.post_click_key.assert_not_called()
+        self.assertGreater(exp._detector.detect.call_count, 0)
+        self.assertTrue(
+            all(call.kwargs.get("include_waiting") is True for call in exp._detector.detect.call_args_list)
+        )
+
+    def test_dialogue_detector_is_skipped_without_jump_candidate(self) -> None:
+        scene = _flat_frame()
+        exp = _make_exp()
+        exp._detector.detect = Mock(return_value=None)
+        _run_case(exp, prompt_fn=lambda _t: False, frame_fn=lambda _t: scene)
+        exp.controller.post_click_key.assert_not_called()
+        exp._detector.detect.assert_not_called()
+
+    def test_real_jump_prompt_without_dialogue_still_uses_one_press_latch(self) -> None:
+        scene = _flat_frame()
+        cv2.circle(scene, (1220, 502), 27, (51, 191, 242), -1)
+        exp = _make_exp()
+        _run_case(
+            exp,
+            prompt_fn=lambda _t: detect_jump_prompt(scene),
+            frame_fn=lambda _t: scene,
+            duration=8.0,
+        )
+        exp.controller.post_click_key.assert_called_once_with(SPACE)
+
     def test_persistent_prompt_static_scene_presses_once(self) -> None:
         static = _flat_frame()
         exp = _make_exp()
