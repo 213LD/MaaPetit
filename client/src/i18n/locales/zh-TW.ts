@@ -1550,7 +1550,7 @@ export default {
     openLogDir: '開啟日誌目錄',
     exportLogs: '匯出日誌',
     exportLogsHint:
-      '打包為一個不超過 24.5 MB 的壓縮檔，可直接上傳到 Issue；優先保留最新執行的日誌與失敗截圖，較早的檔案會列在包內清單中',
+      '日誌包上限 24.5 MB，不含遊戲截圖、帳號帳本及損毀傾印。日誌仍可能含個人資訊，分享前請檢查。',
     exportingLogs: '正在匯出日誌...',
     logsExported: '日誌已匯出',
     exportLogsFailed: '匯出日誌失敗',
@@ -1587,7 +1587,7 @@ export default {
     context: '失敗前後日誌',
     moreLogs: '報告含 {{report}} 筆，展開檢查回報包中的 {{total}} 筆日誌',
     diagnostics: '附上完整診斷包',
-    diagnosticsHint: '僅在開發者需要時勾選。可能包含其他任務的日誌、設定和截圖，分享前請確認。',
+    diagnosticsHint: '僅在開發者需要時勾選。可能包含其他任務的日誌，分享前請檢查。',
     largeZip: '回報包已儲存，超過 GitHub 的 25 MB 限制。可將診斷包和截圖分開上傳。',
     diagnosticsFailed: '無法匯出含完整診斷包的回報包。請檢查日誌和儲存位置，或取消勾選後重試。',
     addImage: '新增截圖',

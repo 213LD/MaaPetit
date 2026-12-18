@@ -4,6 +4,7 @@ import { flushFileLogs, loggers } from '@/utils/logger';
 import {
   collectRuntimeDiagnosticContext,
   toExportClientContext,
+  toWebLogExport,
 } from '@/utils/diagnosticContext';
 import { useAppStore } from '@/stores/appStore';
 import { useIntegrityStore } from '@/stores/integrityStore';
@@ -44,7 +45,8 @@ export function useExportLogs() {
       const { instanceLogs } = useAppStore.getState();
       const link = document.createElement('a');
       link.download = 'MaaPetit-logs.json';
-      link.href = URL.createObjectURL(new Blob([JSON.stringify(instanceLogs, null, 2)], {type: 'application/json'}));
+      const data = JSON.stringify(toWebLogExport(instanceLogs), null, 2);
+      link.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 1000);
       return;
@@ -53,7 +55,7 @@ export function useExportLogs() {
     setExportModal({ show: true, status: 'exporting' });
     try {
       const zipPath = await exportDiagnosticLogs();
-      loggers.ui.info('日志已导出:', zipPath);
+      loggers.ui.info('日志已导出');
 
       setExportModal({ show: true, status: 'success', zipPath });
 
@@ -61,7 +63,7 @@ export function useExportLogs() {
       const { revealItemInDir } = await import('@tauri-apps/plugin-opener');
       await revealItemInDir(zipPath);
     } catch (err) {
-      loggers.ui.error('导出日志失败:', err);
+      loggers.ui.error('导出日志失败');
       setExportModal({
         show: true,
         status: 'error',
@@ -79,8 +81,8 @@ export function useExportLogs() {
     try {
       const { revealItemInDir } = await import('@tauri-apps/plugin-opener');
       await revealItemInDir(exportModal.zipPath);
-    } catch (err) {
-      loggers.ui.error('打开导出文件失败:', err);
+    } catch {
+      loggers.ui.error('打开导出文件失败');
     }
   }, [exportModal.zipPath]);
 

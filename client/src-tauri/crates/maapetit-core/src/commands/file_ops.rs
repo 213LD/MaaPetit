@@ -8,23 +8,21 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use maapetit_storage::{get_app_data_dir, get_exe_directory, normalize_path};
 use maapetit_maa::maa_library_filename;
+use maapetit_storage::{get_app_data_dir, get_exe_directory, normalize_path};
 
 pub mod feedback;
-
+mod privacy;
 /// 导出 zip 的大小上限（字节）。GitHub issue 附件上限为 25 MB，余量用于导出时仍在增长的日志。
 const MAX_ARCHIVE_BYTES: u64 = 24_500_000;
-/// 配置和 MaaFW 以外的文本日志最多占用的预算；它们体积小，却是定位问题的基本上下文。
+/// 非 MaaFW 文本的首轮预算。
 const CONTEXT_BUDGET_BYTES: u64 = 4_500_000;
-/// 优先留给失败现场图片的预算。其余预算保证最新运行的 MaaFW 日志，没用完的会互相补位。
-const IMAGE_BUDGET_BYTES: u64 = 10_000_000;
+
 /// 剩余预算低于此值时不再保留日志结尾，这么短的片段不足以覆盖一次任务。
 const MIN_LOG_TAIL_BYTES: u64 = 256 * 1024;
-/// 为导出清单预留的字节数，足够容纳 `MAX_MANIFEST_OMITTED_ROWS` 行未压缩文本。
+/// 为清单预留的字节数。
 const MANIFEST_RESERVE_BYTES: u64 = 128 * 1024;
-/// 清单里最多列出的被舍弃文件数。
-const MAX_MANIFEST_OMITTED_ROWS: usize = 500;
+
 /// 前端诊断快照最多写入的行数。
 const MAX_MANIFEST_SUMMARY_LINES: usize = 200;
 /// 清单单个字段的最大字符数（防止畸形输入污染清单格式）。
@@ -48,7 +46,7 @@ struct ExportEntry {
     archive_name: String,
 }
 
-/// 导出配置时使用的临时目录，离开作用域后自动删除。
+/// 仅保存处理后的文本，压缩与截尾共用同一份快照。
 struct TempExportDir(PathBuf);
 
 impl Drop for TempExportDir {
@@ -120,75 +118,6 @@ fn redact_sensitive_config(value: &mut serde_json::Value) {
     }
 }
 
-/// 把 config/ 下的 JSON 复制成脱敏副本后再导出，避免 GitHub Token、CDK
-/// 等凭据原样进入诊断压缩包。无法解析的文件跳过，不冒险导出未知内容。
-fn collect_sanitized_config(
-    dir: &Path,
-    archive_prefix: &str,
-) -> Result<(Vec<ExportEntry>, TempExportDir), String> {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    let temp_dir =
-        std::env::temp_dir().join(format!("mxu-log-export-{}-{}", std::process::id(), nonce));
-    std::fs::create_dir_all(&temp_dir)
-        .map_err(|e| format!("创建脱敏临时目录失败 [{}]: {}", temp_dir.display(), e))?;
-    let guard = TempExportDir(temp_dir.clone());
-
-    if !dir.is_dir() {
-        return Ok((Vec::new(), guard));
-    }
-
-    let source_entries = collect_files_recursively(dir, archive_prefix)?;
-    let mut entries = Vec::with_capacity(source_entries.len());
-    for entry in source_entries {
-        // 仅导出可脱敏的 JSON 配置文件，静默跳过 store.lock 等锁文件或非 JSON 产物。
-        if !has_extension(&entry.source_path, &["json"]) {
-            continue;
-        }
-        let bytes = match std::fs::read(&entry.source_path) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                log::warn!("跳过无法读取的配置文件 {}: {}", entry.archive_name, e);
-                continue;
-            }
-        };
-        let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
-        let mut value: serde_json::Value = match serde_json::from_slice(bytes) {
-            Ok(value) => value,
-            Err(e) => {
-                log::warn!("跳过无法解析的配置文件 {}: {}", entry.archive_name, e);
-                continue;
-            }
-        };
-        redact_sensitive_config(&mut value);
-
-        let relative_path = match entry.source_path.strip_prefix(dir) {
-            Ok(path) => path,
-            Err(_) => continue,
-        };
-        let dest = temp_dir.join(relative_path);
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("创建脱敏目录失败 [{}]: {}", parent.display(), e))?;
-        }
-        let output = serde_json::to_vec_pretty(&value)
-            .map_err(|e| format!("序列化脱敏配置失败 [{}]: {}", entry.archive_name, e))?;
-        std::fs::write(&dest, output)
-            .map_err(|e| format!("写入脱敏配置失败 [{}]: {}", dest.display(), e))?;
-
-        entries.push(ExportEntry {
-            source_path: dest,
-            archive_name: entry.archive_name,
-        });
-    }
-
-    Ok((entries, guard))
-}
-
 /// 包装真实 writer，统计已写字节数，用于在写入过程中实时查询压缩包大小。
 struct CountingWriter<W: Write + Seek> {
     inner: W,
@@ -234,7 +163,6 @@ fn add_file_to_zip<W>(
     path: &Path,
     archive_name: &str,
     options: zip::write::SimpleFileOptions,
-    prepared: Option<&[u8]>,
 ) -> bool
 where
     W: Write + Seek,
@@ -244,7 +172,7 @@ where
     let mut file = match File::open(path) {
         Ok(f) => f,
         Err(e) => {
-            log::warn!("无法打开文件 {:?}: {}", path, e);
+            log::warn!("无法打开脱敏副本: {}", e);
             return false;
         }
     };
@@ -254,11 +182,7 @@ where
         return false;
     }
 
-    let copied = if let Some(bytes) = prepared {
-        zip.write_all(bytes)
-    } else {
-        io::copy(&mut file, zip).map(|_| ())
-    };
+    let copied = io::copy(&mut file, zip).map(|_| ());
     if let Err(e) = copied {
         log::warn!("写入 zip 失败 {}: {}", archive_name, e);
         return false;
@@ -293,7 +217,7 @@ fn open_log_tail(path: &Path, start: u64) -> io::Result<io::BufReader<std::fs::F
     Ok(reader)
 }
 
-fn sort_newest_first(entries: &mut [ExportEntry]) {
+fn sort_newest_first(entries: &mut [Candidate]) {
     entries.sort_by_cached_key(|entry| {
         std::cmp::Reverse(entry.source_path.metadata().and_then(|m| m.modified()).ok())
     });
@@ -370,58 +294,13 @@ impl<W: Write + Seek> BudgetedZip<W> {
     fn try_add(&mut self, entry: &ExportEntry, limit: u64) -> AddOutcome {
         let available = self.available(&entry.archive_name, limit);
         let path = &entry.source_path;
-        let mut prepared = None;
-        let mut options = self.options;
-
-        if is_image_file(path) {
-            // 图片已压缩，先用原始大小排除放不下的，免得逐张解码 PNG。
-            let Ok(raw_size) = path.metadata().map(|m| m.len()) else {
-                return AddOutcome::Failed;
-            };
-            if raw_size > available {
-                return AddOutcome::TooLarge {
-                    compressed: raw_size,
-                };
-            }
-            if has_extension(path, &["png"]) {
-                let sanitized = std::fs::read(path)
-                    .map_err(|error| error.to_string())
-                    .and_then(|bytes| maapetit_telemetry::sanitize_png(&bytes));
-                match sanitized {
-                    Ok(bytes) if bytes.len() as u64 > available => {
-                        return AddOutcome::TooLarge {
-                            compressed: bytes.len() as u64,
-                        };
-                    }
-                    Ok(bytes) => prepared = Some(bytes),
-                    Err(error) => {
-                        log::warn!("跳过无法处理的诊断截图 {}: {}", entry.archive_name, error);
-                        return AddOutcome::Failed;
-                    }
-                }
-            }
-            options = options.compression_method(zip::CompressionMethod::Stored);
-        } else {
-            let measured = std::fs::File::open(path).and_then(|mut file| deflated_size(&mut file));
-            match measured {
-                Ok(compressed) if compressed > available => {
-                    return AddOutcome::TooLarge { compressed };
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    log::warn!("无法读取文件 {:?}: {}", path, error);
-                    return AddOutcome::Failed;
-                }
-            }
+        let measured = std::fs::File::open(path).and_then(|mut file| deflated_size(&mut file));
+        match measured {
+            Ok(compressed) if compressed > available => return AddOutcome::TooLarge { compressed },
+            Ok(_) => {}
+            Err(_) => return AddOutcome::Failed,
         }
-
-        if add_file_to_zip(
-            &mut self.zip,
-            path,
-            &entry.archive_name,
-            options,
-            prepared.as_deref(),
-        ) {
+        if add_file_to_zip(&mut self.zip, path, &entry.archive_name, self.options) {
             self.record_added(&entry.archive_name);
             AddOutcome::Added
         } else {
@@ -521,7 +400,12 @@ fn normalize_archive_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-fn collect_files_recursively(dir: &Path, archive_prefix: &str) -> Result<Vec<ExportEntry>, String> {
+struct Candidate {
+    source_path: PathBuf,
+    relative_name: String,
+}
+
+fn collect_files_recursively(dir: &Path, archive_prefix: &str) -> Result<Vec<Candidate>, String> {
     if !dir.exists() || !dir.is_dir() {
         return Ok(Vec::new());
     }
@@ -567,7 +451,7 @@ fn collect_files_recursively(dir: &Path, archive_prefix: &str) -> Result<Vec<Exp
                 Ok(rel) => rel,
                 Err(_) => continue,
             };
-            let archive_name = if archive_prefix.is_empty() {
+            let relative_name = if archive_prefix.is_empty() {
                 normalize_archive_path(relative_path)
             } else {
                 format!(
@@ -577,27 +461,15 @@ fn collect_files_recursively(dir: &Path, archive_prefix: &str) -> Result<Vec<Exp
                 )
             };
 
-            files.push(ExportEntry {
+            files.push(Candidate {
                 source_path: path,
-                archive_name,
+                relative_name,
             });
         }
     }
 
-    files.sort_by(|a, b| a.archive_name.cmp(&b.archive_name));
+    files.sort_by(|a, b| a.relative_name.cmp(&b.relative_name));
     Ok(files)
-}
-
-fn is_image_file(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-    path.extension()
-        .map(|ext| {
-            let ext_lower = ext.to_string_lossy().to_lowercase();
-            ext_lower == "png" || ext_lower == "jpg" || ext_lower == "jpeg"
-        })
-        .unwrap_or(false)
 }
 
 fn has_extension(path: &Path, extensions: &[&str]) -> bool {
@@ -614,14 +486,14 @@ fn has_extension(path: &Path, extensions: &[&str]) -> bool {
 fn collect_debug_subdir_files(
     debug_dir: &Path,
     extensions: &[&str],
-) -> Result<Vec<ExportEntry>, String> {
+) -> Result<Vec<Candidate>, String> {
     let entries = std::fs::read_dir(debug_dir)
         .map_err(|e| format!("读取日志目录失败 [{}]: {}", debug_dir.display(), e))?;
 
     let mut files = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_dir() {
+        if path.is_symlink() || !path.is_dir() {
             continue;
         }
         let Some(dir_name) = path.file_name().map(|n| n.to_string_lossy().to_string()) else {
@@ -638,22 +510,22 @@ fn collect_debug_subdir_files(
         }
     }
 
-    files.sort_by(|a, b| a.archive_name.cmp(&b.archive_name));
+    files.sort_by(|a, b| a.relative_name.cmp(&b.relative_name));
     Ok(files)
 }
 
 /// Include recent collection evidence stored outside debug/, including card icons.
-fn collect_recent_collection_files(data_dir: &Path) -> Result<Vec<ExportEntry>, String> {
+fn collect_recent_collection_files(data_dir: &Path) -> Result<Vec<Candidate>, String> {
     let mut files = Vec::new();
     for kind in ["blessing-lock", "blessing-pursuit", "wardrobe"] {
         let directory = data_dir.join("logs").join(kind);
-        if !directory.is_dir() {
+        if directory.is_symlink() || !directory.is_dir() {
             continue;
         }
         let mut runs: Vec<_> = std::fs::read_dir(&directory)
             .map_err(|e| format!("读取收集日志目录失败 [{}]: {}", directory.display(), e))?
             .flatten()
-            .filter(|entry| entry.path().is_dir())
+            .filter(|entry| !entry.path().is_symlink() && entry.path().is_dir())
             .collect();
         // Run names start with YYYYMMDD_HHMMSS; retain the latest two attempts.
         runs.sort_by_key(|entry| std::cmp::Reverse(entry.file_name()));
@@ -844,7 +716,8 @@ pub fn clear_log_files(
 
     // 2. 轮转主进程当前打开的 debug/maafw.log -> maafw.bak.*.log 并重新打开新文件，
     //    随后仅删除常规 .log/.dmp 文件（不再删除 debug/ 下的子目录）。
-    let rotated = super::storage_cleanup::rotate_active_maafw_log_if_oversized(state, &debug_dir, 1);
+    let rotated =
+        super::storage_cleanup::rotate_active_maafw_log_if_oversized(state, &debug_dir, 1);
     deleted = deleted.saturating_add(remove_log_files_recursively(
         &debug_dir,
         exclude_file_name.as_deref(),
@@ -1110,48 +983,6 @@ pub fn set_executable(file_path: String) -> Result<(), String> {
     Ok(())
 }
 
-/// 从指定目录收集图片，按 mtime 从新到旧排序。不做任何大小截断。
-fn collect_debug_images(dir: &Path, archive_prefix: &str) -> Vec<ExportEntry> {
-    if !dir.exists() || !dir.is_dir() {
-        return Vec::new();
-    }
-    let rd = match std::fs::read_dir(dir) {
-        Ok(rd) => rd,
-        Err(e) => {
-            // 目录不存在的情况上面已经 return 了，所以走到这里通常是权限或 IO 问题。
-            log::warn!(
-                "读取 {} 目录失败 [{}]: {}",
-                archive_prefix,
-                dir.display(),
-                e
-            );
-            return Vec::new();
-        }
-    };
-
-    let mut images: Vec<_> = rd.flatten().filter(|e| is_image_file(&e.path())).collect();
-
-    images.sort_by(|a, b| {
-        let time_a = a.metadata().and_then(|m| m.modified()).ok();
-        let time_b = b.metadata().and_then(|m| m.modified()).ok();
-        time_b.cmp(&time_a)
-    });
-
-    let mut entries = Vec::with_capacity(images.len());
-    for entry in images {
-        let path = entry.path();
-        let Some(name) = path.file_name() else {
-            continue;
-        };
-        let archive_name = format!("{}/{}", archive_prefix, name.to_string_lossy());
-        entries.push(ExportEntry {
-            source_path: path,
-            archive_name,
-        });
-    }
-    entries
-}
-
 /// 前端采集的白名单客户端上下文（不含任何凭据或本地路径）。
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1167,20 +998,26 @@ pub struct ExportClientContext {
 
 /// 导出日志文件为单个 zip，体积不超过 `MAX_ARCHIVE_BYTES`，返回 zip 路径。
 ///
-/// 超出部分按时间从旧到新舍弃，被舍弃的文件列在包内的 `export-manifest.txt`。
-///
-/// 注：`vision/` 是否有内容由 `maa_set_save_draw` 控制；导出时只要 `vision/`
-/// 下有文件就参与打包，因此本命令不接收 save_draw 参数。
+/// 仅已清洗的诊断文本参与预算分配。
 pub async fn export_logs(
     project_name: Option<String>,
     project_version: Option<String>,
     client_context: Option<ExportClientContext>,
 ) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
-        export_logs_blocking(project_name, project_version, client_context)
+        export_logs_blocking(project_name, project_version, client_context).map_err(|error| {
+            log::warn!("日志导出失败: {error}");
+            match error.as_str() {
+                "日志目录不存在"
+                | "没有可导出的日志文件"
+                | "读取日志目录失败"
+                | "无法创建导出临时目录" => error,
+                _ => "日志导出失败，请检查可用空间和目录权限".to_owned(),
+            }
+        })
     })
     .await
-    .map_err(|e| format!("导出任务执行失败: {}", e))?
+    .map_err(|_| "导出任务执行失败".to_owned())?
 }
 
 fn is_maafw_log_path(path: &Path) -> bool {
@@ -1209,9 +1046,17 @@ fn export_logs_blocking(
     let now = chrono::Local::now();
     let date_str = now.format("%Y%m%d-%H%M%S");
     // 自启动计划任务按项目名后缀创建（MXU-<project>），导出环境需查询同一任务。
-    let autostart_suffix = project_name.clone();
-    let name = project_name.unwrap_or_else(|| "mxu".to_string());
-    let version = project_version.unwrap_or_default();
+    let autostart_suffix = project_name;
+    let name = "MaaPetit";
+    let version = project_version
+        .filter(|v| {
+            regex::Regex::new(
+                r"^v?[0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,3}(-(alpha|beta|rc)[.][0-9]{1,4})?$",
+            )
+            .unwrap()
+            .is_match(v)
+        })
+        .unwrap_or_default();
     let dir_name = if version.is_empty() {
         format!("{}-logs-{}", name, date_str)
     } else {
@@ -1223,83 +1068,23 @@ fn export_logs_blocking(
     std::fs::create_dir_all(&out_dir)
         .map_err(|e| format!("创建导出目录失败 [{}]: {}", out_dir.display(), e))?;
 
-    // ─── 1. 收集：MaaFW 日志占体积绝大部分，与其余文本日志分开排优先级 ───
-    let mut maafw_logs: Vec<ExportEntry> = Vec::new();
-    let mut other_logs: Vec<ExportEntry> = Vec::new();
-
-    let entries = std::fs::read_dir(&debug_dir).map_err(|e| format!("读取日志目录失败: {}", e))?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        if !has_extension(&path, &["log", "dmp"]) {
-            continue;
-        }
-        let Some(archive_name) = path.file_name().map(|n| n.to_string_lossy().to_string()) else {
-            continue;
-        };
-        let target = if is_maafw_log_path(&path) {
-            &mut maafw_logs
-        } else {
-            &mut other_logs
-        };
-        target.push(ExportEntry {
-            source_path: path,
-            archive_name,
-        });
-    }
-
-    for entry in collect_debug_subdir_files(&debug_dir, &["log", "json", "dmp"])? {
-        if is_maafw_log_path(&entry.source_path) {
-            maafw_logs.push(entry);
-        } else {
-            other_logs.push(entry);
-        }
-    }
-    let collection_entries = collect_recent_collection_files(&data_dir)?;
-    other_logs.extend(
-        collection_entries
-            .iter()
-            .filter(|entry| has_extension(&entry.source_path, &["log", "json"]))
-            .cloned(),
-    );
-    let mut images: Vec<_> = collection_entries
-        .into_iter()
-        .filter(|entry| is_image_file(&entry.source_path))
-        .collect();
-    images.extend(collect_debug_images(
-        &debug_dir.join("on_error"),
-        "on_error",
-    ));
-    images.extend(collect_debug_images(&debug_dir.join("vision"), "vision"));
-
-    sort_newest_first(&mut maafw_logs);
-    sort_newest_first(&mut other_logs);
-    sort_newest_first(&mut images);
-
-    // 配置从小到大：小文件先进，账号存档这类大文件放不下时不挤占其它配置。
-    // 配置含 Token/CDK，先写脱敏副本再打包；守卫在函数结束时删除临时文件。
-    let (mut context, _config_guard) =
-        collect_sanitized_config(&data_dir.join("config"), "config")?;
-    context.sort_by_key(|entry| entry.source_path.metadata().map_or(u64::MAX, |m| m.len()));
-    context.extend(other_logs);
-
-    let total_entries = context.len() + maafw_logs.len() + images.len();
+    let mut privacy = privacy::PublicExport::new(&data_dir)?;
+    let (maafw_logs, context) = privacy.collect(&data_dir)?;
+    let total_entries = context.len() + maafw_logs.len();
     if total_entries == 0 {
         return Err("没有可导出的日志文件".to_string());
     }
 
     // ─── 2. 按优先级写入：放不下的留到最后一轮，用其它类别没用完的预算再试一次 ───
     let archive_path = out_dir.join(format!("{}.zip", dir_name));
-    let file = File::create(&archive_path)
+    let file = File::create_new(&archive_path)
         .map_err(|e| format!("创建压缩包失败 [{}]: {}", archive_path.display(), e))?;
     // 64 KB 缓冲：deflate 输出的 chunk 经常几十到几百 KB，默认 8 KB 太小。
     let mut archive = BudgetedZip::new(BufWriter::with_capacity(64 * 1024, file));
 
     let mut omitted_context = archive.add_entries(context, CONTEXT_BUDGET_BYTES);
 
-    // 客户端与 Agent 各自最新一份 MaaFW 日志都优先保留，同时为失败现场图片留出预算。
+    // 客户端与 Agent 各自最新一份 MaaFW 日志优先保留。
     let mut primary_maafw = Vec::with_capacity(2);
     let mut older_maafw = Vec::new();
     let mut has_root_primary = false;
@@ -1319,16 +1104,16 @@ fn export_logs_blocking(
 
     let mut omitted_maafw = Vec::new();
     let mut maafw_full = false;
-    let pre_image_ceiling = MAX_ARCHIVE_BYTES - IMAGE_BUDGET_BYTES;
+
     for (idx, newest) in primary_maafw.iter().enumerate() {
         let remaining_primary = primary_maafw.len() - idx;
         let limit = if remaining_primary > 1 {
-            let remaining_budget = pre_image_ceiling.saturating_sub(archive.used_bytes());
+            let remaining_budget = MAX_ARCHIVE_BYTES.saturating_sub(archive.used_bytes());
             archive
                 .used_bytes()
                 .saturating_add(remaining_budget / remaining_primary as u64)
         } else {
-            pre_image_ceiling
+            MAX_ARCHIVE_BYTES
         };
         let fit = archive.add_log_or_tail(newest, limit);
         if !matches!(fit, LogFit::Whole | LogFit::Unreadable) {
@@ -1338,9 +1123,6 @@ fn export_logs_blocking(
             omitted_maafw.push(newest.clone());
         }
     }
-
-    let image_limit = archive.used_bytes().saturating_add(IMAGE_BUDGET_BYTES);
-    let mut omitted_images = archive.add_entries(images, image_limit.min(MAX_ARCHIVE_BYTES));
 
     // 更早的 MaaFW 日志按时间连续保留：第一份放不下的只留结尾，再往前的全部舍弃，
     // 时间线上不会出现跳过大文件造成的空洞。
@@ -1356,18 +1138,17 @@ fn export_logs_blocking(
         }
     }
 
-    omitted_images = archive.add_entries(omitted_images, MAX_ARCHIVE_BYTES);
     omitted_context = archive.add_entries(omitted_context, MAX_ARCHIVE_BYTES);
 
     // ─── 3. 写入清单并收尾 ───
     let mut omitted = omitted_context;
     omitted.extend(omitted_maafw);
-    omitted.extend(omitted_images);
-    sort_newest_first(&mut omitted);
 
     let added = archive.added;
     let environment = collect_export_environment(autostart_suffix.as_deref());
-    let integrity = crate::integrity::run_full_check_and_update();
+    let mut integrity = crate::integrity::run_full_check_and_update();
+    // Only extra files can have user-provided names. The other paths come from the signed manifest.
+    integrity.extra_files.clear();
     let manifest = build_export_manifest(
         &now,
         added,
@@ -1377,16 +1158,15 @@ fn export_logs_blocking(
         client_context.as_ref(),
         Some(&integrity),
     );
+    let manifest = privacy.manifest(&manifest);
     archive
         .finish(&manifest)
         .map_err(|e| format!("完成压缩失败 [{}]: {}", archive_path.display(), e))?;
 
     log::info!(
-        "日志导出完成：写入 {} 个文件，舍弃 {} 个较早文件，{} bytes，输出 {}",
+        "日志导出完成：写入 {} 个文件，预算省略 {} 个文件",
         added,
-        omitted.len(),
-        std::fs::metadata(&archive_path).map_or(0, |m| m.len()),
-        archive_path.display()
+        omitted.len()
     );
 
     // 只保留最近 MAX_EXPORTS_TO_KEEP 次导出。清理失败仅 warn，不影响本次结果。
@@ -1483,7 +1263,6 @@ fn build_export_manifest(
         for (label, value) in [
             ("Client version", &context.client_version),
             ("MaaFW version", &context.maafw_version),
-            ("Current log file", &context.current_log_file),
             ("Locale", &context.locale),
             ("Timezone", &context.timezone),
             ("File logger", &context.file_logger_status),
@@ -1518,7 +1297,7 @@ fn build_export_manifest(
     let _ = write!(
         text,
         "\nIncluded files: {}\nOmitted files: {} ({:.1} MB before compression)\n  \
-         Archive limit: {:.1} MB; newest logs and failure evidence are kept first.\n",
+         Archive limit: {:.1} MB; newest logs are kept first.\n",
         added,
         omitted.len(),
         omitted_bytes as f64 / 1e6,
@@ -1527,37 +1306,19 @@ fn build_export_manifest(
     for note in truncated {
         let _ = writeln!(text, "Truncated: {}", note);
     }
-    if !omitted.is_empty() {
-        let _ = writeln!(
-            text,
-            "\nOmitted, newest first (modified, bytes, path; at most {} rows):",
-            MAX_MANIFEST_OMITTED_ROWS
-        );
-    }
-    for entry in omitted.iter().take(MAX_MANIFEST_OMITTED_ROWS) {
-        let metadata = entry.source_path.metadata().ok();
-        let modified = metadata
-            .as_ref()
-            .and_then(|m| m.modified().ok())
-            .map(chrono::DateTime::<chrono::Local>::from)
-            .map_or_else(
-                || "unknown".to_string(),
-                |time| time.format("%Y-%m-%d %H:%M:%S").to_string(),
-            );
-        let _ = writeln!(
-            text,
-            "{}\t{}\t{}",
-            modified,
-            metadata.map_or(0, |m| m.len()),
-            entry.archive_name
-        );
-    }
+
     text
 }
 
 #[cfg(test)]
 mod export_manifest_tests {
     use super::*;
+
+    fn sample_time() -> chrono::DateTime<chrono::Local> {
+        chrono::DateTime::from_timestamp(1_700_000_000, 0)
+            .unwrap()
+            .with_timezone(&chrono::Local)
+    }
 
     fn sample_environment() -> ExportEnvironment {
         ExportEnvironment {
@@ -1592,7 +1353,7 @@ mod export_manifest_tests {
     #[test]
     fn manifest_puts_environment_and_client_context_before_file_lists() {
         let text = build_export_manifest(
-            &chrono::Local::now(),
+            &sample_time(),
             3,
             &[],
             &[],
@@ -1618,7 +1379,7 @@ mod export_manifest_tests {
     #[test]
     fn manifest_stays_backward_compatible_without_client_context() {
         let text = build_export_manifest(
-            &chrono::Local::now(),
+            &sample_time(),
             1,
             &[],
             &[],
@@ -1642,7 +1403,7 @@ mod export_manifest_tests {
             ..Default::default()
         };
         let text = build_export_manifest(
-            &chrono::Local::now(),
+            &sample_time(),
             1,
             &[],
             &[],
@@ -1654,7 +1415,11 @@ mod export_manifest_tests {
         assert!(text.contains("Locale: zh-CN Included files: 999"));
         assert!(text.contains("line one line two"));
         assert!(!text.contains("zh-CN\nIncluded files"));
-        let longest = text.lines().map(|line| line.chars().count()).max().unwrap_or(0);
+        let longest = text
+            .lines()
+            .map(|line| line.chars().count())
+            .max()
+            .unwrap_or(0);
         assert!(longest <= MAX_MANIFEST_FIELD_CHARS + 20);
     }
 
@@ -1665,9 +1430,20 @@ mod export_manifest_tests {
             "checkedAt": "2026-12-16T00:00:00Z", "modifiedCount": 1, "missingCount": 0, "extraCount": 0,
             "modifiedFiles": ["tasks/daily.json"], "missingFiles": [], "extraFiles": []
         })).unwrap();
-        let text = build_export_manifest(&chrono::Local::now(), 0, &[], &[], &sample_environment(), None, Some(&report));
+        let text = build_export_manifest(
+            &sample_time(),
+            0,
+            &[],
+            &[],
+            &sample_environment(),
+            None,
+            Some(&report),
+        );
         assert!(text.contains("[Integrity]") && text.contains("Status: official_modified"));
-        assert!(text.contains("Reason: files_tampered") && text.contains("Changes: modified=1, missing=0, extra=0"));
+        assert!(
+            text.contains("Reason: files_tampered")
+                && text.contains("Changes: modified=1, missing=0, extra=0")
+        );
         assert!(text.contains("- tasks/daily.json"));
     }
 }
@@ -1680,12 +1456,8 @@ mod export_manifest_tests {
 fn prune_old_exports(exports_root: &Path, current_export: &Path) {
     let rd = match std::fs::read_dir(exports_root) {
         Ok(rd) => rd,
-        Err(e) => {
-            log::warn!(
-                "枚举导出目录失败 [{}]: {}，跳过旧导出清理",
-                exports_root.display(),
-                e
-            );
+        Err(_) => {
+            log::warn!("无法枚举历史导出目录");
             return;
         }
     };
@@ -1713,8 +1485,8 @@ fn prune_old_exports(exports_root: &Path, current_export: &Path) {
     dirs.sort_by(|a, b| b.1.cmp(&a.1));
     for (path, _) in dirs.into_iter().skip(keep_others) {
         match std::fs::remove_dir_all(&path) {
-            Ok(()) => log::info!("已清理旧导出: {}", path.display()),
-            Err(e) => log::warn!("清理旧导出失败 [{}]: {}", path.display(), e),
+            Ok(()) => log::info!("已清理旧导出"),
+            Err(_) => log::warn!("清理旧导出失败"),
         }
     }
 }
@@ -1842,7 +1614,7 @@ mod install_integrity_tests {
 
 #[cfg(test)]
 mod config_redaction_tests {
-    use super::{collect_sanitized_config, redact_sensitive_config};
+    use super::redact_sensitive_config;
 
     #[test]
     fn redacts_credentials_recursively_including_last4() {
@@ -1880,62 +1652,6 @@ mod config_redaction_tests {
         assert_eq!(value["settings"]["proxy"]["url"], "[REDACTED]");
         assert_eq!(value["settings"]["nested"][0]["access_token"], "[REDACTED]");
         assert_eq!(value["settings"]["nested"][1]["apiKey"], "[REDACTED]");
-    }
-
-    #[test]
-    fn sanitized_export_does_not_touch_original_config() {
-        use std::fs;
-
-        let dir = std::env::temp_dir().join(format!(
-            "mxu-config-redaction-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        let original = dir.join("mxu-MaaPetit.json");
-        let raw = r#"{
-  "settings": {
-    "mirrorChyan": {
-      "githubPat": "ghp_plain_secret",
-      "githubPatEncrypted": "cipher_secret",
-      "githubPatLast4": "7890",
-      "cdk": "cdk_secret",
-      "cdkEncrypted": "cdk_cipher",
-      "cdkLast4": "1234",
-      "channel": "beta"
-    },
-    "proxy": { "url": "http://user:test-secret@proxy" },
-    "externalNotification": {"configs":[{"body":"test-secret", "headers":"test-secret", "url":"test-secret"}]},
-    "runResultWebhook": "test-secret",
-    "encryptedValues": {"x":"test-secret"},
-    "args": "test-secret"
-  },
-  "instances": []
-}"#;
-        fs::write(&original, raw).unwrap();
-        fs::create_dir(dir.join("ai-backups")).unwrap();
-        fs::write(dir.join("ai-backups/history.json"), raw).unwrap();
-
-        let (entries, guard) = collect_sanitized_config(&dir, "config").unwrap();
-        assert_eq!(entries.len(), 1);
-        let temp_dir = entries[0].source_path.parent().unwrap().to_path_buf();
-        let exported = fs::read_to_string(&entries[0].source_path).unwrap();
-        assert!(!exported.contains("ghp_plain_secret"));
-        assert!(!exported.contains("cipher_secret"));
-        assert!(!exported.contains("7890"));
-        assert!(!exported.contains("1234"));
-        assert!(!exported.contains("cdk_secret"));
-        assert!(!exported.contains("cdk_cipher"));
-        assert!(exported.contains("[REDACTED]"));
-        assert!(!exported.contains("test-secret"));
-        assert_eq!(fs::read_to_string(&original).unwrap(), raw);
-
-        drop(guard);
-        assert!(!temp_dir.exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

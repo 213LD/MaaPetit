@@ -1549,7 +1549,7 @@ export default {
     openLogDir: '打开日志目录',
     exportLogs: '导出日志',
     exportLogsHint:
-      '打包为一个不超过 24.5 MB 的压缩包，可直接上传到 Issue；优先保留最新运行的日志和失败截图，较早的文件会列在包内清单中',
+      '日志包上限 24.5 MB，不含游戏截图、账号账本和崩溃转储。日志仍可能含个人信息，分享前请检查。',
     exportingLogs: '正在导出日志...',
     logsExported: '日志已导出',
     exportLogsFailed: '导出日志失败',
@@ -1586,7 +1586,7 @@ export default {
     context: '失败前后日志',
     moreLogs: '报告含 {{report}} 条，展开核对反馈包中的 {{total}} 条日志',
     diagnostics: '附带完整诊断包',
-    diagnosticsHint: '仅在开发者需要时勾选。可能包含其他任务的日志、配置和截图，请在分享前核对。',
+    diagnosticsHint: '仅在开发者需要时勾选。可能包含其他任务的日志，分享前请检查。',
     largeZip: '反馈包已保存，超过 GitHub 的 25 MB 限制。可将诊断包和截图分开上传。',
     diagnosticsFailed: '未能导出含完整诊断包的反馈包。请检查日志和保存位置，或取消勾选后重试。',
     addImage: '添加截图',

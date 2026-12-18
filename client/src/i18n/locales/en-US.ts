@@ -1572,7 +1572,7 @@ export default {
     openLogDir: 'Open Log Dir',
     exportLogs: 'Export Logs',
     exportLogsHint:
-      'Pack everything into one zip of at most 24.5 MB, ready to attach to an issue; the latest logs and failure screenshots are kept first, and older files are listed in the included manifest',
+      'The ZIP (up to 24.5 MB) excludes screenshots, account ledgers and crash dumps. Check logs for personal information before sharing.',
     exportingLogs: 'Exporting logs...',
     logsExported: 'Logs exported',
     exportLogsFailed: 'Failed to export logs',
@@ -1614,7 +1614,7 @@ export default {
     context: 'Logs around the failure',
     moreLogs: 'Report contains {{report}} entries. Review all {{total}} entries in the ZIP',
     diagnostics: 'Include full diagnostics',
-    diagnosticsHint: 'Select only if a developer asks. Check for logs, settings and screenshots from other tasks before sharing.',
+    diagnosticsHint: 'Select only if requested. Check logs from other tasks before sharing.',
     largeZip: 'ZIP saved. It exceeds the GitHub limit of 25 MB. Attach diagnostics and screenshots separately.',
     diagnosticsFailed: 'Could not export the ZIP with diagnostics. Check the logs and save location or retry without diagnostics.',
     addImage: 'Add screenshots',

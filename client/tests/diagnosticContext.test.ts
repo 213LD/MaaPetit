@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import boundaryCases from './exportPrivacyBoundary.json';
 
 import type { ExternalNotificationSettings } from '../src/types/config';
 import type { ProjectInterface } from '../src/types/interface';
@@ -6,6 +7,7 @@ import {
   buildClientConfigSnapshot,
   formatDiagnosticSnapshotLines,
   toExportClientContext,
+  toWebLogExport,
   type ClientConfigSnapshotInput,
 } from '../src/utils/diagnosticContext';
 import type { FileLoggerStatus } from '../src/utils/fileLogWriter';
@@ -250,4 +252,80 @@ describe('whitelisted client snapshot', () => {
     }
     expect(JSON.stringify(payload)).not.toContain('/secret/location');
   });
+});
+
+it('exports only safe log fields and anonymous groups', () => {
+  const logs = ['UID: 123456', 'CN:999999999', 'token=private', 'error 404'].map(message => ({
+    timestamp: new Date(0), id: 'private', type: 'info' as const, html: 'private', message,
+  }));
+  const output = JSON.stringify(toWebLogExport({ private: logs }));
+  expect(output).not.toMatch(/private|123456|999999999/);
+  expect(output).toContain('error 404');
+});
+
+it('removes local paths while keeping event prefixes and relative paths', () => {
+  const messages = [
+    'D:\\私人目录\\project name', 'E:\\\\private dir\\\\config', 'd:/private\\resource',
+    '\\\\server\\share', 'file:///Users/private', '/var/tmp/data', '//host/share',
+  ].map(path => 'error 404 ' + path);
+  messages.push('version 0.2.6-beta.9', 'resource/data/test.json');
+  const logs = messages.map(message => ({
+    timestamp: new Date(0), id: 'test', type: 'info' as const, message,
+  }));
+  expect(toWebLogExport({ logs })['instance-1'].map(entry => entry.message)).toEqual([
+    ...Array(7).fill('error 404 [PATH]'), 'version 0.2.6-beta.9', 'resource/data/test.json',
+  ]);
+});
+
+it('removes device identifiers, network endpoints and proxy details from web exports', () => {
+  const messages = [
+    '匿名机器 ID (Sentry user.id) = hidden', 'a1'.repeat(32),
+    '192.168.1.2:7890', 'https://example.org/docs', '系统代理开启', '[::1]:80',
+    'proxy: private', 'pooling idle connection for host', 'fe80::2', 'host=private',
+    'https://example.org/?token=private', '21:45:22 error 404',
+  ];
+  const logs = messages.map(message => ({
+    timestamp: new Date(0), id: 'test', type: 'info' as const, message,
+  }));
+  expect(toWebLogExport({ logs })['instance-1'].map(entry => entry.message)).toEqual([
+    '[MACHINE_ID]', '[HASH]', ...Array(9).fill('[NETWORK]'), '21:45:22 error 404',
+  ]);
+});
+
+it('preserves embedded JSON types, keys, large integers and fault context', () => {
+  const messages = [
+    'req={"task_id":123456789,"uuid":"123456789","node_id":18446744073709551614,"nested":[{"session_id":"hidden","uid":12345678,"pwd":"hidden","server":"hidden"}]} status 404',
+    'HDR 代理连接预热截屏失败', 'webhook send failed HTTP 403',
+    'download https://example.org/hidden HTTP 429 retry later',
+    'read C:\\hidden dir\\log.txt failed: permission denied',
+    'pwd=hidden session_id=hidden ghp_hidden12345678 path:/opt/hidden',
+    'server=hidden.example.net 端口 4567 已被占用',
+  ];
+  const logs = messages.map(message => ({
+    timestamp: new Date(0), id: 'test', type: 'info' as const, message,
+  }));
+  const result = toWebLogExport({ logs })['instance-1'].map(entry => entry.message);
+  expect(result.join('\n')).not.toMatch(/hidden|4567 已/);
+  expect(result[0]).toContain('"node_id":18446744073709551614');
+  const parsed = JSON.parse(result[0].slice(4, -11));
+  expect(parsed.task_id).toBe(123456789);
+  expect(parsed.uuid).toBe('123456789');
+  expect(parsed.nested[0].uid).toBe('[UID]');
+  expect(result.slice(1, 5)).toEqual([
+    messages[1], messages[2], 'download [NETWORK] HTTP 429 retry later',
+    'read [PATH] failed: permission denied',
+  ]);
+});
+
+it('keeps window geometry without exposing window titles or class names', () => {
+  const message = 'near_misses=[0x12(class="private", title="private {}", client=800x600)]';
+  const log = { timestamp: new Date(0), id: 'test', type: 'info' as const, message };
+  expect(toWebLogExport({ logs: [log] })['instance-1'][0].message).toBe(
+    'near_misses=[0x12(class="[WINDOW]", title="[WINDOW]", client=800x600)]',
+  );
+});
+
+it.each(boundaryCases)('uses shared word boundaries for %s', (message, expected) => {
+  const log = { timestamp: new Date(0), id: 'test', type: 'info' as const, message };
+  expect(toWebLogExport({ logs: [log] })['instance-1'][0].message).toBe(expected);
 });

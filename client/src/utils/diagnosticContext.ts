@@ -6,6 +6,9 @@
  * 窗口标题与自定义实例名不会进入日志或导出清单。
  */
 
+import { parseTree, type Node as JsonNode, type ParseError } from 'jsonc-parser';
+import exportPrivacy from './exportPrivacy.json';
+import type { LogEntry } from '@/stores/types';
 import type { ExternalNotificationSettings } from '@/types/config';
 import type { ProjectInterface } from '@/types/interface';
 import type { FileLoggerStatus } from './fileLogWriter';
@@ -424,4 +427,94 @@ export async function collectRuntimeDiagnosticContext(): Promise<ClientConfigDia
     integrityStatus,
     integritySummary,
   });
+}
+
+// Use the same ordered substitutions as desktop, without reading local account state.
+const fields = Object.entries(exportPrivacy.fields).map(([label, pattern]) =>
+  [new RegExp('^(?:' + pattern + ')$', 'i'), label] as const);
+const substitutions = exportPrivacy.text.map(([pattern, label]) =>
+  [new RegExp(pattern, 'gi'), label] as const);
+const hostPort = new RegExp(exportPrivacy.hostPort, 'gi');
+const diagnosticLocation = new RegExp(exportPrivacy.diagnosticLocation, 'i');
+const pathStart = new RegExp(exportPrivacy.path, 'i');
+const windowAttribute = new RegExp(exportPrivacy.window, 'gi');
+const reason = new RegExp(exportPrivacy.reason, 'i');
+
+function cleanText(input: string) {
+  let text = input;
+  for (const [pattern, label] of substitutions) text = text.replace(pattern, label);
+  let result = '';
+  text = text.replace(hostPort, match => diagnosticLocation.test(match) ? match : '[NETWORK]');
+  for (let hit = pathStart.exec(text); hit; hit = pathStart.exec(text)) {
+    const prefix = hit[1] ?? hit[2];
+    result += text.slice(0, hit.index) + prefix + '[PATH]';
+    const tail = text.slice(hit.index + hit[0].length);
+    const quote = prefix === '"' || prefix === "'" ? tail.indexOf(prefix) : -1;
+    const end = quote >= 0 ? quote : tail.search(reason);
+    text = end < 0 ? '' : tail.slice(end);
+  }
+  return result + text;
+}
+
+// Keep numeric lexemes intact, including framework IDs beyond JS safe integers.
+function cleanNode(node: JsonNode, source: string): string {
+  if (node.type === 'object') {
+    const seen = new Set<string>();
+    const properties = (node.children ?? []).map(property => {
+      const [key, value] = property.children!;
+      const base = cleanText(key.value);
+      let name = base;
+      for (let i = 1; seen.has(name); i++) name = base + '_' + i;
+      seen.add(name);
+      const mask = fields.find(([rule]) => rule.test(key.value))?.[1];
+      return JSON.stringify(name) + ':' + (mask ? JSON.stringify(mask) : cleanNode(value, source));
+    });
+    return '{' + properties.join(',') + '}';
+  }
+  if (node.type === 'array') {
+    return '[' + (node.children ?? []).map(child => cleanNode(child, source)).join(',') + ']';
+  }
+  if (node.type === 'string') return JSON.stringify(cleanText(node.value));
+  return source.slice(node.offset, node.offset + node.length);
+}
+
+function publicLogMessage(raw: string) {
+  const message = raw.replace(windowAttribute, '$1"[WINDOW]"');
+  // Parse complete JSON records and objects embedded in framework log lines.
+  let output = '';
+  let last = 0;
+  const start = /\{\s*"|^\s*\[|\[\s*["{]/g;
+  for (let match = start.exec(message); match; match = start.exec(message)) {
+    const offset = match.index;
+    let quoted = false;
+    let depth = 0;
+    let i = offset;
+    for (; i < message.length; i++) {
+      const c = message[i];
+      if (quoted && c === '\\') i++;
+      else if (c === '"') quoted = !quoted;
+      else if (!quoted && (c === '{' || c === '[')) depth++;
+      else if (!quoted && (c === '}' || c === ']') && --depth === 0) break;
+      if (depth > 100) return '[REDACTED]';
+    }
+    if (i >= message.length) break;
+    const fragment = message.slice(offset, i + 1);
+    const errors: ParseError[] = [];
+    const node = parseTree(fragment, errors, { disallowComments: true });
+    if (!node || errors.length) continue;
+    output += cleanText(message.slice(last, offset)) + cleanNode(node, fragment);
+    last = start.lastIndex = i + 1;
+  }
+  return output + cleanText(message.slice(last));
+}
+
+export function toWebLogExport(logs: Record<string, LogEntry[]>) {
+  return Object.fromEntries(Object.values(logs).map((entries, index) => [
+    `instance-${index + 1}`,
+    entries.map(({ timestamp, type, message }) => ({
+      timestamp,
+      type,
+      message: publicLogMessage(message),
+    })),
+  ]));
 }
