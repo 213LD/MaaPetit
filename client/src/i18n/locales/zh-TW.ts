@@ -1277,6 +1277,8 @@ export default {
   },
   optionEditor: {
     flickResetShort: '重設甩狙學習倍率',
+    resetAdaptiveFlick: '重設甩狙2.0倍率',
+    adaptiveFlickResetConfirm: '清除「{{mode}}」所有解析度的甩狙2.0校準？原甩狙的倍率會保留。',
     resetFlick: '重設甩狙學習倍率',
     flickPond: '魚塘',
     flickCoastal: '海岸',

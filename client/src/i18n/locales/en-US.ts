@@ -1289,6 +1289,8 @@ export default {
   },
   optionEditor: {
     flickResetShort: 'Reset',
+    resetAdaptiveFlick: 'Reset Flick Cast 2.0',
+    adaptiveFlickResetConfirm: 'Clear Flick Cast 2.0 calibration for {{mode}} at all resolutions? Original Flick Cast calibration will be kept.',
     resetFlick: 'Reset flick calibration',
     flickPond: 'Pond',
     flickCoastal: 'Coastal',

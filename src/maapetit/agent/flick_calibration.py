@@ -14,6 +14,10 @@ from maapetit.paths import app_root
 
 XY = tuple[float, float]
 _CACHE_VERSION = 5
+# Adaptive v2 keyed on resized captures and v3 could learn camera-follow speed.
+_ADAPTIVE_VERSION = 4
+ADAPTIVE_GAIN_MAX = 40.0
+GainPair = tuple[float | None, float | None]
 _Y_SHAPE = -0.55
 _X_COUPLING = 0.5
 
@@ -351,14 +355,37 @@ class FlickTrial:
         return " ".join(details)
 
 
-class FlickCalibration:
-    def __init__(self, key: tuple[Literal["coastal", "pond"], int, int]):
+class _CalibrationFile:
+    def __init__(self, key: tuple[Literal["coastal", "pond"], int, int], prefix: str = ""):
         from maapetit.agent.runtime_paths import data_directory
 
         self.key = key
         mode, width, height = key
-        self.path = data_directory(app_root()) / "config" / "flick_calibration" / f"{mode}-{width}x{height}.json"
+        self.path = data_directory(app_root()) / "config" / "flick_calibration" / f"{prefix}{mode}-{width}x{height}.json"
 
+    def _write(self, payload: dict[str, object]) -> bool:
+        tmp: Path | None = None
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                dir=self.path.parent, mode="w", encoding="utf-8", delete=False,
+            ) as stream:
+                tmp = Path(stream.name)
+                json.dump(payload, stream, allow_nan=False)
+            os.replace(tmp, self.path)
+            tmp = None
+            return True
+        except (OSError, ValueError):
+            return False
+        finally:
+            if tmp is not None:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+
+class FlickCalibration(_CalibrationFile):
     def metadata(self) -> dict[str, object]:
         return dict(version=_CACHE_VERSION, observer="fish_relative_v1", model="response_affine_xy_v1",
                     mode=self.key[0], content_size=list(self.key[1:]))
@@ -378,22 +405,43 @@ class FlickCalibration:
 
     def save(self, model: FlickModel) -> bool:
         x, y = (asdict(axis) if axis.weight else None for axis in model.axes)
-        tmp: Path | None = None
+        return self._write(dict(self.metadata(), x=x, y=y))
+
+
+class AdaptiveCalibration(_CalibrationFile):
+    """Persist only confirmed per-axis gains, separately from the fish-relative model."""
+
+    def __init__(self, key: tuple[Literal["coastal", "pond"], int, int]):
+        super().__init__(key, "adaptive_")
+        self._saved: GainPair = (None, None)
+
+    def load(self) -> GainPair | None:
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
-                dir=self.path.parent, mode="w", encoding="utf-8", delete=False,
-            ) as stream:
-                tmp = Path(stream.name)
-                json.dump(dict(self.metadata(), x=x, y=y), stream, allow_nan=False)
-            os.replace(tmp, self.path)
-            tmp = None
-            return True
-        except (OSError, ValueError):
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or data.get("version") != _ADAPTIVE_VERSION:
+                return None
+            x, y = data["x"], data["y"]
+            for value in (x, y):
+                if value is not None and (type(value) not in (float, int) or not 0.5 <= value <= ADAPTIVE_GAIN_MAX):
+                    return None
+            if x is None and y is None:
+                return None
+            self._saved = (None if x is None else float(x), None if y is None else float(y))
+            return self._saved
+        except (OSError, ValueError, KeyError, RecursionError):
+            return None
+
+    def save(self, gain: tuple[float, float], observed: tuple[bool, bool]) -> bool:
+        # Never promote a default or a previous cancelled cast on an unobserved axis.
+        x = gain[0] if observed[0] else self._saved[0]
+        y = gain[1] if observed[1] else self._saved[1]
+        if any(
+            v is not None and not 0.5 <= v <= ADAPTIVE_GAIN_MAX for v in (x, y)
+        ):
             return False
-        finally:
-            if tmp is not None:
-                try:
-                    tmp.unlink(missing_ok=True)
-                except OSError:
-                    pass
+        if (x, y) == self._saved:
+            return True
+        if not self._write(dict(version=_ADAPTIVE_VERSION, x=x, y=y)):
+            return False
+        self._saved = (x, y)
+        return True

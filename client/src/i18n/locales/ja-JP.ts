@@ -1285,6 +1285,8 @@ export default {
   },
   optionEditor: {
     flickResetShort: 'リセット',
+    resetAdaptiveFlick: 'フリック投げ2.0の補正をリセット',
+    adaptiveFlickResetConfirm: '「{{mode}}」の全解像度のフリック投げ2.0の補正を消去しますか？従来の補正は保持されます。',
     resetFlick: 'フリック投げの補正をリセット',
     flickPond: '池',
     flickCoastal: '海岸',

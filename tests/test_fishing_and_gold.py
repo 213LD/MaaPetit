@@ -455,7 +455,7 @@ class TestCoastalCastStrategyOption(unittest.TestCase):
         self.assertIn("center_recheck", COASTAL_CAST_STRATEGY_SPECS)
         self.assertEqual(
             list(COASTAL_CAST_STRATEGY_SPECS),
-            ["center_recheck", "flick_cast", "independent_reticle"],
+            ["center_recheck", "flick_cast", "independent_reticle", "adaptive_flick"],
         )
 
         self.assertEqual(normalize_coastal_cast_strategy(None), "center_recheck")

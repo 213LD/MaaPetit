@@ -1288,6 +1288,8 @@ export default {
   },
   optionEditor: {
     flickResetShort: 'Đặt lại',
+    resetAdaptiveFlick: 'Đặt lại quăng vẩy 2.0',
+    adaptiveFlickResetConfirm: 'Xóa hiệu chỉnh quăng vẩy 2.0 của {{mode}} ở mọi độ phân giải? Hiệu chỉnh quăng vẩy gốc được giữ nguyên.',
     resetFlick: 'Đặt lại hiệu chỉnh ném nhanh',
     flickPond: 'Ao',
     flickCoastal: 'Bờ biển',

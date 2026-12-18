@@ -29,7 +29,7 @@ fn has_running_tasks(state: &MaaState) -> Result<bool, String> {
 
 /// Keep admission closed while removing calibration, including during task preparation.
 pub fn reset_flick_calibration(state: &MaaState, mode: &str, confirmed: bool) -> Result<usize, String> {
-    if !confirmed || !matches!(mode, "pond" | "coastal") {
+    if !confirmed || !matches!(mode, "pond" | "coastal" | "adaptive_pond" | "adaptive_coastal") {
         return Err("Invalid calibration reset request".into());
     }
     let root = maapetit_storage::get_app_data_dir()?;
@@ -188,6 +188,7 @@ fn reset_only_selected_flick_mode() {
     let dir = root.join("config/flick_calibration");
     fs::create_dir_all(&dir).unwrap();
     for f in ["pond-1280x720.json", "pond-1920x1200.json", "coastal-1280x720.json",
+              "adaptive_pond-1280x720.json", "adaptive_coastal-1280x720.json",
               "pond-1920x1200.json.bak", "pond-1x.json", "settings.json"] {
         fs::write(dir.join(f), "{}").unwrap();
     }
@@ -195,6 +196,8 @@ fn reset_only_selected_flick_mode() {
     assert_eq!(clear_flick_files(&root, "pond").unwrap(), 2);
     assert_eq!(clear_flick_files(&root, "pond").unwrap(), 0);
     assert_eq!(clear_flick_files(&root, "coastal").unwrap(), 1);
+    assert_eq!(clear_flick_files(&root, "adaptive_pond").unwrap(), 1);
+    assert_eq!(clear_flick_files(&root, "adaptive_coastal").unwrap(), 1);
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
     fs::remove_dir_all(&root).unwrap();
 }

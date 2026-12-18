@@ -4274,7 +4274,7 @@ class CoastalFishingAction(CustomAction):
                                         )
                                         post_catch_wait_count += 1
                                         last_catch_at = None
-                                    if cast_strategy.direct_first_move and cast_strategy.aim_engine != "independent":
+                                    if cast_strategy.key == "flick_cast":
                                         adaptive_tracker.begin_flick(runtime, "coastal")
                                     with timed("cast"):
                                         if cast_strategy.aim_engine == "independent":
@@ -4311,9 +4311,11 @@ class CoastalFishingAction(CustomAction):
                                                 abort_check=lambda _frame, _ret: stop_ctrl.timed_stop(),
                                                 verify_fish_before_release=cast_strategy.verify_fish_before_release,
                                                 predictive_lead=cast_strategy.predictive_lead,
+                                                motion_lead=cast_strategy.key == "adaptive_flick" and params.get("motion_lead") is True,
+                                                adaptive_mode="coastal" if cast_strategy.key == "adaptive_flick" else None,
                                                 direct_first_move=cast_strategy.direct_first_move,
                                             )
-                                    if cast_strategy.direct_first_move and cast_strategy.aim_engine != "independent":
+                                    if cast_strategy.key == "flick_cast":
                                         adaptive_tracker.finish_flick(runtime, aim_res)
                                     if aim_res.status == "stopped" or runtime.stopped:
                                         return False

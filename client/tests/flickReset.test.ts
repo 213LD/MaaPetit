@@ -12,7 +12,7 @@ vi.mock('@/stores/appStore', () => ({
     projectInterface: {
       controller: [], resource: [],
       option: Object.fromEntries(['CoastalFishing_CastStrategy', 'InlandLakeFishing_CastStrategy', 'Other'].map(
-        (key) => [key, { type: 'select', cases: [{ name: 'center_recheck' }, { name: 'flick_cast' }] }],
+        (key) => [key, { type: 'select', cases: [{ name: 'center_recheck' }, { name: 'flick_cast' }, { name: 'adaptive_flick' }] }],
       )),
     },
     instances: [{ id: 'other', isRunning: data.running }],
@@ -31,6 +31,8 @@ describe('flick calibration reset', () => {
   it.each(['CoastalFishing_CastStrategy', 'InlandLakeFishing_CastStrategy'])('follows %s selection', (key) => {
     expect(render(key, 'center_recheck')).not.toContain('optionEditor.resetFlick');
     expect(render(key, 'flick_cast')).toContain('aria-label="optionEditor.resetFlick"');
+    expect(render(key, 'adaptive_flick')).toContain('aria-label="optionEditor.resetAdaptiveFlick"');
+    expect(render(key, 'adaptive_flick')).not.toContain('aria-label="optionEditor.resetFlick"');
     expect(render(key, 'flick_cast', true)).toMatch(/aria-label="optionEditor.resetFlick"[^>]*disabled/);
   });
   it('does not render for unrelated options', () => {

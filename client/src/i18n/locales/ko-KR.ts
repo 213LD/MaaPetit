@@ -1283,6 +1283,8 @@ export default {
   },
   optionEditor: {
     flickResetShort: '초기화',
+    resetAdaptiveFlick: '플릭 캐스팅 2.0 초기화',
+    adaptiveFlickResetConfirm: '{{mode}} 모드의 모든 해상도에서 플릭 캐스팅 2.0 보정을 삭제할까요? 기존 플릭 캐스팅 보정은 유지됩니다.',
     resetFlick: '플릭 캐스팅 보정 초기화',
     flickPond: '연못',
     flickCoastal: '해안',

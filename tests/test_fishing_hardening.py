@@ -1581,6 +1581,9 @@ class TestManualStopSummary(unittest.TestCase):
     def test_coastal_range_retry_flick_cast(self) -> None:
         self._check_coastal_range_retry("flick_cast")
 
+    def test_coastal_range_retry_adaptive_flick(self) -> None:
+        self._check_coastal_range_retry("adaptive_flick")
+
     def _check_coastal_range_retry(self, strategy: str) -> None:
         fish = FishShadow(410, 190, 500, 40, (390, 175, 40, 30), 325)
         verified = FishShadow(460, 210, 500, 40, (440, 195, 40, 30), 277)
@@ -1609,10 +1612,9 @@ class TestManualStopSummary(unittest.TestCase):
             return (closer if target == closer else verified, -65)
 
         def aim(*_a, initial_target, **_kw):
-            self.assertEqual(
-                _kw["direct_first_move"],
-                strategy in ("flick_cast", "independent_reticle"),
-            )
+            self.assertEqual(_kw["direct_first_move"], strategy != "center_recheck")
+            self.assertEqual(_kw["motion_lead"], strategy == "adaptive_flick")
+            self.assertEqual(_kw["adaptive_mode"], "coastal" if strategy == "adaptive_flick" else None)
             aimed.append(initial_target)
             if len(aimed) <= 2:
                 return cv_mod.AimResult("cancelled", self.frame, cancel_reason="out_of_range")
@@ -1623,7 +1625,7 @@ class TestManualStopSummary(unittest.TestCase):
         action._verify_fish_multi_angle = verify
         with patch.object(cf_mod.task_time, "monotonic", side_effect=now):
             self._run_until_stopped(
-                cf_mod, action, {"cast_strategy": strategy},
+                cf_mod, action, {"cast_strategy": strategy, "motion_lead": True},
                 pitch_to_top_down=lambda *_a, **_kw: None,
                 segment_open_ocean=lambda *_a, **_kw: sea,
                 segment_coastal_scene=lambda *_a, **_kw: (sea, None),
