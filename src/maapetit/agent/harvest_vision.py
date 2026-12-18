@@ -28,12 +28,17 @@ from maapetit.agent.creature_catalog import (
 )
 from maapetit.agent.daily.runtime import OCRHit
 from maapetit.agent.fishing_vision import (
+    CATCH_TOAST_BOTTOM_BADGE_CY,
+    CATCH_TOAST_BOTTOM_ROW_MIN_Y,
     CATCH_TOAST_MIN_OCR_SCORE,
     CATCH_TOAST_STACK_ROI,
+    CATCH_TOAST_UPPER_BADGE_CY,
     DIALOGUE_CATCH_MIN_OCR_SCORE,
     DIALOGUE_TEXT_ROI,
     classify_catch_toast_rarity,
     filter_catch_ocr_hits,
+    has_friend_subline_in_toast_slot,
+    is_friend_catch_toast,
     is_radiant_catch_text,
     score_catch_toast_frame,
 )
@@ -43,9 +48,13 @@ from maapetit.agent.img_types import Frame, MaskBool
 
 # Vertical split inside `CATCH_TOAST_STACK_ROI = (64, 326, 450, 128)`:
 # The newest (bottom) toast row sits at y≈386..438; any previous stacked row shifts above y≈382.
-_BOTTOM_TOAST_ROW_MIN_Y = 382
-_UPPER_TOAST_BADGE_CY = 355
-_BOTTOM_TOAST_BADGE_CY = 411
+_BOTTOM_TOAST_ROW_MIN_Y = CATCH_TOAST_BOTTOM_ROW_MIN_Y
+_UPPER_TOAST_BADGE_CY = CATCH_TOAST_UPPER_BADGE_CY
+_BOTTOM_TOAST_BADGE_CY = CATCH_TOAST_BOTTOM_BADGE_CY
+# Tight intra-slot line merge tolerance (<=10px): keeps horizontal splits (`草莓蟹` + `x1`)
+# on one line while preventing a co-op friend-name sub-line (~20px below) from merging into it.
+_TOAST_SAME_LINE_TOL_Y = 10
+_FRIEND_TOAST_RAW_PREFIX = "__friend__:"
 # Lightweight ROI slice for skipping duplicate OCR while a toast stays stationary.
 _TOAST_SIG_X0 = 64
 _TOAST_SIG_X1 = 320
@@ -161,77 +170,119 @@ def extract_creature_toast_rows(
     min_score: float = CATCH_TOAST_MIN_OCR_SCORE,
     bottom_rarity: str | None = None,
     upper_rarity: str | None = None,
+    bottom_is_friend: bool = False,
+    upper_is_friend: bool = False,
 ) -> tuple[list[CreatureCatchObservation], str, CreatureCatchObservation | None]:
-    """Group `CATCH_TOAST_STACK_ROI` OCR hits into toast rows and resolve known creatures.
+    """Group `CATCH_TOAST_STACK_ROI` OCR hits into toast slots and resolve host-owned creatures.
 
+    Filters out any toast slot attributed to a co-op friend (either by pixel layout via
+    `bottom_is_friend` / `upper_is_friend`, or by an OCR friend-name sub-line inside the slot).
     Returns `(observations, bottom_raw_text, bottom_observation)`.
     """
     rx, ry, rw, rh = roi
     x_max = rx + rw
     y_max = ry + rh
 
-    # Group OCR hits into horizontal rows (sorted top-to-bottom).
-    row_groups: list[list[tuple[int, int, str]]] = []
+    slot_is_friend: dict[bool, bool] = {
+        False: bool(upper_is_friend)
+        or (
+            ry < _BOTTOM_TOAST_ROW_MIN_Y
+            and has_friend_subline_in_toast_slot(
+                hits,
+                roi=roi,
+                slot_y_min=ry,
+                slot_y_max=_BOTTOM_TOAST_ROW_MIN_Y,
+                slot_cy=_UPPER_TOAST_BADGE_CY,
+                min_main_score=min_score,
+            )
+        ),
+        True: bool(bottom_is_friend)
+        or has_friend_subline_in_toast_slot(
+            hits,
+            roi=roi,
+            slot_y_min=_BOTTOM_TOAST_ROW_MIN_Y,
+            slot_y_max=max(y_max + 1, 460),
+            slot_cy=_BOTTOM_TOAST_BADGE_CY,
+            min_main_score=min_score,
+        ),
+    }
+
+    # Partition high-confidence hits by toast slot (upper vs bottom), then cluster into tight
+    # horizontal lines (`<= _TOAST_SAME_LINE_TOL_Y`) so a friend sub-line never merges into the item row.
+    slot_groups: dict[bool, list[list[tuple[int, int, str]]]] = {False: [], True: []}
     for hit in hits:
         text = str(hit.text or "").strip()
         if not text or float(hit.score) < min_score:
             continue
         bx, by, bw, bh = (int(hit.box[0]), int(hit.box[1]), int(hit.box[2]), int(hit.box[3]))
+        if abs(bw - rw) <= 4 and abs(bh - rh) <= 4 and bh >= 44:
+            continue
         cx = bx + bw // 2
         cy = by + bh // 2
         if not (rx <= cx <= x_max and ry <= cy <= y_max):
             continue
+        is_bottom = cy >= _BOTTOM_TOAST_ROW_MIN_Y
+        groups = slot_groups[is_bottom]
         placed = False
-        for grp in row_groups:
-            if abs(grp[0][0] - cy) <= 20:
+        for grp in groups:
+            if abs(grp[0][0] - cy) <= _TOAST_SAME_LINE_TOL_Y:
                 grp.append((cy, bx, text))
                 placed = True
                 break
         if not placed:
-            row_groups.append([(cy, bx, text)])
-
-    row_groups.sort(key=lambda grp: sum(item[0] for item in grp) / len(grp))
+            groups.append([(cy, bx, text)])
 
     observations: list[CreatureCatchObservation] = []
     bottom_raw = ""
     bottom_obs: CreatureCatchObservation | None = None
 
-    for grp in row_groups:
-        grp.sort(key=lambda item: item[1])
-        row_cy = int(round(sum(item[0] for item in grp) / len(grp)))
-        is_bottom = row_cy >= _BOTTOM_TOAST_ROW_MIN_Y
-        obs_rarity = bottom_rarity if is_bottom else upper_rarity
-        parts = [item[2] for item in grp]
-        row_text_spaced = " ".join(parts).strip()
-        row_text_compact = "".join(parts).strip()
-        if is_bottom:
-            bottom_raw = row_text_compact
-
-        matched_entry: CreatureEntry | None = None
-        row_radiant = is_radiant_catch_text(parts)
-        for candidate_text in (row_text_compact, row_text_spaced, *parts):
-            entry, rad = _match_toast_line_to_creature(candidate_text, observed_rarity=obs_rarity)
-            if rad:
-                row_radiant = True
-            if entry is not None:
-                matched_entry = entry
-                break
-
-        if matched_entry is not None:
-            resolved_rarity = matched_entry.rarity
-            if resolved_rarity == "normal" and obs_rarity in ("gold", "purple"):
-                resolved_rarity = obs_rarity
-            obs = CreatureCatchObservation(
-                name=matched_entry.name,
-                kind=matched_entry.kind,
-                rarity=resolved_rarity,
-                is_radiant=row_radiant,
-                is_new=False,
-                source="toast",
-            )
-            observations.append(obs)
+    for is_bottom in (False, True):
+        groups = slot_groups[is_bottom]
+        groups.sort(key=lambda grp: sum(item[0] for item in grp) / len(grp))
+        if slot_is_friend[is_bottom]:
             if is_bottom:
-                bottom_obs = obs
+                if groups:
+                    groups[0].sort(key=lambda item: item[1])
+                    top_compact = "".join(item[2] for item in groups[0]).strip()
+                    bottom_raw = f"{_FRIEND_TOAST_RAW_PREFIX}{top_compact}"
+                else:
+                    bottom_raw = _FRIEND_TOAST_RAW_PREFIX
+            continue
+
+        obs_rarity = bottom_rarity if is_bottom else upper_rarity
+        for grp in groups:
+            grp.sort(key=lambda item: item[1])
+            parts = [item[2] for item in grp]
+            row_text_spaced = " ".join(parts).strip()
+            row_text_compact = "".join(parts).strip()
+            if is_bottom:
+                bottom_raw = row_text_compact
+
+            matched_entry: CreatureEntry | None = None
+            row_radiant = is_radiant_catch_text(parts)
+            for candidate_text in (row_text_compact, row_text_spaced, *parts):
+                entry, rad = _match_toast_line_to_creature(candidate_text, observed_rarity=obs_rarity)
+                if rad:
+                    row_radiant = True
+                if entry is not None:
+                    matched_entry = entry
+                    break
+
+            if matched_entry is not None:
+                resolved_rarity = matched_entry.rarity
+                if resolved_rarity == "normal" and obs_rarity in ("gold", "purple"):
+                    resolved_rarity = obs_rarity
+                obs = CreatureCatchObservation(
+                    name=matched_entry.name,
+                    kind=matched_entry.kind,
+                    rarity=resolved_rarity,
+                    is_radiant=row_radiant,
+                    is_new=False,
+                    source="toast",
+                )
+                observations.append(obs)
+                if is_bottom:
+                    bottom_obs = obs
 
     return observations, bottom_raw, bottom_obs
 
@@ -313,15 +364,23 @@ def _compute_toast_text_mask(frame: Frame) -> MaskBool | None:
     return mask
 
 
+_ToastSignature = tuple[MaskBool, str | None, str | None, bool, bool]
+
+
 def _is_same_toast_signature(
-    prev: tuple[MaskBool, str | None, str | None] | None,
-    cur: tuple[MaskBool, str | None, str | None] | None,
+    prev: _ToastSignature | None,
+    cur: _ToastSignature | None,
 ) -> bool:
     if prev is None or cur is None:
         return False
-    prev_mask, prev_bottom_rarity, prev_upper_rarity = prev
-    cur_mask, cur_bottom_rarity, cur_upper_rarity = cur
-    if prev_bottom_rarity != cur_bottom_rarity or prev_upper_rarity != cur_upper_rarity:
+    prev_mask, prev_bottom_rarity, prev_upper_rarity, prev_bottom_friend, prev_upper_friend = prev
+    cur_mask, cur_bottom_rarity, cur_upper_rarity, cur_bottom_friend, cur_upper_friend = cur
+    if (
+        prev_bottom_rarity != cur_bottom_rarity
+        or prev_upper_rarity != cur_upper_rarity
+        or prev_bottom_friend != cur_bottom_friend
+        or prev_upper_friend != cur_upper_friend
+    ):
         return False
     if prev_mask.shape != cur_mask.shape:
         return False
@@ -350,7 +409,7 @@ class ResidentHarvestWatcher:
         self._suppressed_fish: list[tuple[float, str | None]] = []
         self._last_dialogue_sig: Any = None
         self._last_dialogue_event: tuple[float, str, bool, bool] | None = None
-        self._last_toast_sig: tuple[MaskBool, str | None, str | None] | None = None
+        self._last_toast_sig: _ToastSignature | None = None
 
     def suppress_fish(self, fish_name: str | None, now: float) -> None:
         """Suppress passive fish counting briefly after `Assist_Fishing` already recorded a catch."""
@@ -403,10 +462,14 @@ class ResidentHarvestWatcher:
         upper_rarity_raw, _ = classify_catch_toast_rarity(frame, center_y=_UPPER_TOAST_BADGE_CY)
         bottom_rarity = bottom_rarity_raw if bottom_rarity_raw in ("gold", "purple", "normal") else None
         upper_rarity = upper_rarity_raw if upper_rarity_raw in ("gold", "purple", "normal") else None
+        bottom_is_friend = is_friend_catch_toast(frame, center_y=_BOTTOM_TOAST_BADGE_CY)
+        upper_is_friend = is_friend_catch_toast(frame, center_y=_UPPER_TOAST_BADGE_CY)
 
         text_mask = _compute_toast_text_mask(frame)
-        cur_toast_sig = (
-            (text_mask, bottom_rarity, upper_rarity) if text_mask is not None else None
+        cur_toast_sig: _ToastSignature | None = (
+            (text_mask, bottom_rarity, upper_rarity, bottom_is_friend, upper_is_friend)
+            if text_mask is not None
+            else None
         )
         if _is_same_toast_signature(self._last_toast_sig, cur_toast_sig):
             return []
@@ -419,6 +482,8 @@ class ResidentHarvestWatcher:
             min_score=CATCH_TOAST_MIN_OCR_SCORE,
             bottom_rarity=bottom_rarity,
             upper_rarity=upper_rarity,
+            bottom_is_friend=bottom_is_friend,
+            upper_is_friend=upper_is_friend,
         )
 
         current_counts: Counter[str] = Counter(obs.name for obs in observations)

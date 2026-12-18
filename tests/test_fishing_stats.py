@@ -272,6 +272,57 @@ class CatchOcrFilteringTests(unittest.TestCase):
         name = fv_mod.recognize_catch_info(rt, toast_frames=(dummy_frame,), live_fallback=False).name
         self.assertEqual(name, "红衫鱼")
 
+    def test_recognize_catch_info_ignores_coop_friend_toast_and_recovers_host_upper_slot(self) -> None:
+        # 1. OCR sub-line in bottom slot (co-op friend catch) must be rejected, while host's upper-slot fish succeeds.
+        dummy_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        rt = _FakeRuntime(
+            {
+                fv_mod.CATCH_TOAST_ROI: [
+                    _FakeHit(text="沙丁鱼", box=(70, 393, 62, 17), score=0.98),
+                    _FakeHit(text="FriendName", box=(70, 416, 88, 11), score=0.52),
+                ],
+                fv_mod.CATCH_TOAST_STACK_ROI: [
+                    _FakeHit(text="东星斑", box=(70, 345, 66, 20), score=0.97),
+                    _FakeHit(text="沙丁鱼", box=(70, 393, 62, 17), score=0.98),
+                    _FakeHit(text="FriendName", box=(70, 416, 88, 11), score=0.52),
+                ],
+            },
+        )
+        info = fv_mod.recognize_catch_info(rt, toast_frames=(dummy_frame,), live_fallback=False)
+        self.assertEqual(info.name, "东星斑")
+
+        # 2. Pixel-level friend toast frame must be skipped by _ReelToastBuffer and inspect_catch_toast_rarity.
+        import cv2
+
+        def _synth(badge_bgr: tuple[int, int, int], *, friend: bool) -> np.ndarray:
+            fr = np.full((720, 1280, 3), 180, dtype=np.uint8)
+            fr[388:434, 66:260] = (45, 45, 45)
+            if friend:
+                for r in range(394, 410, 2):
+                    fr[r, 72:160] = (244, 244, 244)
+                for r in range(418, 428, 2):
+                    fr[r, 72:148] = (168, 168, 168)
+            else:
+                for r in range(400, 422, 2):
+                    fr[r, 72:160] = (248, 248, 248)
+            cv2.circle(fr, (43, 411), 20, badge_bgr, -1)
+            cv2.circle(fr, (43, 411), 20, (250, 250, 250), 2)
+            cv2.circle(fr, (43, 411), 10, (20, 20, 20), 2)
+            cv2.line(fr, (35, 405), (51, 417), (255, 255, 255), 2)
+            cv2.line(fr, (51, 405), (35, 417), (255, 255, 255), 2)
+            return fr
+
+        friend_gold = _synth((60, 166, 207), friend=True)
+        host_purple = _synth((165, 133, 159), friend=False)
+        buf = fv_mod._ReelToastBuffer(0.0)
+        buf.observe(friend_gold, 1.0)
+        self.assertFalse(buf.detected)
+        buf.observe(host_purple, 1.2)
+        self.assertTrue(buf.detected)
+
+        rarity, _ = fv_mod.inspect_catch_toast_rarity((friend_gold, host_purple))
+        self.assertEqual(rarity, "purple")
+
     def test_extract_catch_info_descriptive_and_radiant_dialogues(self) -> None:
         # Real first-time dialogue mentioning a comparison fish ("鲷鱼") in its modifier.
         res1 = fv_mod.extract_catch_info(

@@ -93,6 +93,48 @@ def _make_toast_frame(
     return frame
 
 
+def _make_friend_toast_frame(
+    badge_bgr: tuple[int, int, int] = (200, 120, 190),
+    *,
+    text_variant: int = 0,
+    upper_row: bool = False,
+    upper_friend: bool = False,
+    bottom_friend: bool = True,
+) -> np.ndarray:
+    """Synthesize a 1280x720 toast frame with optional co-op friend two-line layout in either slot."""
+    frame = np.full((720, 1280, 3), 180, dtype=np.uint8)
+    glyph_spans = (
+        (72, 160),
+        (72, 118),
+        (72, 194),
+        (72, 142),
+    )
+    x_start, x_end = glyph_spans[text_variant % len(glyph_spans)]
+    row_step = 2 if (text_variant % 2 == 0) else 3
+
+    def _draw_slot(cy: int, is_friend: bool, xs: int, xe: int) -> None:
+        frame[cy - 23 : cy + 23, 66:260] = (45, 45, 45)
+        if is_friend:
+            # Bright-white item name shifted into upper half (cy-17..cy-2), dimmer grey friend name below (cy+7..cy+16).
+            for row in range(cy - 17, cy - 1, row_step):
+                frame[row, xs:xe] = (244, 244, 244)
+            for row in range(cy + 7, cy + 17, 2):
+                frame[row, xs : min(xe + 20, xs + 76)] = (168, 168, 168)
+        else:
+            for row in range(cy - 11, cy + 11, row_step):
+                frame[row, xs:xe] = (248, 248, 248)
+        cv2.circle(frame, (43, cy), 20, badge_bgr, -1)
+        cv2.circle(frame, (43, cy), 20, (250, 250, 250), 2)
+        cv2.circle(frame, (43, cy), 10, (20, 20, 20), 2)
+        cv2.line(frame, (35, cy - 6), (51, cy + 6), (255, 255, 255), 2)
+        cv2.line(frame, (51, cy - 6), (35, cy + 6), (255, 255, 255), 2)
+
+    _draw_slot(411, bottom_friend, x_start, x_end)
+    if upper_row:
+        _draw_slot(355, upper_friend, 74, 172)
+    return frame
+
+
 def _make_blank_frame() -> np.ndarray:
     return np.full((720, 1280, 3), 120, dtype=np.uint8)
 
@@ -262,6 +304,75 @@ class ResidentHarvestWatcherTests(unittest.TestCase):
         rt.set_next([_FakeHit("小丑鱼 x1", 0.96, (70, 398, 120, 26))])
         obs = watcher.observe_toast(rt, fish2_img, 21.0)
         self.assertEqual([(o.kind, o.name) for o in obs], [("fish", "小丑鱼")])
+
+    def test_coop_friend_toast_ignored_by_pixels_and_ocr_while_preserving_host_stack(self) -> None:
+        from maapetit.agent.fishing_vision import is_friend_catch_toast
+        from maapetit.agent.harvest_vision import extract_creature_toast_rows
+
+        # 1. Pixel detector distinguishes friend two-line layout from self layout & upward slide animation.
+        self_frame = _make_toast_frame(text_variant=0, upper_row=False)
+        friend_bottom_frame = _make_friend_toast_frame(text_variant=0, bottom_friend=True, upper_row=False)
+        friend_upper_frame = _make_friend_toast_frame(
+            text_variant=1, upper_row=True, upper_friend=True, bottom_friend=False
+        )
+        self.assertFalse(is_friend_catch_toast(self_frame, center_y=411))
+        self.assertTrue(is_friend_catch_toast(friend_bottom_frame, center_y=411))
+        self.assertTrue(is_friend_catch_toast(friend_upper_frame, center_y=355))
+        self.assertFalse(is_friend_catch_toast(friend_upper_frame, center_y=411))
+
+        # Upward-shifted self toast (no grey sub-line) must NOT false-positive.
+        shifted_self = np.full((720, 1280, 3), 180, dtype=np.uint8)
+        shifted_self[388:434, 66:260] = (45, 45, 45)
+        for row in range(394, 410, 2):
+            shifted_self[row, 72:160] = (244, 244, 244)
+        self.assertFalse(is_friend_catch_toast(shifted_self, center_y=411))
+
+        # 2. OCR two-line sub-line inside one slot filters friend harvest even at low sub-line confidence.
+        obs_ocr, raw_ocr, bot_ocr = extract_creature_toast_rows([
+            _FakeHit("草莓蟹", 0.96, (70, 393, 86, 17)),
+            _FakeHit("AdminFriend", 0.45, (70, 416, 95, 11)),
+        ])
+        self.assertEqual(obs_ocr, [])
+        self.assertTrue(raw_ocr.startswith("__friend__:"))
+        self.assertIsNone(bot_ocr)
+
+        # Horizontal split (`草莓蟹` + `x1`) on the same line must still count as host harvest.
+        obs_split, _, bot_split = extract_creature_toast_rows([
+            _FakeHit("草莓蟹", 0.96, (70, 401, 86, 20)),
+            _FakeHit("x1", 0.91, (162, 403, 24, 16)),
+        ])
+        self.assertEqual([(o.kind, o.name) for o in obs_split], [("shore", "草莓蟹")])
+        self.assertIsNotNone(bot_split)
+
+        # 3. Interleaved stack: Host catches 草莓蟹 -> Friend catches 草莓蟹 -> Host catches 草莓蟹 again.
+        #    Must record exactly 2 host catches (0 for friend) even if OCR misses the dim friend nickname.
+        watcher = ResidentHarvestWatcher()
+        rt = _FakeOcrRuntime()
+
+        # t=1.0: Host catches 草莓蟹 (single bottom slot).
+        rt.set_next([_FakeHit("草莓蟹", 0.96, (70, 401, 86, 20))])
+        obs1 = watcher.observe_toast(rt, self_frame, 1.0)
+        self.assertEqual([(o.kind, o.name) for o in obs1], [("shore", "草莓蟹")])
+
+        # t=1.5: Friend catches 草莓蟹 -> pushes Host's 草莓蟹 to upper slot, Friend's 草莓蟹 in bottom slot.
+        #        OCR intentionally omits the friend nickname to prove pixel layout guards it.
+        mixed_friend_bottom = _make_friend_toast_frame(
+            text_variant=0, upper_row=True, upper_friend=False, bottom_friend=True
+        )
+        rt.set_next([
+            _FakeHit("草莓蟹", 0.95, (70, 345, 86, 20)),
+            _FakeHit("草莓蟹", 0.96, (70, 393, 86, 17)),
+        ])
+        obs2 = watcher.observe_toast(rt, mixed_friend_bottom, 1.5)
+        self.assertEqual(obs2, [])
+
+        # t=2.2: Host catches 草莓蟹 again -> Friend's 草莓蟹 moves to upper slot, Host's new 草莓蟹 in bottom slot.
+        rt.set_next([
+            _FakeHit("草莓蟹", 0.95, (70, 337, 86, 17)),
+            _FakeHit("草莓蟹", 0.96, (70, 401, 86, 20)),
+        ])
+        obs3 = watcher.observe_toast(rt, friend_upper_frame, 2.2)
+        self.assertEqual([(o.kind, o.name) for o in obs3], [("shore", "草莓蟹")])
 
 
 class HarvestLedgerTests(unittest.TestCase):
