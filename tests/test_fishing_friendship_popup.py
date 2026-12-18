@@ -15,6 +15,9 @@ from maapetit.agent.fishing_vision import (
     dismiss_fishing_blocking_popup,
     has_fishing_social_popup,
 )
+from maapetit.agent.stamina import ToolIdlePolicy
+from maapetit.agent.stamina.recovery import RecoveryGuard
+from tests._fishing_fakes import FakeFoodVision, FakeRuntime
 
 
 def _overlay() -> np.ndarray:
@@ -82,6 +85,24 @@ class FriendshipPopupTests(unittest.TestCase):
         self.assertIs(newest, runtime.popup)
         self.assertEqual(runtime.clicks, [(*BLOCKING_DISMISS_POINT, False),
                                           (*BLOCKING_DISMISS_POINT, True)])
+
+    def test_pond_bank_does_not_block_pre_eat(self):
+        guard = RecoveryGuard(FakeRuntime(), FakeFoodVision(), ToolIdlePolicy(is_idle=lambda _: True))
+        # #845: gold bank over dark water, with an uneven lower edge in both timeout frames.
+        for height, edge_width in ((52, 8), (55, 7)):
+            with self.subTest(height=height):
+                frame = np.full((720, 1280, 3), (75, 116, 45), dtype=np.uint8)
+                frame[120:166, 566:643] = (78, 173, 228)
+                frame[166:120 + height, 566:566 + edge_width] = (78, 173, 228)
+                self.assertFalse(_has_friendship_completion_cue(frame))
+                self.assertTrue(guard.ready(frame))
+
+    def test_dense_patch_does_not_hide_a_separate_friendship_cue(self):
+        frame = np.roll(_overlay(), 18, axis=0)  # Leave a gap between the stars and the patch.
+        frame[120:160, 670:742] = (78, 173, 228)
+        guard = RecoveryGuard(FakeRuntime(), FakeFoodVision(), ToolIdlePolicy(is_idle=lambda _: True))
+        self.assertTrue(_has_friendship_completion_cue(frame))
+        self.assertFalse(guard.ready(frame))
 
     def test_sunlit_grass_does_not_trigger_friendship_cue(self):
         self.assertTrue(_has_friendship_completion_cue(_overlay()))

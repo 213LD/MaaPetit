@@ -387,11 +387,18 @@ def _has_friendship_completion_cue(frame: Frame) -> bool:
     bg_mask = yellow == 0
     if not np.any(bg_mask) or float(np.median(hsv[:, :, 2][bg_mask])) > 135.0:
         return False
-    _, _, components, _ = cv2.connectedComponentsWithStats(yellow)
-    return any(
-        72 <= width <= 170 and 40 <= height <= 106 and 1800 <= area <= 9000
-        for _, _, width, height, area in components[1:]
-    )
+    _, labels, components, _ = cv2.connectedComponentsWithStats(yellow)
+    for label, (left, top, width, height, area) in enumerate(components[1:], start=1):
+        if not (72 <= width <= 170 and 40 <= height <= 106 and 1800 <= area <= 9000):
+            continue
+        # A pond bank over dark water can look gold and dense like overlapping stars.
+        # Unlike the star tips, its flat upper edge fills nearly the entire top fifth (#845).
+        if area >= 0.75 * width * height:
+            upper = labels[top : top + height // 5, left : left + width]
+            if np.count_nonzero(upper == label) >= 0.90 * upper.size:
+                continue
+        return True
+    return False
 
 
 def has_fishing_social_popup(frame: Frame) -> bool:
