@@ -95,6 +95,12 @@ fn detect_local_ip() -> Option<Ipv4Addr> {
     }
 }
 
+/// Whether an address belongs to the RFC 6598 shared address space used by Tailscale.
+fn is_cgnat(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    octets[0] == 100 && (64..=127).contains(&octets[1])
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebServerInfo {
@@ -110,7 +116,7 @@ struct LanAddress {
     name: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum AddressTier {
     EthernetOrWifi,
     UnknownPrivate,
@@ -122,6 +128,9 @@ enum AddressTier {
 impl LanAddress {
     fn tier(&self) -> AddressTier {
         let ip = self.ip;
+        if is_cgnat(ip) {
+            return AddressTier::VirtualPrivate;
+        }
         if !ip.is_private() {
             return if ip.is_link_local()
                 || ip.is_documentation()
@@ -150,6 +159,8 @@ impl LanAddress {
             "tun",
             "tap",
             "wireguard",
+            "tailscale",
+            "wintun",
         ]
         .iter()
         .any(|prefix| name.starts_with(prefix))
@@ -213,6 +224,8 @@ pub fn web_server_info(listener: Option<(u16, bool)>) -> WebServerInfo {
                 }
             }
         }
+        #[cfg(windows)]
+        addresses.extend(enumerate_windows_macless_ipv4());
         addresses = rank_addresses(addresses, detect_local_ip());
     }
     WebServerInfo {
@@ -221,6 +234,168 @@ pub fn web_server_info(listener: Option<(u16, bool)>) -> WebServerInfo {
         allow_lan_access,
         lan_addresses: addresses,
     }
+}
+
+#[cfg(any(windows, test))]
+fn ipv4_from_sockaddr_bytes(bytes: &[u8], ipv4_family: u16) -> Option<Ipv4Addr> {
+    if bytes.len() < 8 || u16::from_ne_bytes([bytes[0], bytes[1]]) != ipv4_family {
+        return None;
+    }
+    Some(Ipv4Addr::new(bytes[4], bytes[5], bytes[6], bytes[7]))
+}
+
+/// Enumerate IPv4 addresses on Windows adapters without a hardware address, such as Wintun.
+#[cfg(windows)]
+fn enumerate_windows_macless_ipv4() -> Vec<LanAddress> {
+    use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
+    use windows::Win32::NetworkManagement::IpHelper::{
+        GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+        GAA_FLAG_SKIP_MULTICAST, GET_ADAPTERS_ADDRESSES_FLAGS, IP_ADAPTER_ADDRESSES_LH,
+        IP_ADAPTER_UNICAST_ADDRESS_LH,
+    };
+    use windows::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+
+    let flags = GET_ADAPTERS_ADDRESSES_FLAGS(
+        GAA_FLAG_SKIP_ANYCAST.0 | GAA_FLAG_SKIP_MULTICAST.0 | GAA_FLAG_SKIP_DNS_SERVER.0,
+    );
+    let mut size = 0u32;
+    let result = unsafe { GetAdaptersAddresses(AF_INET.0 as u32, flags, None, None, &mut size) };
+    if result != ERROR_BUFFER_OVERFLOW.0 || size == 0 {
+        return Vec::new();
+    }
+
+    const MAX_ADAPTER_BUFFER_SIZE: u32 = 16 * 1024 * 1024;
+    let mut allocation = None;
+    for attempt in 0..=3 {
+        if size == 0 || size > MAX_ADAPTER_BUFFER_SIZE {
+            return Vec::new();
+        }
+        let mut buffer = vec![0u64; (size as usize).div_ceil(std::mem::size_of::<u64>())];
+        let buffer_start = buffer.as_mut_ptr() as usize;
+        let buffer_len = buffer.len() * std::mem::size_of::<u64>();
+        let Some(buffer_end) = buffer_start.checked_add(buffer_len) else {
+            return Vec::new();
+        };
+        let adapters = buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+        let mut required_size = size;
+        let result = unsafe {
+            GetAdaptersAddresses(
+                AF_INET.0 as u32,
+                flags,
+                None,
+                Some(adapters),
+                &mut required_size,
+            )
+        };
+        if result == ERROR_SUCCESS.0 {
+            allocation = Some((buffer, buffer_start, buffer_end));
+            break;
+        }
+        if result != ERROR_BUFFER_OVERFLOW.0
+            || attempt == 3
+            || required_size == 0
+            || required_size > MAX_ADAPTER_BUFFER_SIZE
+        {
+            return Vec::new();
+        }
+        size = required_size;
+    }
+
+    let Some((mut buffer, buffer_start, buffer_end)) = allocation else {
+        return Vec::new();
+    };
+    let buffer_len = buffer_end - buffer_start;
+    let adapters = buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+
+    fn contains_range(start: usize, end: usize, pointer: *const u8, len: usize) -> bool {
+        let address = pointer as usize;
+        address >= start && address <= end && len <= end - address
+    }
+
+    unsafe fn read_name(pointer: *const u16, start: usize, end: usize) -> String {
+        let address = pointer as usize;
+        if address < start || address >= end || !address.is_multiple_of(std::mem::align_of::<u16>())
+        {
+            return String::new();
+        }
+        let max_units = (end - address) / std::mem::size_of::<u16>();
+        let units = unsafe { std::slice::from_raw_parts(pointer, max_units) };
+        let length = units
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(max_units);
+        String::from_utf16_lossy(&units[..length])
+    }
+
+    let mut addresses = Vec::new();
+    unsafe {
+        let mut adapter = adapters;
+        let adapter_limit = buffer_len / std::mem::size_of::<IP_ADAPTER_ADDRESSES_LH>() + 1;
+        for _ in 0..adapter_limit {
+            if adapter.is_null()
+                || !(adapter as usize)
+                    .is_multiple_of(std::mem::align_of::<IP_ADAPTER_ADDRESSES_LH>())
+                || !contains_range(
+                    buffer_start,
+                    buffer_end,
+                    adapter.cast(),
+                    std::mem::size_of::<IP_ADAPTER_ADDRESSES_LH>(),
+                )
+            {
+                break;
+            }
+            let info = &*adapter;
+            if info.PhysicalAddressLength == 0 {
+                let mut name = read_name(info.FriendlyName.0, buffer_start, buffer_end);
+                if name.is_empty() {
+                    name = read_name(info.Description.0, buffer_start, buffer_end);
+                }
+
+                let mut unicast = info.FirstUnicastAddress;
+                let unicast_limit =
+                    buffer_len / std::mem::size_of::<IP_ADAPTER_UNICAST_ADDRESS_LH>() + 1;
+                for _ in 0..unicast_limit {
+                    if unicast.is_null()
+                        || !(unicast as usize)
+                            .is_multiple_of(std::mem::align_of::<IP_ADAPTER_UNICAST_ADDRESS_LH>())
+                        || !contains_range(
+                            buffer_start,
+                            buffer_end,
+                            unicast.cast(),
+                            std::mem::size_of::<IP_ADAPTER_UNICAST_ADDRESS_LH>(),
+                        )
+                    {
+                        break;
+                    }
+                    let unicast_info = &*unicast;
+                    let socket_address = unicast_info.Address.lpSockaddr;
+                    if unicast_info.Address.iSockaddrLength
+                        >= std::mem::size_of::<SOCKADDR_IN>() as i32
+                        && contains_range(
+                            buffer_start,
+                            buffer_end,
+                            socket_address.cast(),
+                            std::mem::size_of::<SOCKADDR_IN>(),
+                        )
+                    {
+                        let bytes = std::slice::from_raw_parts(
+                            socket_address.cast::<u8>(),
+                            std::mem::size_of::<SOCKADDR_IN>(),
+                        );
+                        if let Some(ip) = ipv4_from_sockaddr_bytes(bytes, AF_INET.0) {
+                            addresses.push(LanAddress {
+                                ip,
+                                name: name.clone(),
+                            });
+                        }
+                    }
+                    unicast = unicast_info.Next;
+                }
+            }
+            adapter = info.Next;
+        }
+    }
+    addresses
 }
 
 #[cfg(test)]
@@ -286,7 +461,16 @@ mod address_tests {
             "255.255.255.255",
             "100.64.0.2",
         ];
-        for route in ["192.168.0.5", "198.18.0.1"] {
+        for (route, expected) in [
+            (
+                "192.168.0.5",
+                ["192.168.0.5", "10.0.0.2", "100.64.0.2", "198.18.0.1"],
+            ),
+            (
+                "198.18.0.1",
+                ["10.0.0.2", "192.168.0.5", "100.64.0.2", "198.18.0.1"],
+            ),
+        ] {
             let candidates = ips
                 .iter()
                 .map(|ip| LanAddress {
@@ -296,12 +480,36 @@ mod address_tests {
                 .collect();
             let ranked = rank_addresses(candidates, route.parse().ok());
             let names: Vec<_> = ranked.iter().map(|a| a.name.as_str()).collect();
-            let mut expected = ["10.0.0.2", "192.168.0.5", "100.64.0.2", "198.18.0.1"];
-            if route == "192.168.0.5" {
-                expected.swap(0, 1);
-            }
             assert_eq!(names, expected);
         }
+    }
+
+    #[test]
+    fn sockaddr_bytes_convert_to_ipv4() {
+        let bytes = [2, 0, 0, 0, 192, 168, 1, 42];
+        assert_eq!(
+            ipv4_from_sockaddr_bytes(&bytes, 2),
+            Some(Ipv4Addr::new(192, 168, 1, 42))
+        );
+        assert_eq!(ipv4_from_sockaddr_bytes(&bytes, 23), None);
+        assert_eq!(ipv4_from_sockaddr_bytes(&bytes[..7], 2), None);
+    }
+
+    #[test]
+    fn cgnat_tailscale_address_is_ranked_as_virtual_private() {
+        let tailscale = LanAddress {
+            ip: "100.64.0.2".parse().unwrap(),
+            name: "Tailscale".to_owned(),
+        };
+        assert_eq!(tailscale.tier(), AddressTier::VirtualPrivate);
+        assert_eq!(
+            rank_addresses(vec![tailscale], None)[0].ip,
+            "100.64.0.2".parse::<Ipv4Addr>().unwrap()
+        );
+        assert!(!is_cgnat("100.63.255.255".parse().unwrap()));
+        assert!(is_cgnat("100.64.0.0".parse().unwrap()));
+        assert!(is_cgnat("100.127.255.255".parse().unwrap()));
+        assert!(!is_cgnat("100.128.0.0".parse().unwrap()));
     }
 }
 
@@ -328,11 +536,7 @@ fn is_lan_host(host: &str) -> bool {
     if let Ok(ip) = trimmed.parse::<IpAddr>() {
         return match ip {
             IpAddr::V4(v4) => {
-                let octets = v4.octets();
-                v4.is_private()
-                    || v4.is_loopback()
-                    || v4.is_link_local()
-                    || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+                v4.is_private() || v4.is_loopback() || v4.is_link_local() || is_cgnat(v4)
             }
             IpAddr::V6(v6) => {
                 let first = v6.segments()[0];

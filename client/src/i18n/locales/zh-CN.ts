@@ -1750,6 +1750,7 @@ export default {
     connect: '连接',
     invalidCode: '配对码无效或已过期',
     unavailable: '无法连接服务',
+    originForbidden: '访问来源未获允许，请检查主机地址或“允许局域网访问”设置。',
     allowLanAccessHint: 'HTTP 明文传输，仅限可信网络。',
     lanWarningTitle: '允许局域网通过 HTTP 访问？',
     lanWarning: '同一网络中的其他人可能截获配对码、会话和游戏截图，甚至控制 MaaPetit。请只在可信的家庭网络中开启，切勿暴露到公网。',

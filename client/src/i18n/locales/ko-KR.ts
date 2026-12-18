@@ -1768,6 +1768,7 @@ export default {
     connect: '연결',
     invalidCode: '코드가 잘못되었거나 만료되었습니다',
     unavailable: '서비스에 연결할 수 없습니다',
+    originForbidden: '이 호스트 또는 출처는 허용되지 않습니다. 주소나 ‘LAN 접근 허용’ 설정을 확인하세요.',
     allowLanAccessHint: '암호화되지 않은 HTTP입니다. 신뢰할 수 있는 네트워크에서만 사용하세요.',
     lanWarningTitle: 'HTTP를 통한 LAN 접속을 허용할까요?',
     lanWarning: '같은 네트워크의 다른 사람이 페어링 코드, 세션, 게임 화면을 가로채거나 MaaPetit을 제어할 수 있습니다. 신뢰할 수 있는 홈 네트워크에서만 켜고 인터넷에 공개하지 마세요.',

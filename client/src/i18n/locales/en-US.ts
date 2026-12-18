@@ -1777,6 +1777,7 @@ export default {
     connect: 'Connect',
     invalidCode: 'Invalid or expired code',
     unavailable: 'Service unavailable',
+    originForbidden: 'This host or origin is not allowed. Check the address or the Allow LAN Access setting.',
     allowLanAccessHint: 'Unencrypted HTTP. Trusted networks only.',
     lanWarningTitle: 'Allow LAN access over HTTP?',
     lanWarning: 'Others on the network could intercept pairing codes, sessions and game screenshots or take control of MaaPetit. Use only on a trusted home network. Never expose this service to the internet.',

@@ -1741,6 +1741,7 @@ export default {
     connect: 'Kết nối',
     invalidCode: 'Mã ghép nối không hợp lệ hoặc đã hết hạn',
     unavailable: 'Không thể kết nối với máy chủ',
+    originForbidden: 'Máy chủ hoặc nguồn truy cập này chưa được cho phép. Hãy kiểm tra địa chỉ hoặc cài đặt Cho phép truy cập qua LAN.',
     localSettings: 'Thay đổi cài đặt máy chủ trên máy tính chạy MaaPetit.',
     running: 'Đang chạy',
     notListening: 'Không lắng nghe',

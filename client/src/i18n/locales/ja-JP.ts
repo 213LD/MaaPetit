@@ -1774,6 +1774,7 @@ export default {
     connect: '接続',
     invalidCode: 'コードが無効か期限切れです',
     unavailable: 'サービスに接続できません',
+    originForbidden: 'このホストまたは接続元は許可されていません。アドレスまたは「LAN アクセスを許可」の設定を確認してください。',
     allowLanAccessHint: '暗号化されない HTTP 通信です。信頼できるネットワーク専用です。',
     lanWarningTitle: 'HTTP での LAN アクセスを許可しますか？',
     lanWarning: '同じネットワーク上の第三者にペアリングコード、セッション、ゲーム画面を傍受され、MaaPetit を操作される恐れがあります。信頼できる家庭内ネットワークでのみ有効にし、インターネットに公開しないでください。',

@@ -11,6 +11,7 @@ import {
   type PairSubmitOutcome,
   type PairingInviteState,
 } from './utils/pairingUrl';
+import { classifyWebHeartbeat } from './utils/webHeartbeat';
 import { applyTheme, registerCustomAccent, resolveThemeMode } from './themes';
 import { loadWebUIAppearance } from './services/appearanceStorage';
 import ReactDOM from 'react-dom/client';
@@ -105,7 +106,7 @@ if (isFishingOverlay) {
 
 function BrowserSession() {
   const { t } = useTranslation();
-  const [status, setStatus] = useState<'checking' | 'login' | 'ready' | 'error'>('checking');
+  const [status, setStatus] = useState<'checking' | 'login' | 'ready' | 'forbidden' | 'error'>('checking');
   const [connecting, setConnecting] = useState(false);
   const [retry, setRetry] = useState(0);
   const [invite, setInvite] = useState<PairingInviteState>(() => createInitialInviteState(initialPairingInvite));
@@ -151,13 +152,18 @@ function BrowserSession() {
       try {
         const response = await fetch('/api/heartbeat', { cache: 'no-store', signal: AbortSignal.timeout(10000) });
         if (disposed) return;
-        if (response.status === 401) setStatus('login');
-        else if (response.ok && response.headers.get('content-type')?.includes('json')) {
+        const heartbeatStatus = classifyWebHeartbeat(
+          response.status,
+          response.ok,
+          response.headers.get('content-type'),
+        );
+        if (heartbeatStatus === 'login') setStatus('login');
+        else if (heartbeatStatus === 'ready') {
           initialPairingInvite = null;
           setInvite((prev) => applyHeartbeatReady(prev));
           setStatus('ready');
         }
-        else setStatus(previous => previous === 'ready' ? previous : 'error');
+        else setStatus(previous => previous === 'ready' ? previous : heartbeatStatus);
       } catch { if (!disposed) setStatus(previous => previous === 'ready' ? previous : 'error'); }
       finally { checking = false; }
     };
@@ -230,9 +236,9 @@ function BrowserSession() {
     <main className="grid min-h-screen place-items-center bg-bg-primary p-4 text-text-primary">
       <div className="mp-card w-full max-w-sm space-y-4 rounded-2xl p-6">
         <h1 className="text-xl font-bold text-text-primary">MaaPetit Web</h1>
-        {status === 'error' ? <>
+        {status === 'error' || status === 'forbidden' ? <>
           <p role="alert" className="rounded-lg bg-error/10 p-3 text-xs leading-5 text-red-700 dark:text-error">
-            {t('webserver.unavailable')}
+            {t(status === 'forbidden' ? 'webserver.originForbidden' : 'webserver.unavailable')}
           </p>
           <button type="button" className="mp-btn mp-btn-primary !h-10 w-full" onClick={() => { setStatus('checking'); setRetry(n => n + 1); }}>
             {t('webserver.retry')}

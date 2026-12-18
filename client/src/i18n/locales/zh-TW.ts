@@ -1751,6 +1751,7 @@ export default {
     connect: '連線',
     invalidCode: '配對碼無效或已過期',
     unavailable: '無法連線至服務',
+    originForbidden: '此存取來源未獲允許，請檢查主機位址或「允許區域網路存取」設定。',
     allowLanAccessHint: 'HTTP 明文傳輸，僅限信任的網路。',
     lanWarningTitle: '允許區域網路透過 HTTP 存取？',
     lanWarning: '同一網路中的其他人可能攔截配對碼、工作階段與遊戲截圖，甚至控制 MaaPetit。請只在信任的家用網路中開啟，切勿暴露至公網。',
