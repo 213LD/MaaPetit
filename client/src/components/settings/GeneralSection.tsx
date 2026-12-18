@@ -800,7 +800,9 @@ export function GeneralSection() {
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-[11px] leading-relaxed text-text-secondary">
-                    {t('settings.fishingOverlayGameOnlyHint')}
+                    {fishingOverlay.placementMode === 'desktop'
+                      ? t('settings.fishingOverlayDesktopOnlyHint')
+                      : t('settings.fishingOverlayGameOnlyHint')}
                   </p>
                   <button
                     type="button"
@@ -826,68 +828,168 @@ export function GeneralSection() {
                 </div>
               </div>
 
-              {/* 2. 悬浮窗位置预设 */}
-              <div className="pt-3 border-t border-border space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-text-primary">
-                    {t('settings.fishingOverlayPosition')}
-                  </span>
-                  {fishingOverlay.position === 'custom' && (
-                    <button
-                      type="button"
-                      onClick={() => resetFishingOverlayPosition()}
-                      className="mp-btn mp-btn-sm mp-btn-ghost"
+              {/* 2. 放置区域（跟随游戏画面 / 电脑桌面自定义）与位置预设 */}
+              <div className="pt-3 border-t border-border space-y-3">
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-1.5 text-xs">
+                      <span className="font-semibold text-text-primary">
+                        {t('settings.fishingOverlayPlacementMode')}
+                      </span>
+                      <HelpTip
+                        alwaysVisible
+                        content={t('settings.fishingOverlayPlacementModeHint')}
+                      />
+                    </div>
+                    <div
+                      className="mp-segmented"
+                      role="group"
+                      aria-label={t('settings.fishingOverlayPlacementMode')}
                     >
-                      {t('settings.fishingOverlayResetPos')}
-                    </button>
+                      {(
+                        [
+                          {
+                            value: 'game',
+                            label: t('settings.fishingOverlayPlacementGame'),
+                          },
+                          {
+                            value: 'desktop',
+                            label: t('settings.fishingOverlayPlacementDesktop'),
+                          },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          aria-pressed={fishingOverlay.placementMode === opt.value}
+                          onClick={() => {
+                            if (fishingOverlay.placementMode === opt.value) return;
+                            const defaultPos =
+                              fishingOverlay.uiMode === 'dynamic-island'
+                                ? 'top-center'
+                                : 'top-right';
+                            if (opt.value === 'desktop') {
+                              const hasDesktopCustom =
+                                fishingOverlay.desktopCustomX !== undefined &&
+                                fishingOverlay.desktopCustomY !== undefined;
+                              setFishingOverlay({
+                                placementMode: 'desktop',
+                                position: hasDesktopCustom
+                                  ? 'custom'
+                                  : fishingOverlay.position === 'custom'
+                                    ? defaultPos
+                                    : fishingOverlay.position,
+                              });
+                            } else {
+                              const hasGameCustom =
+                                fishingOverlay.customX !== undefined &&
+                                fishingOverlay.customY !== undefined;
+                              setFishingOverlay({
+                                placementMode: 'game',
+                                position: hasGameCustom
+                                  ? 'custom'
+                                  : fishingOverlay.position === 'custom'
+                                    ? defaultPos
+                                    : fishingOverlay.position,
+                              });
+                            }
+                            if (fishingOverlayPreview) {
+                              bumpFishingOverlayPreviewReset();
+                            }
+                          }}
+                          className={clsx(
+                            'mp-segmented-item',
+                            fishingOverlay.placementMode === opt.value && 'is-active',
+                          )}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {fishingOverlay.placementMode === 'desktop' && (
+                    <p className="text-[11px] leading-relaxed text-text-secondary">
+                      {t('settings.fishingOverlayDesktopDragTip')}
+                    </p>
                   )}
                 </div>
-                <div className="grid grid-cols-3 gap-2">
-                  {(
-                    [
-                      { value: 'top-left', label: t('settings.fishingOverlayPosTopLeft') },
-                      { value: 'top-center', label: t('settings.fishingOverlayPosTopCenter') },
-                      { value: 'top-right', label: t('settings.fishingOverlayPosTopRight') },
-                      { value: 'bottom-left', label: t('settings.fishingOverlayPosBottomLeft') },
-                      { value: 'bottom-center', label: t('settings.fishingOverlayPosBottomCenter') },
-                      { value: 'bottom-right', label: t('settings.fishingOverlayPosBottomRight') },
-                    ] as const
-                  ).map((opt) => {
-                    const active = fishingOverlay.position === opt.value;
-                    return (
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-text-primary">
+                      {fishingOverlay.placementMode === 'desktop'
+                        ? t('settings.fishingOverlayDesktopPosition')
+                        : t('settings.fishingOverlayPosition')}
+                    </span>
+                    {fishingOverlay.position === 'custom' && (
                       <button
-                        key={opt.value}
                         type="button"
-                        onClick={() => {
-                          setFishingOverlay({
-                            position: opt.value,
-                            customX: undefined,
-                            customY: undefined,
-                          });
-                          if (fishingOverlayPreview) {
-                            bumpFishingOverlayPreviewReset();
-                          }
-                        }}
-                        className={clsx(
-                          'px-2.5 py-1.5 text-xs font-medium rounded-[8px] border transition-colors text-center',
-                          active
-                            ? 'bg-[var(--mp-selected-bg)] border-accent text-accent font-semibold'
-                            : 'bg-bg-elevated border-border text-text-secondary hover:bg-bg-hover hover:text-text-primary',
-                        )}
+                        onClick={() => resetFishingOverlayPosition()}
+                        className="mp-btn mp-btn-sm mp-btn-ghost"
                       >
-                        {opt.label}
+                        {t('settings.fishingOverlayResetPos')}
                       </button>
-                    );
-                  })}
-                </div>
-                {fishingOverlay.position === 'custom' && (
-                  <p className="text-xs text-accent">
-                    {t('settings.fishingOverlayPosCustom', {
-                      x: fishingOverlay.customX ?? 0,
-                      y: fishingOverlay.customY ?? 0,
+                    )}
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { value: 'top-left', label: t('settings.fishingOverlayPosTopLeft') },
+                        { value: 'top-center', label: t('settings.fishingOverlayPosTopCenter') },
+                        { value: 'top-right', label: t('settings.fishingOverlayPosTopRight') },
+                        { value: 'bottom-left', label: t('settings.fishingOverlayPosBottomLeft') },
+                        {
+                          value: 'bottom-center',
+                          label: t('settings.fishingOverlayPosBottomCenter'),
+                        },
+                        {
+                          value: 'bottom-right',
+                          label: t('settings.fishingOverlayPosBottomRight'),
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const active = fishingOverlay.position === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => {
+                            setFishingOverlay({
+                              position: opt.value,
+                              ...(fishingOverlay.placementMode === 'desktop'
+                                ? { desktopCustomX: undefined, desktopCustomY: undefined }
+                                : { customX: undefined, customY: undefined }),
+                            });
+                            if (fishingOverlayPreview) {
+                              bumpFishingOverlayPreviewReset();
+                            }
+                          }}
+                          className={clsx(
+                            'px-2.5 py-1.5 text-xs font-medium rounded-[8px] border transition-colors text-center',
+                            active
+                              ? 'bg-[var(--mp-selected-bg)] border-accent text-accent font-semibold'
+                              : 'bg-bg-elevated border-border text-text-secondary hover:bg-bg-hover hover:text-text-primary',
+                          )}
+                        >
+                          {opt.label}
+                        </button>
+                      );
                     })}
-                  </p>
-                )}
+                  </div>
+                  {fishingOverlay.position === 'custom' && (
+                    <p className="text-xs text-accent">
+                      {fishingOverlay.placementMode === 'desktop'
+                        ? t('settings.fishingOverlayPosDesktopCustom', {
+                            x: fishingOverlay.desktopCustomX ?? 0,
+                            y: fishingOverlay.desktopCustomY ?? 0,
+                          })
+                        : t('settings.fishingOverlayPosCustom', {
+                            x: fishingOverlay.customX ?? 0,
+                            y: fishingOverlay.customY ?? 0,
+                          })}
+                    </p>
+                  )}
+                </div>
               </div>
 
               {/* 3 & 4. 默认展开形态（仅原版） & 鼠标穿透交互 */}

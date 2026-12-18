@@ -986,6 +986,17 @@ export default {
     fishingOverlayPosBottomCenter: 'Bottom Center',
     fishingOverlayPosBottomRight: 'Bottom Right',
     fishingOverlayPosCustom: 'Custom dragged offset ({{x}}, {{y}})',
+    fishingOverlayDesktopOnlyHint:
+      'Desktop mode: when set to Always, stays visible on the desktop even if the game is closed or minimized; when set to Fishing only, appears during automated fishing',
+    fishingOverlayPlacementMode: 'Placement Area',
+    fishingOverlayPlacementModeHint:
+      'Choose Desktop to keep the Dynamic Island off the game window—drag it anywhere on your desktop or secondary monitor and auto-hide if a foreground game covers it',
+    fishingOverlayPlacementGame: 'On Game Window',
+    fishingOverlayPlacementDesktop: 'Desktop (Off Game)',
+    fishingOverlayDesktopDragTip:
+      'Multi-monitor drag supported: enable preview or show the island, then drag it anywhere on your desktop to save its screen position automatically',
+    fishingOverlayDesktopPosition: 'Desktop Presets (or drag freely)',
+    fishingOverlayPosDesktopCustom: 'Custom desktop position (screen {{x}}, {{y}})',
     fishingOverlayResetPos: 'Reset position',
     fishingOverlayDefaultState: 'Panel State',
     fishingOverlayExpanded: 'Expanded report',

@@ -887,6 +887,7 @@ fn drag_finish_decision_isolates_preview_and_discards_cross_state_drags() {
             }),
             5,
             true,
+            false,
             GameActive(game),
         ),
         StoreTransientPreview
@@ -908,6 +909,7 @@ fn drag_finish_decision_isolates_preview_and_discards_cross_state_drags() {
             }),
             7,
             false,
+            false,
             NoGameWindow(work),
         ),
         Discard
@@ -919,6 +921,7 @@ fn drag_finish_decision_isolates_preview_and_discards_cross_state_drags() {
                 generation: 7,
             }),
             7,
+            false,
             false,
             GameMinimized(work),
         ),
@@ -932,6 +935,7 @@ fn drag_finish_decision_isolates_preview_and_discards_cross_state_drags() {
             }),
             7,
             false,
+            false,
             GameActive(game),
         ),
         PersistGameOffset
@@ -943,6 +947,7 @@ fn drag_finish_decision_isolates_preview_and_discards_cross_state_drags() {
                 generation: 5,
             }),
             6,
+            false,
             false,
             GameActive(game),
         ),
@@ -1249,4 +1254,242 @@ fn dynamic_island_poll_reports_telemetry_and_orb_hit_only_when_visible() {
         preview_drag_poll.island_orb_hit,
         Some((48, 160, OrbAlign::Center))
     );
+}
+
+#[test]
+fn desktop_mode_persists_multi_monitor_coords_and_preserves_island_center() {
+    let mut state = OverlayState::default();
+    let monitor2 = ScreenRect {
+        left: 1920,
+        top: 0,
+        right: 3840,
+        bottom: 1040,
+    };
+    assert!(state.apply_synced_options(FishingOverlayOptions {
+        enabled: true,
+        visible: true,
+        preview: true,
+        ui_mode: "dynamic-island".to_string(),
+        placement_mode: "desktop".to_string(),
+        position: "top-center".to_string(),
+        custom_x: Some(80.0),
+        custom_y: Some(40.0),
+        ..Default::default()
+    }));
+    assert!(!state.may_focus_game());
+
+    let (pill_geo, _) = state.measure(Measurement {
+        scale: 1.0,
+        anchor: monitor2,
+        width: 484.0,
+        height: 106.0,
+        header: Some(106.0),
+        ratio: Some(1.0),
+    });
+    assert_eq!(pill_geo.width_px, 484);
+
+    // Drag onto Monitor 2 at (2300, 120): persists exact physical screen coordinates even while previewing,
+    // without touching game-mode custom_x / custom_y!
+    let desktop_anchor = DesktopFree {
+        work_area: monitor2,
+        game_foreground_rect: None,
+    };
+    assert!(state.begin_drag(desktop_anchor));
+    let (drag_result, _) = state.finish_drag(desktop_anchor, 1.0, (2300, 120));
+    let saved = drag_result.expect("desktop drag must persist");
+    assert_eq!(saved.placement_mode, "desktop");
+    assert_eq!(saved.position, "custom");
+    assert_eq!(saved.custom_x, 2300.0);
+    assert_eq!(saved.custom_y, 120.0);
+    assert_eq!(state.options.custom_x, Some(80.0));
+    assert_eq!(state.options.custom_y, Some(40.0));
+    assert_eq!(state.desktop_anchor_request(), Some(Some((2300, 120))));
+
+    // Collapse to 160px dot: horizontal center must stay at 2300 + 242 = 2542 -> left = 2542 - 80 = 2462.
+    let (dot_geo, _) = state.measure(Measurement {
+        scale: 1.0,
+        anchor: monitor2,
+        width: 160.0,
+        height: 44.0,
+        header: Some(44.0),
+        ratio: Some(1.0),
+    });
+    let dot_pos = compute_fishing_anchor_position(
+        monitor2,
+        dot_geo.width_px as i32,
+        dot_geo.height_px as i32,
+        1.0,
+        &state.options,
+        None,
+        state.custom_anchor_width_px,
+        None,
+    );
+    assert_eq!(dot_pos, (2462, 120));
+}
+
+#[test]
+fn desktop_mode_hides_when_overlapping_foreground_game_and_shows_when_clear() {
+    let mut state = OverlayState::default();
+    let monitor1 = work_rect();
+    let monitor2 = ScreenRect {
+        left: 1920,
+        top: 0,
+        right: 3840,
+        bottom: 1040,
+    };
+    let windowed_game = ScreenRect {
+        left: 320,
+        top: 200,
+        right: 1600,
+        bottom: 920,
+    };
+    let fullscreen_game = ScreenRect {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+
+    assert!(state.apply_synced_options(FishingOverlayOptions {
+        enabled: true,
+        visible: true,
+        preview: false,
+        ui_mode: "dynamic-island".to_string(),
+        placement_mode: "desktop".to_string(),
+        position: "custom".to_string(),
+        desktop_custom_x: Some(718.0),
+        desktop_custom_y: Some(12.0),
+        ..Default::default()
+    }));
+    state.measure(Measurement {
+        scale: 1.0,
+        anchor: monitor1,
+        width: 484.0,
+        height: 106.0,
+        header: Some(106.0),
+        ratio: Some(1.0),
+    });
+
+    // Placed at y=12..118, above windowed game (y=200..920) -> does NOT overlap -> stays visible!
+    let action_clear = state.plan_reconcile_step(
+        true,
+        Some(false),
+        DesktopFree {
+            work_area: monitor1,
+            game_foreground_rect: Some(windowed_game),
+        },
+        1.0,
+        true,
+        Instant::now(),
+    );
+    assert!(matches!(action_clear, ShowAndUpdate { position: Some((718, 12)), .. }));
+
+    // Fullscreen game comes to foreground on Monitor 1 -> overlaps (718, 12) -> auto-hides!
+    let action_overlap = state.plan_reconcile_step(
+        true,
+        Some(true),
+        DesktopFree {
+            work_area: monitor1,
+            game_foreground_rect: Some(fullscreen_game),
+        },
+        1.0,
+        true,
+        Instant::now(),
+    );
+    assert!(matches!(action_overlap, Hide { due_to_game_state: true, .. }));
+
+    // Game minimizes / loses foreground -> game_foreground_rect is None -> reappears on desktop!
+    let action_bg = state.plan_reconcile_step(
+        true,
+        Some(false),
+        DesktopFree {
+            work_area: monitor1,
+            game_foreground_rect: None,
+        },
+        1.0,
+        true,
+        Instant::now(),
+    );
+    assert!(matches!(action_bg, ShowAndUpdate { position: Some((718, 12)), .. }));
+
+    // Placed on Monitor 2 while fullscreen game is foreground on Monitor 1 -> zero overlap -> stays visible!
+    assert!(state.apply_synced_options(FishingOverlayOptions {
+        enabled: true,
+        visible: true,
+        preview: false,
+        ui_mode: "dynamic-island".to_string(),
+        placement_mode: "desktop".to_string(),
+        position: "custom".to_string(),
+        desktop_custom_x: Some(2200.0),
+        desktop_custom_y: Some(24.0),
+        ..Default::default()
+    }));
+    let action_mon2 = state.plan_reconcile_step(
+        true,
+        Some(false),
+        DesktopFree {
+            work_area: monitor2,
+            game_foreground_rect: Some(fullscreen_game),
+        },
+        1.0,
+        true,
+        Instant::now(),
+    );
+    assert!(matches!(action_mon2, ShowAndUpdate { position: Some((2200, 24)), .. }));
+}
+
+#[test]
+fn desktop_restore_keeps_resize_and_layout_after_hidden_work_area_and_dpi_change() {
+    let mut state = OverlayState::default();
+    let monitor1 = work_rect();
+    assert!(state.apply_synced_options(FishingOverlayOptions {
+        enabled: true,
+        visible: true,
+        preview: false,
+        ui_mode: "dynamic-island".to_string(),
+        placement_mode: "desktop".to_string(),
+        position: "custom".to_string(),
+        desktop_custom_x: Some(718.0),
+        desktop_custom_y: Some(12.0),
+        ..Default::default()
+    }));
+    state.measure(Measurement {
+        scale: 1.0,
+        anchor: monitor1,
+        width: 484.0,
+        height: 106.0,
+        header: Some(106.0),
+        ratio: Some(1.0),
+    });
+
+    // A DPI change on the hide path must still reach the window on restore.
+    state.applied_geometry_revision = state.geometry_revision;
+    let smaller = ScreenRect {
+        right: 400,
+        ..monitor1
+    };
+    let blocked = DesktopFree {
+        work_area: smaller,
+        game_foreground_rect: Some(monitor1),
+    };
+    assert!(matches!(
+        state.plan_reconcile_step(true, Some(true), blocked, 1.5, true, Instant::now()),
+        Hide { .. }
+    ));
+    let clear = DesktopFree {
+        work_area: smaller,
+        game_foreground_rect: None,
+    };
+    match state.plan_reconcile_step(true, Some(false), clear, 1.5, true, Instant::now()) {
+        ShowAndUpdate {
+            resize: Some(size),
+            layout_event: Some(event),
+            ..
+        } => {
+            assert_eq!(size, (event.applied_width_px, event.applied_height_px));
+            assert!(size.0 <= 400);
+            assert!(event.resync_requested);
+        }
+        _ => panic!("missing resize or layout after DPI change while hidden"),
+    }
 }

@@ -89,9 +89,12 @@ export function shouldShowFishingOverlay(
 interface FishingOverlaySyncPayload {
   enabled: boolean;
   visible: boolean;
+  placementMode: string;
   position: string;
   customX: number | null;
   customY: number | null;
+  desktopCustomX: number | null;
+  desktopCustomY: number | null;
   collapsed: boolean;
   antiCapture: boolean;
   clickThroughLocked: boolean;
@@ -189,20 +192,30 @@ export function useFishingOverlaySync(ready: boolean) {
     let disposed = false;
     const unlisteners: Array<() => void> = [];
 
-    void listen<{ position?: string; customX?: number; customY?: number }>(
-      'fishing-overlay-position-changed',
-      (event) => {
-        if (disposed || !event.payload) return;
-        const { customX, customY } = event.payload;
-        if (typeof customX === 'number' && typeof customY === 'number') {
+    void listen<{
+      placementMode?: string;
+      position?: string;
+      customX?: number;
+      customY?: number;
+    }>('fishing-overlay-position-changed', (event) => {
+      if (disposed || !event.payload) return;
+      const { placementMode, customX, customY } = event.payload;
+      if (typeof customX === 'number' && typeof customY === 'number') {
+        if (placementMode === 'desktop') {
+          setFishingOverlay({
+            position: 'custom',
+            desktopCustomX: Math.round(customX),
+            desktopCustomY: Math.round(customY),
+          });
+        } else {
           setFishingOverlay({
             position: 'custom',
             customX: Math.round(customX),
             customY: Math.round(customY),
           });
         }
-      },
-    ).then((fn) => {
+      }
+    }).then((fn) => {
       if (disposed) fn();
       else unlisteners.push(fn);
     });
@@ -245,9 +258,12 @@ export function useFishingOverlaySync(ready: boolean) {
     syncQueueRef.current?.enqueue({
       enabled: fishingOverlay.enabled,
       visible,
+      placementMode: fishingOverlay.placementMode,
       position: fishingOverlay.position,
       customX: fishingOverlay.customX ?? null,
       customY: fishingOverlay.customY ?? null,
+      desktopCustomX: fishingOverlay.desktopCustomX ?? null,
+      desktopCustomY: fishingOverlay.desktopCustomY ?? null,
       collapsed: fishingOverlay.collapsed,
       antiCapture: fishingOverlay.antiCapture,
       clickThroughLocked: fishingOverlay.clickThroughLocked,

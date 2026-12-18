@@ -1,16 +1,16 @@
 //! Execute the state machine’s decisions on Tauri windows and acknowledge completed effects.
 use super::super::{
-    build_size_result, log_geometry_debug, mouse_guard_armed, resolve_overlay_anchor,
-    sanitize_scale,
+    build_size_result, log_geometry_debug, mouse_guard_armed, resolve_desktop_overlay_anchor,
+    resolve_overlay_anchor, sanitize_scale,
     win32_overlay::{configure_overlay_window, focus_game_window, hide_window, show_no_activate},
     window_origin_px,
     HitArea::{Header, Island, IslandOrb},
-    Measurement, OverlaySizeResult,
+    Measurement, OverlayAnchor, OverlaySizeResult,
 };
 use super::{
     model::{
-        begin_drag, cancel_drag, claim_coordinator, create_failed, created, destroyed, finish_drag,
-        may_focus_game, measure, shutdown, snapshot, sync,
+        begin_drag, cancel_drag, claim_coordinator, create_failed, created, desktop_anchor_request,
+        destroyed, finish_drag, may_focus_game, measure, shutdown, snapshot, sync,
         Effect::{Create, Destroy, Hide, Idle, Place},
         Plan, Poll, DEFAULT_HEIGHT_LOGICAL, DEFAULT_WIDTH_LOGICAL,
     },
@@ -29,6 +29,17 @@ use tauri::{
 pub const OVERLAY_WINDOW_LABEL: &str = "fishing-overlay";
 const OVERLAY_LAYOUT_EVENT: &str = "fishing-overlay-layout";
 static NEXT_SYNC_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
+fn resolve_anchor_for_fishing(
+    window: Option<&WebviewWindow>,
+    override_desktop_point: Option<(i32, i32)>,
+) -> OverlayAnchor {
+    if let Some(saved_pt) = desktop_anchor_request() {
+        resolve_desktop_overlay_anchor(window, override_desktop_point.or(saved_pt))
+    } else {
+        resolve_overlay_anchor(window)
+    }
+}
 fn create_overlay_window_for_coordinator(app: &AppHandle) {
     #[allow(unused_mut)]
     let mut builder = WebviewWindowBuilder::new(
@@ -155,7 +166,7 @@ fn ensure_coordinator_running(app: &AppHandle) {
                         .map(sanitize_scale)
                         .unwrap_or(1.0);
                     let native_visible = existing.as_ref().and_then(|w| w.is_visible().ok());
-                    let anchor_state = resolve_overlay_anchor(existing.as_ref());
+                    let anchor_state = resolve_anchor_for_fishing(existing.as_ref(), None);
 
                     let plan = guard.plan(
                         window_exists,
@@ -299,7 +310,9 @@ pub async fn fishing_overlay_set_size(
     pixel_ratio: Option<f64>,
 ) -> Result<OverlaySizeResult, String> {
     let window = app.get_webview_window(OVERLAY_WINDOW_LABEL);
-    let measurement = Measurement::read(window.as_ref(), width, height, header_height, pixel_ratio);
+    let anchor = resolve_anchor_for_fishing(window.as_ref(), None).rect();
+    let measurement =
+        Measurement::read_with_anchor(window.as_ref(), anchor, width, height, header_height, pixel_ratio);
     let scale = measurement.scale;
 
     let (resolved, changed) = measure(measurement);
@@ -319,7 +332,7 @@ pub async fn fishing_overlay_set_size(
 #[tauri::command]
 pub async fn fishing_overlay_begin_drag(app: AppHandle) -> Result<(), String> {
     let window = app.get_webview_window(OVERLAY_WINDOW_LABEL);
-    let anchor_state = resolve_overlay_anchor(window.as_ref());
+    let anchor_state = resolve_anchor_for_fishing(window.as_ref(), None);
     let started = begin_drag(anchor_state);
     if started && !mouse_guard_armed() {
         if let Some(window) = window {
@@ -340,7 +353,6 @@ pub async fn fishing_overlay_finish_drag(
     };
 
     let scale = sanitize_scale(window.scale_factor().unwrap_or(1.0));
-    let anchor_state = resolve_overlay_anchor(Some(&window));
     let (origin_x, origin_y) = match window_origin_px(&window) {
         Ok(pos) => pos,
         Err(err) => {
@@ -348,6 +360,16 @@ pub async fn fishing_overlay_finish_drag(
             return Err(err);
         }
     };
+    let drop_center = window
+        .inner_size()
+        .map(|sz| {
+            (
+                origin_x + (sz.width as i32) / 2,
+                origin_y + (sz.height as i32) / 2,
+            )
+        })
+        .unwrap_or((origin_x, origin_y));
+    let anchor_state = resolve_anchor_for_fishing(Some(&window), Some(drop_center));
 
     let (persist_result, layout_event) = finish_drag(anchor_state, scale, (origin_x, origin_y));
     if let Some(event) = layout_event {
@@ -356,7 +378,9 @@ pub async fn fishing_overlay_finish_drag(
 
     if let Some(result) = persist_result {
         let _ = app.emit("fishing-overlay-position-changed", &result);
-        focus_game_window();
+        if result.placement_mode != "desktop" {
+            focus_game_window();
+        }
         return Ok(Some(result));
     }
 

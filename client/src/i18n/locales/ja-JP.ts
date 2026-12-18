@@ -981,6 +981,17 @@ export default {
     fishingOverlayPosBottomCenter: '下中央',
     fishingOverlayPosBottomRight: '右下',
     fishingOverlayPosCustom: 'カスタム位置（ゲーム基準 {{x}}, {{y}}）',
+    fishingOverlayDesktopOnlyHint:
+      'デスクトップ配置モード：常時表示ではゲーム未起動・最小化中でもデスクトップに表示され、釣り中のみ表示では自動釣り中のみ表示されます',
+    fishingOverlayPlacementMode: '配置エリア',
+    fishingOverlayPlacementModeHint:
+      '「PCデスクトップ」を選ぶとゲーム画面に重ねず、デスクトップの任意の場所やサブモニターへ自由にドラッグ保存できます（前面のゲーム画面と重なる場合は自動で非表示）',
+    fishingOverlayPlacementGame: 'ゲーム画面に追従',
+    fishingOverlayPlacementDesktop: 'PCデスクトップ（ゲーム外）',
+    fishingOverlayDesktopDragTip:
+      'マルチモニター対応：プレビューまたは表示状態でアイランドをドラッグすると、デスクトップ上の任意の位置を自動保存します',
+    fishingOverlayDesktopPosition: 'デスクトッププリセット（自由ドラッグ可）',
+    fishingOverlayPosDesktopCustom: 'デスクトップカスタム位置（画面座標 {{x}}, {{y}}）',
     fishingOverlayResetPos: '位置をリセット',
     fishingOverlayDefaultState: '表示状態',
     fishingOverlayExpanded: '詳細を展開',

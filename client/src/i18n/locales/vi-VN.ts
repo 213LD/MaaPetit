@@ -985,6 +985,17 @@ export default {
     fishingOverlayPosBottomCenter: 'Dưới chính giữa',
     fishingOverlayPosBottomRight: 'Dưới bên phải',
     fishingOverlayPosCustom: 'Vị trí kéo tùy chỉnh ({{x}}, {{y}})',
+    fishingOverlayDesktopOnlyHint:
+      'Chế độ màn hình nền: khi chọn Luôn hiển thị, khung vẫn hiện trên desktop kể cả khi chưa mở hoặc thu nhỏ game; khi chọn Chỉ khi câu cá, khung chỉ hiện lúc tự động câu',
+    fishingOverlayPlacementMode: 'Khu vực đặt khung',
+    fishingOverlayPlacementModeHint:
+      'Chọn Màn hình máy tính để không hiển thị đè lên cửa sổ game — có thể kéo tự do đến mọi vị trí trên desktop hoặc màn hình phụ và tự ẩn khi cửa sổ game tiền cảnh che lên',
+    fishingOverlayPlacementGame: 'Theo cửa sổ game',
+    fishingOverlayPlacementDesktop: 'Màn hình máy tính (ngoài game)',
+    fishingOverlayDesktopDragTip:
+      'Hỗ trợ đa màn hình: bật xem trước hoặc khi khung đang hiện, kéo thả Dynamic Island tới bất kỳ vị trí nào trên desktop để tự động lưu tọa độ',
+    fishingOverlayDesktopPosition: 'Vị trí đặt sẵn trên desktop (hoặc kéo tự do)',
+    fishingOverlayPosDesktopCustom: 'Vị trí tùy chỉnh trên desktop (tọa độ màn hình {{x}}, {{y}})',
     fishingOverlayResetPos: 'Đặt lại vị trí',
     fishingOverlayDefaultState: 'Trạng thái bảng',
     fishingOverlayExpanded: 'Báo cáo mở rộng',

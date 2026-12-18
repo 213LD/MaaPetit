@@ -979,6 +979,17 @@ export default {
     fishingOverlayPosBottomCenter: '底部置中',
     fishingOverlayPosBottomRight: '右下',
     fishingOverlayPosCustom: '自訂拖曳位置（相對遊戲視窗 {{x}}, {{y}}）',
+    fishingOverlayDesktopOnlyHint:
+      '桌面放置模式下：常駐顯示時即使未啟動遊戲或遊戲最小化也保持桌面顯示；僅釣魚時顯示則在自動釣魚期間顯示',
+    fishingOverlayPlacementMode: '放置區域',
+    fishingOverlayPlacementModeHint:
+      '選擇「電腦桌面」後，靈動島不再附著在遊戲畫面內，可自由拖曳到電腦桌面任意位置或副螢幕並自動記憶；若目前位置被前景遊戲畫面覆蓋則自動避讓隱藏',
+    fishingOverlayPlacementGame: '跟隨遊戲畫面',
+    fishingOverlayPlacementDesktop: '電腦桌面（不遮擋遊戲）',
+    fishingOverlayDesktopDragTip:
+      '支援跨多螢幕自由拖曳：開啟預覽或顯示狀態下按住靈動島即可拖放到桌面任意位置並自動儲存座標',
+    fishingOverlayDesktopPosition: '桌面預設位置（也可直接拖曳自訂）',
+    fishingOverlayPosDesktopCustom: '桌面自訂位置（螢幕座標 {{x}}, {{y}}）',
     fishingOverlayResetPos: '重設位置',
     fishingOverlayDefaultState: '預設展開形態',
     fishingOverlayExpanded: '展開完整日報',

@@ -979,6 +979,17 @@ export default {
     fishingOverlayPosBottomCenter: '底部居中',
     fishingOverlayPosBottomRight: '右下',
     fishingOverlayPosCustom: '自定义拖动位置（相对游戏窗口 {{x}}, {{y}}）',
+    fishingOverlayDesktopOnlyHint:
+      '桌面放置模式下：常驻显示时即使未启动游戏或游戏最小化也保持桌面显示；仅钓鱼时显示则在自动钓鱼期间显示',
+    fishingOverlayPlacementMode: '放置区域',
+    fishingOverlayPlacementModeHint:
+      '选择「电脑桌面」后，灵动岛不再附着在游戏画面内，可自由拖动到电脑桌面任意位置或副屏并自动记忆；若当前位置被前台游戏画面覆盖则自动避让隐藏',
+    fishingOverlayPlacementGame: '跟随游戏画面',
+    fishingOverlayPlacementDesktop: '电脑桌面（不遮挡游戏）',
+    fishingOverlayDesktopDragTip:
+      '支持跨多显示器自由拖动：开启预览或显示状态下按住灵动岛即可拖放到桌面任意位置并自动保存坐标',
+    fishingOverlayDesktopPosition: '桌面预设位置（也可直接拖动自定义）',
+    fishingOverlayPosDesktopCustom: '桌面自定义位置（屏幕坐标 {{x}}, {{y}}）',
     fishingOverlayResetPos: '重置位置',
     fishingOverlayDefaultState: '默认展开形态',
     fishingOverlayExpanded: '展开完整日报',

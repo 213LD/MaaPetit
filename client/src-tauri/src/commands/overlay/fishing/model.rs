@@ -1,7 +1,7 @@
 //! Only this module owns the state lock. Native calls and event delivery run outside it.
 use super::super::{
-    build_layout_event, compute_anchor_position, sanitize_scale, OrbAlign, OverlayAnchor,
-    OverlayGeometryState, OverlayLayoutEvent, OverlaySizeLimits, ScreenRect,
+    build_layout_event, compute_anchor_position, rects_overlap, sanitize_scale, OrbAlign,
+    OverlayAnchor, OverlayGeometryState, OverlayLayoutEvent, OverlaySizeLimits, ScreenRect,
 };
 use super::super::{compute_custom_drag_offset, Measurement, ResolvedOverlayGeometry};
 use super::{
@@ -9,9 +9,11 @@ use super::{
 };
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use DragFinishOutcome::{Discard, PersistGameOffset, StoreTransientPreview};
-use DragKind::{DesktopPreview, GameWindow};
-use OverlayAnchor::{GameActive, GameMinimized, GameNotReady, NoGameWindow};
+use DragFinishOutcome::{
+    Discard, PersistDesktopPosition, PersistGameOffset, StoreTransientPreview,
+};
+use DragKind::{DesktopFree as DesktopFreeDrag, DesktopPreview, GameWindow};
+use OverlayAnchor::{DesktopFree, GameActive, GameMinimized, GameNotReady, NoGameWindow};
 use ReconcileAction::{Create, Destroy, Hide, None as NoAction, ShowAndUpdate, WaitDestroy};
 
 pub(super) const DEFAULT_WIDTH_LOGICAL: f64 = 520.0;
@@ -46,6 +48,7 @@ const HIDDEN_POLL_MS: u64 = TRACKER_POLL_MS * 4;
 enum DragKind {
     GameWindow,
     DesktopPreview,
+    DesktopFree,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +60,7 @@ struct ActiveDragSession {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DragFinishOutcome {
     PersistGameOffset,
+    PersistDesktopPosition,
     StoreTransientPreview,
     Discard,
 }
@@ -223,11 +227,11 @@ fn should_display_for_anchor(
     if !options.enabled || !options.visible {
         return false;
     }
-    if options.preview {
+    if options.preview || options.is_desktop_mode() {
         return true;
     }
     match anchor {
-        GameActive(_) => true,
+        GameActive(_) | DesktopFree { .. } => true,
         GameMinimized(_) | GameNotReady(_) => false,
         NoGameWindow(_) => !require_game_on_platform,
     }
@@ -251,6 +255,9 @@ fn classify_drag_start(
     if !options.enabled || !options.visible {
         return None;
     }
+    if options.is_desktop_mode() {
+        return Some(DesktopFreeDrag);
+    }
     if options.preview {
         return Some(DesktopPreview);
     }
@@ -265,6 +272,7 @@ fn decide_drag_finish(
     session: Option<ActiveDragSession>,
     current_gen: u64,
     current_preview: bool,
+    current_desktop_mode: bool,
     end_anchor: OverlayAnchor,
 ) -> DragFinishOutcome {
     let Some(drag) = session else {
@@ -274,15 +282,22 @@ fn decide_drag_finish(
         return Discard;
     }
     match drag.kind {
+        DesktopFreeDrag => {
+            if current_desktop_mode {
+                PersistDesktopPosition
+            } else {
+                Discard
+            }
+        }
         GameWindow => {
-            if !current_preview && matches!(end_anchor, GameActive(_)) {
+            if !current_preview && !current_desktop_mode && matches!(end_anchor, GameActive(_)) {
                 PersistGameOffset
             } else {
                 Discard
             }
         }
         DesktopPreview => {
-            if current_preview {
+            if current_preview && !current_desktop_mode {
                 StoreTransientPreview
             } else {
                 Discard
@@ -309,6 +324,35 @@ fn compute_fishing_anchor_position(
         DEFAULT_POSITION
     };
     let safe_scale = sanitize_scale(scale);
+    if options.is_desktop_mode() {
+        if options.position == "custom" {
+            if let (Some(dx), Some(dy)) = (options.desktop_custom_x, options.desktop_custom_y) {
+                let compensated_x = if is_island {
+                    custom_anchor_width_px
+                        .map(|anchor_w| dx + (anchor_w - width_px as f64) / 2.0)
+                        .unwrap_or(dx)
+                } else {
+                    dx
+                };
+                let max_x = (anchor.right - width_px).max(anchor.left);
+                let max_y = (anchor.bottom - height_px).max(anchor.top);
+                return (
+                    (compensated_x.round() as i32).clamp(anchor.left, max_x),
+                    (dy.round() as i32).clamp(anchor.top, max_y),
+                );
+            }
+        }
+        return compute_anchor_position(
+            anchor,
+            width_px,
+            height_px,
+            safe_scale,
+            options.position.as_str(),
+            fallback_pos,
+            None,
+            None,
+        );
+    }
     if options.preview {
         if let Some((px, py)) = preview_custom_pos {
             let compensated_x = if is_island {
@@ -555,7 +599,21 @@ impl OverlayState {
         self.options.enabled || self.destroying_since.is_some()
     }
     fn may_focus_game(&self) -> bool {
-        !self.options.preview
+        !self.options.preview && !self.options.is_desktop_mode()
+    }
+    fn desktop_anchor_request(&self) -> Option<Option<(i32, i32)>> {
+        if !self.options.is_desktop_mode() {
+            return None;
+        }
+        let custom_pt = if self.options.position == "custom" {
+            self.options
+                .desktop_custom_x
+                .zip(self.options.desktop_custom_y)
+                .map(|(x, y)| (x.round() as i32, y.round() as i32))
+        } else {
+            None
+        };
+        Some(custom_pt)
     }
     fn measure(&mut self, measurement: Measurement) -> (ResolvedOverlayGeometry, bool) {
         let header = self.options.header_height;
@@ -564,10 +622,15 @@ impl OverlayState {
         self.options.header_height = resolved.header_css_height;
 
         // 仅在首次确立基准宽度时记录物理锚定宽；后续宽高切换在定位阶段纯函数补偿，
-        // 绝不原地改写 `options.custom_x`，免疫周期性配置同步导致的瞬移/漂移。
+        // 绝不原地改写 `options.custom_x`/`desktop_custom_x`，免疫周期性配置同步导致的瞬移/漂移。
         if self.options.ui_mode == "dynamic-island" {
+            let has_custom_pos = if self.options.is_desktop_mode() {
+                self.options.desktop_custom_x.is_some()
+            } else {
+                self.options.custom_x.is_some()
+            };
             if self.options.position == "custom"
-                && self.options.custom_x.is_some()
+                && has_custom_pos
                 && self.custom_anchor_width_px.is_none()
             {
                 self.custom_anchor_width_px = Some(resolved.width_px as f64);
@@ -632,6 +695,7 @@ impl OverlayState {
             session,
             self.lifecycle_gen,
             self.options.preview,
+            self.options.is_desktop_mode(),
             anchor_state,
         );
         let persist = match finish_outcome {
@@ -643,9 +707,29 @@ impl OverlayState {
                 self.options.custom_x = Some(cx);
                 self.options.custom_y = Some(cy);
                 Some(FishingOverlayDragResult {
+                    placement_mode: "game".to_string(),
                     position: "custom".to_string(),
                     custom_x: cx,
                     custom_y: cy,
+                })
+            }
+            PersistDesktopPosition => {
+                let max_x = (anchor.right - width_px).max(anchor.left);
+                let max_y = (anchor.bottom - height_px).max(anchor.top);
+                let clamped_x = origin_x.clamp(anchor.left, max_x) as f64;
+                let clamped_y = origin_y.clamp(anchor.top, max_y) as f64;
+                self.preview_custom_pos = None;
+                self.preview_anchor_width_px = None;
+                self.custom_anchor_width_px = Some(width_px as f64);
+                self.options.position = "custom".to_string();
+                self.options.desktop_custom_x = Some(clamped_x);
+                self.options.desktop_custom_y = Some(clamped_y);
+                self.last_placed = Some((clamped_x as i32, clamped_y as i32));
+                Some(FishingOverlayDragResult {
+                    placement_mode: "desktop".to_string(),
+                    position: "custom".to_string(),
+                    custom_x: clamped_x,
+                    custom_y: clamped_y,
                 })
             }
             StoreTransientPreview => {
@@ -733,13 +817,18 @@ impl OverlayState {
             options.header_height = self.geometry.last_request.header_css_height;
         }
 
+        let placement_changed = self.options.placement_mode != options.placement_mode;
         let lifecycle_changed = self.options.enabled != options.enabled
             || self.options.visible != options.visible
             || self.options.preview != options.preview
-            || self.options.anti_capture != options.anti_capture;
+            || self.options.anti_capture != options.anti_capture
+            || placement_changed;
         let position_changed = self.options.position != options.position
             || self.options.custom_x != options.custom_x
-            || self.options.custom_y != options.custom_y;
+            || self.options.custom_y != options.custom_y
+            || self.options.desktop_custom_x != options.desktop_custom_x
+            || self.options.desktop_custom_y != options.desktop_custom_y
+            || placement_changed;
         let preview_reset_changed = options.preview_reset_nonce.is_some()
             && options.preview_reset_nonce != self.last_preview_reset_nonce;
 
@@ -880,17 +969,10 @@ impl OverlayState {
             return NoAction;
         }
 
-        if !window_exists {
-            if self.create_retry_after.is_some_and(|until| now < until) {
-                return NoAction;
-            }
-            return Create;
-        }
-
-        let need_show = currently_hidden || self.hidden_by_game_state;
         let anchor = anchor_state.rect();
         let limits = self.size_limits();
         let outcome = self.geometry.recompute_for_anchor(limits, anchor, scale);
+        // Keep resize and layout pending even when overlap or creation defers display.
         if outcome.size_changed {
             self.geometry_revision = self.geometry_revision.wrapping_add(1);
         }
@@ -920,6 +1002,49 @@ impl OverlayState {
             self.custom_anchor_width_px,
             self.preview_anchor_width_px,
         );
+
+        // 电脑桌面放置模式下：若目标位置与处于前台的游戏画面重叠（例如单屏全屏游戏），自动避让隐藏，
+        // 做到不显示在游戏画面上；副屏或窗口化游戏外部区域、以及游戏最小化/切后台时保持桌面可见。
+        if let DesktopFree {
+            game_foreground_rect: Some(game_rect),
+            ..
+        } = anchor_state
+        {
+            if !self.options.preview {
+                let overlay_rect = ScreenRect {
+                    left: pos.0,
+                    top: pos.1,
+                    right: pos.0 + width_px,
+                    bottom: pos.1 + height_px,
+                };
+                if rects_overlap(game_rect, overlay_rect) {
+                    if window_exists {
+                        if !currently_hidden
+                            || !self.hidden_by_game_state
+                            || self.needs_config_emit(false)
+                        {
+                            return Hide {
+                                generation: self.lifecycle_gen,
+                                due_to_game_state: true,
+                            };
+                        }
+                        return NoAction;
+                    }
+                    self.window_is_hidden = true;
+                    self.hidden_by_game_state = true;
+                    return NoAction;
+                }
+            }
+        }
+
+        if !window_exists {
+            if self.create_retry_after.is_some_and(|until| now < until) {
+                return NoAction;
+            }
+            return Create;
+        }
+
+        let need_show = currently_hidden || self.hidden_by_game_state;
         let geometry_revision = self.geometry_revision;
         let reposition_revision = self.reposition_revision;
         let pending_resize = self.applied_geometry_revision < geometry_revision;
@@ -1135,6 +1260,9 @@ pub(super) fn finish_drag(
 }
 pub(super) fn may_focus_game() -> bool {
     state_pair().0.lock().unwrap().may_focus_game()
+}
+pub(super) fn desktop_anchor_request() -> Option<Option<(i32, i32)>> {
+    state_pair().0.lock().unwrap().desktop_anchor_request()
 }
 
 /// The executor sees native work only. Keep the revisions that authorize its commit here.

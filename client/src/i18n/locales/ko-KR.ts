@@ -981,6 +981,17 @@ export default {
     fishingOverlayPosBottomCenter: '하단 중앙',
     fishingOverlayPosBottomRight: '우측 하단',
     fishingOverlayPosCustom: '사용자 드래그 위치 ({{x}}, {{y}})',
+    fishingOverlayDesktopOnlyHint:
+      '바탕화면 배치 모드: 항상 표시 시 게임이 꺼져 있거나 최소화되어도 바탕화면에 유지되며, 낚시 중 표시 시 자동 낚시 동안만 표시됩니다',
+    fishingOverlayPlacementMode: '배치 영역',
+    fishingOverlayPlacementModeHint:
+      '「PC 바탕화면」을 선택하면 게임 화면 위에 표시하지 않고 바탕화면이나 보조 모니터의 원하는 위치에 자유롭게 배치·저장할 수 있으며, 활성 게임 화면과 겹치면 자동으로 숨겨집니다',
+    fishingOverlayPlacementGame: '게임 화면 따라가기',
+    fishingOverlayPlacementDesktop: 'PC 바탕화면 (게임 가리지 않음)',
+    fishingOverlayDesktopDragTip:
+      '다중 모니터 지원: 미리보기 또는 표시 상태에서 다이내믹 아일랜드를 드래그하면 바탕화면 좌표가 자동 저장됩니다',
+    fishingOverlayDesktopPosition: '바탕화면 프리셋 (자유 드래그 가능)',
+    fishingOverlayPosDesktopCustom: '바탕화면 사용자 위치 (화면 좌표 {{x}}, {{y}})',
     fishingOverlayResetPos: '위치 초기화',
     fishingOverlayDefaultState: '패널 형태',
     fishingOverlayExpanded: '상세 펼치기',
