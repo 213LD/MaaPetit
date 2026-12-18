@@ -160,6 +160,7 @@ export default {
     channelAutomatic: "自動送信",
     lockedChannelSummary: '別のOSアカウントによりロック中（元の設定は保持されています）',
     channelCustomWebhook: 'Custom Webhook',
+    channelWeixin: "WeChat",
     channelQqBot: 'QQ ボット',
     qqBindButton: 'QR コードで連携',
     qqFormat: 'メッセージ形式',

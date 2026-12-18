@@ -160,6 +160,7 @@ export default {
     channelAutomatic: "자동 전송",
     lockedChannelSummary: '다른 OS 계정으로 암호화되어 잠김(기존 설정 유지)',
     channelCustomWebhook: 'Custom Webhook',
+    channelWeixin: "위챗",
     channelQqBot: 'QQ 봇',
     qqBindButton: 'QR 코드로 연동',
     qqFormat: '메시지 형식',

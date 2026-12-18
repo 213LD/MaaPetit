@@ -77,11 +77,11 @@ export function LatestDelivery({ latest }: Pick<DeliveryHistory, 'latest'>) {
   );
 }
 
-const historyChannels = {
-  customWebhook: 'Webhook',
-  qqBot: 'QQ',
-  clawbotLive: 'WeChat',
-  other: null,
+const historyChannelLabels = {
+  customWebhook: 'notification.channelCustomWebhook',
+  qqBot: 'notification.channelQqBot',
+  clawbotLive: 'notification.channelWeixin',
+  other: 'notification.historyOtherChannel',
 } as const;
 
 function RequestList({ requests }: { requests: NotificationRequest[] }) {
@@ -99,7 +99,7 @@ function RequestList({ requests }: { requests: NotificationRequest[] }) {
           <ul className="space-y-1">
             {request.channels.map((channel, index) => (
               <li key={`${channel.id}:${index}`} className="flex flex-wrap items-center gap-2">
-                <span>{historyChannels[channel.type] ?? t('notification.historyOtherChannel')} {channel.id.slice(0, 8)}</span>
+                <span>{t(historyChannelLabels[channel.type] ?? historyChannelLabels.other)} {channel.id.slice(0, 8)}</span>
                 {channel.status ? <DeliveryReceipt result={channel} /> : (
                   <span className="text-text-muted">{t('notification.historyPending')}</span>
                 )}

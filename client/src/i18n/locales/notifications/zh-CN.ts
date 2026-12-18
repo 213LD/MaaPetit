@@ -160,6 +160,7 @@ export default {
     channelAutomatic: "自动发送",
     lockedChannelSummary: '由其他系统账户加密锁定，已保留原配置',
     channelCustomWebhook: 'Custom Webhook',
+    channelWeixin: "微信",
     channelQqBot: 'QQ 机器人',
     qqBindButton: '扫码绑定',
     qqFormat: '消息格式',

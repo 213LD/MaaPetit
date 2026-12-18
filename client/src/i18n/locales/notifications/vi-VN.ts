@@ -160,6 +160,7 @@ export default {
     channelAutomatic: 'Tự động',
     lockedChannelSummary: 'Bị khóa bởi tài khoản hệ thống khác; giữ nguyên cấu hình gốc',
     channelCustomWebhook: 'Webhook tùy chỉnh',
+    channelWeixin: "WeChat",
     channelQqBot: 'QQ Bot',
     qqBindButton: 'Liên kết bằng mã QR',
     qqFormat: 'Định dạng tin nhắn',

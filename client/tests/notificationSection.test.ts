@@ -282,7 +282,12 @@ it('renders the current history, including empty, pending and omitted states', (
   const empty = renderToStaticMarkup(createElement(NotificationHistory, { snapshot: { automatic: [], tests: [] } }));
   expect(empty).toContain('notification.historyEmpty');
   const entry = { requestId: 'auto', source: 'completed' as const, runId: null, startedAt: 1,
-    finishedAt: null, channels: [{ type: 'customWebhook' as const, id: 'abcdefgh' }], omittedChannels: 3 };
+    finishedAt: null, channels: [
+      { type: 'customWebhook' as const, id: 'abcdefgh' },
+      { type: 'qqBot' as const, id: 'qqsample' },
+      { type: 'clawbotLive' as const, id: 'wxsample' },
+      { type: 'other' as const, id: 'fallback' },
+    ], omittedChannels: 3 };
   const html = renderToStaticMarkup(createElement(NotificationHistory, { snapshot: {
     automatic: [entry], tests: [{ ...entry, requestId: 'test', source: 'test' }],
   } }));
@@ -290,4 +295,8 @@ it('renders the current history, including empty, pending and omitted states', (
   expect(html).toContain('notification.lastSendTest');
   expect(html).toContain('notification.historyPending');
   expect(html).toContain('notification.historyOmittedChannels');
+  expect(html).toContain('notification.channelCustomWebhook abcdefgh');
+  expect(html).toContain('notification.channelQqBot qqsample');
+  expect(html).toContain('notification.channelWeixin wxsample');
+  expect(html).toContain('notification.historyOtherChannel fallback');
 });
