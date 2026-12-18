@@ -571,35 +571,84 @@ class FlowerPlacement:
         aligned = align_to_corners(site, rows, cols, measured)
         return [None if i in blocked else p for i, p in enumerate(aligned)]
 
+    def _wait_for_unhighlighted_cards(self, frame):
+        # A hovered card has a brighter background and disappears from normal
+        # card detection even when the row and the thumb have already stopped.
+        for attempt in range(4):
+            if attempt:
+                self.rt.sleep(.15)
+                frame = self.capture()
+            self.check_bar(frame)
+            if not self.vision.card_boxes(frame, highlighted=True):
+                return frame
+        raise PlacementError("花卡仍在高亮，请将鼠标移出花卉栏后重试。")
+
+    def _wait_for_page(self, frame, initial_progress, direction):
+        """Return a settled page, or None only if the drag left the row in place."""
+        left, right = initial_progress
+        previous = None
+        for attempt in range(4):
+            if attempt:
+                self.rt.sleep(.15)
+                page = self.capture()
+            else:
+                page = self.park()
+            page = self._wait_for_unhighlighted_cards(page)
+            progress = self.vision.page_progress(page)
+            if not progress:
+                previous = None
+                continue
+            advance = (progress[0]-left)*direction
+            shift = self.vision.card_shift(frame, page, direction, advance, right-left)
+            if shift is None:
+                previous = None
+                continue
+            if previous and abs(advance-previous[0]) <= 1 and abs(shift-previous[1]) <= 2:
+                if advance > 0 and shift >= 4:
+                    return page
+                # Give delayed motion the full wait before sending another drag.
+                if attempt == 3 and advance == 0 and abs(shift) <= 1:
+                    return None
+            previous = advance, shift
+        raise PlacementError("花卉栏翻页后无法确认进度条和花卡位置，已停止扫描。")
+
+    @staticmethod
+    def _page_end(progress, direction):
+        left, right = progress
+        return left <= 39 if direction < 0 else right >= 1240
+
     def turn_page(self, frame, direction):
         self.check_bar(frame)
         progress = self.vision.page_progress(frame)
-        if not progress:
-            return None
-        left, right = progress
-        if (direction < 0 and left <= 39) or (direction > 0 and right >= 1240):
+        if not progress or self._page_end(progress, direction):
             return None
         # Only the flower row scrolls. Drag left to reveal later cards, right to rewind.
         # Keep both endpoints at the same height and leave several cards in common.
         centers = [(x+w//2, y+h//2) for x, y, w, h in self.vision.card_boxes(frame)]
         if not centers:
             raise PlacementError("未识别到完整花卡，无法翻页。")
-        start, y = drag_point(min(centers, key=lambda p: abs(p[0] - (640 + direction*400))))
         end = 640 - direction*400
-        if (start-end)*direction < 400:
+        candidates = [p for p in centers if 400 <= (p[0]-end)*direction <= 900]
+        if not candidates:
             raise PlacementError("花卡位置无法确认，已停止翻页。")
-        if not self.rt.swipe(start, y, end, y, contact=0, duration_ms=460, end_hold_ms=240, post_delay=.36):
-            raise PlacementError("花卉栏翻页失败。")
-        page = self.park()
-        self.check_bar(page)
-        moved = self.vision.page_progress(page)
-        if not moved or (moved[0]-left)*direction < 3:
-            raise PlacementError("花卉栏翻页后未检测到进度变化，请检查游戏画面。")
-        return page
+        candidates.sort(key=lambda p: abs(p[0] - (640 + direction*400)))
+        for attempt, center in enumerate(candidates[:3]):
+            if self.rt.stopped:
+                raise TaskStopped("已停止扫描。")
+            if attempt:
+                self.log(f"花卉栏未移动，换一张花卡慢速重试（{attempt}/2）。")
+            start, y = drag_point(center)
+            if not self.rt.swipe(start, y, end, y, contact=0, duration_ms=460+200*attempt,
+                                 end_hold_ms=240, post_delay=.36):
+                raise PlacementError("花卉栏翻页失败。")
+            page = self._wait_for_page(frame, progress, direction)
+            if page is not None:
+                return page
+        raise PlacementError("花卉栏翻页后未检测到进度变化，请检查游戏画面。")
 
     def pages(self, frame):
         # Start at the visible page, rewind, then sweep with overlap for clipped cards.
-        self.check_bar(frame)
+        frame = self._wait_for_unhighlighted_cards(frame)
         yield frame
         for direction in (-1, 1):
             for _ in range(22):
@@ -608,6 +657,10 @@ class FlowerPlacement:
                     break
                 yield page
                 frame = page
+            else:
+                progress = self.vision.page_progress(frame)
+                if not progress or not self._page_end(progress, direction):
+                    raise PlacementError("未能确认花卉栏已翻到边界，已停止扫描。")
 
     def read_inventory(self, frame, required: Counter[str] | None = None):
         def stacks():
