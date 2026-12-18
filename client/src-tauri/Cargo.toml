@@ -126,6 +126,9 @@ tokio = { workspace = true, features = ["time"] }
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+semver.workspace = true
+tempfile = "3"
+reqwest = { workspace = true, features = ["json"] }
 
 [profile.release]
 # 保留行号级调试信息供崩溃回溯，避免完整 DWARF/PDB 符号显著拖慢发布编译与链接

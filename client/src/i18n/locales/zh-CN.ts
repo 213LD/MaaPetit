@@ -1931,7 +1931,8 @@ export default {
     viewDetails: '查看详情',
     noDownloadUrl: '无可用下载链接，请填写 CDK 或检查网络环境',
     platformNoPackage: 'Linux 暂未发布可安装的更新包，这里的「检查更新」只比对上游版本号；需要升级请留意 GitHub Releases 的 Linux tar.gz 预编译包。',
-    platformNoPackageMacOS: 'macOS 端的「检查更新」仅用于比对并提示新版本；需要升级请前往 GitHub Releases 下载新版 macOS DMG，退出客户端后整体替换 MaaPetit.app（用户数据会保留）。',
+    platformNoPackageMacOS: '从 GitHub 下载并校验新版，完成后自动重启。请先停止任务。',
+    macInstall: '一键更新',
     githubToken: 'GitHub Token（可选）',
     githubTokenPlaceholder: 'ghp_... 或 github_pat_...',
     githubTokenHint:

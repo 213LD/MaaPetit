@@ -40,7 +40,7 @@ vi.mock('@/stores/appStore', () => ({
 }));
 vi.mock('@/utils/paths', () => ({
   isTauri: () => fixture.desktop,
-  detectPlatform: () => (fixture.platformCanInstall ? 'windows' : 'linux'),
+  detectPlatform: () => fixture.state.backendOS ?? (fixture.platformCanInstall ? 'windows' : 'linux'),
   isLinuxOS: () => !fixture.platformCanInstall,
   isWindowsOS: () => fixture.platformCanInstall,
   isWaylandSession: () => !fixture.platformCanInstall,
@@ -95,7 +95,7 @@ import {
   hasActionableUpdateAttention,
   scheduleAutoUpdateChecks,
   setAutoTaskLaunchPending,
-  startUpdateDownload,
+  clearMacInstallFailure, installMacUpdate, startUpdateDownload,
   tryAutoInstallUpdate,
   updateStatusTranslationKey,
 } from '../src/services/silentUpdater';
@@ -844,4 +844,36 @@ describe('background scheduler', () => {
     await vi.advanceTimersByTimeAsync(30 * 60_000);
     expect(check).toHaveBeenCalledTimes(3);
   });
+});
+
+it('keeps Mac failure actions consistent and prevents concurrent checks and installs', async () => {
+  Object.assign(fixture.state, {
+    backendOS: 'macos', downloadStatus: 'idle', installStatus: 'failed', installError: 'Mac failure',
+    projectInterface: { github: 'https://github.com/example/fixture', version: '0.2.6' },
+    updateInfo: { hasUpdate: true, versionName: 'v0.2.7' },
+    language: 'zh-CN', interfaceTranslations: { 'zh-CN': {} },
+  });
+  fixture.platformCanInstall = false;
+  const settings = renderToStaticMarkup(createElement(UpdateSection));
+  const panel = renderToStaticMarkup(createElement(UpdatePanel, { anchorRef: { current: null }, onClose: vi.fn() }));
+  for (const html of [settings, panel]) {
+    expect(html).toContain('Mac failure');
+    expect(html).not.toContain('silentUpdate.redownload');
+  }
+  expect(settings).toContain('mirrorChyan.macInstall');
+  clearMacInstallFailure();
+  expect(fixture.state.installError).toBeNull();
+  expect(fixture.state.installStatus).toBe('idle');
+  fixture.state.updateCheckLoading = true;
+  await installMacUpdate();
+  fixture.state.updateCheckLoading = false;
+  fixture.state.installStatus = 'installing';
+  await installMacUpdate();
+  fixture.state.downloadProgress = { progress: 46 };
+  const downloading = renderToStaticMarkup(createElement(UpdateSection));
+  expect(downloading).toContain('46%');
+  expect(downloading).toContain('common.cancel');
+  fixture.state.downloadProgress = { progress: 100 };
+  expect(renderToStaticMarkup(createElement(UpdateSection))).not.toContain('common.cancel');
+  expect(fixture.invoke).not.toHaveBeenCalled();
 });

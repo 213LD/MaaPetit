@@ -1,10 +1,10 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 import i18n from '@/i18n';
-import { useAppStore } from '@/stores/appStore';
+import { flushSaveConfigAsync, useAppStore } from '@/stores/appStore';
 import type { DownloadStatus, InstallStatus, UpdateInfo } from '@/stores/types';
 import { normalizeAutoUpdateInterval } from '@/types/config';
-import { isTauri } from '@/utils/paths';
+import { detectPlatform, isTauri } from '@/utils/paths';
 import { loggers } from '@/utils/logger';
 import {
   dailyWindowReserved,
@@ -168,6 +168,48 @@ export async function startUpdateDownload(info: UpdateInfo | null = useAppStore.
   }
 }
 
+export function clearMacInstallFailure() {
+  const state = useAppStore.getState();
+  if (state.installStatus === 'failed' && detectPlatform(state.backendOS || undefined) === 'macos') {
+    state.setInstallError(null);
+    state.setInstallStatus('idle');
+  }
+}
+
+export async function installMacUpdate() {
+  const state = useAppStore.getState();
+  if (!state.updateInfo?.hasUpdate || state.updateCheckLoading || state.installStatus === 'installing') return;
+  state.setInstallStatus('installing');
+  state.setInstallError(null);
+  state.setDownloadProgress(null);
+  try {
+    await flushSaveConfigAsync();
+    const progress = new Channel<number>();
+    progress.onmessage = value => {
+      if (useAppStore.getState().installStatus === 'installing') {
+        state.setDownloadProgress({ progress: value, downloadedSize: 0, totalSize: 0, speed: 0 });
+      }
+    };
+    await invoke('install_mac_update', {
+      version: state.updateInfo.versionName, progress,
+      customMirrors: state.mirrorChyanSettings.customMirrors,
+      customMirrorsOnly: state.mirrorChyanSettings.customMirrorsOnly,
+    });
+  } catch (error) {
+    state.setDownloadProgress(null);
+    if (error === 'cancelled') {
+      state.setInstallStatus('idle');
+      return;
+    }
+    state.setInstallError(String(error));
+    state.setInstallStatus('failed');
+  }
+}
+
+export function cancelMacUpdate() {
+  return invoke('cancel_mac_update');
+}
+
 export async function checkForSilentUpdate(force = false): Promise<void> {
   const state = useAppStore.getState(), project = state.projectInterface;
   if (
@@ -187,6 +229,7 @@ export async function checkForSilentUpdate(force = false): Promise<void> {
   }
   const channel = state.mirrorChyanSettings.channel;
   lastBackgroundCheck = Date.now();
+  clearMacInstallFailure();
   state.setUpdateCheckLoading(true);
   try {
     const result = await checkAndPrepareDownload({

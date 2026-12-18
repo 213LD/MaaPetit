@@ -121,7 +121,7 @@
 
 ### 更新
 
-- IPC　`check_mirrorchyan_update`、`begin_update_install`、`end_update_install`、`extract_zip`、`check_changes_json`、`apply_incremental_update`、`apply_project_patch`、`apply_full_update`、`cleanup_extract_dir`、`fallback_update`、`move_file_to_old`、`cleanup_update_artifacts`、`get_github_release_by_version`、`get_github_releases`、`download_file`、`cancel_download`
+- IPC　`check_mirrorchyan_update`、`install_mac_update`、`cancel_mac_update`、`begin_update_install`、`end_update_install`、`extract_zip`、`check_changes_json`、`apply_incremental_update`、`apply_project_patch`、`apply_full_update`、`cleanup_extract_dir`、`fallback_update`、`move_file_to_old`、`cleanup_update_artifacts`、`get_github_release_by_version`、`get_github_releases`、`download_file`、`cancel_download`
 - HTTP　`GET /updates`、`POST /updates/proxy`、`POST /updates/install`
 
 ### 桌面集成

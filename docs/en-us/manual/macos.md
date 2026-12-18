@@ -35,7 +35,7 @@ Key configuration retains semantic actions and Windows VK values; the native bou
 
 Bundled resources live in `MaaPetit.app/Contents/Resources/runtime`. Configuration, account state, fishing statistics and logs remain in `~/Library/Application Support/MXU`, preserving the older native client's data location. The client passes this directory to helpers through `MAAPETIT_DATA_DIR`; standalone source checkouts remain portable.
 
-On macOS, "Check for updates" compares and notifies upstream versions only—it does not silently download packages or mutate signed `.app` bundles in place (the Rust backend also blocks incremental/full patch writes into `.app`). To upgrade, download the latest macOS DMG from GitHub Releases, quit the old client, and replace `MaaPetit.app`; user data remains in `~/Library/Application Support/MXU`. The ZIP is an alternative full-app distribution; extract it with Archive Utility or `ditto` to preserve symlinks and executable permissions.
+Check for updates in Settings. When a release is available, stop tasks and click “Update now”. MaaPetit downloads the official ARM64 DMG from GitHub, checks its SHA-256, verifies bundle signature integrity and version, then quits, replaces the entire app and restarts. You can cancel the download until installation begins. Run from a writable Applications directory. If replacement fails, check App Management under Privacy & Security. After restarting, you may need to grant Screen Recording and Accessibility again. If needed, replace the app manually using the DMG. Settings remain in `~/Library/Application Support/MXU`.
 
 ## Build
 

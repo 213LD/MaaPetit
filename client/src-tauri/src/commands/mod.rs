@@ -4,6 +4,7 @@
 //! 在此注册 IPC 命令。运行计划、配置提交和原生资源的生命周期由共享库管理。
 
 mod core_bridge;
+mod mac_update;
 pub(crate) mod minimap;
 mod minimap_logic;
 pub(crate) mod overlay;
@@ -122,6 +123,8 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         core_bridge::check_mirrorchyan_update,
         // 更新安装命令
         core_bridge::begin_update_install,
+        mac_update::install_mac_update,
+        mac_update::cancel_mac_update,
         core_bridge::end_update_install,
         core_bridge::extract_zip,
         core_bridge::check_changes_json,

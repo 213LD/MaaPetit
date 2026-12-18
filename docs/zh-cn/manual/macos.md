@@ -35,7 +35,7 @@ MaaPetit 的 macOS 运行包使用原生 ARM64 客户端、Python Agent 和 MaaF
 
 资源、模型和运行时位于 `MaaPetit.app/Contents/Resources/runtime`。配置、账号状态、钓鱼统计和日志位于 `~/Library/Application Support/MXU`，沿用旧原生客户端的数据目录。客户端启动 Agent 和前任务时通过 `MAAPETIT_DATA_DIR` 传递该目录。可独立运行的开发副本默认继续使用仓库内数据目录。
 
-客户端的「检查更新」在 macOS 上仅用于比对并提示上游新版本，不自动后台下载或就地覆盖已签名的 `.app`（Rust 后端也会拒绝向 `.app` 内写入增量/全量补丁）。需要升级时请从 GitHub Releases 下载新版 macOS DMG，退出旧客户端后整体替换 `MaaPetit.app`，用户数据保留在 `~/Library/Application Support/MXU`。ZIP 是完整应用的备用分发形式，用 Archive Utility 或 `ditto` 解压以保留符号链接和执行权限。
+在设置中检查更新，发现新版后停止任务，点击「一键更新」。客户端会从 GitHub 下载官方 ARM64 DMG，核对 SHA-256、应用签名完整性和版本，退出后替换整个应用并重启。下载时可以取消，开始安装后请等待自动重启。请从可写的应用程序目录运行。若无法替换，请检查「隐私与安全性」中的「应用管理」权限。更新后可能需要重新授权屏幕录制和辅助功能。若无法更新，可手动下载 DMG 替换应用。配置保留在 `~/Library/Application Support/MXU`。
 
 ## 构建
 

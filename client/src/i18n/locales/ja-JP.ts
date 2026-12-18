@@ -1963,7 +1963,8 @@ export default {
     noDownloadUrl:
       'ダウンロード URL がありません。CDK を入力するか、ネットワーク環境を確認してください',
     platformNoPackage: 'Linux 向けのインストール可能な更新パッケージはまだ公開されていません。ここでの「更新を確認」は上流のバージョン番号を比較するだけです。アップグレードは GitHub Releases の Linux tar.gz ビルドをご確認ください。',
-    platformNoPackageMacOS: 'macOS の「更新を確認」は上流バージョンの比較と通知のみを行います。アップグレードするには GitHub Releases から最新の macOS DMG をダウンロードし、アプリを終了してから MaaPetit.app を置き換えてください（ユーザーデータは保持されます）。',
+    platformNoPackageMacOS: 'タスクを停止してください。GitHub から新版を取得し、検証後に再起動します。',
+    macInstall: '今すぐ更新',
     githubToken: 'GitHub Token（任意）',
     githubTokenPlaceholder: 'ghp_... または github_pat_...',
     githubTokenHint:

@@ -1954,7 +1954,8 @@ export default {
     viewDetails: '상세 보기',
     noDownloadUrl: '다운로드 URL이 없습니다. CDK를 입력하거나 네트워크 환경을 확인하세요',
     platformNoPackage: 'Linux용 설치 가능한 업데이트 패키지가 아직 배포되지 않았습니다. 여기의 "업데이트 확인"은 업스트림 버전 번호만 비교합니다. 업그레이드는 GitHub Releases의 Linux tar.gz 빌드를 확인하세요.',
-    platformNoPackageMacOS: 'macOS의 "업데이트 확인"은 업스트림 버전 비교 및 알림만 수행합니다. 업그레이드하려면 GitHub Releases에서 최신 macOS DMG를 다운로드하고 앱을 종료한 뒤 MaaPetit.app을 교체하세요(사용자 데이터는 유지됩니다).',
+    platformNoPackageMacOS: '작업을 먼저 중지하세요. GitHub에서 새 버전을 다운로드하고 검증한 후 다시 시작합니다.',
+    macInstall: '지금 업데이트',
     githubToken: 'GitHub Token(선택)',
     githubTokenPlaceholder: 'ghp_... 또는 github_pat_...',
     githubTokenHint:

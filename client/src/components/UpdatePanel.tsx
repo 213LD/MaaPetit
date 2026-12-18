@@ -1,3 +1,4 @@
+import { detectPlatform } from '@/utils/paths';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, RefreshCw, Settings, X } from 'lucide-react';
@@ -146,7 +147,7 @@ export function UpdatePanel({
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  disabled={updateCheckLoading}
+                  disabled={updateCheckLoading || installStatus === 'installing'}
                   onClick={() => void checkForUpdateNow()}
                   className="flex items-center gap-1.5 rounded-md bg-bg-tertiary px-2.5 py-1.5 text-xs text-text-secondary hover:bg-bg-hover disabled:opacity-50"
                 >
@@ -176,7 +177,8 @@ export function UpdatePanel({
             </div>
           )}
 
-          {hasInstallError && (
+          {hasInstallError && (detectPlatform(backendOS || undefined) === 'macos' ?
+            <div role="alert" className="text-xs text-error break-all">{installError}</div> :
             <InstallErrorAlert
               error={installError!}
               fallbackDir={installFallbackDir}

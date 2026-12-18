@@ -3437,6 +3437,7 @@ dependencies = [
  "maapetit-web",
  "qrcode",
  "reqwest 0.12.28",
+ "semver",
  "serde",
  "serde_json",
  "tauri",
@@ -3449,6 +3450,7 @@ dependencies = [
  "tauri-plugin-log",
  "tauri-plugin-opener",
  "tauri-plugin-process",
+ "tempfile",
  "tokio",
  "winsafe",
 ]
