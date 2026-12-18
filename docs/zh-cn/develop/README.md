@@ -49,6 +49,7 @@ MaaPetit/
 - **理清进程边界、HDR 截图管线、Web 远程服务与隐私脱敏规则**：先读 [系统架构](architecture.md)。
 - **在本地搭环境、编译前端或热更新根目录 `MaaPetit.exe`**：阅读 [本地构建与打包](build.md)。
 - **新增自动化任务、编写 Python 自定义动作、调用寻路或 ONNX 模型**：阅读 [Agent 扩展开发](custom-agent.md)，并配合查阅 [Interface 与任务配置](../protocol/interface-schema.md) 及 [Pipeline 与模型约定](../protocol/pipeline-schema.md)。
+- **让任务听游戏声音（录制、识别或对齐音频）**：阅读 [游戏音频采集](game-audio.md)。
 - **运行本地单元测试、排查 CI 失败、了解发版与增量补丁机制**：阅读 [测试、CI 与发布](testing-and-ci.md)。
 - **准备提交 Pull Request、核对三端版本号与更新日志格式**：阅读 [参与贡献与 PR 指南](contributing.md)，并在构思新功能前先确认未触及 [功能永久不予实现声明](non-goals.md)。
 - **修改使用手册、开发文档或 `docs/nav.json` 导航树**：阅读 [文档编写规范](documentation-guidelines.md)。

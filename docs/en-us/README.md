@@ -41,6 +41,7 @@ Architecture, build scripts, custom agent APIs, and pull request rules for contr
 - [Architecture](develop/architecture.md): Tauri/React/Rust desktop client, HDR CustomController, Python Agent, local web server, and telemetry privacy boundaries.
 - [Build & Packaging](develop/build.md): Windows x64 toolchain setup, `scripts/build.ps1` actions, locked runtimes, and local client sync.
 - [Custom Agent Guide](develop/custom-agent.md): Writing custom Actions and Recognitions, cooperative pause/timeout control, 3D navigation, and `ort_ctypes` inference.
+- [Game Audio Capture](develop/game-audio.md): The shared `GameAudioCapture`, process and system loopback, 20 ms audio blocks, and timestamp semantics.
 - [Testing, CI & Release](develop/testing-and-ci.md): `pytest` suite, `scripts/release.py check`, GitHub Actions workflows, delta patches, and mirror sync.
 - [Contributing & PR Guide](develop/contributing.md): Branch workflow, commit format, scope rules, in-game verification, and `AGPL-3.0-only` licensing.
 - [Permanent Non-Goals Statement](develop/non-goals.md): Seven permanently out-of-scope features, technical red lines, and long-term project stance.

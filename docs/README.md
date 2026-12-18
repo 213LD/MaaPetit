@@ -49,6 +49,7 @@ docs/
 │       ├── architecture.md                # 系统架构
 │       ├── build.md                       # 本地构建与打包
 │       ├── custom-agent.md                # Agent 扩展开发
+│       ├── game-audio.md                  # 游戏音频采集
 │       ├── testing-and-ci.md              # 测试、CI 与发布
 │       ├── contributing.md                # 参与贡献与 PR 指南
 │       ├── non-goals.md                   # 功能永久不予实现声明

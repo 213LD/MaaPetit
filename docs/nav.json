@@ -244,6 +244,15 @@
           }
         },
         {
+          "slug": "develop/game-audio",
+          "file": "develop/game-audio.md",
+          "title": { "zh-cn": "游戏音频采集", "en-us": "Game Audio Capture" },
+          "description": {
+            "zh-cn": "共享音频采集组件：进程与系统回环、20 ms 音频块接口、时间戳语义、性能与隐私边界。",
+            "en-us": "The shared audio capture: process and system loopback, the 20 ms block interface, timestamp semantics, performance, and privacy."
+          }
+        },
+        {
           "slug": "develop/notification-delivery-ipc",
           "file": "develop/notification-delivery-ipc.md",
           "title": { "zh-cn": "外部通知投递 IPC v2", "en-us": "External Notification Delivery IPC v2" },

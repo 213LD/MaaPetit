@@ -202,3 +202,12 @@ import maapetit.agent.recognition.demo_badge
 - **零新增推理依赖**：Python 运行包不打包 `onnxruntime`、`torch` 或 `onnx` wheel。加载和运行 `.onnx` 模型统一调用 `ort_ctypes.py`（自动探测并绑定 `maafw/onnxruntime_maa.dll`）。
 - **并发与回退保护**：跨函数缓存模型实例时须配合 `threading.Lock`，在锁内检查会话实例是否为 `None` 后再执行推理，并处理非 Windows 开发机或 DLL 缺失时的 `cv2.dnn` 回退或明确报错（可参考 `coastal_ai.py` 与 `tests/test_coastal_ai.py`）。
 - **UID 遮黑红线**：在动作中保存任何调试截图或采样帧前，必须先通过 `diagnostics.diagnostic_image(frame, full_frame=True)` 遮黑画面右下角 UID 区域，禁止直接把原始游戏帧写入磁盘或上报队列。
+
+### 6. 复用 `game_audio` 采集游戏音频
+
+需要听游戏声音的任务统一使用 `game_audio.py` 的 `GameAudioCapture`，不要另写 WASAPI 采集代码：
+
+- 用 `window_process_id(hwnd)` 传入游戏窗口所属的进程，优先只录游戏本身；拿不到进程或系统不支持时组件会回退到系统回环。
+- 用 `with GameAudioCapture(...)` 或在动作的 `finally` 中调用 `stop()` 释放音频设备；读块用 `reader.read(timeout=0.05)`，等待粒度满足停止信号的响应要求。
+- 读块循环同时检查 `capture.running` 与停止信号。采集中断不会抛异常，原因在 `capture.error` 中，请写入任务日志。
+- 识别计算放在动作自己的线程里，采集线程只负责切块。时间戳语义、性能与隐私边界见 [游戏音频采集](game-audio.md)。

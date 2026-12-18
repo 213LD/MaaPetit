@@ -41,6 +41,7 @@
 - [系统架构](develop/architecture.md)：Tauri/React/Rust 客户端、HDR CustomController、Python Agent、Web 服务与遥测隐私边界。
 - [本地构建与打包](develop/build.md)：Windows x64 开发环境搭建、`scripts/build.ps1` 各动作与本地热同步。
 - [Agent 扩展开发](develop/custom-agent.md)：新增自定义 Action / Recognition、协同任务控制、寻路伺服与 `ort_ctypes` 推理。
+- [游戏音频采集](develop/game-audio.md)：共享的 `GameAudioCapture`，进程与系统回环、20 ms 音频块与时间戳语义。
 - [测试、CI 与发布](develop/testing-and-ci.md)：`pytest` 单测套件、`release.py check`、GitHub Actions 与增量补丁发布流程。
 - [参与贡献与 PR 指南](develop/contributing.md)：分支协作、提交规范、改动边界、实机验证与 AGPL-3.0-only 许可要求。
 - [功能永久不予实现声明](develop/non-goals.md)：七项永久不予实现的功能红线、决策效力与长期维护立场。

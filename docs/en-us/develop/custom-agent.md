@@ -135,3 +135,12 @@ When adding vision models under `resource/model/`:
 
 - Load `.onnx` graphs through `ort_ctypes.py`, which binds via `ctypes` to `maafw/onnxruntime_maa.dll` (`find_onnxruntime_dll()`). Do **not** add `onnxruntime`, `torch`, or `torchvision` to `pyproject.toml` `[project].dependencies`.
 - Guard lazy model initialization and `session.run()` behind a `threading.Lock`, check `net is None` inside the lock before running inference (matching `coastal_ai.py`), and keep an OpenCV `cv2.dnn` fallback path so unit tests on environments without `maafw/` binaries continue to pass.
+
+## Capturing Game Audio (`game_audio.py`)
+
+Tasks that listen to the game use `GameAudioCapture` from `game_audio.py` instead of their own WASAPI code:
+
+- Pass the process that owns the game window with `window_process_id(hwnd)` so only the game is recorded; without a process id, or where the system lacks process loopback, the component falls back to system loopback.
+- Use `with GameAudioCapture(...)`, or call `stop()` in the action's `finally`, to release the audio device, and read blocks with `reader.read(timeout=0.05)` so the loop still reacts to stop requests in time.
+- Check `capture.running` as well as the stop request in that loop. A broken capture raises nothing; the reason is in `capture.error`, so write it to the task log.
+- Keep recognition work in the action's own thread; the capture thread only cuts blocks. See [Game Audio Capture](game-audio.md) for timestamp semantics, performance and privacy boundaries.
