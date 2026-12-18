@@ -7,11 +7,9 @@ multi-aspect viewports (16:9, 16:10 fullscreen, 21:9 ultrawide), and selective s
 from __future__ import annotations
 
 from collections.abc import Iterable
-from concurrent.futures import Future, ThreadPoolExecutor
 import json
 import os
 import re
-from threading import Event, RLock
 import time
 from uuid import uuid4
 
@@ -265,14 +263,6 @@ class Reader:
             str(hit.text) for hit in detail.filtered_results if isinstance(hit, OCRResult)
         ).strip()
 
-    def read(self, tab: str, frames: list[Frame], cancelled: Event) -> list[str]:
-        names: list[str] = []
-        for patch in nameplates(join_frames(frames), tab):
-            if cancelled.is_set():
-                raise TaskStopped("已停止图鉴同步。")
-            names.append(self.read_name(patch))
-        return names
-
 
 class Scanner:
     def __init__(
@@ -289,7 +279,6 @@ class Scanner:
         self.lines: list[str] = []
         self.results: dict[str, dict[str, object]] = {}
         self.status = "running"
-        self.lock = RLock()
         self.path = album_sync_cache_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -298,17 +287,25 @@ class Scanner:
         reader: Reader,
         tab: str,
         frames: list[Frame],
-        cancelled: Event,
         count: int,
     ) -> None:
-        names = reader.read(tab, frames, cancelled)
-        with self.lock:
-            self.results[tab] = dict(count=count, names=names)
-            label = TAB_LABELS.get(tab, tab)
-            self.report(
-                f"{label} · 已缓存识别结果（识别 {len(names)} / 图鉴 {count}）",
-                critical=True,
-            )
+        label = TAB_LABELS[tab]
+        self.check()
+        self.report(f"{label} · 已截取 {len(frames)} 屏，正在拼接")
+        patches = list(nameplates(join_frames(frames), tab))
+        self.report(f"{label} · 正在识别 0/{len(patches)}")
+        names: list[str] = []
+        for patch in patches:
+            self.check()
+            names.append(reader.read_name(patch))
+            if len(names) % 10 == 0:
+                self.report(f"{label} · 正在识别 {len(names)}/{len(patches)}")
+        self.check()
+        self.results[tab] = dict(count=count, names=names)
+        self.report(
+            f"{label} · 已缓存识别结果（识别 {len(names)} / 图鉴 {count}）",
+            critical=True,
+        )
 
     def report(
         self,
@@ -317,10 +314,9 @@ class Scanner:
         status: str | None = None,
         critical: bool = False,
     ) -> None:
-        with self.lock:
-            if status is not None:
-                self.status = status
-            self._publish(message, critical=critical or status is not None)
+        if status is not None:
+            self.status = status
+        self._publish(message, critical=critical or status is not None)
 
     def _publish(self, message: str, *, critical: bool = False) -> None:
         self.lines.append(message)
@@ -488,60 +484,37 @@ class Scanner:
                 self.report(f"{name} · {'下滑' if down else '回到顶部'} {step + 1}")
         raise RuntimeError("未找到列表边界。")
 
-    @staticmethod
-    def _drain_finished_jobs(jobs: dict[str, Future[None]]) -> None:
-        for done_tab in [tab for tab, job in jobs.items() if job.done()]:
-            jobs.pop(done_tab).result()
-
     def run(self) -> None:
         self.report("正在连接万象收藏…")
-        cancelled = Event()
-        jobs: dict[str, Future[None]] = {}
         active_sections = [s for s in SECTIONS if s[0] in self.section_keys]
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            try:
-                reader = Reader(self.rt.context)
-                for idx, (sec_key, section, x, y, ocr_roi, tabs) in enumerate(active_sections):
-                    self.check()
-                    self._drain_finished_jobs(jobs)
-                    on_home, home_frame = self._is_main_home()
-                    if not on_home or home_frame is None:
-                        raise ValueError("请在游戏中打开万象收藏首页，保持默认分组。")
-                    self._click_home_section(home_frame, section, x, y, ocr_roi)
+        reader = Reader(self.rt.context)
+        for idx, (sec_key, section, x, y, ocr_roi, tabs) in enumerate(active_sections):
+            self.check()
+            on_home, home_frame = self._is_main_home()
+            if not on_home or home_frame is None:
+                raise ValueError("请在游戏中打开万象收藏首页，保持默认分组。")
+            self._click_home_section(home_frame, section, x, y, ocr_roi)
+            norm, uniform, text, count = self.title()
+            if section not in text:
+                raise ValueError("无法进入" + section)
+            for tab, name, button in tabs:
+                if name not in text and button:
+                    vp = self.rt.viewport
+                    self.click(vp.panel_x(button), int(round(45 * vp.vertical_scale)))
                     norm, uniform, text, count = self.title()
-                    if section not in text:
-                        raise ValueError("无法进入" + section)
-                    for tab, name, button in tabs:
-                        self._drain_finished_jobs(jobs)
-                        if name not in text and button:
-                            vp = self.rt.viewport
-                            self.click(vp.panel_x(button), int(round(45 * vp.vertical_scale)))
-                            norm, uniform, text, count = self.title()
-                        if name not in text:
-                            raise ValueError("未识别到" + name)
-                        self.report(f"开始扫描 {name} · 已收集 {count}")
-                        norm, uniform, _ = self.walk(norm, uniform, name, False)
-                        norm, uniform, frames = self.walk(norm, uniform, name, True)
-                        jobs[tab] = pool.submit(
-                            self.recognize,
-                            reader,
-                            tab,
-                            frames,
-                            cancelled,
-                            count,
-                        )
-                        self.report(f"{name} · 已截取 {len(frames)} 屏，后台识别中")
-                    # Return to main encyclopedia home if another section follows
-                    if idx + 1 < len(active_sections):
-                        vp = self.rt.viewport
-                        self.click(vp.hud_x(1222), int(round(40 * vp.vertical_scale)))
-                for job in list(jobs.values()):
-                    while not job.done():
-                        self.check()
-                        self.rt.sleep(0.15)
-                    job.result()
-            finally:
-                cancelled.set()
+                if name not in text:
+                    raise ValueError("未识别到" + name)
+                self.report(f"开始扫描 {name} · 已收集 {count}")
+                norm, uniform, _ = self.walk(norm, uniform, name, False)
+                norm, uniform, frames = self.walk(norm, uniform, name, True)
+                # Cloned contexts still share the Agent IPC channel. Finish all OCR
+                # and publish this tab before requesting the next screenshot.
+                self.recognize(reader, tab, frames, count)
+                del frames
+            # Return to main encyclopedia home if another section follows
+            if idx + 1 < len(active_sections):
+                vp = self.rt.viewport
+                self.click(vp.hud_x(1222), int(round(40 * vp.vertical_scale)))
         self.check()
         self.report("扫描完成，正在匹配手册。", status="succeeded")
 
