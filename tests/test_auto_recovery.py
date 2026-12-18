@@ -520,6 +520,27 @@ class AutoRecoveryPhoneTests(TestCase):
                 self.assertFalse(auto_recovery._face_coast(runtime, lambda: False))
                 camera.assert_called_once_with(runtime.controller, 240, 0)
 
+    def test_mac_home_requires_both_hud_icons(self):
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        for path, x, y in (("ui/multiplayer_entry.png", 100, 16), ("fishing/tool_tab.png", 1190, 580)):
+            self.assertFalse(auto_recovery._mac_world_hud(frame))
+            icon = auto_recovery.load_resource_bgr(path)
+            h, w = icon.shape[:2]
+            frame[y:y+h, x:x+w] = icon
+        self.assertTrue(auto_recovery._mac_world_hud(frame))
+        runtime = self.make_runtime([[]] * 24)
+        runtime.capture.side_effect = lambda: frame
+        runtime.controller = Mock(spec=auto_recovery.MacController)
+        self.assertTrue(auto_recovery._wait_for_home_loaded(runtime))
+        self.assertGreaterEqual(runtime.capture.call_count, 3)
+
+    def test_mac_home_icons_do_not_override_return_button(self):
+        home = OCRHit("回家", (785, 64, 27, 15))
+        runtime = self.make_runtime([[], [home]] * 12)
+        runtime.controller = Mock(spec=auto_recovery.MacController)
+        with patch.object(auto_recovery, "_mac_world_hud", return_value=True), patch.object(auto_recovery, "_HOME_LOAD_TIMEOUT_S", 2):
+            self.assertFalse(auto_recovery._wait_for_home_loaded(runtime))
+
     def test_task_does_not_move_if_home_never_finishes_loading(self):
         home = OCRHit("回家", (785, 64, 27, 15))
         question = OCRHit("确认回家吗？", (585, 326, 98, 18))
@@ -559,6 +580,7 @@ class AutoRecoveryPhoneTests(TestCase):
         for enabled, code, platform, attempts in (
             (True, "", "win32", 0), (True, "12345678", "win32", 0), ("false", "ABCD1234", "win32", 0),
             (True, "ABCD1234", "linux", 0), (True, "ABCD1234", "win32", 1),
+            (True, "12345678", "darwin", 0), (True, "ABCD1234", "darwin", 1),
         ):
             runtime = self.make_runtime([])
             argv = SimpleNamespace(custom_action_param=json.dumps({"use_star_code": enabled, "star_code": code}))

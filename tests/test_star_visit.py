@@ -436,3 +436,102 @@ def test_star_visit_home_adapts_to_ultrawide_viewport():
     assert star._wait_for_arrival(rt)
     assert rt.capture.call_count == 2
     rt.press_key.assert_not_called()
+
+
+def test_macos_visit_restores_private_pasteboard_before_submit():
+    from maapetit.agent.mac.star_clipboard import AppKit, MacTextClipboard
+
+    if AppKit is None or star.TextClipboard is not MacTextClipboard:
+        pytest.skip("requires macOS PyObjC")
+    board = AppKit.NSPasteboard.pasteboardWithUniqueName()
+    try:
+        board.setString_forType_("previous", AppKit.NSPasteboardTypeString)
+        rt = Mock(stopped=False)
+        rt.capture.side_effect = [screen(), screen(8, True), screen(8, True)]
+        observed = []
+
+        def click(*args, **kwargs):
+            observed.append(board.stringForType_(AppKit.NSPasteboardTypeString))
+            return True
+
+        rt.click.side_effect = click
+        with (
+            patch.object(star, "TextClipboard", return_value=MacTextClipboard(board)),
+            patch.object(star, "_wait_for_arrival", return_value=True),
+        ):
+            assert star.visit_by_star_code(rt, "abcd1234")
+        assert observed == ["ABCD1234", "previous"]
+    finally:
+        board.releaseGlobally()
+
+
+def mac_input_runtime():
+    rt = Mock(stopped=False, controller=Mock(spec=star.MacController))
+    rt.find_text.return_value = None
+    return rt
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_mac_types_first_and_verifies_before_visit(verified):
+    rt = mac_input_runtime()
+    empty = screen()
+    full = screen(8, True)
+    rt.capture.side_effect = [empty] + [np.roll(screen(i), i % 3, axis=0) for i in range(8)] + [full] * 5 + [empty * 0]
+    cb = fake_clipboard()
+    with (
+        patch.object(star, "TextClipboard", return_value=cb),
+        patch.object(star, "_matches_target", return_value=verified) as verify,
+        patch.object(star, "_wait_for_arrival", return_value=True) as arrival,
+    ):
+        assert star.visit_by_star_code(rt, "abcd1234") is verified
+    assert verify.called
+    cb.replace.assert_not_called()
+    assert [c.args[0] for c in rt.press_key.call_args_list] == [ord(c) for c in "ABCD1234"] + ([] if verified else ["Esc"])
+    assert [c.args for c in rt.click.call_args_list] == [(505, 339)] + ([(640, 487)] if verified else [])
+    assert arrival.call_count == int(verified)
+    assert "ABCD1234" not in str(rt.log.call_args_list)
+
+
+def test_mac_partial_paste_never_appends_and_closes_known_panels():
+    rt = mac_input_runtime()
+    rt.capture.side_effect = [screen(3)] * 10 + [screen() * 0]
+    rt.find_text.return_value = Mock(score=.95)
+    with patch.object(star, "TextClipboard", return_value=fake_clipboard()):
+        assert not star.visit_by_star_code(rt, "abcd1234")
+    assert [c.args for c in rt.click.call_args_list] == [(860, 339)]
+    assert [c.args for c in rt.press_key.call_args_list] == [("Esc",), ("Esc",)]
+
+
+def test_mac_late_paste_or_lost_panel_stops_keyboard():
+    for changed in [screen(8, True), screen() * 0]:
+        rt = mac_input_runtime()
+        rt.capture.side_effect = [screen(), changed]
+        assert not star._type_empty_row(rt, "ABCD1234", ((860, 339), (640, 487)), lambda: False)
+        assert [c.args for c in rt.press_key.call_args_list] == [(ord("A"),)]
+
+
+def test_mac_cancel_during_paste_delay_sends_no_input():
+    rt = mac_input_runtime()
+    rt.capture.return_value = screen(2)
+    rt.sleep.side_effect = TaskStopped("cancel")
+    with patch.object(star, "TextClipboard", return_value=fake_clipboard()), pytest.raises(TaskStopped):
+        star.visit_by_star_code(rt, "abcd1234")
+    rt.press_key.assert_not_called()
+    rt.click.assert_not_called()
+
+
+def test_mac_zero_response_uses_paste_only_after_empty_recheck():
+    rt = mac_input_runtime()
+    rt.capture.side_effect = [screen()] * 11 + [screen(8, True)] * 2
+    with patch.object(star, "TextClipboard", return_value=fake_clipboard()), patch.object(star, "_wait_for_arrival", return_value=True):
+        assert star.visit_by_star_code(rt, "abcd1234")
+    assert [c.args for c in rt.press_key.call_args_list] == [(ord("A"),)]
+    assert [c.args for c in rt.click.call_args_list] == [(505, 339), (860, 339), (640, 487)]
+    rt.sleep.assert_any_call(.55)
+
+
+def test_mac_panel_tolerance_is_bounded():
+    original = ((861, 341), (640, 474))
+    assert star._same_panel(((861, 342), (639, 473)), original)
+    assert not star._same_panel(((861, 342), (640, 480)), original)
+    assert not star._same_panel(None, original)

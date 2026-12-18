@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from functools import lru_cache
 import re
+import sys
 import unicodedata
 
 import cv2
@@ -12,11 +13,17 @@ import numpy as np
 from maapetit.agent.daily.runtime import Runtime, RESOURCE
 from maapetit.agent.game_view import GameViewport, hud_point
 from maapetit.agent.img_types import Frame
+from maapetit.agent.mac.controller import MacController
 from maapetit.agent.ort_ctypes import create_ort_session
-from maapetit.agent.star_clipboard import ClipboardNotice, TextClipboard
+from maapetit.agent.star_clipboard import ClipboardNotice
 from maapetit.agent.task_control import active_session, task_time
 from maapetit.agent.visit_status import has_visit_skip_prompt, star_visit_rejection, visit_status_text
 from maapetit.agent.zh_text import normalize_zh_ocr
+
+if sys.platform == "darwin":
+    from maapetit.agent.mac.star_clipboard import MacTextClipboard as TextClipboard
+else:
+    from maapetit.agent.star_clipboard import TextClipboard
 
 type Point = tuple[int, int]
 
@@ -238,13 +245,97 @@ def visit_by_star_code(runtime: Runtime, star_code: str, *, expired: Callable[[]
     session = active_session()
     runtime.allow_background = False
     try:
-        return _submit_visit(runtime, star_code, expired=expired)
+        success = _submit_visit(runtime, star_code, expired=expired)
+        if not success and isinstance(runtime.controller, MacController) and not runtime.stopped and not expired():
+            _close_failed_panel(runtime, expired)
+        return success
     finally:
         runtime.allow_background = background
         if session is not None:
             # A failed caller must not attach the private panel to diagnostics.
             session.evidence.release_frame()
             session.set_allow_background(background)
+
+
+def _close_failed_panel(rt: Runtime, expired: Callable[[], bool]) -> None:
+    """Only dismiss UI we can still identify. Esc can first blur a focused field."""
+    for _ in range(3):
+        if rt.stopped or expired():
+            return
+        frame = rt.capture()
+        if panel(frame) is None:
+            entry = rt.find_text(("星空码", "星旅码"), roi=(0, 400, 490, 320), frame=frame, exact=True)
+            if entry and entry.score >= .80 and not rt.stopped and not expired():
+                rt.press_key("Esc", post_delay=.45)
+            return
+        if rt.stopped or expired() or not rt.press_key("Esc", post_delay=.45):
+            return
+
+
+type Controls = tuple[Point, Point]
+
+
+def _same_panel(found: Controls | None, initial: Controls) -> bool:
+    # Both anchors must remain within four pixels of the original normalized frame.
+    return found is not None and all(
+        abs(a - b) <= 4 for point, reference in zip(found, initial, strict=True)
+        for a, b in zip(point, reference, strict=True)
+    )
+
+
+def _type_empty_row(rt: Runtime, code: str, controls: Controls, expired: Callable[[], bool]) -> bool:
+    """Focus the first slot and confirm each prefix before sending another key."""
+    paste, visit = controls
+    first_x = visit[0] - round(135 * (paste[0] - visit[0]) / 220)
+    rt.log("星空码：输入框为空，优先使用键盘逐位输入。")
+    if rt.stopped or expired() or not rt.click(first_x, paste[1], post_delay=.22):
+        return False
+    for index, char in enumerate(code):
+        for _ in range(4):
+            if rt.stopped or expired():
+                return False
+            frame = rt.capture()
+            found = panel(frame)
+            if found is None or not _same_panel(found, controls):
+                rt.log("星空码：输入面板消失或位置变化，停止按键。")
+                return False
+            occupied = [_filled(tile) for tile in _cell_ink(frame, *found)]
+            if occupied == [True] * index + [False] * (8 - index):
+                break
+            if any(occupied[index:]):
+                rt.log("星空码：出现预期外的已填格，停止按键。")
+                return False
+            rt.sleep(.1)
+        else:
+            rt.log(f"星空码：键盘已发送 {index} 位，画面识别到 {sum(occupied)} 格。")
+            return False
+        if rt.stopped or expired() or not rt.press_key(ord(char), post_delay=.12):
+            return False
+    return True
+
+
+def _mac_keyboard(rt: Runtime, code: str, buttons: Controls, previous: list[Frame],
+                  expired: Callable[[], bool]) -> Controls | None:
+    sent = _type_empty_row(rt, code, buttons, expired)
+    if rt.stopped or expired():
+        return None
+    rt.sleep(.32)
+    for _ in range(3):
+        if rt.stopped or expired():
+            return None
+        frame = rt.capture()
+        found = panel(frame)
+        if found is None or not _same_panel(found, buttons):
+            rt.log("星空码：未确认原面板，取消拜访。")
+            return None
+        count = filled_cells(frame, *found)
+        if sent and count == 8 and _paste_ready(frame, found, previous):
+            if _matches_target(_cell_ink(frame, *found), code):
+                rt.log("星空码：键盘输入已核对，准备拜访。")
+                return found
+        rt.sleep(.15)
+    rt.log(f"星空码：键盘输入未通过核对，已填 {count}/8 格。")
+    return None
 
 
 def _submit_visit(rt: Runtime, value: str, *, expired: Callable[[], bool]) -> bool:
@@ -262,9 +353,39 @@ def _submit_visit(rt: Runtime, value: str, *, expired: Callable[[], bool]) -> bo
     paste, target = buttons
     # The game replaces the whole row when its paste button is clicked.
     previous = _cell_ink(frame, paste, target)
+    native_mac = isinstance(rt.controller, MacController)
+    if native_mac:
+        count = sum(_filled(tile) for tile in previous)
+        rt.log(f"星空码：已识别面板，已填 {count}/8 格。")
+        if count == 0:
+            typed = _mac_keyboard(rt, code, buttons, previous, expired)
+            if rt.stopped or expired():
+                return False
+            if typed is not None:
+                if not rt.click(*typed[1], post_delay=0.0):
+                    return False
+                return _wait_for_arrival(rt, expired=expired)
+            # Never append to or replace an uncertain partial keyboard entry.
+            retry = rt.capture()
+            found = panel(retry)
+            if found is None or not _same_panel(found, buttons) or filled_cells(retry, *found):
+                rt.log("星空码：未确认空输入框，取消粘贴和拜访。")
+                return False
+        rt.log("星空码：尝试游戏内粘贴。")
     try:
         clipboard = TextClipboard()
         with clipboard.borrow(code):
+            if native_mac:
+                # Allow Wine to import the pasteboard before the in-game paste click.
+                rt.sleep(.55)
+                if expired() or rt.stopped:
+                    return False
+                check = rt.capture()
+                found = panel(check)
+                if found is None or not _same_panel(found, buttons) or filled_cells(check, *found) != count:
+                    rt.log("星空码：粘贴前面板或输入内容发生变化。")
+                    return False
+                paste = found[0]
             if expired() or rt.stopped or not rt.click(*paste, post_delay=.32):
                 return False
             for attempt in range(7):
@@ -276,7 +397,10 @@ def _submit_visit(rt: Runtime, value: str, *, expired: Callable[[], bool]) -> bo
                     break
                 rt.sleep(.16)
             else:
-                rt.log("未确认粘贴成功或拜访按钮未启用。若无法核对已有星空码，请清空输入框后重试。")
+                if controls is None:
+                    rt.log("星空码：粘贴后未识别到面板。")
+                else:
+                    rt.log(f"星空码：粘贴后已填 {filled_cells(current, *controls)}/8 格，未确认可拜访。")
                 return False
             with clipboard.opened():
                 # Ownership controls restoration, not whether the game pasted the
@@ -294,10 +418,12 @@ def _submit_visit(rt: Runtime, value: str, *, expired: Callable[[], bool]) -> bo
     if expired() or rt.stopped:
         return False
     final = rt.capture()
-    if controls is None or panel(final) != controls or not _paste_ready(final, controls, previous, verify=code) or rt.stopped:
+    latest = panel(final)
+    if (controls is None or latest is None or not (_same_panel(latest, controls) if native_mac else latest == controls)
+            or not _paste_ready(final, latest, previous, verify=code) or rt.stopped):
         rt.log("拜访面板已变化，未发起拜访。")
         return False
-    if expired() or not rt.click(*controls[1], post_delay=0.0):
+    if expired() or rt.stopped or not rt.click(*latest[1], post_delay=0.0):
         return False
     return _wait_for_arrival(rt, expired=expired)
 

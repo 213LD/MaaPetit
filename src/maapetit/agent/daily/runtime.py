@@ -418,12 +418,15 @@ class Runtime:
             )
         elif hold_alt:
             binding = self.game_keys.get("cursor")
-            alt_vk = int(binding.code) if binding.kind != "mouse" else 0x12
+            from maapetit.agent.mac.controller import MacController
+            cursor_vk = int(binding.code) if binding.kind != "mouse" else 0x12
+            if isinstance(self.controller, MacController):
+                cursor_vk = self.controller.cursor_modifier(cursor_vk)
             key_down_attempted = False
             raised = False
             try:
                 key_down_attempted = True
-                self.controller.post_key_down(alt_vk).wait()
+                self.controller.post_key_down(cursor_vk).wait()
                 self.sleep(0.08)
                 succeeded = bool(self.controller.post_click(cx, cy).wait().succeeded)
                 self.sleep(0.03)
@@ -433,7 +436,7 @@ class Runtime:
             finally:
                 if key_down_attempted:
                     try:
-                        self.controller.post_key_up(alt_vk).wait()
+                        self.controller.post_key_up(cursor_vk).wait()
                     except Exception:
                         if not raised:
                             raise

@@ -390,8 +390,13 @@ class CoastalFishingCustomStopTests(unittest.TestCase):
         return result, runtime, adapter, stats_holder[0] if stats_holder else None
 
     def test_coastal_star_visit_returns_and_resumes_fishing(self) -> None:
+        for platform in ("win32", "darwin"):
+            with self.subTest(platform=platform):
+                self._check_star_recovery(platform)
+
+    def _check_star_recovery(self, platform: str) -> None:
         with (
-            patch.object(auto_recovery.sys, "platform", "win32"),
+            patch.object(auto_recovery.sys, "platform", platform),
             patch.object(auto_recovery, "visit_by_star_code", return_value=True) as visit,
             patch.object(auto_recovery, "request_recovery_planet_visit") as friends,
             patch.object(auto_recovery, "return_to_own_planet", return_value=True) as home,

@@ -17,7 +17,9 @@ from maapetit.agent.daily.runtime import FULL_ROI, OCRHit, Runtime
 from maapetit.agent.img_types import Frame
 from maapetit.agent.navigation.controller import relative_camera
 from maapetit.agent.registration import agent_action
-from maapetit.agent.star_visit import normalize_code, visit_by_star_code
+from maapetit.agent.star_visit import match, normalize_code, visit_by_star_code
+from maapetit.agent.mac.controller import MacController
+from maapetit.agent.claim_assist import load_resource_bgr
 from maapetit.agent.task_control import task_time
 from maapetit.agent.zh_text import normalize_zh_ocr
 from maapetit.agent.visit_status import (
@@ -550,25 +552,48 @@ def return_to_own_planet(runtime: Runtime, *, expired: Callable[[], bool] = _no_
     return _wait_for_home_loaded(runtime, expired=expired)
 
 
+def _mac_world_hud(frame: Frame) -> bool:
+    """Require both opposite HUD corners when the main text detector misses."""
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    if match(gray, "multiplayer_entry", (0, 0, 300, 155)) is None:
+        return False
+    template = load_resource_bgr("fishing/tool_tab.png")
+    if template is None:
+        return False
+    tab = cv2.cvtColor(template, cv2.COLOR_BGR2GRAY)
+    return any(
+        cv2.minMaxLoc(cv2.matchTemplate(
+            gray[530:660, 1120:1280], cv2.resize(tab, None, fx=1., fy=sy), cv2.TM_CCOEFF_NORMED,
+        ))[1] >= .85 for sy in (1., .90)
+    )
+
+
 def _wait_for_home_loaded(runtime: Runtime, *, expired: Callable[[], bool] = _no_deadline) -> bool:
     deadline = task_time.monotonic() + _HOME_LOAD_TIMEOUT_S
     ready_frames = 0
     ready_since: float | None = None
+    last = ""
     while not expired() and not runtime.stopped and task_time.monotonic() < deadline:
         frame = runtime.capture()
         # The old planet has a main HUD too, while a loading screen can hide
         # the Return Home label without restoring the playable HUD.
-        ready = (
-            frame is not None
-            and not runtime.stopped
-            and runtime.ui.is_main_hud(frame=frame)
-            and not runtime.stopped
-            and not _has_home_confirmation(_read_labels(runtime, _HOME_DIALOG_ROI, frame=frame))
-            and not runtime.stopped
-            and not any(label == "回家" for label, _ in _read_labels(runtime, _RETURN_HOME_ROI, frame=frame))
-        )
+        if runtime.stopped:
+            return False
+        hud = frame is not None and runtime.ui.is_main_hud(frame=frame)
+        fallback = frame is not None and not hud and isinstance(runtime.controller, MacController) and _mac_world_hud(frame)
+        reason = "主界面文字已识别" if hud else "联机和 Tab 图标已识别"
+        ready = hud or fallback
+        if not ready:
+            reason = "等待主界面文字或图标"
+        elif not runtime.stopped and _has_home_confirmation(_read_labels(runtime, _HOME_DIALOG_ROI, frame=frame)):
+            ready, reason = False, "仍有回家确认框"
+        elif not runtime.stopped and any(label == "回家" for label, _ in _read_labels(runtime, _RETURN_HOME_ROI, frame=frame)):
+            ready, reason = False, "仍有回家入口"
         if expired() or runtime.stopped:
             return False
+        if reason != last:
+            runtime.log(f"自动复位：{reason}。")
+            last = reason
         now = task_time.monotonic()
         remaining = deadline - now
         if remaining <= 0:
@@ -635,8 +660,8 @@ def parse_recovery_star_code(params: dict[str, object]) -> str | None:
         raise ValueError("使用指定星空码复位开关无效。")
     if not enabled:
         return None
-    if sys.platform != "win32":
-        raise ValueError("使用指定星空码复位仅支持 Windows。")
+    if sys.platform not in {"win32", "darwin"}:
+        raise ValueError("使用指定星空码复位仅支持 Windows 和 macOS。")
     code = normalize_code(params.get("star_code"))
     if not code:
         raise ValueError("请填写 8 位星空码（仅字母和数字，至少一个字母）。")

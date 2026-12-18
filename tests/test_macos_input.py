@@ -33,6 +33,41 @@ class TestMacInput(TestCase):
         self.controller = MacController(self.inner)
         self.input = MacForegroundInput(self.controller, lambda: False)
 
+    def test_cursor_click_uses_command_then_releases_it(self):
+        from maapetit.agent.daily.runtime import Runtime
+        from maapetit.agent.game_keys import GameKeys
+
+        self.controller.frame_size = (1280, 720)
+        rt = Runtime.__new__(Runtime)
+        rt.controller = self.controller
+        rt.allow_background = False
+        rt.game_keys = GameKeys()
+        events = mock.Mock()
+        with (
+            mock.patch.object(rt, "_foreground_guard"),
+            mock.patch.object(rt, "sleep"),
+            mock.patch.object(pointer, "key", events.key),
+            mock.patch.object(pointer, "move", return_value=True),
+            mock.patch.object(pointer, "button", events.button),
+        ):
+            for click in (rt.click, self.input.click_window_pos):
+                events.reset_mock()
+                self.assertTrue(click(120, 32, hold_alt=True))
+                self.assertEqual(events.mock_calls, [
+                    mock.call.key(55, True), mock.call.button(0, True),
+                    mock.call.button(0, False), mock.call.key(55, False),
+                ])
+            events.reset_mock()
+            rt.sleep.side_effect = TaskStopped("cancel")
+            with self.assertRaises(TaskStopped):
+                rt.click(120, 32, hold_alt=True)
+            self.assertEqual(events.mock_calls, [mock.call.key(55, True), mock.call.key(55, False)])
+            self.assertFalse(self.controller.held)
+            self.assertEqual(self.controller.cursor_modifier(0x11), 0x11)
+            self.controller.post_key_down(0x12)
+            self.controller.post_key_up(0x12)
+            events.key.assert_called_with(58, False)
+
     def test_repeated_scene_press_release_never_moves_cursor(self):
         with mock.patch.object(pointer, "button", return_value=True) as send, mock.patch.object(pointer, "move") as move:
             for _ in range(2):

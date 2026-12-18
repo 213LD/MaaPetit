@@ -80,6 +80,12 @@ class MacController:
         return (rect[0]+max(0, min(width-1, x))*rect[2]/width,
                 rect[1]+max(0, min(height-1, y))*rect[3]/height)
 
+    @staticmethod
+    def cursor_modifier(vk: int) -> int:
+        # MacGacha exposes the pointer with Command. Keep ordinary Alt/Option
+        # presses and explicit non-default bindings unchanged.
+        return 0x5B if vk == 0x12 else vk
+
     def post_key_down(self, key):
         ok = self.ready() and pointer.key(keys.require_cgkeycode(key), True)
         if ok:
