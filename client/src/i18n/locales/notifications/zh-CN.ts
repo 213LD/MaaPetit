@@ -216,6 +216,7 @@ export default {
       stopped: "运行停止",
       startFailed: "定时启动失败",
       fishingProgress: "钓鱼进度",
+      fishingNoCatch: '钓鱼 5 分钟无渔获',
       radiantCatch: "焕彩渔获",
       shopping: "购物提醒",
       vegetablePrice: "菜价提醒",

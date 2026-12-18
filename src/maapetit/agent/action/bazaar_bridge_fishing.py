@@ -119,6 +119,7 @@ from maapetit.agent.protocols import (
     RuntimeProtocol,
 )
 from maapetit.agent.registration import agent_action
+from maapetit.agent.client_events import FishingCatchWatch
 from maapetit.agent.task_control import active_clock, task_time
 
 
@@ -928,8 +929,10 @@ class BazaarBridgeFishingAction(CustomAction):
         stats_tracker: FishingSessionTracker,
         network_guard: NetworkReconnectGuard,
         eat_metrics: EatMetrics | None = None,
+        catch_watch: FishingCatchWatch | None = None,
     ) -> SpotOutcome:
         """Clear all reachable near-half canal fish at the current bridge corner spot."""
+        now_active = active_clock()
         counters = _SpotCounters()
         skip_zones: list[tuple[float, float, float]] = []
         consecutive_misses = 0
@@ -999,6 +1002,9 @@ class BazaarBridgeFishingAction(CustomAction):
                 return counters.stop(stamina.stop_reason)
             counters.add_eats(stamina.eats_added)
             stats["eats"] += stamina.eats_added
+
+            if catch_watch is not None and not runtime.stopped:
+                catch_watch.patrol(now_active())
 
             if avoid_competition:
                 other_hit = self._confirm_other_player_cast(
@@ -1264,6 +1270,8 @@ class BazaarBridgeFishingAction(CustomAction):
                     extra_meta=bazaar_extra_meta,
                 )
                 counters.add_catch()
+                if catch_watch is not None:
+                    catch_watch.caught(now_active())
                 stats["catches"] += 1
                 if record_harvest and loop_outcome.name:
                     harvest_counts[loop_outcome.name] += 1
@@ -1551,14 +1559,17 @@ class BazaarBridgeFishingAction(CustomAction):
         network_guard = NetworkReconnectGuard.from_context(context, params=params)
         harvest_counts: Counter[str] = Counter()
         spot_stats: Counter[str] = Counter()
+        task_id = getattr(getattr(argv, "task_detail", None), "task_id", None)
+        now_active = active_clock()
+        catch_watch = FishingCatchWatch(task_id, now_active())
         stats_tracker = FishingSessionTracker(
             "bazaar_bridge",
             record_harvest=record_harvest,
             meta={
                 "avoid_competition": avoid_competition,
-                "maa_task_id": getattr(getattr(argv, "task_detail", None), "task_id", None),
+                "maa_task_id": task_id,
             },
-            clock=active_clock(),
+            clock=now_active,
         )
 
         def _summary(ending: str) -> str:
@@ -1725,6 +1736,7 @@ class BazaarBridgeFishingAction(CustomAction):
                         avoid_competition=avoid_competition,
                         harvest_counts=harvest_counts,
                         stats=spot_stats,
+                        catch_watch=catch_watch,
                         eat_metrics=eat_metrics,
                         stats_tracker=stats_tracker,
                         network_guard=network_guard,

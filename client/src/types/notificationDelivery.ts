@@ -16,7 +16,7 @@ export interface ChannelDeliveryResult {
 }
 
 export type HistorySource = 'completed' | 'failed' | 'stopped' | 'startFailed'
-  | 'fishingProgress' | 'radiantCatch' | 'shopping' | 'vegetablePrice' | 'test';
+  | 'fishingProgress' | 'fishingNoCatch' | 'radiantCatch' | 'shopping' | 'vegetablePrice' | 'test';
 
 type Evidence = Omit<ChannelDeliveryResult, 'id' | 'type' | 'success' | 'error'>;
 

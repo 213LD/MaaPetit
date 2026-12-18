@@ -1,4 +1,6 @@
 {
+  "option.SharedFishing_NoCatchNotify.label": "5분간 어획이 없으면 알림",
+  "option.SharedFishing_NoCatchNotify.description": "자동 알림과 채널 설정이 필요합니다. 실행 중 한 번만 알립니다. 일시 정지 시간은 제외하며 잡으면 다시 측정합니다. 연못의 5분 정지가 우선입니다.",
   "interface.welcome": "**MaaPetit**에 오신 것을 환영합니다! 《쁘띠플래닛(Petit Planet)》 자동화 도우미입니다(MaaFramework 기반).\n\n> **무료·오픈소스 사기 주의 안내**: MaaPetit은 **100% 무료 오픈소스**이며 개발자가 중고 거래·쇼핑몰 등에서 판매하거나 유료 인증키를 발급하지 않습니다. **유료로 구매**하셨다면 **즉시 환불을 요청하고 판매자를 신고**해 주세요!\n> 참고: MirrorChyan은 선택 사항인 외부 고속 다운로드 미러일 뿐 소프트웨어 본체는 완전 무료입니다.\n\n- **공식 저장소**: https://github.com/architect9331/MaaPetit\n- **공식 QQ 그룹**: 1131051992 / 1139251633 / 1129074063 / 1140330401",
   "option.RecipeExplore_Reserve.label": "재료별 최소 보유량",
   "option.RecipeExplore_Reserve.description": "재료 이름 및 품질별로 남겨 둘 수량(0–999). 수량 인식이 불명확하면 건너뜁니다.",

@@ -216,6 +216,7 @@ export default {
       stopped: "실행 중지",
       startFailed: "예약 실행 실패",
       fishingProgress: "낚시 진행",
+      fishingNoCatch: '5분간 어획 없음',
       radiantCatch: "빛나는 어획",
       shopping: "쇼핑 알림",
       vegetablePrice: "채소 가격 알림",

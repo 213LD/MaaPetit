@@ -238,6 +238,7 @@ mod tests {
 }
 
 mod automatic_targets;
+mod no_catch;
 mod delivery;
 mod delivery_history;
 pub use delivery_history::{notification_delivery_history, test_notification, DeliveryHistorySnapshot};

@@ -154,6 +154,22 @@ impl Reservation {
         &self.id
     }
 
+    fn owns_task(&self, id: i64) -> impl Fn() -> bool + Send + 'static {
+        let state = Arc::downgrade(&self.state);
+        let instance = self.instance.clone();
+        let run = self.id.clone();
+        let stop = self.stop.clone();
+        move || {
+            let Some(state) = state.upgrade() else { return false };
+            !stop.requested() && state.instances.lock().is_ok_and(|instances| {
+                instances.get(&instance).is_some_and(|runtime| {
+                    runtime.active_run.as_ref().is_some_and(|active| active.id == run)
+                        && runtime.task_run_state.pending_task_ids.contains(&id)
+                })
+            })
+        }
+    }
+
     fn finished_ids(&self, tasker: &maapetit_hdr::BoundTasker) -> Option<Box<[i64]>> {
         let instances = self
             .state
@@ -358,6 +374,48 @@ impl TaskGroup {
     pub fn ids(&self) -> &[i64] {
         &self.jobs.ids
     }
+    /// Recheck the live reservation, including tasks appended after submission.
+    pub fn next_no_catch(
+        &mut self,
+    ) -> Option<(crate::NoCatch, crate::FishingScene, impl Fn() -> bool + Send + 'static)> {
+        let events = &mut self.jobs.timeouts;
+        if !events.has_changed().ok()? {
+            return None;
+        }
+        let event = (*events.borrow_and_update())?;
+        if !event.active {
+            return None;
+        }
+        let latest = events.clone();
+        let owned = self.reservation.owns_task(event.task);
+        let tasker = self.jobs.tasker.clone();
+        let live_scene = move || {
+            if !owned() {
+                return None;
+            }
+            let detail = tasker.get_task_detail(event.task).ok()??;
+            let scene = crate::FishingScene::running(&detail)?;
+            if !owned()
+                || !matches!(latest.has_changed(), Ok(false))
+                || *latest.borrow() != Some(event)
+            {
+                return None;
+            }
+            Some(scene)
+        };
+        let scene = live_scene()?;
+        Some((event, scene, move || live_scene() == Some(scene)))
+    }
+
+    pub fn selected_task_key(&self, task: i64) -> Option<String> {
+        let instances = self.reservation.state.instances.lock().ok()?;
+        let runtime = instances.get(&self.reservation.instance)?;
+        if runtime.active_run.as_ref()?.id != self.reservation.id {
+            return None;
+        }
+        runtime.task_run_state.mappings.get(&task).cloned()
+    }
+
     /// Resolve a selected task against this reservation and native task status.
     pub fn running_task_id(&self, selected: &str) -> Option<i64> {
         let ids: Vec<_> = {
@@ -441,6 +499,27 @@ impl TaskGroup {
 #[cfg(test)]
 mod update_activity_tests {
     use super::*;
+
+    #[test]
+    fn appended_task_belongs_only_to_its_live_reservation() {
+        let state = Arc::new(MaaState::default());
+        let events = crate::EventBus::new(8);
+        let run = crate::ActiveRun {
+            id: "run".into(),
+            trigger: crate::RunTrigger::Manual,
+            started_at: 42,
+            policy: None,
+        };
+        let permit = Reservation::acquire(&state, "i", run, &events).unwrap();
+        let current = permit.owns_task(7);
+        assert!(!current());
+        let mut instances = state.instances.lock().unwrap();
+        instances.get_mut("i").unwrap().task_run_state.register(7, None);
+        drop(instances);
+        assert!(current());
+        drop(permit);
+        assert!(!current());
+    }
 
     #[test]
     fn accepted_submission_survives_late_cleanup_before_receiver_polls() {

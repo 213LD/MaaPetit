@@ -3167,7 +3167,7 @@ class CoastalFishingAction(CustomAction):
                 return False
 
         stop_ctrl = FishingStopController(stop_policy)
-        stop_ctrl.start()
+        stop_ctrl.start(getattr(getattr(argv, "task_detail", None), "task_id", None))
 
         if pier_shuttle_test:
             bypass_label = "2D 绿线贴边绕行" if unified_pier_contour else "经典 3-DOF 内陆绕行"
@@ -4074,6 +4074,8 @@ class CoastalFishingAction(CustomAction):
                 raw_fishes: list[FishShadow] = []
                 castable: list[FishShadow] = []
                 if stats_tracker is not None:
+                    if not runtime.stopped:
+                        stop_ctrl.patrol()
                     raw_fishes = (
                         detect_fish_shadows(
                             frame,

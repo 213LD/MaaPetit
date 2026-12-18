@@ -1,4 +1,6 @@
 {
+  "option.SharedFishing_NoCatchNotify.label": "5分間釣果がない場合に通知",
+  "option.SharedFishing_NoCatchNotify.description": "自動通知とチャンネルの設定が必要です。実行中に一度だけ通知します。一時停止を除き、釣果があれば再計測します。池の5分停止を優先します。",
   "interface.welcome": "**MaaPetit** へようこそ！『プチプラネット（星布谷地）』向けの自動化アシスタントです（MaaFramework ベース）。\n\n> **完全無料・オープンソースのお知らせ**：MaaPetit は**完全無料のオープンソース**であり、公式がフリマサイトや通販などで販売したり、有料の認証キーを発行したりすることは一切ありません。**有料で購入**された場合は、**直ちに返金を申請し販売元を通報**してください！\n> 注：MirrorChyan は任意で利用できるサードパーティ高速ダウンロードミラーであり、ソフト本体は完全無料です。\n\n- **公式リポジトリ**：https://github.com/architect9331/MaaPetit\n- **公式 QQ グループ**：1131051992 / 1139251633 / 1129074063 / 1140330401",
   "option.RecipeExplore_Reserve.label": "食材ごとの確保数",
   "option.RecipeExplore_Reserve.description": "食材名・品質ごとに残す個数（0–999）。在庫数が読み取れない場合はスキップします。",

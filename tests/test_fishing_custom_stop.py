@@ -370,6 +370,7 @@ class CoastalFishingCustomStopTests(unittest.TestCase):
             patch.object(nav_ctrl, "relative_camera", lambda *a, **kw: None),
             patch.object(cf_mod, "task_time", fake_task_time),
             patch.object(fishing_stop, "task_time", fake_task_time),
+            patch.object(fishing_stop, "active_clock", return_value=clock.monotonic),
             patch.object(
                 cf_mod,
                 "pitch_to_top_down",
@@ -672,6 +673,89 @@ class CoastalFishingCustomStopTests(unittest.TestCase):
                 self.assertEqual(stats.finished_kwargs["stop_reason"], "已达到 2 分钟")
                 self.assertFalse(any("异常停止" in msg for msg in runtime.logs))
 
+    def test_coastal_five_minute_alert_only_during_live_patrol(self) -> None:
+        for params, outcomes, recovered, seconds, expected in (
+            ({"auto_recover": False}, ["miss"], False, 301, []),
+            ({"auto_recover": True}, ["miss"], False, 301, []),
+            ({"auto_recover": True, "max_catches": 1}, ["miss", "caught"], True, 301, [True, False]),
+            ({"custom_stop": True, "custom_max_duration_minutes": 5}, ["miss"], False, 301, []),
+            ({"no_catch_stop_minutes": 0, "max_catches": 1}, ["miss", "caught"], False, 100, []),
+            ({"no_catch_stop_minutes": 8, "max_catches": 1}, ["miss", "caught"], False, 301, [True, False]),
+            ({"no_catch_stop_minutes": 0, "max_catches": 2},
+             ["miss", "miss", "caught", "miss", "caught"], False, 301, [True, False, True, False]),
+        ):
+            with self.subTest(params=params), patch("maapetit.agent.client_events._write_event_line") as emit:
+                def visit(*args, **kwargs):
+                    emit.assert_not_called()
+                    return recovered
+
+                with patch.object(cf_mod, "recover_position", side_effect=visit):
+                    self._run_coastal(params, clock=_FakeClock(), outcomes=outcomes,
+                                      per_outcome_active_s=seconds, pause_after_outcome={1: 600})
+                self.assertEqual(
+                    [call.args[0] for call in emit.call_args_list],
+                    ["__MAAPETIT_FISHING_NO_CATCH_V2__" + json.dumps(
+                        {"task": 101, "cycle": i // 2 + 1, "active": active}
+                    ) for i, active in enumerate(expected)],
+                )
+
+    def test_stop_and_alert_share_a_single_patrol_timestamp(self) -> None:
+        policy = fishing_stop.parse_fishing_stop_policy({}, mode="coastal")
+        ticks = iter([0.0, 299.999, 300.0])
+        controller = fishing_stop.FishingStopController(policy, now_fn=lambda: next(ticks))
+        controller.start(101)
+        with patch("maapetit.agent.client_events._write_event_line") as emit:
+            controller.patrol()
+            controller.patrol()
+            emit.assert_not_called()
+
+    def test_pond_alert_does_not_wait_on_a_confirmed_catch(self) -> None:
+        policy = fishing_stop.parse_fishing_stop_policy({"no_catch_stop_minutes": 0}, mode="inland_lake")
+        clock = _FakeClock()
+        with (
+            patch.object(fishing_stop, "active_clock", return_value=clock.monotonic),
+            patch.object(fishing_stop.task_time, "monotonic", side_effect=[0.0]) as blocking,
+        ):
+            controller = fishing_stop.FishingStopController(policy)
+            controller.start(32)
+            controller.patrol()
+            controller.note_catch()
+            blocking.assert_called_once_with()
+
+    def test_pond_watch_follows_catches_and_respects_deadlines(self) -> None:
+        for minutes in (0, 5, 10):
+            clock = _FakeClock()
+            policy = fishing_stop.parse_fishing_stop_policy({"no_catch_stop_minutes": minutes}, mode="inland_lake")
+            controller = fishing_stop.FishingStopController(policy, now_fn=clock.monotonic)
+            controller.start(32)
+            with self.subTest(minutes=minutes), patch("maapetit.agent.client_events._write_event_line") as emit:
+                clock.advance_active(300)
+                controller.patrol()
+                if minutes == 5:
+                    emit.assert_not_called()
+                    continue
+                controller.note_catch()
+                clock.advance_paused(600)
+                controller.patrol()
+                clock.advance_active(300)
+                controller.patrol()
+                self.assertEqual(
+                    [json.loads(call.args[0].removeprefix("__MAAPETIT_FISHING_NO_CATCH_V2__"))
+                     for call in emit.call_args_list],
+                    [{"task": 32, "cycle": n, "active": active}
+                     for n, active in [(1, True), (1, False), (2, True)]],
+                )
+
+    def test_coastal_alert_boundary_and_missing_task(self) -> None:
+        with patch("maapetit.agent.client_events._write_event_line") as emit:
+            fishing_stop.FishingCatchWatch(None, 0).patrol(300)
+            watch = fishing_stop.FishingCatchWatch(101, 10)
+            watch.patrol(309.99)
+            emit.assert_not_called()
+            for _ in range(10):
+                watch.patrol(310)
+            emit.assert_called_once()
+
     def test_no_catch_recovery_restarts_timer_at_shore_and_preserves_catches(self) -> None:
         clock = _FakeClock()
 
@@ -880,6 +964,28 @@ class CoastalFishingCustomStopTests(unittest.TestCase):
 
 
 class FishingCustomStopSchemaAndMcpTests(unittest.TestCase):
+    def test_no_catch_alert_is_opt_in_for_each_fishing_task(self):
+        manifest = json.loads((ROOT / "tasks/Fishing.json").read_text(encoding="utf-8"))
+        key = "SharedFishing_NoCatchNotify"
+        option = manifest["option"][key]
+        self.assertTrue(option["advanced"])
+        tasks = {task["name"]: task.get("option", []) for task in manifest["task"]}
+        for name, interval in (
+            ("fishing_coastal", "CoastalFishing_IntervalNotify"),
+            ("fishing_inland_lake", "InlandLakeFishing_IntervalNotify"),
+        ):
+            self.assertEqual(tasks[name].index(key), tasks[name].index(interval) + 1)
+        self.assertEqual(option["type"], "switch")
+        self.assertEqual(option["default_case"], "No")
+        self.assertEqual(
+            {name for name, options in tasks.items() if key in options},
+            {"fishing_coastal", "fishing_inland_lake", "fishing_bazaar_bridge"},
+        )
+        for path in (ROOT / "resource/i18n").glob("*.json"):
+            labels = json.loads(path.read_text(encoding="utf-8"))
+            for field in ("label", "description"):
+                self.assertTrue(labels[option[field].removeprefix("$")], path.name)
+
     def test_only_pond_and_coastal_expose_custom_stop_options(self) -> None:
         data = json.loads((ROOT / "tasks/Fishing.json").read_text(encoding="utf-8"))
         tasks = {t["name"]: t for t in data["task"]}

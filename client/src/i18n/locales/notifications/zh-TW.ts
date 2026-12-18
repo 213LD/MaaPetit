@@ -216,6 +216,7 @@ export default {
       stopped: "執行停止",
       startFailed: "排程啟動失敗",
       fishingProgress: "釣魚進度",
+      fishingNoCatch: '釣魚 5 分鐘無漁獲',
       radiantCatch: "煥彩魚獲",
       shopping: "購物提醒",
       vegetablePrice: "菜價提醒",

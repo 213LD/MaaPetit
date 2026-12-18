@@ -216,6 +216,7 @@ export default {
       stopped: 'Đã dừng',
       startFailed: 'Không thể bắt đầu theo lịch',
       fishingProgress: 'Tiến độ câu cá',
+      fishingNoCatch: 'Không câu được cá trong 5 phút',
       radiantCatch: 'Cá rực rỡ',
       shopping: 'Nhắc mua hàng',
       vegetablePrice: 'Nhắc giá rau',

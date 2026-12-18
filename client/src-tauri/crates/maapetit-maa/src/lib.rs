@@ -1,6 +1,8 @@
 //! MaaFramework runtime, agents, callbacks and task lifecycle.
 
 mod agent;
+mod no_catch;
+pub use no_catch::{FishingScene, NoCatch};
 mod commands;
 mod events;
 mod stop;

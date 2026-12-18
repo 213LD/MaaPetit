@@ -800,8 +800,11 @@ class FishingSharedTests(unittest.TestCase):
         net_guard = SimpleNamespace(check_and_recover=lambda *_a, **_kw: net_ok)
         action = bf_mod.BazaarBridgeFishingAction()
 
+        watch = bf_mod.FishingCatchWatch(53, 0.0)
+
         def _finish_and_stop(*_a, **_kw):
             rt.stopped = True
+            blocking.side_effect = AssertionError("a confirmed catch must not wait on task control")
             return fs.CastCaught(
                 name="月光鱼",
                 rarity="gold",
@@ -820,6 +823,9 @@ class FishingSharedTests(unittest.TestCase):
             ),
             patch.object(bf_mod, "submit_aim_samples"),
             patch.object(action, "_finish_cast_and_reel", side_effect=_finish_and_stop),
+            patch("maapetit.agent.client_events._write_event_line") as emit,
+            patch.object(bf_mod, "active_clock", return_value=lambda: 301.0),
+            patch.object(bf_mod.task_time, "monotonic", return_value=301.0) as blocking,
         ):
             spot_res = action._fish_current_spot(
                 rt, ad, SimpleNamespace(reticle_ready=False),
@@ -830,9 +836,14 @@ class FishingSharedTests(unittest.TestCase):
                 side="north", spot_label="北岸西角", max_catches=5, catches=0, casts=0,
                 bite_timeout=10.0, reel_timeout=10.0, auto_eat=False, record_harvest=True,
                 avoid_competition=False, harvest_counts=harvest_counts, stats=stats,
-                stats_tracker=stats_tracker, network_guard=net_guard,
+                stats_tracker=stats_tracker, network_guard=net_guard, catch_watch=watch,
             )
 
+        self.assertEqual(
+            [json.loads(call.args[0].removeprefix("__MAAPETIT_FISHING_NO_CATCH_V2__"))
+             for call in emit.call_args_list],
+            [{"task": 53, "cycle": 1, "active": active} for active in (True, False)],
+        )
         self.assertEqual(spot_res, bf_mod.SpotStopped(catches=1, casts=1, eats=0))
         self.assertEqual(dict(harvest_counts), {"月光鱼": 1})
         stats_tracker.note_new_catch.assert_called_once_with()

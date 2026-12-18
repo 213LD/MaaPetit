@@ -216,6 +216,7 @@ export default {
       stopped: "実行停止",
       startFailed: "スケジュール起動失敗",
       fishingProgress: "釣りの進捗",
+      fishingNoCatch: '5分間釣果なし',
       radiantCatch: "輝く魚",
       shopping: "買い物リマインダー",
       vegetablePrice: "野菜価格通知",

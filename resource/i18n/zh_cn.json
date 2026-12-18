@@ -1,4 +1,6 @@
 {
+  "option.SharedFishing_NoCatchNotify.label": "连续 5 分钟无渔获时提醒",
+  "option.SharedFishing_NoCatchNotify.description": "需开启自动通知并配置渠道。仅在任务仍运行时提醒一次，暂停不计时，钓到鱼后重新计时。鱼塘若设为 5 分钟无渔获停机，优先停机。",
   "interface.welcome": "欢迎使用 **MaaPetit**！本工具用于《星布谷地》（Petit Planet）自动化，基于 MaaFramework 构建。\n\n> **免费开源防骗声明**：MaaPetit **完全免费开源**，官方从未在闲鱼、淘宝等任何平台售卖，也不存在付费卡密或激活码。如果你是**付费购买**获得的本软件，请**立即申请退款并举报商家**！\n> 注：Mirror酱 仅为可选第三方高速下载通道，软件本体完全免费。\n\n- **官方仓库**：https://github.com/architect9331/MaaPetit\n- **官方 QQ 群**：1131051992 / 1139251633 / 1129074063 / 1140330401",
   "option.RecipeExplore_Reserve.label": "每组食材保留量",
   "option.RecipeExplore_Reserve.description": "按食材名称和品质分别保留，范围 0–999。库存读不清时跳过。",

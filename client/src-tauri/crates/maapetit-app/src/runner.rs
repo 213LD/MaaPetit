@@ -216,6 +216,7 @@ impl Runner {
             log::info!("Started {id} with {} tasks", group.ids().len());
             let mut timer = None;
             let mut sending = tokio::task::JoinSet::new();
+            let mut timeouts = super::no_catch::Episodes::default();
             let mut stopping = None;
             let mut retry = tokio::time::Instant::now();
             let mut detached = false;
@@ -240,6 +241,7 @@ impl Runner {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
                 }
+                timeouts.poll(group, &self.config, run.id(), id);
                 if let Some((mode, start, task)) = self.fishing_interval(id, &mut timer, group) {
                     while sending.try_join_next().is_some() {}
                     if sending.is_empty() {

@@ -1,4 +1,6 @@
 {
+  "option.SharedFishing_NoCatchNotify.label": "Alert after 5 minutes without a catch",
+  "option.SharedFishing_NoCatchNotify.description": "Requires automatic notifications and a channel. Alerts once while running. Pauses do not count. A catch resets the timer. The 5-minute pond stop takes priority.",
   "interface.welcome": "Welcome to **MaaPetit**! An automation assistant for Petit Planet, powered by MaaFramework.\n\n> **Free & Open-Source Notice**: MaaPetit is **100% free and open-source** and is never sold by the authors on any marketplace or via paid activation keys. If you paid for this software, please **request a refund immediately and report the seller**!\n> Note: MirrorChyan is only an optional third-party high-speed download mirror; MaaPetit itself is completely free.\n\n- **Official Repository**: https://github.com/architect9331/MaaPetit\n- **Official QQ Groups**: 1131051992 / 1139251633 / 1129074063 / 1140330401",
   "option.RecipeExplore_Reserve.label": "Reserve per stack",
   "option.RecipeExplore_Reserve.description": "Keep 0–999 of each ingredient per quality. Skip unreadable stacks.",

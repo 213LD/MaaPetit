@@ -20,6 +20,34 @@ def _write_event_line(line: str) -> None:
         pass
 
 
+class FishingCatchWatch:
+    """One alert per five-minute dry spell, independent of patrol stop policy."""
+
+    def __init__(self, task: int | None, started: float) -> None:
+        self._task = task
+        self._since = started
+        self._cycle = 1
+        self._alerted = False
+
+    def patrol(self, now: float) -> None:
+        if not self._alerted and now - self._since >= 300:
+            self._alerted = True
+            self._emit(True)
+
+    def caught(self, now: float) -> None:
+        self._since = now
+        if self._alerted:
+            self._emit(False)
+            self._cycle += 1
+            self._alerted = False
+
+    def _emit(self, active: bool) -> None:
+        if type(self._task) is not int or self._task <= 0:
+            return
+        data = {"task": self._task, "cycle": self._cycle, "active": active}
+        _write_event_line("__MAAPETIT_FISHING_NO_CATCH_V2__" + json.dumps(data))
+
+
 def emit_client_event(kind: str, data: dict[str, Any]) -> None:
     envelope = {
         "v": 1,

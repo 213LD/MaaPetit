@@ -1,4 +1,6 @@
 {
+  "option.SharedFishing_NoCatchNotify.label": "Thông báo sau 5 phút không câu được cá",
+  "option.SharedFishing_NoCatchNotify.description": "Cần bật thông báo tự động và thiết lập kênh. Chỉ báo một lần khi đang chạy. Không tính lúc tạm dừng. Tính lại khi câu được cá. Ưu tiên dừng sau 5 phút ở ao.",
   "interface.welcome": "Chào mừng đến với **MaaPetit**! Trợ lý tự động hóa cho Petit Planet, xây dựng trên MaaFramework.\n\n> **Thông báo miễn phí & mã nguồn mở**: MaaPetit **hoàn toàn miễn phí và mã nguồn mở**, các tác giả không bao giờ bán phần mềm trên bất kỳ sàn thương mại nào hay qua mã kích hoạt trả phí. Nếu bạn đã trả tiền cho phần mềm này, hãy **yêu cầu hoàn tiền ngay và tố cáo người bán**!\n> Lưu ý: MirrorChyan chỉ là kênh tải xuống tốc độ cao tùy chọn của bên thứ ba; bản thân MaaPetit hoàn toàn miễn phí.\n\n- **Kho mã nguồn chính thức**: https://github.com/architect9331/MaaPetit\n- **Nhóm QQ chính thức**: 1131051992 / 1139251633 / 1129074063 / 1140330401",
   "option.RecipeExplore_Reserve.label": "Giữ lại mỗi chồng",
   "option.RecipeExplore_Reserve.description": "Giữ lại 0–999 mỗi loại nguyên liệu theo từng phẩm chất. Bỏ qua các chồng không đọc được.",

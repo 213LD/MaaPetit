@@ -3088,7 +3088,7 @@ def run_inland_lake_fishing(
             },
         )
 
-        stop_ctrl.start()
+        stop_ctrl.start(maa_task_id)
         tracker.try_detect_account(runtime, frame=start_frame)
         end_mode_zh = "终点自动掉头往返" if route_end_mode == "turnaround" else "到达白线终点停止"
         quality_zh = {
@@ -3189,6 +3189,8 @@ def run_inland_lake_fishing(
                     patrol.restore_pitch_quick(runtime, adapter)
                     continue
 
+            if not runtime.stopped:
+                stop_ctrl.patrol()
             seg_res = _segment_frame(frame)
             water_mask = seg_res.water_mask if (seg_res is not None and seg_res.water_px >= 2000) else None
             can_scan_fish = now_t >= skip_fish_until

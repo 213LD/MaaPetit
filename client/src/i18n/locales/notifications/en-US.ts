@@ -216,6 +216,7 @@ export default {
       stopped: "Run stopped",
       startFailed: "Scheduled start failed",
       fishingProgress: "Fishing progress",
+      fishingNoCatch: 'No catch for 5 minutes',
       radiantCatch: "Radiant catch",
       shopping: "Shopping reminder",
       vegetablePrice: "Vegetable price reminder",

@@ -4,7 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Literal
 
-from maapetit.agent.task_control import task_time
+from maapetit.agent.client_events import FishingCatchWatch
+from maapetit.agent.task_control import active_clock, task_time
 
 
 def _parse_non_negative_int(raw: object, default: int = 0) -> int:
@@ -104,12 +105,15 @@ class FishingStopController:
     ) -> None:
         self.policy = policy
         self._now_fn = now_fn or task_time.monotonic
+        self._active_now = now_fn or active_clock()
         self._started_at: float | None = None
         self._no_catch_since: float | None = None
+        self._watch: FishingCatchWatch | None = None
 
-    def start(self) -> float:
+    def start(self, task_id: int | None = None) -> float:
         """Anchor active execution start time. Call only after param/template validation."""
         self._started_at = self._no_catch_since = float(self._now_fn())
+        self._watch = FishingCatchWatch(task_id, self._started_at) if task_id else None
         return self._started_at
 
     def elapsed_seconds(self) -> float:
@@ -118,8 +122,17 @@ class FishingStopController:
             return 0.0
         return max(0.0, float(self._now_fn()) - self._started_at)
 
+    def patrol(self) -> None:
+        if self._watch is None:
+            return
+        now = self._active_now()
+        if self.timed_stop(now=now) is None:
+            self._watch.patrol(now)
+
     def note_catch(self) -> None:
         self.restart_no_catch_timer()
+        if self._watch is not None:
+            self._watch.caught(self._active_now())
 
     def restart_no_catch_timer(self) -> None:
         """Start a new window after a confirmed catch or successful timeout recovery."""
@@ -129,7 +142,7 @@ class FishingStopController:
     def no_catch_reason_label(self) -> str:
         return f"连续 {self.policy.no_catch_stop_minutes} 分钟未有鱼获"
 
-    def timed_stop(self) -> Literal["duration_reached", "no_catch_reached"] | None:
+    def timed_stop(self, *, now: float | None = None) -> Literal["duration_reached", "no_catch_reached"] | None:
         if self._started_at is None:
             return None
         duration_s = self.policy.max_duration_seconds
@@ -137,7 +150,7 @@ class FishingStopController:
         duration_deadline = self._started_at + duration_s if duration_s else float("inf")
         no_catch_deadline = self._no_catch_since + no_catch_s if self._no_catch_since is not None and no_catch_s else float("inf")
         deadline = min(duration_deadline, no_catch_deadline)
-        if deadline == float("inf") or self._now_fn() < deadline:
+        if deadline == float("inf") or (self._now_fn() if now is None else now) < deadline:
             return None
         return "duration_reached" if duration_deadline <= no_catch_deadline else "no_catch_reached"
 
