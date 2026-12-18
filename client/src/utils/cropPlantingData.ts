@@ -42,6 +42,7 @@ export interface CropDef {
 export interface MutantColorTagInfo {
   tag: MutantColorTag;
   enLabel: string;
+  viLabel: string;
   bg: string;
   fg: string;
   flowers: string[];
@@ -1950,6 +1951,7 @@ export const MUTANT_COLOR_TAGS: readonly MutantColorTagInfo[] = [
   {
     "tag": "变异红",
     "enLabel": "Mutant Red",
+    "viLabel": "Đột biến Đỏ",
     "bg": "#dc4545",
     "fg": "#ffffff",
     "flowers": [
@@ -2020,6 +2022,7 @@ export const MUTANT_COLOR_TAGS: readonly MutantColorTagInfo[] = [
   {
     "tag": "变异黄",
     "enLabel": "Mutant Yellow",
+    "viLabel": "Đột biến Vàng",
     "bg": "#f5c842",
     "fg": "#3d2d06",
     "flowers": [
@@ -2088,6 +2091,7 @@ export const MUTANT_COLOR_TAGS: readonly MutantColorTagInfo[] = [
   {
     "tag": "变异绿",
     "enLabel": "Mutant Green",
+    "viLabel": "Đột biến Xanh lá",
     "bg": "#46a662",
     "fg": "#ffffff",
     "flowers": [
@@ -2132,6 +2136,7 @@ export const MUTANT_COLOR_TAGS: readonly MutantColorTagInfo[] = [
   {
     "tag": "变异青",
     "enLabel": "Mutant Teal",
+    "viLabel": "Đột biến Xanh ngọc",
     "bg": "#2faea0",
     "fg": "#ffffff",
     "flowers": [
@@ -2174,6 +2179,7 @@ export const MUTANT_COLOR_TAGS: readonly MutantColorTagInfo[] = [
   {
     "tag": "变异蓝",
     "enLabel": "Mutant Blue",
+    "viLabel": "Đột biến Xanh lam",
     "bg": "#3d82e3",
     "fg": "#ffffff",
     "flowers": [
@@ -2227,6 +2233,7 @@ export const MUTANT_COLOR_TAGS: readonly MutantColorTagInfo[] = [
   {
     "tag": "变异紫",
     "enLabel": "Mutant Purple",
+    "viLabel": "Đột biến Tím",
     "bg": "#8854cc",
     "fg": "#ffffff",
     "flowers": [
@@ -2299,8 +2306,10 @@ export interface PlantingLevelDef {
   level: number;
   requirements: string[];
   enRequirements: string[];
+  viRequirements: string[];
   unlocks: string[];
   enUnlocks: string[];
+  viUnlocks: string[];
   maxFertilizerBags: number;
 }
 
@@ -2310,96 +2319,120 @@ export const PLANTING_LEVELS: readonly PlantingLevelDef[] = [
     level: 1,
     requirements: ['露卡树升至 2 级'],
     enRequirements: ['Upgrade Luca Tree to Lv.2'],
+    viRequirements: ['Nâng Cây Luca lên cấp 2'],
     unlocks: ['解锁奇异 / 丰硕果苗', '解锁水稻、辣椒种子', '单次堆肥上限 15→20 袋'],
     enUnlocks: ['Unlock Alien & Giant crops', 'Unlock Rice & Chili seeds', 'Compost cap 15→20 bags'],
+    viUnlocks: ['Mở khóa cây Kỳ Dị / Tươi Tốt', 'Mở khóa hạt Lúa Nước, Ớt', 'Giới hạn ủ phân 15→20 bao'],
     maxFertilizerBags: 15,
   },
   {
     level: 2,
     requirements: ['累计收获作物 20 株'],
     enRequirements: ['Harvest 20 crops'],
+    viRequirements: ['Thu hoạch tích lũy 20 cây trồng'],
     unlocks: ['解锁肥料桶 & 硕果累累肥', '解锁小麦、番茄种子', '单次堆肥上限 20→25 袋'],
     enUnlocks: ['Unlock Fertilizer Bin & Prolific Fertilizer', 'Unlock Wheat & Tomato seeds', 'Compost cap 20→25 bags'],
+    viUnlocks: ['Mở khóa Thùng ủ phân & Phân Năng Suất', 'Mở khóa hạt Lúa Mì, Cà Chua', 'Giới hạn ủ phân 20→25 bao'],
     maxFertilizerBags: 20,
   },
   {
     level: 3,
     requirements: ['累计收获作物 40 株'],
     enRequirements: ['Harvest 40 crops'],
+    viRequirements: ['Thu hoạch tích lũy 40 cây trồng'],
     unlocks: ['解锁精品提质肥', '解锁土豆、胡萝卜、菠萝种子', '单次堆肥上限 25→30 袋'],
     enUnlocks: ['Unlock Superior Fertilizer', 'Unlock Potato, Carrot & Pineapple seeds', 'Compost cap 25→30 bags'],
+    viUnlocks: ['Mở khóa Phân Thượng Hạng', 'Mở khóa hạt Khoai Tây, Cà Rốt, Dứa', 'Giới hạn ủ phân 25→30 bao'],
     maxFertilizerBags: 25,
   },
   {
     level: 4,
     requirements: ['累计收获作物 40 株', '收获奇异作物 2 株'],
     enRequirements: ['Harvest 40 crops', 'Harvest 2 Alien crops'],
+    viRequirements: ['Thu hoạch 40 cây trồng', 'Thu hoạch 2 cây Kỳ Dị'],
     unlocks: ['解锁甜瓜、玉米种子', '单次堆肥上限 30→35 袋'],
     enUnlocks: ['Unlock Melon & Corn seeds', 'Compost cap 30→35 bags'],
+    viUnlocks: ['Mở khóa hạt Dưa Lưới, Ngô', 'Giới hạn ủ phân 30→35 bao'],
     maxFertilizerBags: 30,
   },
   {
     level: 5,
     requirements: ['累计收获作物 40 株', '收获丰硕作物 2 株'],
     enRequirements: ['Harvest 40 crops', 'Harvest 2 Giant crops'],
+    viRequirements: ['Thu hoạch 40 cây trồng', 'Thu hoạch 2 cây Tươi Tốt'],
     unlocks: ['解锁速生促根肥', '解锁卷心菜、茄子种子', '单次堆肥上限 35→40 袋'],
     enUnlocks: ['Unlock Fast-Grow Fertilizer', 'Unlock Cabbage & Eggplant seeds', 'Compost cap 35→40 bags'],
+    viUnlocks: ['Mở khóa Phân Mau Lớn', 'Mở khóa hạt Bắp Cải, Cà Tím', 'Giới hạn ủ phân 35→40 bao'],
     maxFertilizerBags: 35,
   },
   {
     level: 6,
     requirements: ['累计收获作物 60 株'],
     enRequirements: ['Harvest 60 crops'],
+    viRequirements: ['Thu hoạch tích lũy 60 cây trồng'],
     unlocks: ['解锁梦幻果王（2×2 丰硕+奇异）', '解锁黄瓜、草莓种子', '单次堆肥上限 40→45 袋'],
     enUnlocks: ['Unlock Dream King crops (2×2 Giant + Alien)', 'Unlock Cucumber & Strawberry seeds', 'Compost cap 40→45 bags'],
+    viUnlocks: ['Mở khóa Vua Mộng Ảo (2×2 Tươi Tốt + Kỳ Dị)', 'Mở khóa hạt Dưa Chuột, Dâu Tây', 'Giới hạn ủ phân 40→45 bao'],
     maxFertilizerBags: 40,
   },
   {
     level: 7,
     requirements: ['累计收获作物 180 株'],
     enRequirements: ['Harvest 180 crops'],
+    viRequirements: ['Thu hoạch tích lũy 180 cây trồng'],
     unlocks: ['单次堆肥上限 45→50 袋'],
     enUnlocks: ['Compost cap 45→50 bags'],
+    viUnlocks: ['Giới hạn ủ phân 45→50 bao'],
     maxFertilizerBags: 45,
   },
   {
     level: 8,
     requirements: ['累计收获作物 180 株', '收获奇异作物 5 株'],
     enRequirements: ['Harvest 180 crops', 'Harvest 5 Alien crops'],
+    viRequirements: ['Thu hoạch 180 cây trồng', 'Thu hoạch 5 cây Kỳ Dị'],
     unlocks: ['单次堆肥上限 50→55 袋'],
     enUnlocks: ['Compost cap 50→55 bags'],
+    viUnlocks: ['Giới hạn ủ phân 50→55 bao'],
     maxFertilizerBags: 50,
   },
   {
     level: 9,
     requirements: ['累计收获作物 250 株', '累计施肥 80 次'],
     enRequirements: ['Harvest 250 crops', 'Fertilize 80 times'],
+    viRequirements: ['Thu hoạch 250 cây trồng', 'Bón phân 80 lần'],
     unlocks: ['单次堆肥上限 55→60 袋'],
     enUnlocks: ['Compost cap 55→60 bags'],
+    viUnlocks: ['Giới hạn ủ phân 55→60 bao'],
     maxFertilizerBags: 55,
   },
   {
     level: 10,
     requirements: ['累计收获作物 300 株', '累计施肥 100 次'],
     enRequirements: ['Harvest 300 crops', 'Fertilize 100 times'],
+    viRequirements: ['Thu hoạch 300 cây trồng', 'Bón phân 100 lần'],
     unlocks: ['单次堆肥上限 60→65 袋'],
     enUnlocks: ['Compost cap 60→65 bags'],
+    viUnlocks: ['Giới hạn ủ phân 60→65 bao'],
     maxFertilizerBags: 60,
   },
   {
     level: 11,
     requirements: ['收获奇异作物 10 株', '收获丰硕作物 10 株'],
     enRequirements: ['Harvest 10 Alien crops', 'Harvest 10 Giant crops'],
+    viRequirements: ['Thu hoạch 10 cây Kỳ Dị', 'Thu hoạch 10 cây Tươi Tốt'],
     unlocks: ['单次堆肥上限 65→70 袋'],
     enUnlocks: ['Compost cap 65→70 bags'],
+    viUnlocks: ['Giới hạn ủ phân 65→70 bao'],
     maxFertilizerBags: 65,
   },
   {
     level: 12,
     requirements: ['累计收获作物 350 株', '收获金色/果王作物 1 株'],
     enRequirements: ['Harvest 350 crops', 'Harvest 1 Gold / King crop'],
+    viRequirements: ['Thu hoạch 350 cây trồng', 'Thu hoạch 1 cây Vàng / Quả Vua'],
     unlocks: ['解锁 68 种焕彩果王（含 17 种稀有材质）', '称号：田下老农', '单次堆肥上限 70→75 袋'],
     enUnlocks: ['Unlock all 68 Radiant King crops (incl. 17 Material variants)', 'Title: Master Farmer', 'Compost cap 70→75 bags'],
+    viUnlocks: ['Mở khóa 68 Vua Rực Rỡ (gồm 17 chất liệu hiếm)', 'Danh hiệu: Lão Nông Kinh Nghiệm', 'Giới hạn ủ phân 70→75 bao'],
     maxFertilizerBags: 75,
   },
 ];

@@ -279,3 +279,20 @@ export const VI_DETAIL_NOTES: Record<string, string> = {
   '见于 1.0 正式版配置；单条解锁条件尚未确认。':
     'Có trong cấu hình bản chính thức 1.0; điều kiện mở khóa của từng công thức chưa được xác nhận.',
 };
+
+/** Fallback Vietnamese names for cookable materials not listed in viNames.json. */
+export const VI_MATERIAL_FALLBACK_NAMES: Readonly<Record<string, string>> = {
+  苹果: 'Táo',
+  李子: 'Mận',
+  牛油果: 'Bơ',
+  芒果: 'Xoài',
+  仙人掌果: 'Quả Xương Rồng',
+  竹笋: 'Măng Tre',
+  香菇: 'Nấm Hương',
+  金针菇: 'Nấm Kim Châm',
+  平菇: 'Nấm Sò',
+  杏鲍菇: 'Nấm Đùi Gà',
+  肉: 'Thịt',
+  蛋: 'Trứng',
+  奶: 'Sữa',
+};

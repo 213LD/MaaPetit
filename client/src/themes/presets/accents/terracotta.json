@@ -1,6 +1,6 @@
 {
   "name": "terracotta",
-  "label": {"zh-CN": "飞件暖橙", "zh-TW": "飛件暖橙", "en-US": "Mailbox Coral"},
+  "label": {"zh-CN": "飞件暖橙", "zh-TW": "飛件暖橙", "en-US": "Mailbox Coral", "ja-JP": "メールボックスコーラル", "ko-KR": "우편함 코랄", "vi-VN": "Cam San Hô"},
   "default": "#d15832",
   "hover": "#b34725",
   "secondary": "#e09f3e",

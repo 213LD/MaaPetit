@@ -1,6 +1,6 @@
 {
   "name": "violet",
-  "label": {"zh-CN": "紫藤梦境", "zh-TW": "紫藤夢境", "en-US": "Wisteria Violet"},
+  "label": {"zh-CN": "紫藤梦境", "zh-TW": "紫藤夢境", "en-US": "Wisteria Violet", "ja-JP": "ウィステリアバイオレット", "ko-KR": "등꽃 바이올렛", "vi-VN": "Tím Tử Đằng"},
   "default": "#7352c8",
   "hover": "#5e3fb0",
   "secondary": "#e084b4",

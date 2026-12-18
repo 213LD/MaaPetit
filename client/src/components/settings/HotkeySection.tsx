@@ -146,20 +146,20 @@ export function HotkeySection() {
     {
       field: 'startTasks',
       label: t('settings.hotkeysStartTasks'),
-      desc: '点击右侧按键框后直接按下目标按键或组合键完成录制',
+      desc: t('settings.hotkeyStartDesc'),
       value: hotkeys.startTasks || DEFAULT_HOTKEYS.startTasks,
     },
     {
       field: 'stopTasks',
       label: t('settings.hotkeysStopTasks'),
-      desc: '立即停止当前正在运行的自动流任务（不应与开始任务快捷键相同）',
+      desc: t('settings.hotkeyStopDesc'),
       value: hotkeys.stopTasks || DEFAULT_HOTKEYS.stopTasks,
     },
     {
       field: 'toggleDialogue',
       label: t('residentAssist.hotkeyToggleLabel'),
       desc: mouseKeysSupported
-        ? '支持键盘按键、组合键以及鼠标侧键 1 / 侧键 2 / 中键'
+        ? t('settings.hotkeyToggleDesc')
         : t(
             'settings.hotkeysMouseKeysUnsupported',
             '当前系统只支持键盘按键与组合键；鼠标侧键与中键仅 Windows 可用',
@@ -189,7 +189,7 @@ export function HotkeySection() {
                   </div>
                   <div className="mp-set-row-right">
                     {isRecording && (
-                      <span className="text-xs text-text-muted">按 Esc 取消</span>
+                      <span className="text-xs text-text-muted">{t('settings.pressEscCancel')}</span>
                     )}
                     <KeycapButton
                       recordId={field}

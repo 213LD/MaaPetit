@@ -28,7 +28,7 @@ export function PreflightDialog({
           <span>{t('preflight.title')}</span>
         </span>
       }
-      description="点击「开始运行」前检测到以下配置或环境待确认项"
+      description={t('preflight.dialogDesc')}
       footer={
         <>
           <button type="button" onClick={onCancel} className="mp-btn mp-btn-sm">

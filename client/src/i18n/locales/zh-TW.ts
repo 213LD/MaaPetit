@@ -718,6 +718,9 @@ export default {
 },
   // 通用
   common: {
+    retry: "重試",
+    more: "更多",
+    backToTasks: "返回任務列表",
     workbenchSaveFailed: '收藏進度儲存失敗。本次變更可能在關閉用戶端後遺失。',
     confirm: '確定',
     cancel: '取消',
@@ -782,6 +785,10 @@ export default {
 
   // 設定
   settings: {
+    hotkeyStartDesc: "點擊右側按鍵框後直接按下目標按鍵或組合鍵完成錄製",
+    hotkeyStopDesc: "立即停止目前正在執行的自動流任務（不應與開始任務快捷鍵相同）",
+    hotkeyToggleDesc: "支援鍵盤按鍵、組合鍵以及滑鼠側鍵 1 / 側鍵 2 / 中鍵",
+    pressEscCancel: "按 Esc 取消",
     title: '設定',
     autoSaveHint: '所有變更自動儲存',
     appearance: '外觀',
@@ -1094,6 +1101,21 @@ export default {
 
   // 任務项
   taskItem: {
+    crownCompleted: "已完成",
+    crownClaimable: "待領獎",
+    crownPending: "將挑戰",
+    crownDisabled: "未勾選",
+    crownSummary: "本期 {{stars}}/{{total}} 星 · {{status}}",
+    accountStateFailed: "帳號狀態讀取失敗：{{error}}",
+    accountStateFailedShort: "狀態讀取失敗",
+    accountSkipHint: "保留勾選，目前週期自動跳過；下個週期自動恢復。",
+    accountRecheckHint: "執行前會再次讀取帳號狀態。",
+    readonlyWhileRunning: "執行期間參數唯讀，停止後可修改",
+    currentStep: "目前環節",
+    queueProgress: "佇列進度",
+    queueProgressValue: "第 {{current}} / {{total}} 項",
+    elapsedDuration: "已執行時長",
+    noExtraParams: "{{name}} · 無額外參數",
     usageGuide: '使用說明',
     options: '設定選項',
     noOptions: '無可設定選項',
@@ -1242,6 +1264,14 @@ export default {
 
   // 預設設定
   preset: {
+    fromPreset: "從內建預設新建",
+    taskItemCount: "{{count}} 項",
+    importToCreate: "匯入設定新建",
+    presetHint: "新建後可隨時增刪任務與修改參數",
+    emptyFlowsTitle: "還沒有自動流",
+    emptyFlowsDesc: "新建一個空白自動流自由編排任務，或從下方內建預設一鍵開始",
+    resizeQueueHint: "拖曳調整佇列寬度，雙擊復位",
+    closeMultipleFlowsConfirm: "確定要關閉選取的 {{count}} 個自動流嗎？關閉後可在「最近關閉」中恢復。",
     title: '選擇預設方案',
     hint: '一鍵套用預定義的任務設定，快速開始',
     emptyTitle: '目前實例還沒有任務',
@@ -1368,6 +1398,7 @@ export default {
     skipped: '已略過',
   },
   logs: {
+    resizeHeightHint: "拖曳調整日誌高度，雙擊復位",
     title: '執行日誌',
     clear: '清空',
     autoscroll: '自動捲動',
@@ -1458,6 +1489,12 @@ export default {
 
   // 除錯
   debug: {
+    appVersion: "{{name}} 版本",
+    runtimeEnv: "執行環境",
+    cwdLabel: "目前工作目錄",
+    exeDirLabel: "程式所在目錄",
+    webview2DirLabel: "WebView2 目錄",
+    cleanupHint: "清理孤立舊安裝包與暫存快取，不影響設定、工作台進度與登入狀態",
     logRetention: '日誌檔案保留時間',
     logRetentionHint: '每日空閒時自動檢查，同時預設啟用容量上限保護以防止日誌或除錯截圖佔滿磁碟',
     keepAllLogs: '保留全部',
@@ -1743,12 +1780,17 @@ export default {
 
   // 欢迎彈窗
   welcome: {
+    fromSettingsHint: "來自設定 · 關於「檢視歡迎資訊」",
     dismiss: '我知道了',
     viewAgain: '查看歡迎資訊',
   },
 
   // 新用戶引導
   onboarding: {
+    sidebarTitle: "自動流入口",
+    sidebarMessage: "左側邊欄頂部為「自動流」主工作台，下方分組收納規劃、圖鑑、聚合站、常駐輔助與統計等獨立頁面。",
+    startTitle: "開始執行任務",
+    startMessage: "設定好任務與定時策略後，點擊右上角「開始任務」即可按佇列順序自動執行；執行期間底部日誌抽屜會自動展開。",
     title: '連接裝置',
     message: '在右側「連接設定」面板中選擇裝置並載入資源，完成後即可開始執行任務。',
     desktopMessage: '點擊右上角「連接設定」選擇遊戲視窗並載入資源包，底部狀態列也可隨時查看或切換連接。',
@@ -1948,6 +1990,24 @@ export default {
 
   // 定時執行
   schedule: {
+    weekdaysMonToFri: "週一至週五",
+    addPolicyBtn: "新增策略",
+    clickPolicyHint: "點擊策略彈出編輯視窗",
+    editPolicyTitle: "編輯定時策略",
+    addPolicyTitle: "新增定時策略",
+    dialogDesc: "作用於目前實例「{{name}}」· 錯過或失敗紀錄自動寫入執行日誌",
+    deletePolicyBtn: "刪除策略",
+    savePolicyBtn: "儲存策略",
+    enablePolicy: "啟用策略",
+    multiTimesHint: "支援多時間點 ({{tz}})",
+    currentSummary: "目前摘要",
+    shortWeekday0: "日",
+    shortWeekday1: "一",
+    shortWeekday2: "二",
+    shortWeekday3: "三",
+    shortWeekday4: "四",
+    shortWeekday5: "五",
+    shortWeekday6: "六",
     title: '定時執行',
     button: '定時',
     addPolicy: '新增定時策略',
@@ -1990,6 +2050,10 @@ export default {
 
   // 右鍵選單
   contextMenu: {
+    renameInstance: "重新命名",
+    duplicateInstance: "複製自動流",
+    rename: "重新命名",
+    doubleClick: "雙擊",
     // Tab 右鍵選單
     newTab: '新增標籤頁',
     duplicateTab: '複製標籤頁',
@@ -2053,6 +2117,7 @@ export default {
 
   // 權限提示
   permission: {
+    dialogDesc: "所選控制器需系統管理員權限以擷圖及傳送鍵鼠輸入",
     title: '需要管理員權限',
     message: '目前控制器需要管理員權限才能正常操作目標視窗。請以管理員身分重啟應用程式。',
     hint: '重啟後將自動恢復目前設定。',
@@ -2069,6 +2134,9 @@ export default {
 
   // VC++ 執行库
   vcredist: {
+    missingBadge: "缺少執行階段元件",
+    downloadingFile: "正在下載 {{filename}}",
+    downloadBlockedHint: "若下載受阻，可點擊下方按鈕手動重試或前往微軟官方頁面取得。",
     title: '缺少執行庫或版本過舊',
     description: 'MaaFramework 需要最新版本的 Microsoft Visual C++ 執行庫才能正常工作。',
     downloading: '正在下載執行库...',
@@ -2414,6 +2482,7 @@ export default {
 
   // 啟動前環境檢查
   preflight: {
+    dialogDesc: "點擊「開始執行」前偵測到以下設定或環境待確認項目",
     title: '開始前請確認',
     onceHint: '這項只提醒一次，點「繼續執行」後不再出現。',
     fixFirst: '先去處理',
@@ -2730,6 +2799,14 @@ export default {
 
   // 農作物與堆肥規劃工作台
   cropWorkbench: {
+    durationZero: "0 分鐘",
+    durationHoursMinutes: "{{h}} 小時 {{m}} 分鐘",
+    durationHours: "{{h}} 小時",
+    durationMinutes: "{{m}} 分鐘",
+    rankNormal: "普通",
+    rankGood: "良",
+    rankPurple: "特優(紫)",
+    rankGold: "特等(金)",
     recommendationSafetyNote: '單次堆肥最多投入 50 個材料；推薦配方額外預留分數餘量，下拉門檻與估算仍沿用現有分檔規則，請以遊戲實際產出為準。',
     inputCountBadge: '已放 {{count}} / {{max}} 個',
     inputLimitReached: '已達單次堆肥上限（最多 {{max}} 個材料）',
@@ -2841,6 +2918,13 @@ export default {
 
   // 料理食譜工作台
   cookingWorkbench: {
+    customSlotTitle: "槽位選材（即時計算成本與性價比）",
+    resetDishCustom: "恢復預設",
+    customOnlyFilter: "僅看已自訂 ({{count}})",
+    resetAllCustom: "重設全部自訂 ({{count}})",
+    resetAllCustomTitle: "重設全部自訂槽位",
+    resetAllCustomMessage: "確定要清除全部 {{count}} 道料理的自訂選材嗎？清除後將恢復預設最低價口徑（包含目前篩選範圍外的料理）。",
+    confirmReset: "確認重設",
     pantryExactOnly: "僅看明確指定該食材",
     customizedBadge: "已自訂",
     ingredientCost: "材料價 {{price}} 碎錢",
@@ -2940,6 +3024,7 @@ export default {
   },
   redesign: {
     nav: {
+      blankInstance: "新建空白自動流",
       instances: '實例',
       planning: '規劃',
       communityAndTools: '社群與工具',
@@ -3129,6 +3214,8 @@ export default {
   },
 
   minimap: {
+    renderError: "小地圖算繪異常",
+    retryRender: "重試算繪",
     toggleTitle: '小地圖',
     open: '開啟懸浮小地圖（防截圖穿透）',
     close: '隱藏懸浮小地圖（背景定位照常執行）',
@@ -3813,6 +3900,75 @@ export default {
         monthLine: '本月 金 {{gold}} · 紫 {{purple}} · 煥彩 {{radiant}}',
       },
     },
+  },
+  framework: {
+    downloadFullPackage: "下載完整套件",
+    loaded: "框架載入成功",
+  },
+  confirm: {
+    closeTabTitle: "關閉自動流",
+  },
+  fishingOverlay: {
+    headerHint: "單擊標題列展開／收合，按住拖曳位置",
+    title: "釣魚日報",
+    unitFish: "條",
+    perHourShort: "/時",
+    tierGoldShort: "金",
+    tierPurpleShort: "紫",
+    tierNormalShort: "白",
+    radiantShort: "煥彩",
+    statusLive: "掛機中",
+    statusPreview: "預覽中",
+    statusConnected: "已連線",
+    lockTooltipLocked: "已鎖定全視窗穿透（按住 Alt 懸停標題列可解鎖）",
+    lockTooltipSmart: "智慧穿透中（主體穿透，點擊鎖定全視窗穿透）",
+    expandTooltip: "展開詳情",
+    collapseTooltip: "收合為精簡條",
+    kpiCatches: "實際總上魚",
+    sessionsCount: "{{n}} 場",
+    kpiCasts: "收竿次數",
+    unitCast: "次",
+    avgPerSession: "場均 {{n}} 次",
+    kpiEfficiency: "{{mode}}效率",
+    unitPerHour: "條/時",
+    kpiCatchRate: "上魚率",
+    escapedTimeouts: "跑魚 {{escaped}} · 逾時 {{timeouts}}",
+    kpiRevenue: "預估收益",
+    currency: "碎錢",
+    avgPerFish: "平均 {{n}}/條",
+    pendingStats: "待統計",
+    actualBadge: "實際",
+    prevHourLabel: "上一小時 {{range}}",
+    noRecord: "暫無紀錄",
+    prevHourMeta: "{{catches}} 條 · 有效 {{mins}} 分 · 折算 1 小時",
+    prevHourEmpty: "上一小時無漁獲紀錄",
+    estimateBadge: "預估",
+    curHourLabel: "本小時 {{range}}",
+    curHourMeta: "{{catches}} 條 · 已約 {{mins}} 分 · 按本小時樣本",
+    curHourEmpty: "本小時尚未上魚",
+    hourlyTitle: "6 點後 每小時實際 · 條數 · 條/時",
+    hourlySince: "{{hour}} 起 · ",
+    hourlyHours: "{{n}} 小時",
+    rarityLabel: "稀有度",
+    goldLabel: "金",
+    purpleLabel: "紫",
+    radiantLabel: "煥彩",
+    normalLabel: "普通",
+    todaySpecies: "今日魚種 {{species}} 種 · {{catches}} 條",
+    revenueFormula: "收益 = 圖鑑最高售價 × 0.8 估算",
+    emptyToday: "今日暫無上魚紀錄，開始釣魚後將自動即時重新整理",
+    moreSpeciesHint: "其餘 {{n}} 種請在主介面漁獲統計檢視",
+    latestBadge: "最新",
+    castNo: "· 第 {{n}} 竿",
+    lockedAltHint: "已鎖定穿透（Alt 解鎖）",
+    sinceSixAm: "06:00 起",
+    minUnit: "{{n}} 分",
+    secUnit: "{{n}} 秒",
+    modeCoastal: "海岸",
+    modeBazaar: "街市",
+    modeInland: "魚塘",
+    modeSpot: "定點",
+    modeAssist: "常駐",
   },
   integrity: {
     badge: {

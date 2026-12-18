@@ -22,7 +22,7 @@ import MinimapOverlay from './windows/MinimapOverlay';
 import { DebugOverlayApp } from './components/DebugOverlayApp';
 import { installAutoTruncateTitle } from './utils/autoTruncateTitle';
 import { installTabBarWheelScroll } from './utils/tabBarWheelScroll';
-import './i18n';
+import i18n from './i18n';
 import { useTranslation } from 'react-i18next';
 import './index.css';
 import './maapetit.css';
@@ -75,7 +75,7 @@ class MinimapErrorBoundary extends React.Component<
     if (this.state.error) {
       return (
         <div className="w-screen h-screen flex flex-col items-center justify-center gap-2 bg-slate-950/90 text-slate-100 p-4 text-xs rounded-xl border border-red-500/40">
-          <div className="font-semibold text-red-300">小地图渲染异常</div>
+          <div className="font-semibold text-red-300">{i18n.t('minimap.renderError')}</div>
           <div className="text-slate-300 text-center break-all max-w-full">
             {this.state.error.message}
           </div>
@@ -84,7 +84,7 @@ class MinimapErrorBoundary extends React.Component<
             onClick={() => this.setState({ error: null })}
             className="px-3 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white"
           >
-            重试渲染
+            {i18n.t('minimap.retryRender')}
           </button>
         </div>
       );

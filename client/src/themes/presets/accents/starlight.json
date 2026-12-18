@@ -1,6 +1,6 @@
 {
   "name": "starlight",
-  "label": {"zh-CN": "络米星金", "zh-TW": "絡米星金", "en-US": "Lemi Starlight"},
+  "label": {"zh-CN": "络米星金", "zh-TW": "絡米星金", "en-US": "Lemi Starlight", "ja-JP": "ルーミスターライト", "ko-KR": "루미 스타라이트", "vi-VN": "Ánh Sao Loomi"},
   "default": "#b57816",
   "hover": "#966210",
   "secondary": "#d97736",

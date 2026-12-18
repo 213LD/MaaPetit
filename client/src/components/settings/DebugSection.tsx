@@ -294,26 +294,26 @@ export function DebugSection() {
         <div className="grid grid-cols-1 sm:grid-cols-2 text-xs">
           <div className="px-4 py-2 border-b sm:border-r border-border flex items-center justify-between gap-3 min-w-0">
             <span className="text-text-muted shrink-0">
-              {projectInterface?.name || 'MaaPetit'} 版本
+              {t('debug.appVersion', { name: projectInterface?.name || 'MaaPetit' })}
             </span>
             <span className="font-mono text-text-primary truncate">{version}</span>
           </div>
           <div className="px-4 py-2 border-b border-border flex items-center justify-between gap-3 min-w-0">
-            <span className="text-text-muted shrink-0">maafw 版本</span>
+            <span className="text-text-muted shrink-0">{t('debug.maafwVersion')}</span>
             <span className="font-mono text-text-primary truncate">{maafwVersion || '—'}</span>
           </div>
           <div className="px-4 py-2 border-b sm:border-r border-border flex items-center justify-between gap-3 min-w-0">
-            <span className="text-text-muted shrink-0">MXU 版本</span>
+            <span className="text-text-muted shrink-0">{t('debug.mxuVersion')}</span>
             <span className="font-mono text-text-primary truncate">{mxuVersion || '—'}</span>
           </div>
           <div className="px-4 py-2 border-b border-border flex items-center justify-between gap-3 min-w-0">
-            <span className="text-text-muted shrink-0">Tauri 版本</span>
+            <span className="text-text-muted shrink-0">{t('debug.tauriVersion')}</span>
             <span className="font-mono text-text-primary truncate">
               {systemInfo?.tauriVersion || '—'}
             </span>
           </div>
           <div className="px-4 py-2 border-b sm:border-r border-border flex items-center justify-between gap-3 min-w-0">
-            <span className="text-text-muted shrink-0">运行环境</span>
+            <span className="text-text-muted shrink-0">{t('debug.runtimeEnv')}</span>
             <span className="text-text-primary truncate">
               {tauriRuntime ? t('debug.envTauri') : t('debug.envBrowser')}
             </span>
@@ -329,19 +329,19 @@ export function DebugSection() {
           {tauriRuntime && (
             <>
               <div className="px-4 py-2 border-b sm:border-r border-border flex items-center justify-between gap-3 min-w-0">
-                <span className="text-text-muted shrink-0">当前工作目录</span>
+                <span className="text-text-muted shrink-0">{t('debug.cwdLabel')}</span>
                 <span className="font-mono text-text-primary truncate" title={cwd || ''}>
                   {cwd || '—'}
                 </span>
               </div>
               <div className="px-4 py-2 border-b border-border flex items-center justify-between gap-3 min-w-0">
-                <span className="text-text-muted shrink-0">程序所在目录</span>
+                <span className="text-text-muted shrink-0">{t('debug.exeDirLabel')}</span>
                 <span className="font-mono text-text-primary truncate" title={exeDir || ''}>
                   {exeDir || '—'}
                 </span>
               </div>
               <div className="px-4 py-2 sm:col-span-2 flex items-center justify-between gap-3 min-w-0">
-                <span className="text-text-muted shrink-0">WebView2 目录</span>
+                <span className="text-text-muted shrink-0">{t('debug.webview2DirLabel')}</span>
                 <span className="font-mono text-text-primary truncate">
                   {webview2Dir
                     ? webview2Dir.system
@@ -428,7 +428,7 @@ export function DebugSection() {
                       content={
                         storageUsage?.webviewCleanupScheduled
                           ? t('debug.storageCacheScheduled')
-                          : '清理孤立旧安装包与临时缓存，不影响配置、工作台进度和登录状态'
+                          : t('debug.cleanupHint')
                       }
                     />
                   </div>

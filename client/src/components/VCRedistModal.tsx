@@ -204,7 +204,7 @@ export function VCRedistModal({ show, onClose }: VCRedistModalProps) {
       className="fixed inset-x-0 bottom-0 top-[var(--mp-titlebar-height,0px)] z-50 flex items-center justify-center bg-bg-panel p-6 sm:p-10"
     >
       <div className="w-full max-w-[480px] flex flex-col gap-4">
-        <span className="text-xs font-semibold text-error">缺少运行库</span>
+        <span className="text-xs font-semibold text-error">{t('vcredist.missingBadge')}</span>
         <h1 className="text-2xl font-semibold leading-8 text-text-primary">
           {t('vcredist.title', '缺少运行库或版本过旧')}
         </h1>
@@ -222,7 +222,7 @@ export function VCRedistModal({ show, onClose }: VCRedistModalProps) {
               <span className="inline-flex items-center gap-1.5">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-accent shrink-0" />
                 <span>
-                  正在下载 {filename}
+                  {t('vcredist.downloadingFile', { filename })}
                   {downloadProgress
                     ? ` · ${formatSize(downloadProgress.downloaded_size)} / ${formatSize(downloadProgress.total_size)} (${formatSpeed(downloadProgress.speed)})`
                     : ''}
@@ -237,7 +237,7 @@ export function VCRedistModal({ show, onClose }: VCRedistModalProps) {
               />
             </div>
             <p className="text-xs text-text-muted">
-              若下载受阻，可点击下方按钮手动重试或前往微软官方页面获取。
+              {t('vcredist.downloadBlockedHint')}
             </p>
           </div>
         )}
@@ -267,7 +267,7 @@ export function VCRedistModal({ show, onClose }: VCRedistModalProps) {
             </div>
             {error && <p className="text-xs text-text-muted break-all">{error}</p>}
             <p className="text-xs text-text-muted">
-              若下载受阻，可点击下方按钮手动重试或前往微软官方页面获取。
+              {t('vcredist.downloadBlockedHint')}
             </p>
           </div>
         )}

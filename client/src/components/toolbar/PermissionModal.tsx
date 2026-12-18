@@ -32,7 +32,7 @@ export function PermissionModal({
           <span>{t('permission.title')}</span>
         </span>
       }
-      description="所选控制器需管理员权限以截图及发送键鼠输入"
+      description={t('permission.dialogDesc')}
       footer={
         <>
           <button

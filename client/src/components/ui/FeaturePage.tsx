@@ -1,4 +1,5 @@
 import { useRef, type ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
 import { ArrowLeft } from 'lucide-react';
 import clsx from 'clsx';
 import { SelectionIndicator } from './SelectionIndicator';
@@ -13,9 +14,10 @@ export function FeaturePage({ icon: Icon, title, onBack, actions, children }: {
   actions?: ReactNode;
   children: ReactNode;
 }) {
+  const { t } = useTranslation();
   return <div className="flex min-h-0 flex-1 flex-col bg-bg-primary text-text-primary">
     <div className="flex items-center gap-3 border-b border-border bg-bg-secondary px-5 py-2.5">
-      <button onClick={onBack} title="返回任务列表" aria-label="返回任务列表" className="rounded-lg p-2 hover:bg-bg-hover"><ArrowLeft className="h-4 w-4" /></button>
+      <button onClick={onBack} title={t('common.backToTasks')} aria-label={t('common.backToTasks')} className="rounded-lg p-2 hover:bg-bg-hover"><ArrowLeft className="h-4 w-4" /></button>
       <Icon className="h-5 w-5 text-accent-secondary" />
       <h1 className="mr-auto text-lg font-semibold">{title}</h1>
       {actions}

@@ -33,18 +33,37 @@ const APPLIANCE_ICON_MAP: Partial<Record<CookingApplianceId, string>> = {
   juicer: GAME_ICONS.applianceJuicer,
 };
 
-const SPECIAL_NPC_ZH_TW_NAMES: Readonly<Record<string, string>> = {
-  纳蕾娜: '納蕾娜',
-  莫白: '莫白',
-  格连: '格連',
-  艾莎莎尼: '艾莎莎尼',
-};
-
-const SPECIAL_NPC_EN_NAMES: Readonly<Record<string, string>> = {
-  纳蕾娜: 'Nerina',
-  莫白: 'Mobai',
-  格连: 'Glenn',
-  艾莎莎尼: 'Elsasani',
+const SPECIAL_NPC_NAMES: Readonly<Record<'zh-TW' | 'en' | 'ja' | 'ko' | 'vi', Readonly<Record<string, string>>>> = {
+  'zh-TW': {
+    纳蕾娜: '納蕾娜',
+    莫白: '莫白',
+    格连: '格連',
+    艾莎莎尼: '艾莎莎尼',
+  },
+  en: {
+    纳蕾娜: 'Nerina',
+    莫白: 'Mobai',
+    格连: 'Glenn',
+    艾莎莎尼: 'Elsasani',
+  },
+  ja: {
+    纳蕾娜: 'ネレイナ',
+    莫白: 'モーバ',
+    格连: 'グレン',
+    艾莎莎尼: 'エササーニ',
+  },
+  ko: {
+    纳蕾娜: '네리나',
+    莫白: '모바이',
+    格连: '글렌',
+    艾莎莎尼: '엘샤샤니',
+  },
+  vi: {
+    纳蕾娜: 'Nerina',
+    莫白: 'Mobai',
+    格连: 'Glenn',
+    艾莎莎尼: 'Elsasani',
+  },
 };
 
 function isTraditionalZhLocale(language: string): boolean {
@@ -55,9 +74,13 @@ function isTraditionalZhLocale(language: string): boolean {
 function localizeNpcName(zhName: string, language: string): string {
   const neighbor = neighbors.find((n) => n.names['zh-CN'] === zhName);
   if (neighbor) return handbookName(neighbor.names, language);
-  if (isTraditionalZhLocale(language)) return SPECIAL_NPC_ZH_TW_NAMES[zhName] ?? zhName;
-  if (language.toLowerCase().startsWith('zh')) return zhName;
-  return SPECIAL_NPC_EN_NAMES[zhName] ?? zhName;
+  const lower = language.toLowerCase();
+  if (isTraditionalZhLocale(language)) return SPECIAL_NPC_NAMES['zh-TW'][zhName] ?? zhName;
+  if (lower.startsWith('zh')) return zhName;
+  if (lower.startsWith('ja')) return SPECIAL_NPC_NAMES.ja[zhName] ?? zhName;
+  if (lower.startsWith('ko')) return SPECIAL_NPC_NAMES.ko[zhName] ?? zhName;
+  if (lower.startsWith('vi')) return SPECIAL_NPC_NAMES.vi[zhName] ?? zhName;
+  return SPECIAL_NPC_NAMES.en[zhName] ?? zhName;
 }
 
 /**

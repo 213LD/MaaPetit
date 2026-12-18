@@ -1,6 +1,6 @@
 {
   "name": "crimson",
-  "label": {"zh-CN": "莓果绯红", "zh-TW": "莓果緋紅", "en-US": "Berry Crimson"},
+  "label": {"zh-CN": "莓果绯红", "zh-TW": "莓果緋紅", "en-US": "Berry Crimson", "ja-JP": "ベリークリムゾン", "ko-KR": "베리 크림슨", "vi-VN": "Đỏ Thẫm Quả Mọng"},
   "default": "#c43b4b",
   "hover": "#a62e3c",
   "secondary": "#e893a2",

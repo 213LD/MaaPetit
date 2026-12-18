@@ -718,6 +718,9 @@ export default {
 },
   // Common
   common: {
+    retry: "Retry",
+    more: "More",
+    backToTasks: "Back to task list",
     workbenchSaveFailed: 'Collection progress could not be saved. Your changes may be lost when the app closes.',
     confirm: 'Confirm',
     cancel: 'Cancel',
@@ -782,6 +785,10 @@ export default {
 
   // Settings
   settings: {
+    hotkeyStartDesc: "Click the key box on the right and press a key or shortcut to record",
+    hotkeyStopDesc: "Immediately stops the running flow (must differ from Start hotkey)",
+    hotkeyToggleDesc: "Supports keyboard keys, shortcuts, and mouse Side 1 / Side 2 / Middle buttons",
+    pressEscCancel: "Press Esc to cancel",
     title: 'Settings',
     autoSaveHint: 'All changes saved automatically',
     appearance: 'Appearance',
@@ -1105,6 +1112,21 @@ export default {
 
   // Task item
   taskItem: {
+    crownCompleted: "Completed",
+    crownClaimable: "Ready to claim",
+    crownPending: "Pending",
+    crownDisabled: "Unchecked",
+    crownSummary: "{{stars}}/{{total}}★ this cycle · {{status}}",
+    accountStateFailed: "Failed to read account state: {{error}}",
+    accountStateFailedShort: "State read failed",
+    accountSkipHint: "Stays checked, auto-skipped this cycle, and resumes next cycle.",
+    accountRecheckHint: "Account state will be rechecked before running.",
+    readonlyWhileRunning: "Options are read-only while running; stop to edit",
+    currentStep: "Current step",
+    queueProgress: "Queue progress",
+    queueProgressValue: "{{current}} / {{total}}",
+    elapsedDuration: "Elapsed",
+    noExtraParams: "{{name}} · No extra options",
     usageGuide: 'Usage Guide',
     options: 'Options',
     noOptions: 'No configurable options',
@@ -1254,6 +1276,14 @@ export default {
 
   // Preset
   preset: {
+    fromPreset: "Create from built-in preset",
+    taskItemCount: "{{count}} tasks",
+    importToCreate: "Import configuration",
+    presetHint: "You can add, remove, or edit tasks anytime after creating",
+    emptyFlowsTitle: "No flows yet",
+    emptyFlowsDesc: "Create a blank flow to arrange tasks freely, or start with one click from a built-in preset below",
+    resizeQueueHint: "Drag to resize queue width, double-click to reset",
+    closeMultipleFlowsConfirm: "Close the {{count}} selected flows? You can restore them from Recently Closed.",
     title: 'Choose a Preset',
     hint: 'Apply a predefined task configuration to get started quickly',
     emptyTitle: 'No tasks in this instance yet',
@@ -1386,6 +1416,7 @@ export default {
     skipped: 'Skipped',
   },
   logs: {
+    resizeHeightHint: "Drag to resize log height, double-click to reset",
     title: 'Logs',
     clear: 'Clear',
     autoscroll: 'Auto Scroll',
@@ -1478,6 +1509,12 @@ export default {
 
   // Debug
   debug: {
+    appVersion: "{{name}} Version",
+    runtimeEnv: "Runtime",
+    cwdLabel: "Working directory",
+    exeDirLabel: "App directory",
+    webview2DirLabel: "WebView2 directory",
+    cleanupHint: "Removes orphaned installers and temporary cache without affecting configs, workbench progress, or logins",
     logRetention: 'Log File Retention',
     logRetentionHint:
       'Checked daily when idle; per-folder size limits are always enforced to prevent disk bloat',
@@ -1772,12 +1809,17 @@ export default {
 
   // Welcome dialog
   welcome: {
+    fromSettingsHint: "From Settings · About → View Welcome Message",
     dismiss: 'Got it',
     viewAgain: 'View welcome message',
   },
 
   // Onboarding
   onboarding: {
+    sidebarTitle: "Automation Flows",
+    sidebarMessage: "Automation Flows sit at the top of the left sidebar, followed by Planning, Handbook, Community Market, Resident Assist, and Statistics.",
+    startTitle: "Start running tasks",
+    startMessage: "After configuring tasks and schedules, click Start Tasks in the top-right to run them in queue order; the bottom log drawer opens automatically while running.",
     title: 'Connect a Device',
     message:
       'Select a device and load resources in the "Connection Settings" panel on the right — once done, you\'re ready to run tasks.',
@@ -1985,6 +2027,24 @@ export default {
 
   // Schedule
   schedule: {
+    weekdaysMonToFri: "Mon–Fri",
+    addPolicyBtn: "Add schedule",
+    clickPolicyHint: "Click a schedule to edit",
+    editPolicyTitle: "Edit schedule",
+    addPolicyTitle: "Add schedule",
+    dialogDesc: "Applies to “{{name}}” · Missed or failed runs are logged automatically",
+    deletePolicyBtn: "Delete schedule",
+    savePolicyBtn: "Save schedule",
+    enablePolicy: "Enable schedule",
+    multiTimesHint: "Multiple times supported ({{tz}})",
+    currentSummary: "Summary",
+    shortWeekday0: "Su",
+    shortWeekday1: "Mo",
+    shortWeekday2: "Tu",
+    shortWeekday3: "We",
+    shortWeekday4: "Th",
+    shortWeekday5: "Fr",
+    shortWeekday6: "Sa",
     title: 'Scheduled Tasks',
     button: 'Schedule',
     addPolicy: 'Add Schedule',
@@ -2027,6 +2087,10 @@ export default {
 
   // Context Menu
   contextMenu: {
+    renameInstance: "Rename",
+    duplicateInstance: "Duplicate flow",
+    rename: "Rename",
+    doubleClick: "Double-click",
     // Tab context menu
     newTab: 'New Tab',
     duplicateTab: 'Duplicate Tab',
@@ -2090,6 +2154,7 @@ export default {
 
   // Permission prompt
   permission: {
+    dialogDesc: "The selected controller requires Administrator privileges to capture the screen and send input",
     title: 'Administrator Privileges Required',
     message:
       'The current controller requires administrator privileges to interact with the target window. Please restart the application as administrator.',
@@ -2107,6 +2172,9 @@ export default {
 
   // VC++ Runtime
   vcredist: {
+    missingBadge: "Missing Runtime",
+    downloadingFile: "Downloading {{filename}}",
+    downloadBlockedHint: "If the download is blocked, click Retry below or download directly from Microsoft.",
     title: 'Missing or Outdated Runtime',
     description: 'MaaFramework requires the latest Microsoft Visual C++ Runtime to work properly.',
     downloading: 'Downloading runtime...',
@@ -2468,6 +2536,7 @@ export default {
 
   // Preflight Check Dialog
   preflight: {
+    dialogDesc: "Please review the following configuration or environment items before starting",
     title: 'Before You Start',
     onceHint: 'This notice is shown only once and will not appear again after clicking Continue.',
     fixFirst: 'Fix First',
@@ -2806,6 +2875,14 @@ export default {
 
   // Crop & Compost Workbench
   cropWorkbench: {
+    durationZero: "0m",
+    durationHoursMinutes: "{{h}}h {{m}}m",
+    durationHours: "{{h}}h",
+    durationMinutes: "{{m}}m",
+    rankNormal: "Normal",
+    rankGood: "Good",
+    rankPurple: "Purple",
+    rankGold: "Gold",
     recommendationSafetyNote: 'Each compost batch holds up to 50 items. Presets include extra score headroom; displayed thresholds and estimates keep the existing tier rules, and actual in-game output takes precedence.',
     inputCountBadge: '{{count}} / {{max}} items',
     inputLimitReached: 'Reached single-batch compost cap (max {{max}} items)',
@@ -2917,6 +2994,13 @@ export default {
 
   // Cooking Recipe Workbench
   cookingWorkbench: {
+    customSlotTitle: "Slot ingredients (live cost & value)",
+    resetDishCustom: "Reset to default",
+    customOnlyFilter: "Customized only ({{count}})",
+    resetAllCustom: "Reset all custom ({{count}})",
+    resetAllCustomTitle: "Reset all custom slots",
+    resetAllCustomMessage: "Clear custom ingredients for all {{count}} dishes? This restores default lowest-cost ingredients (including dishes outside the current filter).",
+    confirmReset: "Reset",
     pantryExactOnly: "Only recipes explicitly requiring this ingredient",
     customizedBadge: "Customized",
     ingredientCost: "Ingredient cost: {{price}} Dough",
@@ -3021,6 +3105,7 @@ export default {
   },
   redesign: {
     nav: {
+      blankInstance: "New blank flow",
       instances: 'Instances',
       planning: 'Planning',
       communityAndTools: 'Community & Tools',
@@ -3214,6 +3299,8 @@ export default {
   },
 
   minimap: {
+    renderError: "Minimap render error",
+    retryRender: "Retry render",
     toggleTitle: 'Minimap',
     open: 'Open minimap overlay (capture-excluded, click-through)',
     close: 'Hide minimap overlay (tracking keeps running in background)',
@@ -3898,6 +3985,75 @@ export default {
         monthLine: 'This month: Gold {{gold}} · Purple {{purple}} · Radiant {{radiant}}',
       },
     },
+  },
+  framework: {
+    downloadFullPackage: "Download full package",
+    loaded: "Framework loaded",
+  },
+  confirm: {
+    closeTabTitle: "Close flow",
+  },
+  fishingOverlay: {
+    headerHint: "Click header to expand/collapse, drag to move",
+    title: "Fishing Report",
+    unitFish: "fish",
+    perHourShort: "/hr",
+    tierGoldShort: "G",
+    tierPurpleShort: "P",
+    tierNormalShort: "N",
+    radiantShort: "Radiant",
+    statusLive: "Fishing",
+    statusPreview: "Preview",
+    statusConnected: "Connected",
+    lockTooltipLocked: "Click-through locked (hold Alt over header to unlock)",
+    lockTooltipSmart: "Smart click-through (body passes through; click to lock full window)",
+    expandTooltip: "Expand details",
+    collapseTooltip: "Collapse to compact bar",
+    kpiCatches: "Total Catches",
+    sessionsCount: "{{n}} sessions",
+    kpiCasts: "Casts",
+    unitCast: "",
+    avgPerSession: "Avg {{n}}/run",
+    kpiEfficiency: "{{mode}} Rate",
+    unitPerHour: "/hr",
+    kpiCatchRate: "Catch Rate",
+    escapedTimeouts: "Esc {{escaped}} · T/O {{timeouts}}",
+    kpiRevenue: "Est. Revenue",
+    currency: "coins",
+    avgPerFish: "Avg {{n}}/fish",
+    pendingStats: "Pending",
+    actualBadge: "Actual",
+    prevHourLabel: "Prev hour {{range}}",
+    noRecord: "No record",
+    prevHourMeta: "{{catches}} fish · {{mins}}m active · normalized/hr",
+    prevHourEmpty: "No catches in previous hour",
+    estimateBadge: "Est.",
+    curHourLabel: "This hour {{range}}",
+    curHourMeta: "{{catches}} fish · ~{{mins}}m elapsed · current sample",
+    curHourEmpty: "No catches this hour yet",
+    hourlyTitle: "Hourly actual since 06:00 · catches · /hr",
+    hourlySince: "Since {{hour}} · ",
+    hourlyHours: "{{n}}h",
+    rarityLabel: "Rarity",
+    goldLabel: "Gold",
+    purpleLabel: "Purple",
+    radiantLabel: "Radiant",
+    normalLabel: "Normal",
+    todaySpecies: "Today: {{species}} species · {{catches}} fish",
+    revenueFormula: "Est. = handbook max price × 0.8",
+    emptyToday: "No catches today yet; updates live once fishing starts",
+    moreSpeciesHint: "+{{n}} more species in main Fishing Report",
+    latestBadge: "Latest",
+    castNo: "· Cast #{{n}}",
+    lockedAltHint: "Locked (Alt to unlock)",
+    sinceSixAm: "from 06:00",
+    minUnit: "{{n}}m",
+    secUnit: "{{n}}s",
+    modeCoastal: "Coast",
+    modeBazaar: "Bazaar",
+    modeInland: "Pond",
+    modeSpot: "Spot",
+    modeAssist: "Assist",
   },
   integrity: {
     badge: {

@@ -24,13 +24,19 @@ import { MobileSheet } from './shell/MobileSheet';
 const generateId = () => Math.random().toString(36).substring(2, 9);
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-function formatPolicyWeekdays(weekdays: number[], weekdayLabels: string[], t: (k: string) => string): string {
+function formatPolicyWeekdays(
+  weekdays: number[],
+  weekdayLabels: string[],
+  t: (k: string) => string,
+  language: string,
+): string {
   if (weekdays.length === 0) return t('schedule.noWeekdays');
   if (weekdays.length === 7) return t('schedule.everyday');
   if (weekdays.length === 5 && [1, 2, 3, 4, 5].every((d) => weekdays.includes(d))) {
-    return '周一至周五';
+    return t('schedule.weekdaysMonToFri');
   }
-  return weekdays.map((d) => weekdayLabels[d]).join('、');
+  const sep = language.toLowerCase().startsWith('zh') ? '、' : ', ';
+  return weekdays.map((d) => weekdayLabels[d]).join(sep);
 }
 
 function formatPolicyTimes(times: string[], t: (k: string) => string): string {
@@ -53,7 +59,7 @@ export function ScheduleQuickPopover({
   onEditPolicy: (policyId: string) => void;
   onAddPolicy: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const isMobile = useIsMobile();
   const { instances, updateInstance } = useAppStore();
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -133,7 +139,7 @@ export function ScheduleQuickPopover({
                 {policy.name}
               </div>
               <div className="text-[12px] text-text-muted truncate mt-0.5 tabular-nums">
-                {formatPolicyWeekdays(policy.weekdays, weekdayLabels, t)} ·{' '}
+                {formatPolicyWeekdays(policy.weekdays, weekdayLabels, t, i18n.language)} ·{' '}
                 {formatPolicyTimes(policy.times, t)}
               </div>
             </button>
@@ -158,9 +164,9 @@ export function ScheduleQuickPopover({
         className="inline-flex items-center gap-1 text-[13px] font-medium text-accent hover:text-accent-hover transition-colors"
       >
         <Plus className="w-3.5 h-3.5" />
-        <span>新增策略</span>
+        <span>{t('schedule.addPolicyBtn')}</span>
       </button>
-      <span className="text-xs text-text-muted">点击策略弹出编辑窗口</span>
+      <span className="text-xs text-text-muted">{t('schedule.clickPolicyHint')}</span>
     </div>
   );
 
@@ -233,7 +239,7 @@ function SinglePolicyEditorModal({
   editingPolicyId: string | 'new';
   onClose: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { instances, updateInstance, confirmBeforeDelete } = useAppStore();
   const instance = instances.find((i) => i.id === instanceId);
   const policies = instance?.schedulePolicies || [];
@@ -253,7 +259,15 @@ function SinglePolicyEditorModal({
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
   const weekdayLabels = t('schedule.weekdays', { returnObjects: true }) as string[];
-  const shortWeekdayLabels = ['日', '一', '二', '三', '四', '五', '六'];
+  const shortWeekdayLabels = [
+    t('schedule.shortWeekday0'),
+    t('schedule.shortWeekday1'),
+    t('schedule.shortWeekday2'),
+    t('schedule.shortWeekday3'),
+    t('schedule.shortWeekday4'),
+    t('schedule.shortWeekday5'),
+    t('schedule.shortWeekday6'),
+  ];
   const tzOffset = -new Date().getTimezoneOffset() / 60;
   const tzLabel = `UTC${tzOffset >= 0 ? '+' : ''}${tzOffset}`;
 
@@ -313,8 +327,8 @@ function SinglePolicyEditorModal({
         onClose={onClose}
         width={540}
         closeLabel={t('common.close')}
-        title={existing ? '编辑定时策略' : '新增定时策略'}
-        description={`作用于当前实例「${instance?.name || ''}」· 错过或失败记录自动写入运行日志`}
+        title={existing ? t('schedule.editPolicyTitle') : t('schedule.addPolicyTitle')}
+        description={t('schedule.dialogDesc', { name: instance?.name || '' })}
         footer={
           <>
             {existing && (
@@ -326,7 +340,7 @@ function SinglePolicyEditorModal({
                 }}
                 className="mp-btn mp-btn-sm mp-btn-ghost !text-error mr-auto"
               >
-                删除策略
+                {t('schedule.deletePolicyBtn')}
               </button>
             )}
             <button type="button" onClick={onClose} className="mp-btn mp-btn-sm">
@@ -337,7 +351,7 @@ function SinglePolicyEditorModal({
               onClick={handleSave}
               className="mp-btn mp-btn-sm mp-btn-primary"
             >
-              保存策略
+              {t('schedule.savePolicyBtn')}
             </button>
           </>
         }
@@ -345,7 +359,7 @@ function SinglePolicyEditorModal({
         <div>
           {/* 启用策略 */}
           <div className="mp-s-row">
-            <div className="mp-s-label">启用策略</div>
+            <div className="mp-s-label">{t('schedule.enablePolicy')}</div>
             <div className="mp-s-ctrl">
               <SwitchButton value={enabled} onChange={setEnabled} />
             </div>
@@ -409,7 +423,7 @@ function SinglePolicyEditorModal({
           <div className="mp-s-row">
             <div className="min-w-0">
               <div className="mp-s-label">{t('schedule.startTime')}</div>
-              <p className="mp-s-desc">支持多时间点 ({tzLabel})</p>
+              <p className="mp-s-desc">{t('schedule.multiTimesHint', { tz: tzLabel })}</p>
             </div>
             <div className="mp-s-ctrl flex-wrap gap-1.5 justify-end">
               {times.map((tm) => (
@@ -468,9 +482,9 @@ function SinglePolicyEditorModal({
 
           {/* 当前摘要 */}
           <div className="mp-s-row">
-            <span className="text-xs text-text-muted">当前摘要</span>
+            <span className="text-xs text-text-muted">{t('schedule.currentSummary')}</span>
             <span className="text-[13px] font-medium text-text-primary tabular-nums">
-              {formatPolicyWeekdays(weekdays, weekdayLabels, t)} · {formatPolicyTimes(times, t)}
+              {formatPolicyWeekdays(weekdays, weekdayLabels, t, i18n.language)} · {formatPolicyTimes(times, t)}
             </span>
           </div>
         </div>
@@ -507,7 +521,7 @@ function PolicyCard({
   isExpanded: boolean;
   onToggleExpand: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const confirmBeforeDelete = useAppStore((state) => state.confirmBeforeDelete);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [timeDraft, setTimeDraft] = useState('08:00');
@@ -653,7 +667,7 @@ function PolicyCard({
       ) : (
         <div className="px-3 pb-2">
           <p className="text-xs text-text-muted truncate">
-            {formatPolicyWeekdays(policy.weekdays, weekdayLabels, t)} ·{' '}
+            {formatPolicyWeekdays(policy.weekdays, weekdayLabels, t, i18n.language)} ·{' '}
             {formatPolicyTimes(policy.times, t)}
           </p>
         </div>

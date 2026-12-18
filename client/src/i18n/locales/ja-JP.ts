@@ -718,6 +718,9 @@ export default {
 },
   // 共通
   common: {
+    retry: "再試行",
+    more: "その他",
+    backToTasks: "タスク一覧に戻る",
     workbenchSaveFailed: 'コレクションの進捗を保存できませんでした。アプリを閉じると今回の変更が失われる可能性があります。',
     confirm: '確定',
     cancel: 'キャンセル',
@@ -782,6 +785,10 @@ export default {
 
   // 設定
   settings: {
+    hotkeyStartDesc: "右側のキー枠をクリックして、割り当てたいキーまたは組み合わせを押してください",
+    hotkeyStopDesc: "実行中のフロータスクを直ちに停止します（開始キーと同じにはできません）",
+    hotkeyToggleDesc: "キーボードキー、組み合わせキー、マウスサイドボタン 1 / 2 / 中央ボタンに対応",
+    pressEscCancel: "Esc でキャンセル",
     title: '設定',
     autoSaveHint: 'すべての変更は自動保存されます',
     appearance: '外観',
@@ -1101,6 +1108,21 @@ export default {
 
   // タスク項目
   taskItem: {
+    crownCompleted: "完了済み",
+    crownClaimable: "受取可能",
+    crownPending: "挑戦予定",
+    crownDisabled: "未選択",
+    crownSummary: "今期 {{stars}}/{{total}}★ · {{status}}",
+    accountStateFailed: "アカウント状態の読み込みに失敗：{{error}}",
+    accountStateFailedShort: "状態読込失敗",
+    accountSkipHint: "選択を維持したまま今周期は自動スキップし、次周期に自動復帰します。",
+    accountRecheckHint: "実行前にアカウント状態を再確認します。",
+    readonlyWhileRunning: "実行中は設定変更できません（停止後に編集可能）",
+    currentStep: "現在のステップ",
+    queueProgress: "キュー進捗",
+    queueProgressValue: "{{current}} / {{total}} 件目",
+    elapsedDuration: "経過時間",
+    noExtraParams: "{{name}} · 追加オプションなし",
     usageGuide: '使い方',
     options: 'オプション設定',
     noOptions: '設定可能なオプションはありません',
@@ -1250,6 +1272,14 @@ export default {
 
   // プリセット
   preset: {
+    fromPreset: "内蔵プリセットから作成",
+    taskItemCount: "{{count}} 件",
+    importToCreate: "設定をインポートして作成",
+    presetHint: "作成後もタスクの追加・削除やパラメータ編集が可能です",
+    emptyFlowsTitle: "フローがまだありません",
+    emptyFlowsDesc: "空のフローを新規作成して自由に編成するか、下の内蔵プリセットからワンクリックで開始できます",
+    resizeQueueHint: "ドラッグでキュー幅を調整、ダブルクリックでリセット",
+    closeMultipleFlowsConfirm: "選択した {{count}} 件のフローを閉じますか？閉じたフローは「最近閉じた項目」から復元できます。",
     title: 'プリセットを選択',
     hint: 'ワンクリックでタスク構成を適用し、すぐに開始できます',
     emptyTitle: 'このインスタンスにはまだタスクがありません',
@@ -1386,6 +1416,7 @@ export default {
     skipped: 'スキップ',
   },
   logs: {
+    resizeHeightHint: "ドラッグでログ高さを調整、ダブルクリックでリセット",
     title: '実行ログ',
     clear: 'クリア',
     autoscroll: '自動スクロール',
@@ -1478,6 +1509,12 @@ export default {
 
   // デバッグ
   debug: {
+    appVersion: "{{name}} バージョン",
+    runtimeEnv: "実行環境",
+    cwdLabel: "作業ディレクトリ",
+    exeDirLabel: "実行ファイルディレクトリ",
+    webview2DirLabel: "WebView2 ディレクトリ",
+    cleanupHint: "不要な旧インストーラーと一時キャッシュを削除します（設定・進捗・ログイン状態には影響しません）",
     logRetention: 'ログファイルの保存期間',
     logRetentionHint: '毎日アイドル時に確認し、ディスク圧迫を防ぐ容量上限保護も常に有効です',
     keepAllLogs: 'すべて保持',
@@ -1769,12 +1806,17 @@ export default {
 
   // ウェルカムダイアログ
   welcome: {
+    fromSettingsHint: "設定 · 「このアプリについて」から開きました",
     dismiss: '了解しました',
     viewAgain: 'ウェルカムメッセージを表示',
   },
 
   // 新規ユーザーガイド
   onboarding: {
+    sidebarTitle: "フローワークスペース",
+    sidebarMessage: "左サイドバー上部にメインの「フロー」画面、下部にプランナー・図鑑・コミュニティ・常駐アシスト・統計などのページがまとまっています。",
+    startTitle: "タスクを開始",
+    startMessage: "タスクとスケジュールを設定したら、右上の「開始」ボタンでキュー順に自動実行されます。実行中は下部のログドロワーが自動で開きます。",
     title: 'デバイスを接続',
     message:
       '右側の「接続設定」パネルでデバイスを選択し、リソースを読み込めば、タスクを実行する準備が整います。',
@@ -1985,6 +2027,24 @@ export default {
 
   // スケジュール
   schedule: {
+    weekdaysMonToFri: "月〜金",
+    addPolicyBtn: "ルールを追加",
+    clickPolicyHint: "ルールをクリックして編集画面を開く",
+    editPolicyTitle: "スケジュールルールを編集",
+    addPolicyTitle: "スケジュールルールを追加",
+    dialogDesc: "現在のフロー「{{name}}」に適用 · スキップや失敗の記録は実行ログに自動保存されます",
+    deletePolicyBtn: "ルールを削除",
+    savePolicyBtn: "ルールを保存",
+    enablePolicy: "ルールを有効化",
+    multiTimesHint: "複数時刻に対応 ({{tz}})",
+    currentSummary: "現在の概要",
+    shortWeekday0: "日",
+    shortWeekday1: "月",
+    shortWeekday2: "火",
+    shortWeekday3: "水",
+    shortWeekday4: "木",
+    shortWeekday5: "金",
+    shortWeekday6: "土",
     title: 'スケジュール実行',
     button: 'スケジュール',
     addPolicy: 'スケジュールを追加',
@@ -2027,6 +2087,10 @@ export default {
 
   // コンテキストメニュー
   contextMenu: {
+    renameInstance: "名前を変更",
+    duplicateInstance: "フローを複製",
+    rename: "名前を変更",
+    doubleClick: "ダブルクリック",
     // タブのコンテキストメニュー
     newTab: '新しいタブ',
     duplicateTab: 'タブを複製',
@@ -2091,6 +2155,7 @@ export default {
 
   // 権限プロンプト
   permission: {
+    dialogDesc: "選択したコントローラーで画面取得およびキー・マウス入力を行うには管理者権限が必要です",
     title: '管理者権限が必要です',
     message:
       '現在のコントローラーは、対象ウィンドウを操作するために管理者権限が必要です。管理者として再起動してください。',
@@ -2108,6 +2173,9 @@ export default {
 
   // VC++ ランタイム
   vcredist: {
+    missingBadge: "ランタイム不足",
+    downloadingFile: "{{filename}} をダウンロード中",
+    downloadBlockedHint: "ダウンロードに失敗した場合は、下のボタンから再試行するか Microsoft 公式サイトから入手してください。",
     title: 'ランタイム不足またはバージョン不足',
     description: 'MaaFramework を正しく動作させるには、最新版の Microsoft Visual C++ ランタイムが必要です。',
     downloading: 'ランタイムをダウンロード中...',
@@ -2456,6 +2524,7 @@ export default {
 
   // 起動前チェック
   preflight: {
+    dialogDesc: "開始前に確認が必要な設定・環境項目が検出されました",
     title: '開始前の確認',
     onceHint: 'この案内は一度だけ表示され、「続行」を押すと次回以降は表示されません。',
     fixFirst: '先に修正する',
@@ -2772,6 +2841,14 @@ export default {
 
   // 作物・堆肥プランナーワークベンチ
   cropWorkbench: {
+    durationZero: "0 分",
+    durationHoursMinutes: "{{h}} 時間 {{m}} 分",
+    durationHours: "{{h}} 時間",
+    durationMinutes: "{{m}} 分",
+    rankNormal: "通常",
+    rankGood: "良",
+    rankPurple: "特優(紫)",
+    rankGold: "特等(金)",
     recommendationSafetyNote: '1 回の堆肥に入れられる素材は最大 50 個です。推奨配合には余裕分のスコアを加えており、表示閾値と推計には従来の段階ルールを使うため、実際のゲーム内出力をご確認ください。',
     inputCountBadge: '投入 {{count}} / {{max}} 個',
     inputLimitReached: '1 回の投入上限（最大 {{max}} 個）に達しました',
@@ -2883,6 +2960,13 @@ export default {
 
   // 料理レシピワークベンチ
   cookingWorkbench: {
+    customSlotTitle: "スロット食材選択（原価・コスパを即時計算）",
+    resetDishCustom: "既定に戻す",
+    customOnlyFilter: "カスタム済みのみ ({{count}})",
+    resetAllCustom: "すべてのカスタムをリセット ({{count}})",
+    resetAllCustomTitle: "すべてのカスタムスロットをリセット",
+    resetAllCustomMessage: "全 {{count}} 品のカスタム食材設定を消去して既定の最安基準に戻しますか？（現在の絞り込み範囲外の料理も含まれます）",
+    confirmReset: "リセットを確定",
     pantryExactOnly: "この食材が明示されたレシピのみ",
     customizedBadge: "カスタマイズ済み",
     ingredientCost: "材料費 {{price}} コイン",
@@ -2982,6 +3066,7 @@ export default {
   },
   redesign: {
     nav: {
+      blankInstance: "空のフローを新規作成",
       instances: 'インスタンス',
       planning: 'プランニング',
       communityAndTools: 'コミュニティ＆ツール',
@@ -3174,6 +3259,8 @@ export default {
   },
 
   minimap: {
+    renderError: "ミニマップ描画エラー",
+    retryRender: "描画を再試行",
     toggleTitle: 'ミニマップ',
     open: 'ミニマップを表示（キャプチャ除外・クリック透過）',
     close: 'ミニマップを隠す（バックグラウンド測位は継続）',
@@ -3858,6 +3945,75 @@ export default {
         monthLine: '今月 金 {{gold}} · 紫 {{purple}} · 輝色 {{radiant}}',
       },
     },
+  },
+  framework: {
+    downloadFullPackage: "フルパッケージをダウンロード",
+    loaded: "フレームワークを読み込みました",
+  },
+  confirm: {
+    closeTabTitle: "フローを閉じる",
+  },
+  fishingOverlay: {
+    headerHint: "ヘッダークリックで展開／折りたたみ、ドラッグで移動",
+    title: "釣果日報",
+    unitFish: "匹",
+    perHourShort: "/時",
+    tierGoldShort: "金",
+    tierPurpleShort: "紫",
+    tierNormalShort: "白",
+    radiantShort: "輝き",
+    statusLive: "自動実行中",
+    statusPreview: "プレビュー中",
+    statusConnected: "接続済み",
+    lockTooltipLocked: "全画面クリック透過をロック中（Alt を押しながらヘッダーにカーソルを合わせて解除）",
+    lockTooltipSmart: "スマート透過中（本体透過・クリックで全画面透過をロック）",
+    expandTooltip: "詳細を展開",
+    collapseTooltip: "コンパクト表示に折りたたむ",
+    kpiCatches: "実際の総釣果",
+    sessionsCount: "{{n}} 回",
+    kpiCasts: "キャスト回数",
+    unitCast: "回",
+    avgPerSession: "平均 {{n}} 回/回",
+    kpiEfficiency: "{{mode}}効率",
+    unitPerHour: "匹/時",
+    kpiCatchRate: "ヒット率",
+    escapedTimeouts: "逃げ {{escaped}} · タイムアウト {{timeouts}}",
+    kpiRevenue: "推定収益",
+    currency: "コイン",
+    avgPerFish: "平均 {{n}}/匹",
+    pendingStats: "集計待ち",
+    actualBadge: "実績",
+    prevHourLabel: "前の 1 時間 {{range}}",
+    noRecord: "記録なし",
+    prevHourMeta: "{{catches}} 匹 · 有効 {{mins}} 分 · 1 時間換算",
+    prevHourEmpty: "前の 1 時間は釣果記録がありません",
+    estimateBadge: "推定",
+    curHourLabel: "現在の 1 時間 {{range}}",
+    curHourMeta: "{{catches}} 匹 · 約 {{mins}} 分 · 現時刻サンプル",
+    curHourEmpty: "この 1 時間はまだ釣果がありません",
+    hourlyTitle: "6 時以降の毎時実績 · 匹数 · 匹/時",
+    hourlySince: "{{hour}} 以降 · ",
+    hourlyHours: "{{n}} 時間",
+    rarityLabel: "レア度",
+    goldLabel: "金",
+    purpleLabel: "紫",
+    radiantLabel: "輝き",
+    normalLabel: "通常",
+    todaySpecies: "本日の魚種 {{species}} 種 · {{catches}} 匹",
+    revenueFormula: "収益 = 図鑑最高売価 × 0.8 で推定",
+    emptyToday: "本日の釣果記録はまだありません。釣りを開始するとリアルタイムで更新されます",
+    moreSpeciesHint: "残り {{n}} 種はメイン画面の釣果統計で確認できます",
+    latestBadge: "最新",
+    castNo: "· 第 {{n}} 投",
+    lockedAltHint: "透過ロック中 (Alt で解除)",
+    sinceSixAm: "06:00 以降",
+    minUnit: "{{n}}分",
+    secUnit: "{{n}}秒",
+    modeCoastal: "海岸",
+    modeBazaar: "市場",
+    modeInland: "池",
+    modeSpot: "定点",
+    modeAssist: "常駐",
   },
   integrity: {
     badge: {
