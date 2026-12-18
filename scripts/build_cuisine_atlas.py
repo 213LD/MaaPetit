@@ -57,10 +57,11 @@ def build():
         raise RuntimeError("No ingredient templates available")
     print(f"Available ingredient templates: {len(available)}/{len(names)}")
     names, icons = zip(*available)
-    np.savez_compressed(DATA / "cuisine_ingredient_icons.npz", names=names, icons=np.stack(icons))
     slots = {name: [[handbook["items"][i]["name"] for i in group] for group in recipe["slotItems"]]
              for name, recipe in handbook["recipes"].items()}
-    report_missing(slots, names)
+    if report_missing(slots, names):
+        raise RuntimeError("Incomplete ingredient atlas. Existing files were not replaced.")
+    np.savez_compressed(DATA / "cuisine_ingredient_icons.npz", names=names, icons=np.stack(icons))
     (DATA / "cuisine_slot_items.json").write_text(json.dumps(slots, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
 

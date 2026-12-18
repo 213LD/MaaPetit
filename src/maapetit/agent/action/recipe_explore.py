@@ -6,10 +6,10 @@ from maapetit.agent.recipe_history import history_path, load_names, save_names
 from maapetit.agent.recipe_result import finish_cooking, RejectedIngredient, rejected_ingredient
 from maapetit.agent.recipe_inventory import (
     FREE_SLOT_LIMIT, INVENTORY_TABS, QUALITY_KEYS, QUALITY_LABELS, SLOT_QUALITY, category_index, inventory_tabs,
-    single_portion, usable_stock, within_reserve, slot_ranks, stack_count, batch_candidates, conflicting_plan, alternative_recipes,
+    single_portion, within_reserve, slot_ranks, stack_count, batch_candidates, conflicting_plan, alternative_recipes,
 )
 from maapetit.agent.recipe_vision import (
-    IngredientAtlas, _color_mask, inventory, verified_tray, selected_ingredients,
+    IngredientAtlas, _color_mask, inventory, verified_tray, selected_ingredients, tray_patch, minus_centers, icon_sample, same_icon, quantity_has_digit, stack_stars,
 )
 import json
 import sys
@@ -18,13 +18,44 @@ import cv2
 import numpy as np
 from maa.custom_action import CustomAction
 
-from .recipe_hint import APPLIANCES, RecipeHintAction, recipe_card, recipe_key
+from .recipe_hint import dish_title_roi, APPLIANCES, RecipeHintAction, recipe_card, recipe_key
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.cooking_vision import CookingVision, normalize_cook_max_quality
 from maapetit.agent.daily.runtime import RESOURCE, Runtime
+from maapetit.agent.game_view import GameViewport, ocr_roi, panel_x
 from maapetit.agent.recipe_survey import read_exploration_picker
 from maapetit.agent.registration import agent_action
 from maapetit.paths import app_root
+
+
+def display_scales(rt):
+    # Runtime captures are 1280x720, but edge HUD elements retain a residual squeeze.
+    viewport = getattr(rt, "frame_viewport", None)
+    if isinstance(viewport, GameViewport):
+        return viewport.horizontal_scale, viewport.vertical_scale
+    return 1.0, 1.0
+
+
+def inventory_view(frame, scales):
+    """Restore only the left ingredient panel. The right tray uses CookingVision's own coordinates."""
+    sx, sy = scales
+    if sx == sy == 1:
+        return frame
+    # Sample at the same positions as inventory_point. Rounding the panel width
+    # before resizing changes the scale and can shift small icons off centre.
+    panel_to_frame = np.array([[sx, 0, 0], [0, sy, 360 * (1 - sy)]], dtype=np.float32)
+    return cv2.warpAffine(frame, panel_to_frame, (420, 720), flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP,
+                          borderMode=cv2.BORDER_REPLICATE)
+
+
+def inventory_point(x, y, scales):
+    sx, sy = scales
+    return round(x*sx), round(360+(y-360)*sy)
+
+
+def toggle_cooking_mode(rt):
+    sx, sy = display_scales(rt)
+    return rt.click(round(36*sx), 720-round(34*sy))
 
 
 def tab_position(frame, current, target, free):
@@ -65,18 +96,19 @@ def select_inventory_tab(rt, capture, read_category, target, free):
         current = category_index(category)
         if current == target:
             return frame
-        point = tab_position(frame, current, target, free)
+        scales = display_scales(rt)
+        point = tab_position(inventory_view(frame, scales), current, target, free)
         if rt.stopped or point is None:
             break
         y, is_arrow = point
         if is_arrow:
             # The chevrons indicate overflow. The strip itself is draggable.
             direction = 1 if y < 300 else -1
-            rt.swipe(64, 390, 64, 390 + direction * 178,
+            rt.swipe(*inventory_point(64, 390, scales), *inventory_point(64, 390 + direction * 178, scales),
                      duration_ms=265, end_hold_ms=110, post_delay=.22)
             frame = capture()
             continue
-        x = 63
+        x, y = inventory_point(63, y, scales)
         if attempt % 2 == 0 or not native_inventory_input(rt, x, y):
             if rt.stopped:
                 return None
@@ -95,41 +127,83 @@ def select_inventory_tab(rt, capture, read_category, target, free):
 TOOL_CENTERS = {"pot": 767, "oven": 856, "juicer": 945}
 
 
-def open_appliance(frame):
-    """Locate the small yellow checked circle on the expanded appliance menu."""
-    for tool, center in TOOL_CENTERS.items():
-        x = center + 35
-        patch = frame[503:535, x-16:x+16]
-        hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
-        mask = _color_mask(hsv, (17, 110, 205), (35, 230, 255))
+def _has_tool_badge(hsv, sx, sy):
+    # In warm scenes the permissive HDR mask connects the yellow check
+    # to the counter. Test the saturated core separately before widening.
+    dy, dx = hsv.shape[0] / 2, hsv.shape[1] / 2
+    for low, high in (((16, 95, 190), (38, 255, 255)), ((10, 70, 165), (42, 255, 255))):
+        mask = _color_mask(hsv, low, high)
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         for contour in contours:
-            _, _, w, h = cv2.boundingRect(contour)
-            if 24 <= w <= 31 and 24 <= h <= 31 and cv2.contourArea(contour) > 440:
-                return tool
-    return None
+            left, top, w, h = cv2.boundingRect(contour)
+            if (21 <= w/sx <= 34 and 21 <= h/sy <= 34 and cv2.contourArea(contour) > 300*sx*sy
+                    and abs(left+w/2-dx) <= 4 and abs(top+h/2-dy) <= 4):
+                return True
+    return False
+
+
+def open_appliance(frame, scales=(1., 1.)):
+    """Require one isolated yellow badge in the bottom-anchored tool strip."""
+    sx, sy = scales
+    hits = []
+    for tool, center in TOOL_CENTERS.items():
+        x, y = panel_x(center + 35, sx), 720 - round(201*sy)
+        dx, dy = round(18*sx), round(18*sy)
+        patch = frame[y-dy:y+dy, x-dx:x+dx]
+        if _has_tool_badge(cv2.cvtColor(patch, cv2.COLOR_BGR2HSV), sx, sy):
+            hits.append(tool)
+    return hits[0] if len(hits) == 1 else ("" if hits else None)
 
 
 def prepare_appliance(rt, capture, appliance, tool):
     frame = capture()
-    current = open_appliance(frame)
-    if current is None and APPLIANCES[tool] not in appliance(frame):
-        if not rt.click(827, 666):
+    sx, sy = display_scales(rt)
+    toggle = panel_x(827, sx), 720-round(54*sy)
+    target = panel_x(TOOL_CENTERS[tool], sx), 720-round(170*sy)
+    opened = closed = False
+    selections = 0
+    last_select = -4
+    state = "等待识别"
+    for poll in range(14):
+        if rt.stopped:
             return False
-        frame = capture()
-        current = open_appliance(frame)
+        if poll:
+            rt.sleep(.18)
+            frame = capture()
+        current = open_appliance(frame, (sx, sy))
         if current is None:
+            labels = appliance(frame)
+            matches = [key for key, label in APPLIANCES.items() if label in labels]
+            if matches == [tool]:
+                if opened or selections or closed:
+                    rt.log(f"已确认菜单收起，当前厨具：{APPLIANCES[tool]}。")
+                return True
+            state = "未读到唯一厨具名称" if len(matches) != 1 else f"底部仍显示{APPLIANCES[matches[0]]}"
+            if len(matches) != 1 or opened or selections or closed:
+                continue
+            opened = True
+            rt.log(f"打开厨具栏，当前{APPLIANCES[matches[0]]}，目标{APPLIANCES[tool]}。")
+            point = toggle
+        elif current == tool and not closed:
+            closed = True
+            point = toggle
+        elif current and current != tool and not closed:
+            state = f"菜单仍选中{APPLIANCES[current]}"
+            if selections >= 3 or poll-last_select < 4:
+                continue
+            selections += 1
+            last_select = poll
+            rt.log(f"从{APPLIANCES[current]}切换到{APPLIANCES[tool]}，第 {selections}/3 次选择。")
+            point = target
+        else:
+            state = "菜单高亮不唯一" if not current else "菜单未收起"
+            continue
+        if rt.stopped or not rt.click(*point):
             return False
-    if current is not None and current != tool:
-        if not rt.click(TOOL_CENTERS[tool], 550):
-            return False
-        frame = capture()
-    if open_appliance(frame) is not None:
-        # Some game builds keep the picker open after selecting a tool.
-        if not rt.click(827, 666):
-            return False
-        frame = capture()
-    return open_appliance(frame) is None and APPLIANCES[tool] in appliance(frame)
+    if opened and not selections and not closed:
+        state += "，打开厨具栏后未确认唯一选中标记"
+    rt.log(f"切换至{APPLIANCES[tool]}失败：{state}，实际选择 {selections} 次。")
+    return False
 
 
 def inventory_thumb(frame):
@@ -183,11 +257,13 @@ def native_inventory_input(rt, x, y, wheel=0):
 
 def scroll_inventory(rt, capture, frame, *, free=False, upward=False):
     """Advance only after seeing the thumb move in the requested direction."""
-    thumb = inventory_thumb(frame)
+    scales = display_scales(rt)
+    panel = inventory_view(frame, scales)
+    thumb = inventory_thumb(panel)
     # Free cooking has a shorter panel. Its track ends at y=616, not y=656.
     top, bottom = (140, 616) if free else (213, 656)
     if not thumb:
-        track = frame[216:624, 385, :3].astype(np.int16)
+        track = panel[216:624, 385, :3].astype(np.int16)
         if np.count_nonzero(np.max(np.abs(track - (204, 225, 228)), axis=1) <= 3) > 80:
             raise InventoryStalled("检测到食材滚动轨道，但未识别到滑块，尚未查完。")
         return frame if upward else None
@@ -203,10 +279,11 @@ def scroll_inventory(rt, capture, frame, *, free=False, upward=False):
     # Four ticks leave at least one row of overlap at the reference scale.
     ticks = 8 if upward else 4
     attempts = [
-        ("前台滚轮", lambda: native_inventory_input(rt, 204, 382, wheel=dy * ticks)),
-        ("滚轮", lambda: rt.scroll(204, 382, dy=dy, steps=ticks, step_interval=.04, post_delay=.23)),
-        ("拖动滑块", lambda: rt.swipe(385, mid, 385, end, duration_ms=450)),
-        ("拖动列表", lambda: rt.swipe(237, 425, 237, 610 if upward else 240, duration_ms=520)),
+        ("前台滚轮", lambda: native_inventory_input(rt, *inventory_point(204, 382, scales), wheel=dy * ticks)),
+        ("滚轮", lambda: rt.scroll(*inventory_point(204, 382, scales), dy=dy, steps=ticks, step_interval=.04, post_delay=.23)),
+        ("拖动滑块", lambda: rt.swipe(*inventory_point(385, mid, scales), *inventory_point(385, end, scales), duration_ms=450)),
+        ("拖动列表", lambda: rt.swipe(*inventory_point(237, 425, scales),
+                                  *inventory_point(237, 610 if upward else 240, scales), duration_ms=520)),
     ]
     for method, move in attempts:
         if rt.stopped:
@@ -215,7 +292,7 @@ def scroll_inventory(rt, capture, frame, *, free=False, upward=False):
         if not sent:
             continue
         refreshed = capture()
-        after = inventory_thumb(refreshed)
+        after = inventory_thumb(inventory_view(refreshed, scales))
         # At an edge the thumb can briefly shrink before the list springs back.
         for attempt in range(3):
             if after and abs((after[1] - after[0]) - (hi - lo)) <= 4:
@@ -223,7 +300,7 @@ def scroll_inventory(rt, capture, frame, *, free=False, upward=False):
                     break
             rt.sleep(.14)
             refreshed = capture()
-            after = inventory_thumb(refreshed)
+            after = inventory_thumb(inventory_view(refreshed, scales))
         if not after or abs((after[1] - after[0]) - (hi - lo)) > 4:
             raise InventoryStalled("食材滚动条发生异常变化，无法确认查找进度。")
         delta = after[0] - lo
@@ -239,7 +316,7 @@ def scroll_inventory(rt, capture, frame, *, free=False, upward=False):
 
 def inventory_pages(rt, capture, frame, free):
     for _ in range(48):
-        thumb = inventory_thumb(frame)
+        thumb = inventory_thumb(inventory_view(frame, display_scales(rt)))
         if not thumb or thumb[0] <= (140 if free else 213):
             break
         frame = scroll_inventory(rt, capture, frame, free=free, upward=True)
@@ -273,19 +350,23 @@ def remove_button(frame, center):
     x, y = center
     x0, y0 = x + 6, y - 42
     patch = frame[y0:y-8, x0:x+43]
-    mask = _color_mask(patch, (40, 90, 195), (100, 165, 255))
-    for contour in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
-        left, top, w, h = cv2.boundingRect(contour)
-        if not (23 <= w <= 31 and 19 <= h <= 27):
-            continue
-        cx, cy = left + w // 2, top + h // 2
-        bar = patch[cy-1:cy+2, cx-5:cx+6]
-        if cv2.countNonZero(_color_mask(bar, (160, 205, 220), (255, 255, 255))) >= 24:
-            return x0 + cx, y0 + cy
-    return None
+    matches = [(x0+cx, y0+cy) for cx, cy in minus_centers(patch, tray=True)
+               if abs(x0+cx-x-24) <= 5 and abs(y0+cy-y+24) <= 5]
+    return matches[0] if len(matches) == 1 else None
 
 
-def portion_confirmed(frame, lines, *, free, button, report, planned, allow_rare=False):
+def tray_remove_point(frame, center, scales):
+    view, origin = tray_patch(frame, center, scales)
+    if origin is None:
+        return None
+    point = remove_button(view, origin)
+    if not point:
+        return None
+    return (center[0] + round((point[0]-origin[0])*scales[0]),
+            center[1] + round((point[1]-origin[1])*scales[1]))
+
+
+def portion_confirmed(frame, lines, *, free, button, report, planned, allow_rare=False, scales=(1., 1.)):
     """Free cooking shows one removable slot per unit instead of a batch counter.
 
     The caller already verified the tray contents and the appliance. Reject any
@@ -304,7 +385,7 @@ def portion_confirmed(frame, lines, *, free, button, report, planned, allow_rare
         return False
     if not 1 <= planned <= FREE_SLOT_LIMIT or len(report.slots) != planned:
         return False
-    badges = {remove_button(frame, slot.center) for slot in report.slots}
+    badges = {tray_remove_point(frame, slot.center, scales) for slot in report.slots}
     return None not in badges and len(badges) == planned
 
 
@@ -317,7 +398,7 @@ def clear_ingredients(rt, vision, capture, frame):
     while slots:
         if rt.stopped or vision.detect_high_quality_warning(frame):
             return False
-        point = remove_button(frame, slots[-1].center)
+        point = tray_remove_point(frame, slots[-1].center, display_scales(rt))
         if not point or not rt.click(*point):
             return False
         for _ in range(5):
@@ -344,79 +425,93 @@ BRIGHT_CARD_BOUNDS = ((201, 232, 233), (245, 255, 255))
 DIMMED_CARD_BOUNDS = ((124, 134, 137), (170, 180, 183))
 
 
-def _locked_padlocks(frame) -> list[tuple[int, int]]:
+def _locked_padlocks(frame, scales=(1., 1.)) -> list[tuple[int, int]]:
     """Find padlock centres on the three columns of level-gated cards."""
-    mask = _color_mask(frame[85:658, :430], (58, 98, 128), (76, 112, 146))
+    sx, sy = scales
+    top = round(85 * sy)
+    mask = _color_mask(frame[top:720 - round(62 * sy), :round(430 * sx)], (58, 98, 128), (76, 112, 146))
     padlocks: list[tuple[int, int]] = []
     for contour in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
         x, y, w, h = cv2.boundingRect(contour)
-        if not (14 <= w <= 23 and 17 <= h <= 26):
+        if not (14 <= round(w / sx) <= 23 and 17 <= round(h / sy) <= 26):
             continue
         cx = x + w // 2
-        if min(abs(cx - col) for col in (99, 231, 362)) <= 4:
-            padlocks.append((cx, y + 85 + h // 2))
+        if min(abs(cx - round(col * sx)) for col in (99, 231, 362)) <= 4:
+            padlocks.append((cx, y + top + h // 2))
     return padlocks
 
 
-def _dimmed_frame_edges_ok(mask, x, y, w, h):
+def _dimmed_frame_edges_ok(mask, x, y, w, h, scales=(1., 1.)):
     """Require rectangular rim coverage so irregular grey background blobs cannot false-match."""
-    box = mask[y:y+h, x:x+w]
+    sx, sy = scales
+    box = mask[y:y + h, x:x + w]
+    bx, by = max(1, round(6 * sx)), max(1, round(6 * sy))
     edges = (
-        box[20:h-20, :6],
-        box[25:h-20, w-6:],
-        box[h-6:, 15:w-15],
-        box[:6, 15:w-35],
+        box[round(20 * sy):h - round(20 * sy), :bx],
+        box[round(25 * sy):h - round(20 * sy), w - bx:],
+        box[h - by:, round(15 * sx):w - round(15 * sx)],
+        box[:by, round(15 * sx):w - round(35 * sx)],
     )
     return all(edge.size and cv2.countNonZero(edge) / edge.size >= 0.70 for edge in edges)
 
 
-def _dimmed_catalog_cards(frame, bright=()) -> list[tuple[int, int]]:
+def _dimmed_catalog_cards(frame, scales=(1., 1.), bright=()) -> list[tuple[int, int]]:
     """Locate complete dimmed mastered cards, excluding bright cards and level-locked padlocks."""
-    region = frame[85:658, :430]
-    dimmed = _color_mask(region, *DIMMED_CARD_BOUNDS)
+    sx, sy = scales
+    top = round(85 * sy)
+    bottom = 720 - round(62 * sy)
+    dimmed = _color_mask(frame[top:bottom, :round(430 * sx)], *DIMMED_CARD_BOUNDS)
     padlocks: list[tuple[int, int]] | None = None
     cards: list[tuple[int, int]] = []
     for contour in cv2.findContours(dimmed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
         x, y, w, h = cv2.boundingRect(contour)
-        if not (114 <= w <= 127 and 136 <= h <= 148):
+        if not (114 <= round(w / sx) <= 127 and 136 <= round(h / sy) <= 148):
             continue
-        cx, cy = x + w // 2, y + 85 + 64
-        if min(abs(cx - col) for col in CATALOG_COLUMNS) > 8:
+        cx, cy = x + w // 2, y + top + round(64 * sy)
+        if min(abs(cx / sx - col) for col in CATALOG_COLUMNS) > 6:
             continue
-        if any(abs(cx - bx) <= 12 and abs(cy - by) <= 12 for bx, by, *_ in bright):
+        if any(abs(cx - bx) <= 8 and abs(cy - by) <= 8 for bx, by, *_ in bright):
             continue
-        if not _dimmed_frame_edges_ok(dimmed, x, y, w, h):
+        if not _dimmed_frame_edges_ok(dimmed, x, y, w, h, scales):
+            continue
+        # Mastered recipes without enough ingredients show the dimmed chef-hat row.
+        hats = dimmed[y + round(108 * sy):y + round(134 * sy), cx - round(45 * sx):cx + round(45 * sx)]
+        if cv2.countNonZero(hats) < 55 * sx * sy:
             continue
         if padlocks is None:
-            padlocks = _locked_padlocks(frame)
-        if any(x <= px <= x + w and y + 85 <= py <= y + 85 + h for px, py in padlocks):
+            padlocks = _locked_padlocks(frame, scales)
+        if any(x <= px <= x + w and y + top <= py <= y + top + h for px, py in padlocks):
             continue
         cards.append((cx, cy))
     return sorted(cards, key=lambda c: (c[1] // 15, c[0]))
 
 
-def catalog_cards(frame, *, include_dimmed=False):
-    """Locate complete bright recipe cards; optionally include dimmed mastered cards."""
-    region = frame[85:658, :430]
-    mask = _color_mask(region, *BRIGHT_CARD_BOUNDS)
+def catalog_cards(frame, scales=(1., 1.), *, include_dimmed=True):
+    """Match full cards in normalized screen coordinates; keep click points in that space."""
+    sx, sy = scales
+    top = round(85 * sy)
+    bottom = 720 - round(62 * sy)
+    mask = _color_mask(frame[top:bottom, :round(430 * sx)], *BRIGHT_CARD_BOUNDS)
     cards = []
     for contour in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
         x, y, w, h = cv2.boundingRect(contour)
-        if not (114 <= w <= 127 and 136 <= h <= 148):
+        if not (114 <= round(w/sx) <= 127 and 136 <= round(h/sy) <= 148):
             continue
-        cx, cy = x + w // 2, y + 85 + 64
-        ribbon = frame[cy+45:cy+69, cx-52:cx+42]
-        pending = cv2.countNonZero(_color_mask(ribbon, (125,130,45), (204,194,109))) > 750
+        cx, cy = x + w // 2, y + top + round(64*sy)
+        ribbon = frame[cy+round(45*sy):cy+round(69*sy), cx-round(52*sx):cx+round(42*sx)]
+        pending = cv2.countNonZero(_color_mask(ribbon, (125,130,45), (204,194,109))) > 750*sx*sy
         cards.append((cx, cy, pending))
     if include_dimmed:
-        cards.extend((cx, cy, False) for cx, cy in _dimmed_catalog_cards(frame, cards))
+        cards.extend((cx, cy, False) for cx, cy in _dimmed_catalog_cards(frame, scales, cards))
     return sorted(cards, key=lambda c: (c[1] // 15, c[0]))
 
 
-def card_selected(frame, x, y):
-    edges = frame[y-52:y+36, x-66:x+67]
+def card_selected(frame, x, y, scales=(1., 1.)):
+    sx, sy = scales
+    edges = frame[y-round(52*sy):y+round(36*sy), x-round(66*sx):x+round(67*sx)]
     mask = _color_mask(edges, (15,85,145), (95,165,226))
-    return all(cv2.countNonZero(side) >= 100 for side in (mask[:, :8], mask[:, -8:]))
+    width = round(8*sx)
+    return all(cv2.countNonZero(side) >= 100*sx*sy for side in (mask[:, :width], mask[:, -width:]))
 
 
 def card_image(frame, x, y):
@@ -428,9 +523,13 @@ def same_card(first, second):
     return float(score.min()) < 44 * 44 * 3 * 5**2
 
 
-def catalog_thumb(frame):
+def catalog_thumb(frame, scales=(1., 1.)):
     """Find the translucent scroll thumb by contrast against both sides of its track."""
-    strip = frame[86:658, 428:444, :3].astype(np.float32).mean(axis=2)
+    sx, sy = scales
+    strip = frame[round(86*sy):720-round(62*sy), round(428*sx):round(444*sx), :3]
+    if strip.shape[:2] != (572, 16):
+        strip = cv2.resize(strip, (16, 572))
+    strip = strip.astype(np.float32).mean(axis=2)
     left = strip[:, 4:7].mean(axis=1) - strip[:, :2].mean(axis=1)
     right = strip[:, 10:12].mean(axis=1) - strip[:, 14:].mean(axis=1)
     bright = (left > 3) & (right > 3) & (left + right > 36)
@@ -444,20 +543,20 @@ def catalog_thumb(frame):
     return int(longest[0]) + 86, int(longest[-1]) + 86
 
 
-def locked_rows(frame):
+def locked_rows(frame, scales=(1., 1.)):
     """Find padlocks centred on the three columns of level-gated cards."""
-    return sorted(py for _, py in _locked_padlocks(frame))
+    return sorted(py for _, py in _locked_padlocks(frame, scales))
 
 
-def catalog_moved(before, after, down):
-    first, last = catalog_thumb(before), catalog_thumb(after)
+def catalog_moved(before, after, down, scales=(1., 1.)):
+    first, last = catalog_thumb(before, scales), catalog_thumb(after, scales)
     if first and last and abs((first[1] - first[0]) - (last[1] - last[0])) <= 12:
         return (last[0] - first[0]) * (1 if down else -1) > 3
     # Ignore animated backgrounds, selection borders and incidental OCR changes.
-    cards = catalog_cards(before, include_dimmed=True)
+    cards = catalog_cards(before, scales)
     if not cards:
-        locks = locked_rows(before)
-        other = locked_rows(after)
+        locks = locked_rows(before, scales)
+        other = locked_rows(after, scales)
         return bool(locks) and (len(locks) != len(other) or any(
             abs(a - b) > 4 for a, b in zip(locks, other)))
     same = sum(same_card(card_image(before, x, y), card_image(after, x, y))
@@ -467,30 +566,33 @@ def catalog_moved(before, after, down):
 
 def shift_catalog(rt, capture, frame, down):
     """Return the next page, or None at an edge or after a stalled movement."""
-    thumb = catalog_thumb(frame)
+    scales = display_scales(rt)
+    thumb = catalog_thumb(frame, scales)
     if rt.stopped or (thumb and (thumb[1] >= 651 if down else thumb[0] <= 94)):
         return None
     start, end = (535, 260) if down else (180, 562)
-    rt.swipe(163, start, 163, end, duration_ms=310, end_hold_ms=120, post_delay=.25)
+    rt.swipe(*inventory_point(163, start, scales), *inventory_point(163, end, scales),
+             duration_ms=310, end_hold_ms=120, post_delay=.25)
     current = capture()
-    if catalog_moved(frame, current, down):
+    if catalog_moved(frame, current, down, scales):
         return current
     # Retry only when the thumb positively shows there is still room to scroll.
-    now = catalog_thumb(current)
+    now = catalog_thumb(current, scales)
     if (not rt.stopped and now and (now[1] < 651 if down else now[0] > 94)
-            and native_inventory_input(rt, 230, 375, wheel=-480 if down else 480)):
+            and native_inventory_input(rt, *inventory_point(230, 375, scales), wheel=-480 if down else 480)):
         current = capture()
-        if catalog_moved(frame, current, down):
+        if catalog_moved(frame, current, down, scales):
             return current
     return None
 
 
 def catalog_walk(rt, capture, frame, down):
     """Keep advancing while there is measurable progress, independent of list length."""
+    scales = display_scales(rt)
     furthest = None
     untracked = set()
     while not rt.stopped:
-        thumb = catalog_thumb(frame)
+        thumb = catalog_thumb(frame, scales)
         if thumb:
             position = thumb[0] if down else -thumb[0]
             if furthest is not None and position <= furthest:
@@ -498,9 +600,9 @@ def catalog_walk(rt, capture, frame, down):
             furthest = position
         else:
             # Detect cycles if the thumb disappears against a bright background.
-            cards = catalog_cards(frame, include_dimmed=True)
+            cards = catalog_cards(frame, scales)
             signature = tuple((x, y // 5, cv2.resize(card_image(frame, x, y), (4, 4)).tobytes())
-                              for x, y, _ in cards) or tuple(locked_rows(frame))
+                              for x, y, _ in cards) or tuple(locked_rows(frame, scales))
             if signature in untracked:
                 raise InventoryStalled("菜谱列表出现重复页面，保留原待掌握记录。")
             untracked.add(signature)
@@ -510,9 +612,9 @@ def catalog_walk(rt, capture, frame, down):
         current = capture() if down else frame
         frame = shift_catalog(rt, capture, current, down)
         if frame is None:
-            edge = catalog_thumb(current)
+            edge = catalog_thumb(current, scales)
             if (not rt.stopped and edge and (edge[1] < 651 if down else edge[0] > 94)
-                    and catalog_cards(current, include_dimmed=True)):
+                    and catalog_cards(current, scales)):
                 raise InventoryStalled("菜谱滚动未到边界，保留原待掌握记录。")
             return
 
@@ -520,9 +622,9 @@ def catalog_walk(rt, capture, frame, down):
 CATALOG_TABS = (("简单", "simple", 80), ("招牌", "signature", 282), ("宴客", "banquet", 336))
 
 
-def category_locked(frame, read):
+def category_locked(frame, read, scales=(1., 1.)):
     # An entirely gated tab has a level message instead of the card grid.
-    if catalog_cards(frame, include_dimmed=True) or locked_rows(frame):
+    if catalog_cards(frame, scales) or locked_rows(frame, scales):
         return False
     message = "".join(read(frame, (60, 360, 315, 50)))
     return "烹饪能力" in message and "级后解锁" in message
@@ -530,19 +632,79 @@ def category_locked(frame, read):
 
 def settled_catalog(rt, capture, frame):
     """Wait for inertial scrolling to finish before taking card coordinates."""
-    prev_cards = catalog_cards(frame, include_dimmed=True)
-    prev_thumb = catalog_thumb(frame)
+    scales = display_scales(rt)
+    prev_cards = catalog_cards(frame, scales)
+    prev_thumb = catalog_thumb(frame, scales)
     for _ in range(5):
         if rt.stopped:
             raise InventoryStalled("已停止扫描。")
         rt.sleep(.10)
         fresh = capture()
-        fresh_cards = catalog_cards(fresh, include_dimmed=True)
-        fresh_thumb = catalog_thumb(fresh)
+        fresh_cards = catalog_cards(fresh, scales)
+        fresh_thumb = catalog_thumb(fresh, scales)
         if prev_cards == fresh_cards and prev_thumb == fresh_thumb:
             return fresh
         frame, prev_cards, prev_thumb = fresh, fresh_cards, fresh_thumb
     return frame
+
+
+def catalog_overlap(frame, cards, previous, anchor, selected, scales, prior_thumb=None):
+    """Track verified cells using selection or measured scrolling, never icon similarity."""
+    if not previous or anchor is None:
+        return {}, "首屏或无连续记录"
+    ax, ay, name = anchor
+    marked = [(x, y) for x, y, _ in cards if card_selected(frame, x, y, scales)]
+    offset = None
+    if len(marked) == 1:
+        x, y = marked[0]
+        if abs(x-ax) <= 5 and y < ay:
+            current = selected(frame)
+            if current and current != name:
+                return {}, "选中菜名已变化"
+            if current == name:
+                offset = ay-y
+    method = "选中卡片"
+    if offset is None:
+        thumb = catalog_thumb(frame, scales)
+        if not prior_thumb or not thumb:
+            return {}, "无可靠选中卡片或滚动条"
+        height = prior_thumb[1] - prior_thumb[0] + 1
+        delta = thumb[0] - prior_thumb[0]
+        if delta < 4 or abs(thumb[1]-prior_thumb[1]-delta) > 6:
+            return {}, "滚动条长度或方向异常"
+        # The normalized track is 572 px. Convert its travel to content
+        # displacement, then snap to a unique row on the actual card grid.
+        travel = delta * (720-round(86*scales[1])-round(62*scales[1])) / height
+        offsets = [py-cy for cx, cy, _ in cards for px, py in previous
+                   if abs(cx-px) <= 5 and py > cy and abs(py-cy-travel) < 45*scales[1]]
+        if not offsets or max(offsets)-min(offsets) > 8:
+            return {}, "未定位重叠行"
+        offset = round(sum(offsets)/len(offsets))
+        method = "滚动条与行列"
+    return overlapping_cells(cards, previous, offset), f"{method}位移 {offset}"
+
+
+def overlapping_cells(cards, previous, offset):
+    known = {}
+    for cx, cy, ribbon in cards:
+        for (px, py), (dish, waiting) in previous.items():
+            if abs(cx-px) <= 5 and abs(cy+offset-py) <= 6:
+                if ribbon != waiting:
+                    return {}
+                known[cx, cy] = dish, waiting
+    return known
+
+
+def catalog_diagnostics(rt, frame, scales):
+    viewport = getattr(rt, "frame_viewport", None)
+    size = viewport.frame_size if isinstance(viewport, GameViewport) else frame.shape[1::-1]
+    sx, sy = scales
+    mask = _color_mask(frame[round(85*sy):720-round(62*sy), :round(430*sx)],
+                       (201, 232, 233), (245, 255, 255))
+    sizes = [(w, h) for contour in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
+             for _, _, w, h in [cv2.boundingRect(contour)] if w >= 60*sx and h >= 60*sy]
+    return (f"采集 {size[0]}×{size[1]}，比例 {sx:.3f}×{sy:.3f}，"
+            f"候选卡框 {len(sizes)} 个 {sizes[:4]}，等级锁 {len(locked_rows(frame, scales))} 个")
 
 
 def scan_catalog(rt, vision, is_catalog, selected, pending, show, *, recipes=None,
@@ -562,7 +724,7 @@ def scan_catalog(rt, vision, is_catalog, selected, pending, show, *, recipes=Non
         reason = "未定位到完整卡片"
         for attempt in range(2):
             current = capture()
-            cell = next(((x, y) for x, y, waiting in catalog_cards(current)
+            cell = next(((x, y) for x, y, waiting in catalog_cards(current, scales)
                          if (not pending or waiting) and abs(x - cx) <= 6 and abs(y - cy) < 60), None)
             if cell is None:
                 rt.sleep(.15)
@@ -576,7 +738,7 @@ def scan_catalog(rt, vision, is_catalog, selected, pending, show, *, recipes=Non
                 if check:
                     rt.sleep(.18)
                 current = capture()
-                if not card_selected(current, x, y):
+                if not card_selected(current, x, y, scales):
                     reason = "未确认选中边框"
                     continue
                 name = selected(current)
@@ -593,12 +755,13 @@ def scan_catalog(rt, vision, is_catalog, selected, pending, show, *, recipes=Non
 
     for tab, (label, category, x) in enumerate(CATALOG_TABS, 1):
         capture()
+        scales = display_scales(rt)
         title = (f"查找{label}待掌握菜谱" if pending else f"核对{label}菜谱") + f" · 分类 {tab}/3"
         show(title)
-        if not rt.click(x, 50):
+        if not rt.click(round(x*scales[0]), round(50*scales[1])):
             raise InventoryStalled("未能切换菜谱分类。")
         first = capture()
-        if read and category_locked(first, read):
+        if read and category_locked(first, read, scales):
             message = f"「{label}」分类尚未达到解锁等级，跳过整类。"
             rt.log(message)
             show(message)
@@ -610,38 +773,43 @@ def scan_catalog(rt, vision, is_catalog, selected, pending, show, *, recipes=Non
             pass
         if rt.stopped:
             return
+        previous = {}
+        prior_thumb = None
+        anchor = None
         for page, frame in enumerate(catalog_walk(rt, capture, frame, True), 1):
             frame = settled_catalog(rt, capture, frame)
-            cards = catalog_cards(frame)
-            dimmed = [] if cards else _dimmed_catalog_cards(frame)
-            if not cards and not dimmed and len(locked_rows(frame)) < 2:
+            cards = catalog_cards(frame, scales)
+            if not cards and len(locked_rows(frame, scales)) < 2:
                 rt.sleep(.25)
                 frame = capture()
-                cards = catalog_cards(frame)
-                dimmed = [] if cards else _dimmed_catalog_cards(frame)
+                cards = catalog_cards(frame, scales)
             if not cards:
-                if dimmed:
-                    if pending:
-                        rt.log(f"「{label}」第 {page} 屏发现 0 张待掌握卡片。")
-                        show(f"{title} · 第 {page} 屏\n本屏没有待掌握菜谱")
-                    else:
-                        rt.log(f"「{label}」第 {page} 屏仅检测到 {len(dimmed)} 张缺料灰暗卡片，跳过点击。")
-                        show(f"{title} · 第 {page} 屏\n本屏仅含已掌握缺料菜谱，跳过")
-                    continue
-                if read and category_locked(frame, read):
+                if read and category_locked(frame, read, scales):
                     locked = True
                     break
-                if len(locked_rows(frame)) >= 2:
-                    show(f"{title}\n本屏为等级锁定菜谱，跳过")
-                    continue
-                raise InventoryStalled(f"「{label}」第 {page} 屏未确认卡片或等级锁，停止扫描。")
-            if pending:
+                if len(locked_rows(frame, scales)) < 2:
+                    raise InventoryStalled(f"「{label}」第 {page} 屏未确认卡片或等级锁，停止扫描。"
+                                           f"{catalog_diagnostics(rt, frame, scales)}，请核对画面配置。")
+                show(f"{title}\n本屏为等级锁定菜谱，跳过")
+            elif pending:
                 cards = [card for card in cards if card[2]]
                 rt.log(f"「{label}」第 {page} 屏发现 {len(cards)} 张待掌握卡片。")
                 if not cards:
                     show(f"{title} · 第 {page} 屏\n本屏没有待掌握菜谱")
-                    continue
+            if not cards:
+                # Selection and scroll displacement only establish overlap on adjacent pages.
+                previous.clear()
+                anchor = prior_thumb = None
+                continue
+            known, source = catalog_overlap(frame, cards, previous, anchor, selected, scales, prior_thumb)
+            prior_thumb = catalog_thumb(frame, scales)
+            rt.log(f"「{label}」第 {page} 屏 · 卡片 {len(cards)} · 滚动条 {prior_thumb} · {source} · 免点 {len(known)} 张")
+            last_page = previous
+            previous = known.copy()
+            anchor = None
             for index, (cx, cy, _) in enumerate(cards, 1):
+                if (cx, cy) in previous:
+                    continue
                 show(f"{title} · 第 {page} 屏\n正在核对第 {index}/{len(cards)} 张 · 已记录 {len(found)} 道")
                 result = inspect(cx, cy)
                 if not result:
@@ -649,6 +817,19 @@ def scan_catalog(rt, vision, is_catalog, selected, pending, show, *, recipes=Non
                         missed.append((label, page, index))
                     continue
                 name, is_pending = result
+                # If neither visual anchor survived, a confirmed duplicate in
+                # the same column still locates the remaining overlapping cells.
+                if not previous and name in records:
+                    matches = [(px, py) for (px, py), old in last_page.items()
+                               if old == result and abs(px-cx) <= 5 and py > cy]
+                    if len(matches) == 1:
+                        offset = matches[0][1]-cy
+                        shared = overlapping_cells(cards, last_page, offset)
+                        if len(shared) > 1:
+                            previous.update(shared)
+                            rt.log(f"已按菜名「{name}」定位重叠行，另免点 {len(shared)-1} 张。")
+                previous[cx, cy] = result
+                anchor = (cx, cy, name)
                 if name in records:
                     rt.log(f"「{label}」第 {page} 屏第 {index} 张 · {name} 已在本轮记录")
                     continue
@@ -663,6 +844,11 @@ def scan_catalog(rt, vision, is_catalog, selected, pending, show, *, recipes=Non
                 rt.log(f"「{label}」第 {page} 屏 · {name} · {status}（{len(found)}/{total}）")
                 if is_pending == pending:
                     yield name
+                    # Unlocking a dish can reorder the whole list.
+                    if pending and not records.get(name):
+                        previous.clear()
+                        last_page = {}
+                        anchor = None
         if not rt.stopped:
             count = sum(found.values())
             summary = (f"{label} · 已记录 {len(found)}/{total} · 已掌握 {len(found)-count} · 待掌握 {count}"
@@ -682,7 +868,8 @@ def back_to_catalog(rt, vision, name, header, is_catalog):
         return False
     if is_catalog(frame):
         return True
-    if header(frame) != name or rt.stopped or not rt.click(1221, 40):
+    sx, sy = display_scales(rt)
+    if header(frame) != name or rt.stopped or not rt.click(1280-round(59*sx), round(40*sy)):
         return False
     for _ in range(8):
         if rt.stopped:
@@ -693,10 +880,38 @@ def back_to_catalog(rt, vision, name, header, is_catalog):
     return False
 
 
-def scan_free_inventory(rt, capture, read_category, atlas, read, show, limit):
+def visible_count(panel, center, read, *, unreadable=0):
+    count = stack_count(panel, center, read, unreadable=-1)
+    if count >= 0:
+        return count
+    has_digit = quantity_has_digit(panel, center)
+    if has_digit is False:
+        return 1
+    if has_digit is None:
+        return unreadable
+    # The icon can intrude on the OCR crop (e.g. a mushroom bag read as "P9").
+    # Keep the tens digit and require two different crops to agree.
+    x, y = center
+    first = read(panel, (x+11, y+8, 22, 18))
+    if first and first.isdecimal() and len(first) <= 2:
+        if first == read(panel, (x+12, y+8, 21, 18)):
+            return int(first)
+    return unreadable
+
+
+def track_fish_count(unconfirmed, key, count):
+    # Only a confirmed reading on the same star stack resolves a previous miss.
+    if key[0] < 2:
+        if count > 0:
+            unconfirmed.discard(key)
+        else:
+            unconfirmed.add(key)
+
+
+def scan_free_inventory(rt, capture, read_category, atlas, read, show, limit, *, reserve=0, unconfirmed_fish=None):
     """Visit each specific tab once, without a preliminary all-items pass."""
     allowed = set(atlas.names)
-    stock = {}
+    stacks = {}
 
     def scan(tab):
         label = INVENTORY_TABS[tab][0]
@@ -708,25 +923,30 @@ def scan_free_inventory(rt, capture, read_category, atlas, read, show, limit):
             if category_index(read_category(frame)) != tab:
                 raise InventoryStalled("盘点期间分类变化。")
             title = f"盘点「{label}」 · 第 {page_no} 屏"
-            show(f"{title}\n识别可用食材 · 已记录 {len(stock)} 种")
+            show(f"{title}\n识别可用食材 · 已记录 {len(stacks)} 组")
             recent = []
-            for rank, item, center in inventory(frame, atlas, allowed, limit=3):
+            panel = inventory_view(frame, display_scales(rt))
+            for rank, item, center in inventory(panel, atlas, allowed, limit=3):
                 if rt.stopped:
                     raise InventoryStalled("已停止盘点。")
-                count = stack_count(frame, center, read)
+                count = visible_count(panel, center, read)
+                stars = stack_stars(panel, center)
+                key = (rank, item, stars)
+                if tab == 3 and unconfirmed_fish is not None:
+                    track_fish_count(unconfirmed_fish, key, count)
                 if not count:
                     rt.log(f"{item} 数量未确认，跳过该格。")
                     continue
                 if rank > limit:
                     quality = QUALITY_LABELS[rank]
-                    show(f"{title}\n{item} ×{count} · {quality}跳过\n已记录 {len(stock)} 种可用食材")
+                    show(f"{title}\n{item} ×{count} · {quality}跳过\n已记录 {len(stacks)} 组可用食材")
                     continue
-                key = (rank, item)
-                # Avoid counting the same stack on overlapping pages twice.
-                stock[key] = min(count, stock.get(key, count))
-                recent.append(f"{item} ×{count} · {QUALITY_LABELS[rank]}")
+                # A star variant can appear on several overlapping pages.
+                stacks[key] = max(count, stacks.get(key, 0))
+                variant = f" · {stars}星" if stars else ""
+                recent.append(f"{item} ×{count} · {QUALITY_LABELS[rank]}{variant}")
                 show("\n".join([title, f"正在核对：{recent[-1]}", *recent[-4:-1],
-                                f"已记录 {len(stock)} 种可用食材"]))
+                                f"已记录 {len(stacks)} 组可用食材"]))
             rt.log(f"{title}：" + ("、".join(recent) or "未发现可用食材"))
     for tab in range(1, len(INVENTORY_TABS)):
         if rt.stopped:
@@ -735,24 +955,85 @@ def scan_free_inventory(rt, capture, read_category, atlas, read, show, limit):
             scan(tab)
         except InventoryStalled as missing:
             raise InventoryStalled(f"「{INVENTORY_TABS[tab][0]}」盘点中断：{missing}") from missing
+    stock = {}
+    for (rank, name, _), count in stacks.items():
+        key = rank, name
+        stock[key] = stock.get(key, 0) + max(count - reserve, 0)
     return stock
 
 
-def confirm_selection(frame, atlas, best, chosen, reserve, read, limit, before, initial=None):
+def confirm_selection(frame, atlas, best, chosen, reserve, read, limit, before, initial=None, *, reasons=None, stable_tray=False, source_icon=None, used_stacks=None, stack=None):
     rank, name, (x, y) = best
-    for quality, actual, center in selected_ingredients(frame, atlas, {name}, limit):
-        if (quality, actual) != (rank, name) or max(abs(x-center[0]), abs(y-center[1])) > 4:
+    def fail(reason):
+        if reasons is not None:
+            reasons.append(reason)
+        return False
+
+    for quality, actual, center in selected_ingredients(frame, atlas, getattr(atlas, "names", [name]), limit):
+        if max(abs(x-center[0]), abs(y-center[1])) > 4:
             continue
-        count = stack_count(frame, center, read)
-        return (count > 0 and count in (before, before - 1)
-                and within_reserve(before, chosen, best[:2], reserve, initial))
-    return False
+        if (quality, actual) != (rank, name):
+            return fail(f"选中后识别为{actual}（{QUALITY_LABELS[quality]}）")
+        break
+    else:
+        if not stable_tray and not (source_icon is not None
+                and same_icon(source_icon, icon_sample(frame, (x, y)))
+                and any(abs(u-x-13) <= 5 and abs(v-y+23) <= 5 for u, v in minus_centers(frame))):
+            return fail("原位置未确认选中标记或图标")
+        center = best[2]
+    count = visible_count(frame, center, read, unreadable=-1)
+    if count < 0:
+        return fail(f"点击前库存 {before}，点击后未读到数量")
+    if (count not in (before, before - 1) or (count == 0 and (reserve != 0 or before != 1))
+            or not within_reserve(before, chosen if used_stacks is None else used_stacks, stack or best[:2], reserve, initial)):
+        return fail(f"库存 {before} → {count}，保留 {reserve}")
+    return True
+
+
+def verify_placement(rt, capture, vision, atlas, best, chosen, reserve, read, limit,
+                     max_quality, before, initial, scales, *, references=None, source_icon=None, used_stacks=None, stack=None):
+    """Use two matching tray frames when the left selection badge is obscured."""
+    expected = [*chosen, best[:2]]
+    previous_match = False
+    previous_icon = None
+    for attempt in range(4):
+        if attempt:
+            rt.sleep(.22)
+        after = capture()
+        report = vision.inspect_slots(after, max_quality=max_quality)
+        pending, reasons = [], []
+        if not verified_tray(after, atlas, report, expected, limit, scales, references=references,
+                             pending=pending, reasons=reasons):
+            previous_match = False
+            previous_icon = None
+            problem = reasons[-1] if reasons else "托盘复核未通过"
+            continue
+        view = inventory_view(after, scales)
+        confirmed = confirm_selection(view, atlas, best, chosen, reserve, read, limit, before, initial,
+                                      reasons=reasons, stable_tray=previous_match and not pending,
+                                      source_icon=source_icon if pending else None, used_stacks=used_stacks, stack=stack)
+        previous_match = not pending
+        if not confirmed:
+            previous_icon = None
+            problem = reasons[-1]
+        elif not pending:
+            return None
+        elif references is not None and same_icon(previous_icon, pending[0]):
+            references[len(chosen)] = pending[0]
+            rt.log(f"{best[1]} · 托盘图标未识别，已连续两次确认左侧选中状态、库存和托盘品质。")
+            return None
+        else:
+            previous_icon = pending[0]
+            problem = "新增托盘图标未稳定，无法确认食材"
+    return problem
 
 
 def ingredient_missing(label, ingredient, ranks, observed):
     quality = "、".join(QUALITY_LABELS[i] for i in ranks)
-    found = "、".join(sorted(observed)) or "无"
-    return f"「{label}」未识别到{ingredient}（要求{quality}），同类已识别品质：{found}。请检查库存数字及保留量。"
+    if observed:
+        found = "、".join(sorted(observed))
+        return f"「{label}」已识别到{ingredient}（{found}），没有可用库存（要求{quality}）。请查看上方未选用原因。"
+    return f"「{label}」未识别到{ingredient}（要求{quality}）。"
 
 
 def wait_for_cooking(rt, show, ready):
@@ -805,6 +1086,7 @@ class _ExploreSession:
         self.unsafe = False
         self.submitted = False
         self.item_tabs = {}
+        self.unconfirmed_fish = set()
         self.history_error = False
         self.reuse = False
         self.account = None
@@ -816,25 +1098,35 @@ class _ExploreSession:
         self.records = {}
         self.missed = []
 
-    def texts(self, frame, roi):
-        return [recipe_key(h.text) for h in self.rt.ocr(frame=frame, roi=roi) if h.score >= .75]
+    def texts(self, frame, roi, *, anchor="auto"):
+        hits = ocr_roi(self.rt.ocr, frame=frame, roi=roi, anchor=anchor)
+        return [recipe_key(h.text) for h in hits if h.score >= .75]
 
-    def enlarged_text(self, frame, roi):
+    def enlarged_text(self, frame, roi, *, width_scale=1.0):
         x, y, w, h = roi
-        crop = cv2.resize(frame[y:y+h, x:x+w], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
-        return next(iter(self.texts(crop, (0, 0, w * 2, h * 2))), "")
+        crop = cv2.resize(frame[y:y+h, x:x+w], None, fx=2 * width_scale, fy=2, interpolation=cv2.INTER_CUBIC)
+        return next(iter(self.texts(crop, (0, 0, crop.shape[1], crop.shape[0]), anchor="world")), "")
+
+    def inventory_text(self, panel, roi):
+        # inventory_view already restored the panel. Account for Runtime.ocr's 1/sx
+        # expansion in the zoom itself so that the OCR backend sees a uniform 2x.
+        sx, _ = display_scales(self.rt)
+        return self.enlarged_text(panel, roi, width_scale=sx)
 
     def selected(self, frame):
-        name = next((n for n in self.texts(frame, (450, 173, 230, 51)) if n in self.recipes), None)
+        roi = dish_title_roi((450, 173, 230, 51), *display_scales(self.rt))
+        name = next((n for n in self.texts(frame, roi, anchor="world") if n in self.recipes), None)
         if not name:
-            name = self.enlarged_text(frame, (450, 173, 230, 51))
+            name = self.enlarged_text(frame, roi)
         return name if name in self.recipes else None
 
     def header(self, frame):
         assert self.vision is not None
         if not self.vision.detect_cook_button(frame):
             return None
-        name = read_exploration_picker(lambda roi: self.enlarged_text(frame, roi))
+        sx, sy = display_scales(self.rt)
+        name = read_exploration_picker(lambda roi: self.enlarged_text(
+            frame, dish_title_roi(roi, sx, sy, picker=True)))
         return name if name in self.recipes else None
 
     def free_screen(self, frame):
@@ -842,7 +1134,22 @@ class _ExploreSession:
 
     def inventory_category(self, frame):
         roi = (99, 111, 145, 29) if self.free_target or self.batch else (99, 181, 145, 29)
-        return self.enlarged_text(frame, roi)
+        return self.inventory_text(inventory_view(frame, display_scales(self.rt)), roi)
+
+    def appliance(self, frame):
+        sx, sy = display_scales(self.rt)
+        roi = (panel_x(776, sx), 720-round(70*sy), round(100*sx), round(43*sy))
+        return self.texts(frame, roi, anchor="world")
+
+    def portions(self, frame):
+        assert self.vision is not None
+        # Match the bottom-right cook button's HUD mapping, including its 16:10 coverage.
+        roi = self.vision.hud_roi((1000, 575, 240, 67), vertical_anchors=(720,))
+        lines = self.texts(frame, roi, anchor="world")
+        if lines:
+            return lines
+        fallback = self.vision.hud_roi((1060, 590, 155, 50), vertical_anchors=(720,))
+        return [self.enlarged_text(frame, fallback)]
 
     def is_catalog(self, frame):
         return "烹饪能力" in self.texts(frame, (1038, 12, 115, 35))
@@ -924,7 +1231,7 @@ class _ExploreSession:
         if self.free_screen(frame):
             if not clear_ingredients(self.rt, self.vision, self.free_capture, frame):
                 return False
-            if self.rt.stopped or not self.rt.click(36, 686):
+            if self.rt.stopped or not toggle_cooking_mode(self.rt):
                 return False
         else:
             dish = self.header(frame)
@@ -940,7 +1247,7 @@ class _ExploreSession:
         picker = self.header(frame)
         if picker and not back_to_catalog(self.rt, self.vision, picker, self.header, self.is_catalog):
             return False
-        if self.rt.stopped or not self.is_catalog(self.rt.capture()) or not self.rt.click(36, 686):
+        if self.rt.stopped or not self.is_catalog(self.rt.capture()) or not toggle_cooking_mode(self.rt):
             return False
         return self.free_screen(self.rt.capture())
 
@@ -957,13 +1264,30 @@ class _ExploreSession:
         return "等待进入烹饪界面\n请打开烹饪界面，识别后自动继续"
 
     def remember(self, name, waiting):
+        if not waiting and name in self.records:
+            self.records[name] = False
         if not waiting and name not in self.history:
             self.history.add(name)
             if self.account:
                 try:
-                    save_names(self.account, self.archived | self.history)
+                    save_names(self.account, self.history)
                 except OSError as error:
                     raise InventoryStalled("无法保存已掌握菜谱，暂停以免重复制作。") from error
+
+    def selection_failed(self, ingredient, reason, expected_slots):
+        message = f"{ingredient} · {reason}"
+        if not self.free_target or self.submitted or self.rt.stopped:
+            return self.stop(message, halt=True)
+        self.rt.log(f"{message}，准备撤回本次选料。")
+        # Only unwind our own pre-submit selections, on a freshly checked screen.
+        frame = self.free_capture()
+        if (self.vision is None or len(self.vision.inspect_slots(frame).slots) != expected_slots
+                or not clear_ingredients(self.rt, self.vision, self.free_capture, frame)
+                or self.vision.inspect_slots(self.free_capture()).slots):
+            return self.stop(message + "，无法确认安全清空，停止操作。", halt=True)
+        self.failure_reason = message + "，已撤回选料，未制作。"
+        self.show(self.failure_reason)
+        return False
 
     def explore_one(self, plan=None, expected=None):
         rt, vision, show = self.rt, self.vision, self.show
@@ -974,7 +1298,7 @@ class _ExploreSession:
             if not self.free_screen(frame):
                 if "切换至自由烹饪" not in self.texts(frame, (50, 650, 174, 53)):
                     return self.stop("请在菜谱列表或自由烹饪界面启动该模式。")
-                if not rt.click(36, 686) or not self.free_screen(rt.capture()):
+                if not toggle_cooking_mode(rt) or not self.free_screen(rt.capture()):
                     return self.stop("未确认已进入自由烹饪。")
         elif not self.header(frame) and not vision.detect_explore_button(frame):
             return self.stop("请在菜谱列表选中一道待掌握的菜谱。")
@@ -1012,9 +1336,6 @@ class _ExploreSession:
                 raise InventoryStalled("探索页面发生变化，停止操作。")
             return cur
 
-        def appliance(cur):
-            return self.texts(cur, (776, 650, 100, 43))
-
         frame = capture()
         if self.verify_entry:
             rt.log(f"已进入「{name}」的探索选料页。")
@@ -1022,25 +1343,30 @@ class _ExploreSession:
         if not clear_ingredients(rt, vision, capture, frame):
             return self.stop("未能确认食材槽已清空，本菜不再继续投料。", halt=True)
         tool = recipe["appliance"]
-        if not prepare_appliance(rt, capture, appliance, tool):
+        if not prepare_appliance(rt, capture, self.appliance, tool):
             return self.stop("厨具切换或收起失败，请检查底部厨具选择栏。", halt=True)
         conflicts = alternative_recipes(name, self.recipes, self.slots) if self.free_target else []
         chosen = []
+        references = {}
         initial_counts = {}
+        used_stacks = []
         for i, group in enumerate(groups):
             show(f"{card}\n正在寻找第 {i+1}/{len(groups)} 份食材")
             frame = capture()
             if len(vision.inspect_slots(frame).slots) != i:
                 return self.stop("食材槽数量与本次选择不符。", halt=True)
-            if plan:
-                group = [plan[i][1]]
             ingredient = recipe["ingredients"][i]
             tabs = inventory_tabs(ingredient["accepts"])
+            ordinary_fish = tabs == (3,) and ingredient["quality"] == "normal"
+            unknown_fish = {key for key in self.unconfirmed_fish if key[1] in group} if plan else set()
+            if plan:
+                group = [plan[i][1]]
             if not tabs:
                 return self.stop(f"尚未配置「{ingredient['label']}」的食材分类。")
             best = None
             searched = []
             observed = set()
+            excluded_stacks = set()
             ranks = slot_ranks(ingredient["quality"], self.limit)
             if plan:
                 if plan[i][0] not in ranks:
@@ -1050,11 +1376,36 @@ class _ExploreSession:
                     tabs = self.item_tabs.get(plan[i][1], tabs)
             active_tab = None
             active_label = ""
+            scales = display_scales(rt)
             def candidates_on(page):
+                page = inventory_view(page, scales)
                 items = list(inventory(page, self.atlas, group, limit=3))
                 observed.update(QUALITY_LABELS[r] for r, _, _ in items)
-                return [item for item in items if item[0] in ranks and within_reserve(
-                    stack_count(page, item[2], self.enlarged_text), chosen, item[:2], self.reserve, initial_counts.get(item[:2]))]
+                usable = []
+                for item in items:
+                    rank, material, center = item
+                    if rank not in ranks:
+                        excluded_stacks.add(f"{material}（{QUALITY_LABELS[rank]}）品质不符")
+                        continue
+                    count = visible_count(page, center, self.inventory_text)
+                    key = rank, material, stack_stars(page, center)
+                    if ordinary_fish:
+                        track_fish_count(unknown_fish, key, count)
+                    if within_reserve(count, used_stacks, key, self.reserve, initial_counts.get(key)):
+                        usable.append(item)
+                    else:
+                        initial = initial_counts.get(key, count)
+                        used = used_stacks.count(key)
+                        if not count:
+                            detail = "未读到数量"
+                        elif count not in (initial, initial-used):
+                            if ordinary_fish:
+                                track_fish_count(unknown_fish, key, 0)
+                            detail = f"库存变化，原有 {initial}，当前 {count}"
+                        else:
+                            detail = f"可用 {initial-used}，需保留 {self.reserve}"
+                        excluded_stacks.add(f"{material}（{QUALITY_LABELS[rank]}）{detail}")
+                return usable
 
             for tab in tabs:
                 label = INVENTORY_TABS[tab][0]
@@ -1068,12 +1419,19 @@ class _ExploreSession:
                 show(f"{card}\n在「{label}」寻找{wanted} · {i+1}/{len(groups)}")
                 rt.log(f"在「{label}」查找{ingredient['label']}。")
                 best = min(candidates_on(frame), default=None)
-                if best and (best[0] == ranks[0] or not inventory_thumb(frame)):
+                if best and (best[0] == ranks[0] or
+                             (not ordinary_fish and not inventory_thumb(inventory_view(frame, scales)))):
                     break
                 for frame in inventory_pages(rt, capture, frame, bool(self.free_target)):
                     if category_index(self.inventory_category(frame)) != tab:
                         return self.stop("食材分类发生变化。", halt=True)
                     current = min(candidates_on(frame), default=None)
+                    if unknown_fish and not plan and (not current or current[0] >= 2):
+                        rt.sleep(.18)
+                        frame = capture()
+                        if category_index(self.inventory_category(frame)) != tab:
+                            return self.stop("复查鱼类时食材分类发生变化。", halt=True)
+                        current = min(candidates_on(frame), default=None)
                     if current and (not best or current[0] <= best[0]):
                         best = current
                     if best and best[0] == ranks[0]:
@@ -1085,7 +1443,7 @@ class _ExploreSession:
                         if category_index(self.inventory_category(frame)) != tab:
                             return self.stop("食材分类发生变化。", halt=True)
                         best = min((item for item in candidates_on(frame)
-                                    if item[0] == target_rank), default=None)
+                                    if item[0] <= target_rank), default=None)
                         if best:
                             break
                 if best:
@@ -1106,38 +1464,48 @@ class _ExploreSession:
             if not best and len(searched) != len(tabs):
                 return self.stop(f"未能查完「{ingredient['label']}」的指定分类，请检查左侧分类栏。")
             if not best:
+                if excluded_stacks:
+                    rt.log("已识别但未选用：" + "、".join(sorted(excluded_stacks)[:8]))
                 return self.stop(ingredient_missing("、".join(searched), ingredient["label"], ranks, observed))
+            if ordinary_fish and best[0] >= 2:
+                if unknown_fish:
+                    names = "、".join(sorted({key[1] for key in unknown_fish}))
+                    return self.stop(f"{names}的白色或蓝色库存未确认，不自动改用紫色或金色鱼。")
+                rt.log(f"未找到符合配方及保留量的白色或蓝色{ingredient['label']}，按品质上限选用"
+                       f"{best[1]}（{QUALITY_LABELS[best[0]]}）。")
             confirmed = capture()
             if category_index(self.inventory_category(confirmed)) != active_tab or best not in candidates_on(confirmed):
                 return self.stop("分类或食材位置已变化。", halt=True)
-            before = stack_count(confirmed, best[2], self.enlarged_text)
-            initial = initial_counts.setdefault(best[:2], before)
-            if not within_reserve(before, chosen, best[:2], self.reserve, initial):
+            panel = inventory_view(confirmed, scales)
+            before = visible_count(panel, best[2], self.inventory_text)
+            stack = (*best[:2], stack_stars(panel, best[2]))
+            initial = initial_counts.setdefault(stack, before)
+            if not within_reserve(before, used_stacks, stack, self.reserve, initial):
                 return self.stop("库存变化或数量未确认。", halt=True)
             if best[0] > self.limit:
                 return self.stop("食材超过本次自动投料上限。", halt=True)
-            if rt.stopped or not rt.click(*best[2]):
+            if rt.stopped or not rt.click(*inventory_point(*best[2], scales)):
                 return self.stop("未能点击食材。", halt=True)
-            after = capture()
-            if not confirm_selection(after, self.atlas, best, chosen, self.reserve, self.enlarged_text, self.limit, before, initial):
-                return self.stop(f"{best[1]} 选中标记、食材名称或库存未确认，取消制作。", halt=True)
-            report = vision.inspect_slots(after, max_quality=self.max_quality)
+            problem = verify_placement(rt, capture, vision, self.atlas, best, chosen, self.reserve,
+                                       self.inventory_text, self.limit, self.max_quality, before, initial, scales,
+                                       references=references, source_icon=icon_sample(panel, best[2]),
+                                       used_stacks=used_stacks, stack=stack)
+            if problem:
+                return self.selection_failed(best[1], problem, i+1)
+            used_stacks.append(stack)
             chosen.append(best[:2])
-            if not verified_tray(after, self.atlas, report, chosen, self.limit):
-                return self.stop("选料后未确认托盘食材名称、数量和品质。", halt=True)
             rt.log(f"已选第 {i+1} 份食材：{best[1]}（{QUALITY_LABELS[best[0]]}）")
         frame = capture()
         btn = vision.detect_cook_button(frame)
         report = vision.inspect_slots(frame, max_quality=self.max_quality)
         ranks_used = [rank for rank, _ in chosen]
         if (not btn or not btn.enabled or len(chosen) != len(groups)
-                or not verified_tray(frame, self.atlas, report, chosen, self.limit) or APPLIANCES[tool] not in appliance(frame)):
+                or not verified_tray(frame, self.atlas, report, chosen, self.limit, display_scales(rt), references=references)
+                or APPLIANCES[tool] not in self.appliance(frame)):
             return self.stop("未确认制作条件。", halt=True)
-        portions = self.texts(frame, (1000, 575, 240, 67))
-        if not portions:
-            portions = [self.enlarged_text(frame, (1060, 590, 155, 50))]
+        portions = self.portions(frame)
         if not portion_confirmed(frame, portions, free=bool(self.free_target), button=btn,
-                                 report=report, planned=len(groups),
+                                 report=report, planned=len(groups), scales=display_scales(rt),
                                  allow_rare=self.params.get("confirm_rare") is True and self.limit >= 2):
             reason = "自由烹饪的投料数量或槽位标记未确认" if self.free_target else "未明确识别到「可烹饪1份」"
             return self.stop(f"{reason}，已取消制作。", halt=True)
@@ -1176,6 +1544,11 @@ class _ExploreSession:
         result = finish_cooking(rt, vision, name, self.texts, show, returned, bool(self.free_target),
                                 allow_rare=self.params.get("confirm_rare") is True and self.limit >= 2 and any(r >= 2 for r in ranks_used),
                                 check_rejection=rejection if self.free_target else None)
+        if result == "unverified" and self.free_target and not rt.stopped:
+            current = rt.capture()
+            if (self.free_screen(current) and not vision.detect_high_quality_warning(current)
+                    and not vision.inspect_slots(current).slots):
+                return result
         if result is not True:
             return self.stop("制作结果未确认，停止继续投料。")
         if not self.free_target:
@@ -1195,13 +1568,16 @@ class _ExploreSession:
             if self.verify_entry:
                 return True
             rt.log(f"已记录掌握 {len(self.history)} 道，另有 {len(self.attempted)} 道已尝试，本次不重复制作。")
+            if self.attempted & self.records.keys():
+                rt.log("有已尝试但未确认解锁的菜谱，暂不重复制作。开启「自由烹饪前重新扫描菜谱」可核实。")
             stock = scan_free_inventory(rt, self.free_capture, self.inventory_category, self.atlas,
-                                        self.enlarged_text, show, self.limit)
+                                        self.inventory_text, show, self.limit, reserve=self.reserve,
+                                        unconfirmed_fish=self.unconfirmed_fish)
         except InventoryStalled as error:
             return self.stop(str(error))
         if not stock:
             return self.stop("未能确认可用库存，请检查食材识别和品质上限。")
-        stock = usable_stock(stock, self.reserve)
+        stock = {key: count for key, count in stock.items() if count > 0}
         if not stock:
             return finish_batch(rt, show, "自由烹饪", f"每组保留 {self.reserve} 个后无可用食材")
 
@@ -1297,11 +1673,18 @@ class _ExploreSession:
                 stock[key] -= 1
             if self.history_error:
                 return self.stop("无法保存本地尝试记录，请检查目录写入权限。")
+            if result == "unverified":
+                # Submission and reward are confirmed, but the dish is not.
+                # The pre-submit attempt guard stays on disk until a fresh scan.
+                skipped += 1
+                rt.log(f"「{name}」已领取产物，未确认解锁。已扣减本轮库存，保留尝试记录，继续下一道。")
+                show(f"{name} · 已领取产物，未确认解锁\n保留尝试记录，继续下一道")
+                continue
             completed += 1
             self.history.add(name)
             self.attempted.discard(name)
             try:
-                save_names(self.account, self.archived | self.history)
+                save_names(self.account, self.history)
                 save_names(self.attempts_file, self.attempted)
                 save_names(self.pending_file, {n for n, waiting in self.records.items() if waiting} - self.history)
             except OSError:
@@ -1323,7 +1706,8 @@ class _ExploreSession:
             rt.log("未允许自动消耗高品质食材，跳过紫色和金色食材。")
         rt.log(f"本次食材品质上限：{QUALITY_LABELS[self.limit]}。")
         rt.log("开始批量自由烹饪。" if self.batch else "开始批量解锁菜谱。" if self.pending_batch else "开始单道制作。")
-        self.vision = CookingVision()
+        self.vision = CookingVision(horizontal_scale_fn=lambda: display_scales(rt)[0],
+                                    vertical_scale_fn=lambda: display_scales(rt)[1])
         data = RESOURCE / "data"
         load = lambda file: json.loads((data / file).read_text(encoding="utf-8"))
         self.recipes = {r["name"]: r for r in load("cuisine_recipes.json")}
@@ -1346,7 +1730,7 @@ class _ExploreSession:
                 except (ValueError, OSError) as error:
                     return self.stop(f"读取账号菜谱记录失败（{type(error).__name__}），暂停以免重复制作。")
                 self.history = self.archived.copy()
-                self.reuse = self.batch and self.pending_file.is_file() and params.get("rescan") is not True
+                self.reuse = self.mode == "catalog" and self.batch and self.pending_file.is_file() and params.get("rescan") is not True
                 if self.reuse:
                     try:
                         waiting = load_names(self.pending_file) - self.history
@@ -1404,12 +1788,21 @@ class _ExploreSession:
             if self.missed:
                 return self.stop(f"有 {len(self.missed)} 张卡片未核实，未覆盖待掌握清单，请重新扫描。")
             if not self.reuse and self.account and self.pending_file is not None:
-                remaining = {name for name, waiting in self.records.items() if waiting} - self.history
+                # Only a finished scan can invalidate old guards. Unseen dishes
+                # (including free-only recipes) retain their duplicate protection.
+                remaining = {name for name, waiting in self.records.items() if waiting}
+                corrected = remaining & (self.history | self.attempted)
+                self.history.difference_update(remaining)
+                self.attempted.difference_update(self.records)
                 try:
-                    save_names(self.account, self.archived | self.history)
                     save_names(self.pending_file, remaining)
+                    save_names(self.account, self.history)
+                    if self.attempts_file is not None:
+                        save_names(self.attempts_file, self.attempted)
                 except OSError as error:
                     return self.stop(f"保存本轮菜谱记录失败（{type(error).__name__}）。")
+                if corrected:
+                    rt.log(f"已重新确认 {len(corrected)} 道仍待掌握，解除旧记录的重复制作保护。")
                 rt.log(f"已保存本次核对的 {len(self.records)} 道菜谱，仍待掌握 {len(remaining)} 道。")
             if self.pending_batch:
                 reason = "本轮待掌握菜谱已处理完" if completed or skipped else "未发现待掌握菜谱"
@@ -1453,7 +1846,7 @@ class RecipeExploreAction(CustomAction):
                 mode=session.mode,
                 max_quality=session.max_quality,
                 runs=session.runs,
-                new_unlocked=max(0, len(session.history) - len(session.archived)),
+                new_unlocked=len(session.history - session.archived),
                 reused_catalog=session.reuse,
                 missed_cards=len(session.missed),
                 stop_reason=session.failure_reason or ("manual_stop" if rt.stopped else ""),

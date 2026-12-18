@@ -21,11 +21,13 @@ def result_page(vision, frame, texts, name):
     if "探索成功" in texts(frame, (28, 26, 190, 65)):
         title = "".join(texts(frame, (129, 156, 309, 47)))
         return "探索成功", (970, 420), recipe_key(name) == title
-    message = "".join(texts(frame, (352, 539, 575, 50)))
-    if "第一次做出" in message and message.partition("第一次做出")[2] != recipe_key(name) + "了":
+    message = recipe_key("".join(texts(frame, (352, 539, 575, 50))))
+    # The game places 了 either before or after the dish name.
+    if message.startswith("第一次做出"):
+        dish = recipe_key(name)
+        if dish and message in (f"第一次做出了{dish}", f"第一次做出{dish}了"):
+            return "首次制作", (640, 610), True
         return "非预期料理", (640, 610), False
-    if "第一次做出" in message:
-        return "首次制作", (640, 610), True
     return None
 
 
@@ -46,6 +48,7 @@ def finish_cooking(rt, vision, name, texts, show, returned, free, *, allow_rare=
     clicks = {}
     last = -10
     mismatches = 0
+    mismatch_page = None
     for step in range(70):
         if rt.stopped:
             return False
@@ -77,15 +80,17 @@ def finish_cooking(rt, vision, name, texts, show, returned, free, *, allow_rare=
             if not matched and label != "获得物品":
                 # The success heading can precede the dish title after skipping.
                 # Wait for fresh frames without clicking or submitting again.
-                mismatches += 1
+                mismatches = mismatches + 1 if mismatch_page == label else 1
+                mismatch_page = label
                 if mismatches >= 5:
-                    rt.log(f"结算复核仍未确认「{name}」，停止制作。")
+                    rt.log(f"结算页面「{label}」复核仍未确认「{name}」，停止制作。")
                     return False
                 if mismatches == 1:
                     show(f"{name} · 正在复核结算菜名")
                     rt.log("结算菜名尚未匹配，等待画面稳定后复核。")
                 rt.sleep(.3)
                 continue
+            mismatches = 0
             if clicks.get(label, 0) < 3 and (label not in clicks or step - last >= 4):
                 # Recheck before clicking in case the resident cooking helper advanced it.
                 fresh = rt.capture()

@@ -65,17 +65,25 @@ def overlay_frame(frame, profile):
     return cv2.resize(frame, (1280, 720), interpolation=cv2.INTER_AREA)
 
 
+def dish_title_roi(roi, sx, sy, *, picker=False):
+    """The picker header sits on the left HUD; the selected dish is on the centre panel."""
+    x, y, w, h = roi
+    left = hud_x(x, sx) if picker else panel_x(x, sx)
+    top = round(y * sy)
+    bottom = y + h if picker else round(360 + (y+h-360)*sy)
+    return left, top, round(w*sx), bottom-top
+
+
 def read_dish(
-    runtime: Runtime, vision: CookingVision, frame, *, horizontal_scale: float = 1.0,
+    runtime: Runtime, vision: CookingVision, frame, *, horizontal_scale: float = 1.0, vertical_scale: float = 1.0,
 ) -> str:
     normalized = overlay_frame(frame, runtime.display_profile)
     if normalized is None:
         return ""
 
     def read_roi(roi):
-        x, y, width, height = roi
-        x = panel_x(x, horizontal_scale)
-        width = max(1, round(width * horizontal_scale))
+        x, y, width, height = dish_title_roi(
+            roi, horizontal_scale, vertical_scale, picker=roi != TITLE_ROI)
         title = normalized[y:y + height, x:x + width]
         title = cv2.resize(title, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
         hits = runtime.ocr(frame=title, roi=(0, 0, title.shape[1], title.shape[0]))
@@ -108,8 +116,8 @@ class RecipeHintAction(CustomAction):
         recipes_path = RESOURCE / "data" / "cuisine_recipes.json"
         data = json.loads(recipes_path.read_text(encoding="utf-8"))
         recipes = {recipe_key(recipe["name"]): recipe for recipe in data}
-        scale = {"value": 1.0}
-        vision = CookingVision(horizontal_scale_fn=lambda: scale["value"])
+        scale = {"value": 1.0, "vertical": 1.0}
+        vision = CookingVision(horizontal_scale_fn=lambda: scale["value"], vertical_scale_fn=lambda: scale["vertical"])
 
         def read_text(crop):
             image = cv2.resize(crop, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
@@ -136,11 +144,12 @@ class RecipeHintAction(CustomAction):
                 if raw is not None:
                     try:
                         from maapetit.agent.game_view import require_game_frame
-                        scale["value"] = require_game_frame(raw, runtime.display_profile).horizontal_scale
+                        viewport = require_game_frame(raw, runtime.display_profile)
+                        scale.update(value=viewport.horizontal_scale, vertical=viewport.vertical_scale)
                     except NavigationError:
-                        scale["value"] = 1.0
+                        scale.update(value=1.0, vertical=1.0)
                 frame = overlay_frame(raw, runtime.display_profile) if raw is not None else None
-                text = read_dish(runtime, vision, frame, horizontal_scale=scale["value"])
+                text = read_dish(runtime, vision, frame, horizontal_scale=scale["value"], vertical_scale=scale["vertical"])
                 if waiting and not text and frame is not None and frame.size:
                     view = frame
                     capability_x = hud_x(1038, scale["value"])

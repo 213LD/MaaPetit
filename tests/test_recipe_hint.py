@@ -124,6 +124,32 @@ class RecipeHintTests(unittest.TestCase):
         self.assertFalse(within_reserve(0, [], key, 0))
         self.assertTrue(within_reserve(1, [], key, 0))
 
+    @patch("maapetit.agent.action.recipe_explore.selected_ingredients", return_value=[])
+    @patch("maapetit.agent.action.recipe_explore.verified_tray")
+    def test_missing_badge_requires_consecutive_tray_matches_and_stock(self, tray, selected):
+        from maapetit.agent.action.recipe_explore import verify_placement
+        best = (1, "平菇", (272, 243))
+        for frames, count, reserve, ok in [
+            ([True, True], "3", 1, True),
+            ([False, False, True, True], "4", 1, True),
+            ([True, False, True, False], "4", 1, False),
+            ([True] * 4, "", 1, False),
+            ([True] * 4, "2", 1, False),
+            ([True] * 4, "4", 4, False),
+        ]:
+            rt, vision = Mock(), Mock()
+            vision.inspect_slots.return_value.slots = [1, 2]
+            tray.side_effect = frames
+            capture = Mock()
+            result = verify_placement(rt, capture, vision, None, best, [(1, "小麦")], reserve,
+                                      Mock(return_value=count), 1, "blue", 4, 4, (1., 1.))
+            self.assertEqual(result is None, ok)
+            self.assertEqual(capture.call_count, len(frames))
+            rt.click.assert_not_called()
+        selected.return_value = [(1, "小麦", best[2])]
+        self.assertFalse(confirm_selection(None, None, best, [], 1, Mock(return_value="4"),
+                                           1, 4, stable_tray=True))
+
     @patch("maapetit.agent.action.recipe_explore.selected_ingredients")
     def test_readback_requires_nearby_marker_and_consistent_stock(self, selected):
         best = (1, "小麦", (272, 243))
@@ -160,6 +186,49 @@ class RecipeHintTests(unittest.TestCase):
         self.assertTrue(single_portion(["可烹饪1份"]))
         for result in ([], [""], ["1"], ["可烹饪11份"], ["可烹饪1份", "2份"]):
             self.assertFalse(single_portion(result))
+
+    @patch("maapetit.agent.action.recipe_explore.selected_ingredients", return_value=[])
+    @patch("maapetit.agent.recipe_vision.selected_icon")
+    def test_unknown_mushroom_needs_left_evidence_and_stable_tray(self, identify, selected):
+        import numpy as np
+        from maapetit.agent.action.recipe_explore import verify_placement
+        from maapetit.agent.recipe_vision import icon_sample
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        frame[270:290, 1190:1210] = 200
+        frame[235:255, 194:214] = 200
+        best = (1, "平菇", (204, 243))
+        report = SimpleNamespace(allowed=True, slots=[IngredientSlotInspection((1200, 280), "blue")])
+        rt, vision = Mock(), Mock()
+        vision.inspect_slots.return_value = report
+        refs = {}
+
+        def place():
+            return verify_placement(rt, Mock(return_value=frame), vision, None, best, [], 1,
+                                    Mock(return_value="4"), 1, "blue", 4, 4, (1., 1.),
+                                    references=refs, source_icon=icon_sample(frame, best[2]))
+
+        identify.return_value = None
+        self.assertIsNotNone(place())
+        selected.return_value = [best]
+        identify.return_value = "小麦"
+        self.assertIsNotNone(place())
+        identify.return_value = None
+        report.allowed = False
+        self.assertIsNotNone(place())
+        report.allowed = True
+        self.assertFalse(refs)
+        selected.return_value = []
+        with patch("maapetit.agent.action.recipe_explore.minus_centers", return_value=[(217, 220)]):
+            self.assertIsNone(place())
+        self.assertTrue(verified_tray(frame, None, report, [best[:2]], 1, references=refs))
+        report.slots.append(IngredientSlotInspection((1200, 370), "blue"))
+        identify.side_effect = [None, "小麦"]
+        chosen = [best[:2], (1, "小麦")]
+        self.assertTrue(verified_tray(frame, None, report, chosen, 1, references=refs))
+        frame[270:290, 1190:1210] = 70
+        identify.side_effect = None
+        self.assertFalse(verified_tray(frame, None, report, chosen, 1, references=refs))
+        rt.click.assert_not_called()
 
     @patch("maapetit.agent.recipe_vision.selected_icon")
     def test_same_quality_wrong_item_or_duplicate_is_blocked(self, identify):
@@ -369,6 +438,37 @@ class RecipeHintTests(unittest.TestCase):
         self.assertEqual([c.args for c in rt.click.call_args_list], [(970,420), (640,610), (640,659)])
         rt.press_key.assert_not_called()
 
+    def test_first_cook_dialog_after_title_animation(self):
+        rt, vision = Mock(stopped=False), Mock()
+        rt.capture.side_effect = (["early"] * 4 + ["success"] * 2 + ["partial"]
+                                  + ["dialog"] * 2 + ["reward"] * 2 + ["free"])
+        vision.detect_high_quality_warning.return_value = vision.detect_skip.return_value = None
+        vision.detect_cook_button.return_value = vision.detect_explore_button.return_value = None
+        vision.detect_reward.side_effect = lambda f: SimpleNamespace(click_point=(640, 659)) if f == "reward" else None
+
+        def texts(frame, roi):
+            return {("early", 28): ["探索成功"], ("success", 28): ["探索成功"],
+                    ("success", 129): ["珍蟹腌笃鲜"], ("partial", 352): ["第一次做出了珍蟹"],
+                    ("dialog", 352): ["第一次做出了", "珍蟹腌笃鲜！"]}.get((frame, roi[0]), [])
+
+        self.assertIs(finish_cooking(rt, vision, "珍蟹腌笃鲜", texts, Mock(), lambda f: f == "free", True), True)
+        self.assertEqual([c.args for c in rt.click.call_args_list], [(970, 420), (640, 610), (640, 659)])
+        rt.press_key.assert_not_called()
+
+    def test_first_cook_dialog_requires_exact_name_even_after_success(self):
+        rt, vision = Mock(stopped=False), Mock()
+        rt.capture.side_effect = ["success"] * 2 + ["dialog"] * 5
+        vision.detect_high_quality_warning.return_value = vision.detect_skip.return_value = None
+        vision.detect_cook_button.return_value = vision.detect_explore_button.return_value = None
+        vision.detect_reward.return_value = None
+
+        def texts(frame, roi):
+            return {("success", 28): ["探索成功"], ("success", 129): ["鱼汤"],
+                    ("dialog", 352): ["第一次做出了时鱼汤！"]}.get((frame, roi[0]), [])
+
+        self.assertFalse(finish_cooking(rt, vision, "鱼汤", texts, Mock(), Mock(), True))
+        rt.click.assert_called_once_with(970, 420)
+
     def test_finish_does_not_click_after_reward_disappears(self):
         rt, vision = Mock(stopped=False), Mock()
         rt.capture.side_effect = ["reward", "catalog", "catalog"]
@@ -508,6 +608,18 @@ class RecipeHintTests(unittest.TestCase):
     @patch("maapetit.agent.action.recipe_explore.inventory")
     @patch("maapetit.agent.action.recipe_explore.inventory_pages")
     @patch("maapetit.agent.action.recipe_explore.select_inventory_tab")
+    def test_batch_can_use_large_stack_without_adding_overlapping_pages(self, select, pages, items):
+        frame = object()
+        pages.return_value = [frame, frame]
+        items.return_value = [(0, "珠贝", (136,243)), (0, "珠贝", (204,243))]
+        stock = scan_free_inventory(Mock(stopped=False), lambda: frame,
+            lambda _: INVENTORY_TABS[select.call_args.args[3]][0], SimpleNamespace(names=["珠贝"]),
+            lambda f, roi: "2" if roi[0] == 146 else "7", Mock(), 1)
+        self.assertEqual(usable_stock(stock, 2), {(0, "珠贝"): 5})
+
+    @patch("maapetit.agent.action.recipe_explore.inventory")
+    @patch("maapetit.agent.action.recipe_explore.inventory_pages")
+    @patch("maapetit.agent.action.recipe_explore.select_inventory_tab")
     def test_scan_free_visits_each_category_once_and_deduplicates_pages(self, select, pages, items):
         frame = object()
         pages.return_value = [frame, frame]
@@ -520,6 +632,117 @@ class RecipeHintTests(unittest.TestCase):
         rt.click.assert_not_called()
         self.assertTrue(any("小麦 ×30" in c.args[0] for c in show.call_args_list))
         self.assertTrue(any("小丑鱼 ×30 · 紫色跳过" in c.args[0] for c in show.call_args_list))
+
+
+    def test_dim_mastered_card_requires_hat_and_grid(self):
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        frame[503:646, 37:158] = (148, 157, 159)
+        frame[510:639, 44:151] = (139, 128, 136)
+        self.assertEqual(catalog_cards(frame), [])
+        frame[619:630, 91:103] = (146, 158, 158)
+        self.assertEqual(catalog_cards(frame), [(97, 567, False)])
+        self.assertEqual(catalog_cards(np.roll(frame, 40, axis=1)), [])
+
+    def test_singleton_requires_a_visible_empty_quantity_area(self):
+        import cv2
+        from maapetit.agent.recipe_vision import SWATCHES
+        from maapetit.agent.action.recipe_explore import visible_count
+        frame = np.full((720, 1280, 3), (209, 234, 237), np.uint8)
+        cv2.circle(frame, (136, 243), 29, SWATCHES[2], -1)
+        read = Mock(return_value="")
+        self.assertEqual(visible_count(frame, (136, 243), read), 1)
+        self.assertEqual(visible_count(frame[:260], (136, 243), read), 0)
+        frame[256:262, 155:160] = (45, 50, 70)
+        self.assertEqual(visible_count(frame, (136, 243), read), 0)
+
+    @patch("maapetit.agent.action.recipe_explore.inventory")
+    @patch("maapetit.agent.action.recipe_explore.inventory_pages")
+    @patch("maapetit.agent.action.recipe_explore.select_inventory_tab")
+    def test_star_stacks_are_reserved_separately_and_counted_once(self, select, pages, items):
+        import cv2
+        from maapetit.agent.recipe_vision import SWATCHES
+        frame = np.full((720, 1280, 3), (209, 234, 237), np.uint8)
+        centers = [(136, 243), (204, 243), (272, 243)]
+        offsets = [(-17, -23), (-23, -17), (-10, -26)]
+        for stars, (x, y) in zip((3, 2, 1), centers):
+            cv2.circle(frame, (x, y), 29, SWATCHES[2], -1)
+            for dx, dy in offsets[:stars]:
+                frame[y+dy-2:y+dy+3, x+dx-2:x+dx+3] = (215, 254, 254)
+        items.return_value = [(2, "太阳鱼", center) for center in centers]
+        pages.return_value = [frame, frame]
+        for reserve, expected in [(0, 50), (1, 47), (50, 0)]:
+            stock = scan_free_inventory(Mock(stopped=False), lambda: frame,
+                lambda _: INVENTORY_TABS[select.call_args.args[3]][0], SimpleNamespace(names=["太阳鱼"]),
+                lambda f, roi: {146: "", 214: "3", 282: "46"}[roi[0]], Mock(), 2, reserve=reserve)
+            self.assertEqual(stock, {(2, "太阳鱼"): expected})
+
+    def test_mushroom_quantity_ignores_bag_but_requires_consistent_digits(self):
+        import cv2
+        from maapetit.agent.recipe_vision import SWATCHES
+        from maapetit.agent.action.recipe_explore import visible_count
+        frame = np.full((720, 1280, 3), (209, 234, 237), np.uint8)
+        center = (272, 382)
+        cv2.circle(frame, center, 29, SWATCHES[0], -1)
+        frame[390:397, 282:290] = (50, 68, 90)  # Edge of the mushroom bag.
+        self.assertEqual(visible_count(frame, center, Mock(return_value="")), 1)
+        frame[395:403, 291:294] = (45, 65, 85)
+        for values, expected in [(("P9", "9", "9"), 9), (("", "19", "19"), 19),
+                                 (("", "19", "9"), 0), (("", "9", ""), 0)]:
+            self.assertEqual(visible_count(frame, center, Mock(side_effect=values)), expected)
+
+    @patch("maapetit.agent.action.recipe_explore.prepare_appliance", return_value=True)
+    @patch("maapetit.agent.action.recipe_explore.clear_ingredients", return_value=True)
+    @patch("maapetit.agent.action.recipe_explore.verify_placement", return_value=None)
+    @patch("maapetit.agent.action.recipe_explore.inventory")
+    @patch("maapetit.agent.action.recipe_explore.inventory_pages")
+    @patch("maapetit.agent.action.recipe_explore.select_inventory_tab")
+    def test_banquet_normal_fish_checks_lower_stacks_before_rare(self, select, pages, items, verify, clear, prepare):
+        from maapetit.agent.action.recipe_explore import _ExploreSession
+        name = "鲜风龙虾锅"
+        recipes = {r["name"]: r for r in json.loads((ROOT / "resource/data/cuisine_recipes.json").read_bytes())}
+        slots = json.loads((ROOT / "resource/data/cuisine_slot_items.json").read_bytes())
+        self.assertIn("平菇", slots[name][3])
+        frames = [np.zeros((720, 1280, 3), np.uint8) for _ in range(5)]
+        tabs = {4: 0, 3: 1, 6: 4}
+        lobster, purple, white, shell, mushroom = frames
+        entries = [
+            [(2, "海螯虾", (136, 243))], [(2, "彩石鳑鲏", (204, 243))],
+            [(0, "马口鱼", (272, 243))], [(0, "珠贝", (136, 243))],
+            [(0, "平菇", (340, 243)), (0, "香菇", (272, 243))],
+        ]
+        for count, expected in [("2", "马口鱼"), ("1", "彩石鳑鲏"), ("", None)]:
+            rt = Mock(stopped=False)
+            session = _ExploreSession(rt, {"max_quality": "purple", "confirm_rare": True}, Mock())
+            session.vision = session.atlas = Mock()
+            session.recipes, session.slots, session.unlocks = recipes, slots, {name: "8"}
+            session.header = Mock(return_value=name)
+            session.snapshot = Mock()
+            session.vision.inspect_slots.side_effect = lambda *a, **k: SimpleNamespace(slots=[1]*rt.click.call_count)
+            session.vision.detect_cook_button.return_value = None  # Stop before cooking.
+            def activate(frame):
+                rt.capture.return_value = frame
+                return frame
+            def tab(rt, capture, read, index, free):
+                return activate(shell if index == 4 and rt.click.call_count else frames[tabs[index]])
+            def scroll(*args):
+                yield activate(purple)
+                yield activate(white)
+            def lookup(frame, *args, **kwargs):
+                return next(e for f, e in zip(frames, entries) if f is frame)
+            select.side_effect, pages.side_effect, items.side_effect = tab, scroll, lookup
+            session.inventory_category = lambda f: ("水生生物" if f is purple or f is white else
+                                                    "蔬菜类" if f is mushroom else "海岸生物")
+            session.inventory_text = lambda f, roi: count if f is white else "1" if roi[0] == 350 else "9"
+            verify.reset_mock()
+            self.assertFalse(session.explore_one())
+            chosen = [c.args[4][1] for c in verify.call_args_list]
+            if expected:
+                self.assertEqual(chosen, ["海螯虾", expected, "珠贝", "香菇"])
+                self.assertEqual(rt.click.call_count, 4)
+            else:
+                self.assertEqual(chosen, ["海螯虾"])
+                self.assertIn("库存未确认", session.failure_reason)
+                self.assertEqual(rt.click.call_count, 1)
 
     def test_catalog_history_and_unverified_attempts_are_distinct(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -669,6 +892,48 @@ class RecipeHintTests(unittest.TestCase):
             else:
                 self.assertIn((97, 156), clicks)
 
+    @patch("maapetit.agent.action.recipe_explore.clear_ingredients", return_value=True)
+    @patch("maapetit.agent.action.recipe_explore.scan_catalog")
+    @patch("maapetit.agent.action.recipe_explore.history_path")
+    @patch("maapetit.agent.action.recipe_explore.CookingVision")
+    def test_reconcile_only_confirmed_pending_after_complete_scan(self, vision, path, scan, clear):
+        rt = Mock(stopped=False)
+        rt.ocr.side_effect = lambda frame, roi: [SimpleNamespace(
+            text={1038: "烹饪能力", 65: "退出自由烹饪"}.get(roi[0], "uid1234567"), score=1)]
+
+        def visit(*args, **kwargs):
+            kwargs["records"].update({"烤米布丁": True, "时鱼汤": True})
+            if scan.call_count == 1:
+                kwargs["missed"].append(("简单", 1, 3))
+            return iter(())
+
+        scan.side_effect = visit
+        with tempfile.TemporaryDirectory() as folder:
+            account = path.return_value = Path(folder) / "account.json"
+            attempts = account.with_suffix(".attempts.json")
+            pending = account.with_suffix(".pending.json")
+            save_names(account, {"烤米布丁", "绚烂果汁"})
+            save_names(attempts, {"时鱼汤", "家常什锦饮"})
+            save_names(pending, set())
+            run = RecipeExploreAction.explore
+            opts = {"mode": "catalog", "verify_entry": True, "rescan": True}
+            self.assertFalse(run(None, rt, opts, Mock()))
+            self.assertEqual(load_names(account), {"烤米布丁", "绚烂果汁"})
+            self.assertEqual(load_names(attempts), {"时鱼汤", "家常什锦饮"})
+            self.assertEqual(load_names(pending), set())
+            self.assertTrue(run(None, rt, opts, Mock()))
+            self.assertEqual(load_names(account), {"绚烂果汁"})
+            self.assertEqual(load_names(attempts), {"家常什锦饮"})
+            self.assertEqual(load_names(pending), {"烤米布丁", "时鱼汤"})
+
+    def test_unreadable_or_stalled_appliance_does_not_toggle_repeatedly(self):
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        rt = Mock(stopped=False)
+        self.assertFalse(prepare_appliance(rt, lambda: frame, lambda _: [], "oven"))
+        rt.click.assert_not_called()
+        self.assertFalse(prepare_appliance(rt, lambda: frame, lambda _: ["煮锅"], "oven"))
+        rt.click.assert_called_once()
+
     @patch("maapetit.agent.action.recipe_explore.CATALOG_TABS", (("简单", "simple", 80),))
     @patch("maapetit.agent.action.recipe_explore.settled_catalog", side_effect=lambda rt, capture, frame: frame)
     @patch("maapetit.agent.action.recipe_explore.catalog_walk")
@@ -686,6 +951,137 @@ class RecipeHintTests(unittest.TestCase):
             names = list(scan_catalog(rt, vision, lambda _: True, lambda _: "甲", True, Mock()))
             self.assertEqual(names, expected)
             self.assertEqual(rt.click.call_count, 1 + len(expected))
+
+    @patch("maapetit.agent.action.recipe_explore.CATALOG_TABS", (("简单", "simple", 80),))
+    @patch("maapetit.agent.action.recipe_explore.catalog_walk")
+    def test_catalog_overlap_does_not_bridge_skipped_pages(self, walk):
+        def card(thumb, y, pending):
+            frame = self.catalog_position(thumb)
+            frame[y-64:y+79, 37:157] = (224, 248, 254)
+            frame[y-57:y+71, 43:151] = (187, 181, 132)
+            if pending:
+                frame[y+45:y+69, 45:139] = (157, 168, 80)
+            return frame
+
+        locked = self.catalog_position(137)
+        for x in (99, 231):
+            locked[300:321, x-9:x+9] = (66, 105, 137)
+        for label, gap in (("locked", locked), ("mastered", card(137, 310, False))):
+            with self.subTest(gap=label):
+                rt, vision = Mock(stopped=False), Mock()
+                # A 75 px thumb shift would falsely match these two same-column cards.
+                first, last = card(100, 464, True), card(175, 156, True)
+
+                def pages():
+                    for frame in (first, gap, last):
+                        rt.capture.return_value = frame
+                        yield frame
+
+                def click(x, y, **kwargs):
+                    if y != 50:
+                        frame = rt.capture.return_value
+                        frame[y-52:y+36, x-66:x-60] = frame[y-52:y+36, x+60:x+66] = (50, 120, 180)
+                    return True
+
+                rt.click.side_effect = click
+                walk.side_effect = [[first], pages()]
+                names = list(scan_catalog(rt, vision, lambda _: True, Mock(side_effect=["甲", "乙"]), True, Mock()))
+                self.assertEqual(names, ["甲", "乙"])
+                self.assertEqual([c.args for c in rt.click.call_args_list], [(80, 50), (97, 464), (97, 156)])
+
+    @patch("maapetit.agent.action.recipe_explore.CATALOG_TABS", (("简单", "simple", 80),))
+    @patch("maapetit.agent.action.recipe_explore.settled_catalog", side_effect=lambda rt, capture, frame: frame)
+    @patch("maapetit.agent.action.recipe_explore.catalog_walk")
+    def test_catalog_overlap_uses_selected_name_and_displacement(self, walk, settle):
+        rt, vision = Mock(stopped=False), Mock()
+        state = {"offset": 0, "selected": None}
+        def capture():
+            frame = np.zeros((720, 1280, 3), np.uint8)
+            for row in range(3):
+                y = 156 + 154*row
+                frame[y-64:y+79,37:157] = (224,248,254)
+                frame[y-57:y+71,43:151] = (187,181,132)
+                if state["selected"] == row + state["offset"]:
+                    frame[y-52:y+36,31:37] = frame[y-52:y+36,157:163] = (50,120,180)
+            return frame
+
+        def click(x, y, **kwargs):
+            if y != 50:
+                state["selected"] = state["offset"] + (y-156)//154
+            return True
+
+        def pages():
+            yield capture()
+            state["offset"] = 1
+            yield capture()
+
+        rt.click.side_effect = click
+        rt.capture.side_effect = capture
+        vision.detect_explore_button.return_value = False
+        vision.detect_cook_button.return_value = True
+        walk.side_effect = [[capture()], pages()]
+        names = list(scan_catalog(rt, vision, lambda _: True, lambda _: str(state["selected"]), False, Mock()))
+        self.assertEqual(names, ["0", "1", "2", "3"])
+        self.assertEqual([c.args[1] for c in rt.click.call_args_list], [50, 156, 310, 464, 464])
+
+    @patch("maapetit.agent.action.recipe_explore.clear_ingredients", return_value=True)
+    @patch("maapetit.agent.action.recipe_explore.scan_free_inventory")
+    @patch("maapetit.agent.action.recipe_explore.batch_candidates")
+    def test_reward_only_counts_stock_not_unlock_and_continues(self, candidates, inventory, clear):
+        from maapetit.agent.action.recipe_explore import _ExploreSession
+        rt = Mock(stopped=False)
+        session = _ExploreSession(rt, {"mode": "catalog"}, Mock())
+        session.vision = session.atlas = Mock()
+        session.enter_free = session.free_screen = Mock(return_value=True)
+        session.recipes = {name: {"appliance": "pot"} for name in ("甲", "乙")}
+        key = (0, "李子")
+        inventory.return_value = {key: 2}  # Available after reserving one.
+        candidates.return_value = [("甲", [key]), ("乙", [key])]
+        session.records = {"甲": True, "乙": True}
+        session.explore_one = Mock(side_effect=["unverified", True])
+        session.attempted = {"甲"}
+        with tempfile.TemporaryDirectory() as folder:
+            session.account = Path(folder) / "account.json"
+            session.pending_file = session.account.with_suffix(".pending.json")
+            session.attempts_file = session.account.with_suffix(".attempts.json")
+            self.assertTrue(session._run_free_batch())
+            self.assertEqual(load_names(session.account), {"乙"})
+            self.assertEqual(load_names(session.attempts_file), {"甲"})
+            self.assertEqual(load_names(session.pending_file), {"甲"})
+            self.assertEqual(inventory.call_args.kwargs["reserve"], 1)
+            self.assertEqual(candidates.call_args.args[2][key], 0)
+
+    def test_missing_selection_tracks_overlap_using_scrollbar(self):
+        from maapetit.agent.action.recipe_explore import catalog_overlap
+        # Same row positions on successive screens, despite scrolling by two rows.
+        previous = {(x, 463): (str(x), False) for x in (97, 229, 360)}
+        cards = [(x, y, False) for y in (155, 309, 462) for x in (97, 229, 360)]
+        anchor = (360, 463, "360")
+        frame = self.catalog_position(161)
+        known, _ = catalog_overlap(frame, cards, previous, anchor, Mock(), (1., 1.), (86, 224))
+        self.assertEqual(known, {(x, 155): (str(x), False) for x in (97, 229, 360)})
+        for invalid in (None, (161, 299), (86, 256), (105, 243)):
+            known, _ = catalog_overlap(frame, cards, previous, anchor, Mock(), (1., 1.), invalid)
+            self.assertEqual(known, {})
+        cards[0] = (97, 155, True)
+        known, _ = catalog_overlap(frame, cards, previous, anchor, Mock(), (1., 1.), (86, 224))
+        self.assertEqual(known, {})
+
+    def test_catalog_at_1152_by_720_reports_raw_frame_and_normalized_card(self):
+        from maapetit.agent.action.recipe_explore import catalog_diagnostics, display_scales
+        from maapetit.agent.game_view import GameViewport
+        viewport = GameViewport((1152, 720), 0, 720)
+        rt = Mock(frame_viewport=viewport)
+        raw = np.zeros((720, 1152, 3), np.uint8)
+        raw[83:212, 33:142] = (224,248,254)
+        raw[89:204, 39:136] = (187,181,132)
+        frame = viewport.normalize(raw)
+        scales = display_scales(rt)
+        self.assertEqual(catalog_cards(frame), [])
+        self.assertEqual(len(catalog_cards(frame, scales)), 1)
+        detail = catalog_diagnostics(rt, frame, scales)
+        self.assertIn("1152×720", detail)
+        self.assertIn("候选卡框 1", detail)
 
     def test_full_catalog_reads_identical_icons_and_skips_whole_locked_tab(self):
         rt, vision, show = Mock(stopped=False), Mock(), Mock()
@@ -887,11 +1283,341 @@ class RecipeHintTests(unittest.TestCase):
         closed = np.zeros((720, 1280, 3), dtype=np.uint8)
         opened = closed.copy()
         cv2.circle(opened, (891, 519), 14, (80, 212, 254), -1)
-        rt = Mock()
+        rt = Mock(stopped=False)
         self.assertTrue(prepare_appliance(rt, Mock(side_effect=[opened, closed]), lambda _: ["烤箱"], "oven"))
         rt.click.assert_called_once_with(827, 666)
         self.assertFalse(prepare_appliance(rt, lambda: opened, lambda _: ["烤箱"], "oven"))
 
+    def test_scaled_catalog_preserves_ribbon_border_and_click_space(self):
+        import cv2
+        from maapetit.agent.action.recipe_explore import card_selected, inventory_point, inventory_view
+        for sx, sy in ((1., 1.), (1., .9), (.75, 1.), (.744, 1.)):
+            source = np.zeros((720, 1280, 3), np.uint8)
+            source[145:288, 37:157] = (224,248,254)
+            source[152:280, 43:151] = (187,181,132)
+            source[254:278, 45:139] = (157,168,80)
+            source[157:245, 31:37] = source[157:245, 157:163] = (50,120,180)
+            frame = np.zeros_like(source)
+            y0 = round(360*(1-sy))
+            w, h = round(1280*sx), round(720*sy)
+            frame[y0:y0+h, :w] = cv2.resize(source, (w,h))
+            [(x, y, pending)] = catalog_cards(frame, (sx, sy))
+            self.assertTrue(pending)
+            self.assertTrue(card_selected(frame, x, y, (sx, sy)))
+            px, py = inventory_point(97, 209, (sx, sy))
+            self.assertLessEqual(max(abs(x-px), abs(y-py)), 2)
+            self.assertTrue(catalog_cards(inventory_view(frame, (sx, sy)))[0][2])
+            frame[y-15:y+20] = 0
+            self.assertFalse(catalog_cards(frame, (sx, sy)))
+
+    @staticmethod
+    def ocr_session(width, height):
+        from maapetit.agent.action.recipe_explore import _ExploreSession
+        from maapetit.agent.daily.runtime import Runtime
+        from maapetit.agent.game_view import GameViewport
+
+        # Exercise the real search ROI and de-squashing, stubbing only the OCR backend.
+        rt = Runtime.__new__(Runtime)
+        rt.frame_viewport = GameViewport((width, height), 0, height)
+        rt.context = SimpleNamespace(run_recognition=Mock(return_value=None))
+        return _ExploreSession(rt, {}, Mock()), rt.context.run_recognition
+
+    def test_ultrawide_dish_and_appliance_ocr_stay_inside_panel(self):
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        session, recognize = self.ocr_session(3440, 1440)
+        session.selected(frame)
+        title, fallback = recognize.call_args_list
+        # At 720p the natural panel is centred in 1720 px, with 220 px on either side.
+        x, y, w, h = title.args[2]["MaaPetit_Daily_OCR"]["roi"]
+        self.assertAlmostEqual(x, 220 + 450, delta=1)
+        self.assertAlmostEqual(w, 230, delta=1)
+        self.assertEqual((y, h), (173, 51))
+        self.assertAlmostEqual(fallback.args[1].shape[1], 460, delta=2)
+        session.appliance(frame)
+        x, y, w, h = recognize.call_args.args[2]["MaaPetit_Daily_OCR"]["roi"]
+        self.assertAlmostEqual(x, 220 + 776, delta=1)
+        self.assertAlmostEqual(w, 100, delta=1)
+        self.assertEqual((y, h), (650, 43))
+
+    def test_inventory_ocr_preserves_natural_category_and_count_sizes(self):
+        from maapetit.agent.action.recipe_explore import display_scales, inventory_view
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        for size in ((1920, 1080), (1152, 720), (3440, 1440), (2560, 1080)):
+            with self.subTest(size=size):
+                session, recognize = self.ocr_session(*size)
+                session.inventory_category(frame)
+                panel = inventory_view(frame, display_scales(session.rt))
+                stack_count(panel, (272, 382), session.inventory_text)
+                for call, (w, h) in zip(recognize.call_args_list, [(290, 58), (46, 36)], strict=True):
+                    actual_h, actual_w = call.args[1].shape[:2]
+                    self.assertAlmostEqual(actual_w, w, delta=1)
+                    self.assertEqual(actual_h, h)
+                    self.assertEqual(call.args[2]["MaaPetit_Daily_OCR"]["roi"], [0, 0, actual_w, h])
+
+    def test_inventory_panel_samples_the_same_coordinates_as_clicks(self):
+        from maapetit.agent.action.recipe_explore import inventory_point, inventory_view
+        # Encode source coordinates as colours to check the inverse transform,
+        # including the last column where a rounded resize accumulates error.
+        y, x = np.indices((720, 1280), dtype=np.float32)
+        frame = np.stack((x, y), axis=-1)
+        for scales in ((1., .9), (1280 / 1720, 1.)):
+            panel = inventory_view(frame, scales)
+            for cx, cy in ((64, 215), (136, 243), (340, 589), (385, 640)):
+                observed = panel[cy, cx]
+                expected = cx * scales[0], 360 + (cy - 360) * scales[1]
+                np.testing.assert_allclose(observed, expected, atol=.08)
+                np.testing.assert_allclose(observed, inventory_point(cx, cy, scales), atol=.55)
+
+    def test_portion_ocr_covers_bottom_right_control_and_enlarged_fallback(self):
+        from maapetit.agent.cooking_vision import CookingVision
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        for size in ((1920, 1080), (1152, 720), (3440, 1440)):
+            with self.subTest(size=size):
+                session, recognize = self.ocr_session(*size)
+                vp = session.rt.frame_viewport
+                session.vision = CookingVision(horizontal_scale_fn=lambda: vp.horizontal_scale,
+                                               vertical_scale_fn=lambda: vp.vertical_scale)
+                session.portions(frame)
+                main, fallback = recognize.call_args_list
+                x, y, w, h = main.args[2]["MaaPetit_Daily_OCR"]["roi"]
+                self.assertAlmostEqual(main.args[1].shape[1] - x - w, 40, delta=1)
+                self.assertAlmostEqual(w, 240, delta=1)
+                self.assertLessEqual(y, 575)
+                self.assertGreaterEqual(y + h, 720 - round(78 * vp.vertical_scale))
+                self.assertGreaterEqual(fallback.args[1].shape[0], 2 * (720 - round(80 * vp.vertical_scale) - 590))
+                self.assertAlmostEqual(fallback.args[1].shape[1], 310, delta=3)
+
+    def test_scaled_appliance_and_delayed_switch(self):
+        import cv2
+        from maapetit.agent.action.recipe_explore import open_appliance
+        from maapetit.agent.game_view import GameViewport
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        menu = frame.copy()
+        cv2.ellipse(menu, (802, 539), (14, 12), 0, 0, 360, (10, 200, 246), -1)
+        self.assertEqual(open_appliance(menu, (1., .9)), "pot")
+        rt = Mock(stopped=False, frame_viewport=GameViewport((1152,720), 0, 720))
+        final = frame.copy()
+        capture = Mock(side_effect=[frame, frame, menu, final])
+        self.assertTrue(prepare_appliance(rt, capture, lambda f: "榨汁机" if f is final else "煮锅", "juicer"))
+        self.assertEqual([call.args for call in rt.click.call_args_list], [(827,671),(945,567)])
+        rt.stopped = True
+        self.assertFalse(prepare_appliance(rt, lambda: menu, lambda f: "煮锅", "oven"))
+        self.assertEqual(rt.click.call_count, 2)
+
+    @patch("maapetit.agent.action.recipe_explore.selected_ingredients")
+    def test_zero_reserve_requires_readable_zero(self, selected):
+        best = (1, "小麦", (272, 243))
+        selected.return_value = [best]
+        for reserve, number, expected in [(0, "0", True), (0, "", False), (0, "?", False), (1, "0", False)]:
+            self.assertEqual(confirm_selection(None, None, best, [], reserve,
+                                               Mock(return_value=number), 1, 1), expected)
+
+    def test_crab_artwork_joined_to_minus_badges(self):
+        from maapetit.agent.action.recipe_explore import remove_button
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        for x, y in ((217,426), (1228,254)):
+            frame[y-10:y+19,x-11:x+11] = (68, 126, 250)
+            frame[y-2:y+3,x-6:x+6] = (220, 244, 255)
+        frame[449, [173,235]] = (225,254,255)
+        frame[449, [179,229]] = (165,133,159)
+        atlas = Mock()
+        atlas.identify.return_value = "普通黄道蟹"
+        self.assertEqual(list(selected_ingredients(frame, atlas, {"普通黄道蟹"}, 2)),
+                         [(2, "普通黄道蟹", (204,449))])
+        self.assertEqual(remove_button(frame, (1204,278)), (1228,254))
+        self.assertIsNone(remove_button(frame, (1193,278)))
+        frame[252:257,1222:1234] = (68,126,250)
+        self.assertIsNone(remove_button(frame, (1204,278)))
+        frame[244:273,1217:1239] = 0
+        frame[252:257,1222:1234] = (220,244,255)
+        self.assertIsNone(remove_button(frame, (1204,278)))
+
+    def test_purple_wheat_offset_keeps_stack_center_for_quantity_and_click(self):
+        import cv2
+        from maapetit.agent.recipe_vision import IngredientAtlas, SWATCHES, inventory
+        data = ROOT / "resource/data"
+        path = data / "cuisine_ingredient_icons.npz"
+        atlas = IngredientAtlas(path)
+        wheat = json.loads((data / "cuisine_slot_items.json").read_bytes())["美味海风披萨"][-1]
+        self.assertCountEqual(wheat, ["丰硕小麦", "奇异小麦"])
+        frame = np.full((320, 410, 3), (209, 234, 237), np.uint8)
+        cv2.circle(frame, (204, 243), 29, SWATCHES[2], -1)
+        with np.load(path) as source:
+            icon = source["icons"][atlas.names.index("丰硕小麦")]
+        icon = cv2.resize(icon, (58, 58), interpolation=cv2.INTER_AREA)
+        alpha = icon[:, :, 3:] / 255.
+        bg = frame[214:272, 172:230]
+        bg[:] = icon[:, :, :3]*alpha + bg*(1-alpha)
+        self.assertEqual(list(inventory(frame, atlas, wheat, limit=2)), [(2, "丰硕小麦", (204, 243))])
+        self.assertFalse(list(inventory(frame, atlas, wheat, limit=1)))
+        self.assertFalse(list(inventory(frame, atlas, ["奇异小麦"], limit=2)))
+
+        for hits in (["丰硕小麦", None, None, None], ["丰硕小麦", "小麦", "丰硕小麦", None]):
+            with patch.object(atlas, "identify", side_effect=[None, None, *hits, *([None]*9)]):
+                self.assertFalse(list(inventory(frame, atlas, wheat, limit=2)))
+
+    def test_scaled_thin_fish_requires_both_half_pixel_checks(self):
+        import cv2
+        from maapetit.agent.recipe_vision import IngredientAtlas, SWATCHES, inventory
+
+        path = ROOT / "resource/data/cuisine_ingredient_icons.npz"
+        atlas = IngredientAtlas(path)
+        frame = np.full((320, 410, 3), (209, 234, 237), np.uint8)
+        cv2.circle(frame, (204, 243), 29, SWATCHES[2], -1)
+        with np.load(path) as source:
+            icon = source["icons"][atlas.names.index("花鳅")]
+        icon = cv2.resize(icon, (62, 62), interpolation=cv2.INTER_AREA)
+        alpha = icon[:, :, 3:] / 255.
+        bg = frame[212:274, 172:234]
+        bg[:] = icon[:, :, :3]*alpha + bg*(1-alpha)
+        frame = cv2.GaussianBlur(frame, (5, 5), .8)
+        self.assertEqual(list(inventory(frame, atlas, {"花鳅"}, limit=2)), [(2, "花鳅", (204, 243))])
+        self.assertFalse(list(inventory(frame, atlas, {"花鳅"}, limit=1)))
+        self.assertFalse(list(inventory(frame, atlas, {"太阳鱼"}, limit=2)))
+        for contrary in (None, "太阳鱼"):
+            with self.subTest(contrary=contrary):
+                # Exactly one integer offset matches. A single agreeing resample is insufficient.
+                responses = [None, None, "花鳅", *([None]*10), "花鳅", contrary]
+                with patch.object(atlas, "identify", side_effect=responses):
+                    self.assertFalse(list(inventory(frame, atlas, {"花鳅"}, limit=2)))
+
+    def test_crop_match_respects_quality_without_promoting_other_families(self):
+        from maapetit.agent.recipe_vision import IngredientAtlas, SWATCHES
+        atlas = IngredientAtlas(ROOT / "resource/data/cuisine_ingredient_icons.npz")
+        frame = np.full((100,100,3), 100, dtype=np.uint8)
+        scores = np.full_like(atlas.backgrounds[SWATCHES[1]], 155)
+        atlas.backgrounds[SWATCHES[1]] = scores
+        scores[atlas.names.index("瘦小水稻")] = 105
+        scores[atlas.names.index("水稻")] = 107
+        self.assertEqual(atlas.identify(frame, (50,50), SWATCHES[1]), "水稻")
+        scores[atlas.names.index("小麦")] = 108
+        self.assertIsNone(atlas.identify(frame, (50,50), SWATCHES[1]))
+        scores[atlas.names.index("水稻")] = 122
+        self.assertIsNone(atlas.identify(frame, (50,50), SWATCHES[1]))
+
+    @patch("maapetit.agent.action.recipe_explore.clear_ingredients", return_value=True)
+    def test_only_recover_unsubmitted_selection_with_verified_empty_tray(self, clear):
+        from maapetit.agent.action.recipe_explore import _ExploreSession
+        for submitted, remaining in [(False, []), (False, [1]), (True, [])]:
+            session = _ExploreSession(Mock(stopped=False), {"mode":"catalog"}, Mock())
+            session.submitted = submitted
+            session.free_target = "甘蔬米酪"
+            session.vision = Mock()
+            session.vision.inspect_slots.side_effect = [SimpleNamespace(slots=[1]), SimpleNamespace(slots=remaining)]
+            session.free_capture = Mock()
+            session.snapshot = Mock()
+            clear.reset_mock()
+            self.assertFalse(session.selection_failed("水稻", "选中状态不明", 1))
+            self.assertEqual(session.unsafe, submitted or bool(remaining))
+            self.assertEqual(clear.call_count, int(not submitted))
+
+    def test_all_catalog_icons_survive_split_rings_and_keep_centers(self):
+        import cv2
+        from maapetit.agent.recipe_vision import IngredientAtlas, SWATCHES, inventory
+        data = ROOT / "resource/data"
+        path = data / "cuisine_ingredient_icons.npz"
+        atlas = IngredientAtlas(path)
+        ranks = {item["name"]: item["quality"] for item in json.loads(
+            (data / "material_prices.json").read_bytes())["items"]}
+        slots = json.loads((data / "cuisine_slot_items.json").read_bytes())
+        allowed = {name for groups in slots.values() for group in groups for name in group}
+        self.assertFalse(allowed - set(atlas.names))
+        # Four columns, with adjacent circles of the same quality. For icons
+        # without price metadata, use a neutral background for this shape test.
+        with np.load(path) as source:
+            icons = source["icons"]
+        indices = sorted(range(len(icons)), key=lambda n: ranks.get(atlas.names[n], 0))
+        for start in range(0, len(indices), 4):
+            frame = np.full((320, 410, 3), (209, 234, 237), np.uint8)
+            expected = []
+            for column, index in enumerate(indices[start:start+4]):
+                name = atlas.names[index]
+                rank = ranks.get(name, 0)
+                x = 136 + column*68
+                cv2.circle(frame, (x, 243), 29, SWATCHES[rank], -1)
+                icon = cv2.resize(icons[index], (58, 58), interpolation=cv2.INTER_AREA)
+                alpha = icon[:, :, 3:] / 255.
+                bg = frame[214:272, x-29:x+29]
+                bg[:] = icon[:, :, :3]*alpha + bg*(1-alpha)
+                expected.append((rank, name, (x, 243)))
+            found = list(inventory(frame, atlas, allowed, limit=3))
+            self.assertCountEqual([row[:2] for row in found], [row[:2] for row in expected])
+            for actual, planned in zip(sorted(found), sorted(expected)):
+                self.assertLessEqual(max(abs(a-b) for a, b in zip(actual[2], planned[2])), 1, planned)
+
+    def test_recipe_589_uses_global_competitors_under_tint(self):
+        import cv2
+        from maapetit.agent.recipe_vision import IngredientAtlas, SWATCHES, inventory, selected_icon
+        data = ROOT / "resource/data"
+        path = data / "cuisine_ingredient_icons.npz"
+        atlas = IngredientAtlas(path)
+        slots = json.loads((data / "cuisine_slot_items.json").read_bytes())
+        shellfish = slots["拾贝粥"][0]
+        potato = slots["蔬山土豆泥"][0]
+        with np.load(path) as source:
+            icons = source["icons"]
+        for name, rank, allowed in [("丰硕土豆", 2, potato), ("珠贝", 0, shellfish),
+                                    ("竹蛏", 0, shellfish), ("虎纹对虾", 0, shellfish)]:
+            frame = np.full((320, 410, 3), (209, 234, 237), np.uint8)
+            cv2.circle(frame, (136, 243), 29, SWATCHES[rank], -1)
+            icon = cv2.resize(icons[atlas.names.index(name)], (58, 58), interpolation=cv2.INTER_AREA)
+            alpha = icon[:, :, 3:] / 255.
+            bg = frame[214:272, 107:165]
+            bg[:] = icon[:, :, :3]*alpha + bg*(1-alpha)
+            for tint in (-17, 0, 17):
+                with self.subTest(name=name, tint=tint):
+                    image = np.clip(frame.astype(np.int16)+tint, 0, 255).astype(np.uint8)
+                    found = list(inventory(image, atlas, allowed, limit=2))
+                    expected = [] if name == "虎纹对虾" else [(rank, name, (136, 243))]
+                    self.assertEqual(found, expected)
+                    self.assertEqual(selected_icon(image, atlas, (136, 243), rank), name)
+                    if rank == 2:
+                        self.assertFalse(list(inventory(image, atlas, allowed, limit=1)))
+
+    def test_warm_counter_touching_badge_still_selects_juicer(self):
+        import cv2
+        from maapetit.agent.action.recipe_explore import open_appliance
+        closed = np.zeros((720, 1280, 3), np.uint8)
+        opened = closed.copy()
+        opened[501:512, 784:820] = (152, 184, 216)
+        cv2.circle(opened, (802, 519), 14, (95, 218, 250), -1)
+        cv2.circle(opened, (802, 519), 9, (55, 59, 65), -1)
+        cv2.line(opened, (802, 521), (811, 513), (95, 218, 250), 4)
+        self.assertEqual(open_appliance(opened), "pot")
+        final = closed.copy()
+        rt = Mock(stopped=False)
+        capture = Mock(side_effect=[closed, opened, final])
+        self.assertTrue(prepare_appliance(rt, capture, lambda f: ["榨汁机" if f is final else "煮锅"], "juicer"))
+        self.assertEqual([c.args for c in rt.click.call_args_list], [(827, 666), (945, 550)])
+        cv2.circle(opened, (891, 519), 13, (105, 155, 175), -1)
+        self.assertEqual(open_appliance(opened), "")
+
+    def test_tinted_appliance_retries_only_visible_target_and_checks_label(self):
+        import cv2
+        from maapetit.agent.action.recipe_explore import open_appliance
+        closed = np.zeros((720, 1280, 3), np.uint8)
+        menu = closed.copy()
+        cv2.circle(menu, (802, 519), 12, (105, 155, 175), -1)
+        self.assertEqual(open_appliance(menu), "pot")
+        rt = Mock(stopped=False)
+        self.assertTrue(prepare_appliance(rt, Mock(side_effect=[menu]*5+[closed]), lambda _: ["榨汁机"], "juicer"))
+        self.assertEqual([c.args for c in rt.click.call_args_list], [(945, 550)]*2)
+        rt.click.reset_mock()
+        self.assertFalse(prepare_appliance(rt, lambda: menu, lambda _: ["煮锅"], "juicer"))
+        self.assertEqual(rt.click.call_count, 3)
+        rt.click.reset_mock()
+        cv2.circle(menu, (891, 519), 12, (105, 155, 175), -1)
+        self.assertFalse(prepare_appliance(rt, lambda: menu, lambda _: ["榨汁机"], "juicer"))
+        rt.click.assert_not_called()
+
+    def test_atlas_covers_all_recipe_ingredients(self):
+        data = ROOT / "resource/data"
+        slots = json.loads((data / "cuisine_slot_items.json").read_bytes())
+        required = {item for groups in slots.values() for group in groups for item in group}
+        with np.load(data / "cuisine_ingredient_icons.npz") as atlas:
+            self.assertFalse(required - set(atlas["names"].tolist()))
+            self.assertEqual(len(atlas["names"]), len(atlas["icons"]))
+            self.assertEqual(len({icon.tobytes() for icon in atlas["icons"]}), len(atlas["icons"]))
     @staticmethod
     def _draw_bright_card(frame, x, y, *, pending=False):
         frame[y:y+143, x:x+120] = (224, 248, 254)
@@ -921,8 +1647,9 @@ class RecipeHintTests(unittest.TestCase):
         frame[360:503, 300:421] = (147, 156, 159)
         frame[360:366, 320:380] = (40, 40, 40)
 
-        # Default catalog_cards() returns only bright cards; include_dimmed=True adds dimmed mastered cards.
-        self.assertEqual(catalog_cards(frame), [])
+        # include_dimmed=False returns only bright cards; default include_dimmed=True adds dimmed mastered cards.
+        self.assertEqual(catalog_cards(frame, include_dimmed=False), [])
+        self.assertEqual(catalog_cards(frame), [(97, 260, False), (360, 260, False)])
         self.assertEqual(catalog_cards(frame, include_dimmed=True), [(97, 260, False), (360, 260, False)])
         self.assertEqual(len(locked_rows(frame)), 1)
 
@@ -931,9 +1658,9 @@ class RecipeHintTests(unittest.TestCase):
         self._draw_bright_card(mixed, 37, 92)
         self._draw_dimmed_card(mixed, 37, 296)
         self._draw_dimmed_card(mixed, 300, 296)
-        self.assertEqual(catalog_cards(mixed), [(97, 156, False)])
+        self.assertEqual(catalog_cards(mixed, include_dimmed=False), [(97, 156, False)])
         self.assertEqual(
-            catalog_cards(mixed, include_dimmed=True),
+            catalog_cards(mixed),
             [(97, 156, False), (97, 360, False), (360, 360, False)],
         )
 
@@ -976,7 +1703,7 @@ class RecipeHintTests(unittest.TestCase):
     @patch("maapetit.agent.action.recipe_explore.CATALOG_TABS", (("招牌", "signature", 282),))
     @patch("maapetit.agent.action.recipe_explore.settled_catalog", side_effect=lambda rt, capture, frame: frame)
     @patch("maapetit.agent.action.recipe_explore.catalog_walk")
-    def test_scan_catalog_completes_on_dimmed_tail_page_without_clicking_dimmed_cards(self, walk, settle):
+    def test_scan_catalog_completes_on_dimmed_tail_page_and_excludes_locked_cards(self, walk, settle):
         tail = self.catalog_position(517)
         # Clipped top pending card + two dimmed mastered cards + one dimmed padlock card.
         tail[90:185, 40:158] = (224, 248, 254)
@@ -984,23 +1711,52 @@ class RecipeHintTests(unittest.TestCase):
         self._draw_dimmed_card(tail, 168, 196, locked=True)
         self._draw_dimmed_card(tail, 300, 196)
 
-        # Both pending=True (batch unlock) and pending=False (full catalog) complete without stalling
-        # and never click dimmed mastered or locked cards.
-        for pending in (True, False):
-            rt, vision, show = Mock(stopped=False), Mock(), Mock()
-            rt.capture.return_value = tail
-            walk.side_effect = [[tail], [tail]]
-            records, missed = {}, []
-            names = list(scan_catalog(
-                rt, vision, lambda _: True, Mock(), pending, show, records=records, missed=missed,
-            ))
-            self.assertEqual(names, [])
-            self.assertEqual(records, {})
-            self.assertEqual(missed, [])
-            self.assertEqual([c.args for c in rt.click.call_args_list], [(282, 50)])
+        # pending=True (batch unlock) completes without stalling and never clicks dimmed or locked cards.
+        rt, vision, show = Mock(stopped=False), Mock(), Mock()
+        rt.capture.return_value = tail
+        walk.side_effect = [[tail], [tail]]
+        records, missed = {}, []
+        names = list(scan_catalog(
+            rt, vision, lambda _: True, Mock(), True, show, records=records, missed=missed,
+        ))
+        self.assertEqual(names, [])
+        self.assertEqual(records, {})
+        self.assertEqual(missed, [])
+        self.assertEqual([c.args for c in rt.click.call_args_list], [(282, 50)])
 
-        # On a mixed page, bright cards are still clicked and scanned normally while dimmed cards are skipped.
-        for pending, expected_name in ((False, "亮卡菜"), (True, "待掌握菜")):
+        # pending=False (full catalog) inspects dimmed mastered cards and skips the locked padlock card.
+        state = {"clicked": None}
+        rt, vision, show = Mock(stopped=False), Mock(), Mock()
+        vision.detect_explore_button.return_value = None
+        vision.detect_cook_button.return_value = object()
+
+        def click_tail(x, y, **kwargs):
+            if y != 50:
+                state["clicked"] = (x, y)
+            return True
+
+        def capture_tail(base=tail):
+            cur = base.copy()
+            if state["clicked"] is not None:
+                x, y = state["clicked"]
+                cur[y-52:y+36, x-66:x-58] = cur[y-52:y+36, x+59:x+67] = (50, 120, 180)
+            return cur
+
+        rt.click.side_effect = click_tail
+        rt.capture.side_effect = capture_tail
+        walk.side_effect = [[tail], [tail]]
+        records, missed = {}, []
+        names = list(scan_catalog(
+            rt, vision, lambda _: True, lambda _: {(97, 260): "灰卡甲", (360, 260): "灰卡乙"}[state["clicked"]],
+            False, show, records=records, missed=missed,
+        ))
+        self.assertEqual(names, ["灰卡甲", "灰卡乙"])
+        self.assertEqual(records, {"灰卡甲": False, "灰卡乙": False})
+        self.assertEqual(missed, [])
+        self.assertEqual([c.args for c in rt.click.call_args_list if c.args[1] != 50], [(97, 260), (360, 260)])
+
+        # On a mixed page, pending=True clicks only the bright pending card; pending=False records bright + dimmed mastered.
+        for pending, expected_clicks in ((True, [(97, 156)]), (False, [(97, 156), (97, 360), (360, 360)])):
             mixed = self.catalog_position(517)
             self._draw_bright_card(mixed, 37, 92, pending=pending)
             self._draw_dimmed_card(mixed, 37, 296)
@@ -1023,18 +1779,20 @@ class RecipeHintTests(unittest.TestCase):
                     cur[y-52:y+36, x-66:x-58] = cur[y-52:y+36, x+59:x+67] = (50, 120, 180)
                 return cur
 
+            labels = {(97, 156): "待掌握菜" if pending else "亮卡菜", (97, 360): "灰卡一", (360, 360): "灰卡二"}
             rt.click.side_effect = click
             rt.capture.side_effect = capture
             walk.side_effect = [[mixed], [mixed]]
             records, missed = {}, []
             names = list(scan_catalog(
-                rt, vision, lambda _: True, lambda _: expected_name, pending, show,
+                rt, vision, lambda _: True, lambda _: labels[state["clicked"]], pending, show,
                 records=records, missed=missed,
             ))
-            self.assertEqual(names, [expected_name])
-            self.assertEqual(records, {expected_name: pending})
+            expected_names = [labels[pos] for pos in expected_clicks]
+            self.assertEqual(names, expected_names)
+            self.assertEqual(records, {n: pending for n in expected_names})
             self.assertEqual(missed, [])
-            self.assertEqual([c.args for c in rt.click.call_args_list if c.args[1] != 50], [(97, 156)])
+            self.assertEqual([c.args for c in rt.click.call_args_list if c.args[1] != 50], expected_clicks)
 
     def test_unsupported_reason_distinguishes_quality_cap_rare_consent_and_unlock(self):
         recipes = {r["name"]: r for r in json.loads((ROOT / "resource/data/cuisine_recipes.json").read_text(encoding="utf-8"))}

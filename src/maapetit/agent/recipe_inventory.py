@@ -102,10 +102,10 @@ def plan_ingredients(groups, stock, accept=None, *, requirements=None, limit=1):
     return plan if reserve(0) else None
 
 
-def stack_count(frame, center, read):
+def stack_count(frame, center, read, *, unreadable=0):
     x, y = center
     number = read(frame, (x + 10, y + 8, 23, 18))
-    return int(number) if number and len(number) <= 4 and number.isdecimal() else 0
+    return int(number) if number and len(number) <= 4 and number.isdecimal() else unreadable
 
 
 def alternative_recipes(name, recipes, slots):

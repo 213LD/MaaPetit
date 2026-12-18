@@ -42,3 +42,16 @@ When stocking up on Meat, Egg, and Milk in the grocery shop before a batch cooki
    - **Ingredients to Buy** (`ShopBuy_Items`): Check any combination of `Meat`, `Egg`, and `Milk` (all three selected by default).
    - **Loops Per Ingredient** (`ShopBuy_Loops`): Pick `5`, `10` (default), `20`, `30`, `50`, or `Custom Loop Count` (`1` to `999`). Each loop drags the quantity slider to maximum (10 units), confirms the purchase, and dismisses the *Item Obtained* overlay.
 3. Every round strictly verifies the dialog header (*Purchase Item*), preview icon, exact item name, gold coin total bar, and max slider state before clicking Buy. If a non-grocery tab, forbidden keyword (such as recharge/exchange/insufficient funds), or unconfirmed settlement is detected, MaaPetit cancels safely and aborts cleanly with an error status.
+
+## Recipe discovery and hints
+
+Choose **Recipe discovery and hints** under **Add Task**. Open the cooking screen and choose the display profile that matches your resolution and window mode. Keep the game in the foreground during automation.
+
+- **Overlay only** shows appliance, ingredient and quality hints in the regular catalog and ingredient picker without clicking or consuming ingredients.
+- **Unlock selected recipe** picks ingredients and attempts to cook the selected unmastered recipe once.
+- **Unlock recipes in batches** scrolls through the regular catalog and clicks only unmastered cards.
+- **Batch free cooking** starts in the regular catalog or free cooking. The first run scans recipes before checking inventory by category. The planner supports up to three slots. Use the regular catalog for four-slot recipes.
+
+Automatic modes consume ingredients. Both the quality cap and permission to use purple or gold ingredients apply. Reserves apply to each star rating separately before available quantities of the same ingredient and quality are added together. A clearly blank quantity counts as one. Unreadable quantities are skipped. For fish slots without a quality requirement, white and blue fish take priority. Purple or gold fish are used within your settings only after confirming that no eligible lower-quality fish remain above the reserve. Every click on **Start Cooking** counts as an attempt, including submissions rejected by the appliance.
+
+Free cooking reuses local records for each account. The initial scan records both mastered and pending recipes. Only confirmed pending dishes from the regular catalog are eligible. If a reward is collected without a confirmed unlock, the attempt stays recorded. Cooking continues once the free cooking screen returns with empty slots. Enable **Rescan before free cooking** after unlocking recipes manually or increasing your cooking level. Free-cooking exclusives rely on local history, so manually prepared dishes may repeat. An interrupted scan preserves the previous pending list. A completed scan allows retries for recipes confirmed as unmastered. Unverified recipes keep their duplicate protection. If the first page is unreadable, check the display profile and include the capture size and a screenshot with the UID hidden in your report.
