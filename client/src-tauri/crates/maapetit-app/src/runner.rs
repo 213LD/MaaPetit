@@ -20,12 +20,19 @@ struct Runner {
 fn start_error(id: &str, stop: &maa::StopSignal, error: String) -> Outcome {
     use maa::StopReason::*;
     match stop.reason() {
-        Some(User | Exit | PreparationCancelled) => return Outcome::Stopped,
+        Some(User | Exit | PreparationCancelled | ExplorationRestart) => return Outcome::Stopped,
         Some(Expired) => log::warn!("Preparation expired for {id}"),
         Some(PreparationFailed) => log::warn!("Client preparation failed for {id}"),
         None => log::error!("Failed to start {id}: {error}"),
     }
     Outcome::Rejected
+}
+
+fn should_notify(outcome: Outcome, reason: Option<maa::StopReason>) -> bool {
+    !matches!(
+        (outcome, reason),
+        (Outcome::Stopped, Some(maa::StopReason::ExplorationRestart))
+    )
 }
 
 struct ProgressTimer {
@@ -289,7 +296,12 @@ impl Runner {
         if let Ok(group) = &result {
             summary.final_fishing(&record, group);
         }
-        let notification = summary.plan(&self.config);
+        let reason = result.as_ref().ok().and_then(|group| group.stop_reason());
+        let notification = if should_notify(record.outcome, reason) {
+            summary.plan(&self.config)
+        } else {
+            None
+        };
         drop(fishing);
         drop(result);
         let outcome = record.outcome.preference();
@@ -499,6 +511,16 @@ pub async fn start_interactive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_exploration_restart_stops_are_silent() {
+        use maa::StopReason::{ExplorationRestart, User};
+        assert!(!should_notify(Outcome::Stopped, Some(ExplorationRestart)));
+        assert!(should_notify(Outcome::Stopped, Some(User)));
+        assert!(should_notify(Outcome::Failed, Some(ExplorationRestart)));
+        assert!(should_notify(Outcome::Rejected, None));
+    }
+
     use serde_json::json;
     #[tokio::test(start_paused = true)]
     async fn inland_progress_uses_its_own_deadline_and_never_bursts_after_sleep() {

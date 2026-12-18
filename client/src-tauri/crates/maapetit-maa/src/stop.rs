@@ -3,6 +3,7 @@
 pub enum StopReason {
     #[default]
     User,
+    ExplorationRestart,
     PreparationFailed,
     PreparationCancelled,
     #[serde(skip)]

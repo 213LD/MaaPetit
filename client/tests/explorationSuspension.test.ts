@@ -116,7 +116,11 @@ it('does not restart a running assist for queue power changes, but still applies
     mocks.globalOptionValues.FocusLostBehavior = { type: 'select', caseName: 'Return' };
     await reconcile();
     expect(mocks.stopInstanceTasks).toHaveBeenCalledTimes(1);
+    expect(mocks.stopInstanceTasks).toHaveBeenCalledWith(EXPLORATION_INSTANCE_ID, expect.any(String), 'explorationRestart');
     expect(mocks.startTasks).toHaveBeenCalledTimes(2);
+    setExplorationEnabled(false);
+    await queueWindowWork(async () => {});
+    expect(mocks.stopInstanceTasks).toHaveBeenLastCalledWith(EXPLORATION_INSTANCE_ID, expect.any(String), 'stop');
   } finally {
     setExplorationEnabled(false);
     await queueWindowWork(async () => {});

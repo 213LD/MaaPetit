@@ -524,7 +524,7 @@ export const maaService = {
   async stopTask(
     instanceId: string,
     runId: string,
-    reason?: 'preparationFailed' | 'preparationCancelled',
+    reason?: 'preparationFailed' | 'preparationCancelled' | 'explorationRestart',
   ): Promise<StopOutcome> {
     if (isTauri()) return invoke<StopOutcome>('maa_stop_task', { instanceId, runId, reason });
     return apiPost<StopOutcome>(`/maa/instances/${encodeURIComponent(instanceId)}/tasks/stop`, { run_id: runId, reason });

@@ -4,7 +4,7 @@ import { maaService } from './maaService';
 
 /** Never retarget a delayed stop to a replacement run. Poll only for callers
  * that must wait for release before starting another job or exiting. */
-export type RunCleanup = 'preparationFailed' | 'preparationCancelled' | 'stop' | 'collect';
+export type RunCleanup = 'preparationFailed' | 'preparationCancelled' | 'explorationRestart' | 'stop' | 'collect';
 
 export async function stopInstanceTasks(instanceId: string, observedRun?: string, action: RunCleanup = 'stop'): Promise<boolean> {
   const instance = useAppStore.getState().instances.find(item => item.id === instanceId);
