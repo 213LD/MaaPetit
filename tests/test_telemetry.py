@@ -1221,8 +1221,244 @@ class TestStructuredTelemetry(unittest.TestCase):
         il_m = emit.call_args.args[1]["metrics"]
         self.assertEqual(il_m["mode"], "inland_lake")
         self.assertEqual(il_m["stop_reason"], "rod_equip_failed")
+        self.assertEqual(il_m["patrol_strategy"], "white_line")
+        self.assertFalse(il_m["knock_sound_gate"])
         self.assertEqual(il_m["line_model"], "cv")
         self.assertEqual(il_m["seg_backend"], "cv")
+
+    def test_inland_telemetry_reports_strategy_dimensions_and_fallback_ratio(self) -> None:
+        from collections import Counter
+        from types import SimpleNamespace
+        from maapetit.agent.action import inland_lake_fishing as il_mod
+        from maapetit.agent.time_budget import TimeBudget
+
+        budget = TimeBudget()
+        budget.add("patrol", 42.3)
+        budget.add("aim", 18.6)
+        budget.add("bite_wait", 55.0)
+        budget.add("settle", 12.4)
+        budget.add("reel", 31.2)
+        counters = il_mod._SessionCounters(
+            casts=12,
+            catches=10,
+            misses=2,
+            miss_causes=Counter({"no_knock": 1, "bite_timeout": 1}),
+        )
+        runtime = SimpleNamespace(stopped=False)
+        patrol = SimpleNamespace(grid_steps=15)
+
+        with tm.telemetry_scope() as bag:
+            il_mod._emit_inland_telemetry(
+                counters,
+                runtime=runtime,
+                patrol=patrol,
+                budget=budget,
+                target_quality="all",
+                cast_strategy_key="independent_reticle",
+                patrol_strategy="water_edge",
+                route_end_mode="turnaround",
+                enable_sprint=True,
+                line_model="v4",
+                seg_backend="onnx",
+                cast_aim_adaptive_predict=True,
+                cast_aim_status={"source": "calibrated", "cal_s": 14.7},
+                knock_sound_requested=True,
+                knock_sound_active=True,
+                water_plan_state={"plan_ticks": 40, "fallback_ticks": 6},
+            )
+
+        self.assertEqual(bag["patrol_strategy"], "water_edge")
+        self.assertEqual(bag["cast_strategy"], "independent_reticle")
+        self.assertTrue(bag["cast_aim_adaptive_predict"])
+        self.assertEqual(bag["cast_aim_source"], "calibrated")
+        self.assertEqual(bag["cast_aim_cal_s"], 14.7)
+        self.assertTrue(bag["knock_sound_gate"])
+        self.assertTrue(bag["knock_sound_active"])
+        self.assertEqual(bag["water_edge_fallback_ratio"], 0.15)
+        self.assertEqual(bag["water_edge_fallback_ticks"], 6)
+        self.assertEqual(bag["reel_s"], 31.2)
+        self.assertEqual(bag["miss_causes"], {"no_knock": 1, "bite_timeout": 1})
+        self.assertNotIn("motion_lead", bag)
+
+        with tm.telemetry_scope() as bag2:
+            il_mod._emit_inland_telemetry(
+                il_mod._SessionCounters(),
+                runtime=runtime,
+                patrol=patrol,
+                budget=None,
+                target_quality="gold_priority",
+                cast_strategy_key="adaptive_flick",
+                patrol_strategy="inner_bank",
+                route_end_mode="turnaround",
+                enable_sprint=False,
+                line_model="v4",
+                seg_backend="onnx",
+                motion_lead=True,
+                knock_sound_requested=False,
+                water_plan_state={"plan_ticks": 10, "fallback_ticks": 2},
+            )
+        self.assertEqual(bag2["patrol_strategy"], "inner_bank")
+        self.assertTrue(bag2["motion_lead"])
+        self.assertFalse(bag2["knock_sound_gate"])
+        self.assertNotIn("knock_sound_active", bag2)
+        self.assertNotIn("water_edge_fallback_ratio", bag2)
+        self.assertNotIn("cast_aim_source", bag2)
+
+    def test_coastal_telemetry_extra_and_tracker_meta(self) -> None:
+        from maapetit.agent.action import coastal_fishing as cf_mod
+        from maapetit.agent.action import inland_lake_fishing as il_mod
+        from maapetit.agent.time_budget import TimeBudget
+
+        budget = TimeBudget()
+        budget.add("bite_wait", 40.0)
+        budget.add("settle", 8.5)
+        budget.add("reel", 25.4)
+        budget.add("eat", 6.2)
+        budget.add("verify", 4.1)
+        budget.add("pier", 11.3)
+
+        extra = cf_mod._build_coastal_telemetry_extra(
+            budget=budget,
+            aim_s=19.84,
+            cast_strategy_key="independent_reticle",
+            motion_lead=False,
+            cast_aim_adaptive_predict=True,
+            cast_aim_status={"source": "cache"},
+        )
+        self.assertEqual(extra["aim_s"], 19.8)
+        self.assertEqual(extra["bite_s"], 48.5)
+        self.assertEqual(extra["reel_s"], 25.4)
+        self.assertEqual(extra["eat_s"], 6.2)
+        self.assertEqual(extra["verify_s"], 4.1)
+        self.assertEqual(extra["pier_s"], 11.3)
+        self.assertTrue(extra["cast_aim_adaptive_predict"])
+        self.assertEqual(extra["cast_aim_source"], "cache")
+        self.assertNotIn("cast_aim_cal_s", extra)
+        self.assertNotIn("motion_lead", extra)
+
+        flick_extra = cf_mod._build_coastal_telemetry_extra(
+            budget=None,
+            aim_s=0.0,
+            cast_strategy_key="adaptive_flick",
+            motion_lead=True,
+            cast_aim_adaptive_predict=False,
+            cast_aim_status={},
+        )
+        self.assertEqual(flick_extra, {"motion_lead": True})
+
+        cf_meta = cf_mod._build_coastal_tracker_meta(
+            target_quality="all",
+            cast_strategy_key="adaptive_flick",
+            maa_task_id=42,
+            motion_lead=True,
+            adaptive_predict=False,
+        )
+        self.assertTrue(cf_meta["motion_lead"])
+        self.assertNotIn("cast_aim_adaptive_predict", cf_meta)
+
+        il_meta = il_mod._build_inland_tracker_meta(
+            target_quality="all",
+            cast_strategy_key="independent_reticle",
+            route_end_mode="turnaround",
+            patrol_strategy="water_edge",
+            active_line_model="v4",
+            patrol_profile="line_contour_2d",
+            maa_task_id=7,
+            knock_sound_gate=True,
+            motion_lead=False,
+            adaptive_predict=True,
+        )
+        self.assertEqual(il_meta["patrol_strategy"], "water_edge")
+        self.assertTrue(il_meta["knock_sound_gate"])
+        self.assertTrue(il_meta["cast_aim_adaptive_predict"])
+        self.assertNotIn("motion_lead", il_meta)
+
+    def test_ensure_cast_aim_ready_records_calibration_source(self) -> None:
+        from types import SimpleNamespace
+        from maapetit.agent.action import cast_aim_mapping as mapping
+        from maapetit.agent.cast_aim_calibration import CastAimGainStore
+        from maapetit.agent.coastal_vision import CoastalAdaptiveTracker
+
+        runtime = SimpleNamespace(
+            stopped=False,
+            frame_viewport=SimpleNamespace(content_size=(1280, 720)),
+            log=lambda *_a, **_kw: None,
+        )
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"MAAPETIT_DATA_DIR": tmp}):
+            # 1) auto_calibrate=False -> builtin with no cal_s
+            st_builtin: dict[str, object] = {}
+            self.assertTrue(
+                mapping.ensure_cast_aim_ready(
+                    runtime,
+                    None,
+                    None,
+                    None,
+                    mode="pond",
+                    tracker=CoastalAdaptiveTracker(),
+                    auto_calibrate=False,
+                    status_out=st_builtin,
+                )
+            )
+            self.assertEqual(st_builtin, {"source": "builtin"})
+
+            # 2) auto_calibrate=True & failed -> calibration_fallback with cal_s
+            st_fb: dict[str, object] = {}
+            clock = iter([100.0, 112.4])
+            with (
+                patch.object(mapping, "run_cast_aim_calibration", return_value=SimpleNamespace(succeeded=False, result=None)),
+                patch.object(mapping.task_time, "monotonic", side_effect=lambda: next(clock)),
+            ):
+                self.assertTrue(
+                    mapping.ensure_cast_aim_ready(
+                        runtime,
+                        None,
+                        None,
+                        None,
+                        mode="pond",
+                        tracker=CoastalAdaptiveTracker(),
+                        auto_calibrate=True,
+                        status_out=st_fb,
+                    )
+                )
+            self.assertEqual(st_fb, {"source": "calibration_fallback", "cal_s": 12.4})
+
+            # 3) auto_calibrate=True & succeeded -> calibrated with cal_s
+            st_cal: dict[str, object] = {}
+            clock2 = iter([200.0, 218.2])
+            with (
+                patch.object(mapping, "run_cast_aim_calibration", return_value=SimpleNamespace(succeeded=True, result=None)),
+                patch.object(mapping.task_time, "monotonic", side_effect=lambda: next(clock2)),
+            ):
+                self.assertTrue(
+                    mapping.ensure_cast_aim_ready(
+                        runtime,
+                        None,
+                        None,
+                        None,
+                        mode="pond",
+                        tracker=CoastalAdaptiveTracker(),
+                        auto_calibrate=True,
+                        status_out=st_cal,
+                    )
+                )
+            self.assertEqual(st_cal, {"source": "calibrated", "cal_s": 18.2})
+
+            # 4) complete cache -> cache with no cal_s
+            CastAimGainStore("pond", (1280, 720)).save((5.5, 7.0))
+            st_cache: dict[str, object] = {}
+            self.assertTrue(
+                mapping.ensure_cast_aim_ready(
+                    runtime,
+                    None,
+                    None,
+                    None,
+                    mode="pond",
+                    tracker=CoastalAdaptiveTracker(),
+                    auto_calibrate=True,
+                    status_out=st_cache,
+                )
+            )
+            self.assertEqual(st_cache, {"source": "cache"})
 
 
 if __name__ == "__main__":

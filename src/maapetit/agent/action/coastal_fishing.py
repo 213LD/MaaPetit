@@ -743,6 +743,68 @@ class _CastTargetLost:
 _COASTAL_MODE_CONFIG = FishingModeConfig(mode_label="海岸巡逻钓鱼")
 
 
+def _build_coastal_tracker_meta(
+    *,
+    target_quality: str,
+    cast_strategy_key: str,
+    maa_task_id: int | None,
+    motion_lead: bool,
+    adaptive_predict: bool,
+) -> dict[str, object]:
+    meta: dict[str, object] = {
+        "target_quality": target_quality,
+        "cast_strategy": cast_strategy_key,
+        "maa_task_id": maa_task_id,
+    }
+    if cast_strategy_key == "adaptive_flick":
+        meta["motion_lead"] = motion_lead
+    elif cast_strategy_key == "independent_reticle":
+        meta["cast_aim_adaptive_predict"] = adaptive_predict
+    return meta
+
+
+def _build_coastal_telemetry_extra(
+    *,
+    budget: TimeBudget | None,
+    aim_s: float,
+    cast_strategy_key: str,
+    motion_lead: bool,
+    cast_aim_adaptive_predict: bool,
+    cast_aim_status: Mapping[str, object] | None,
+) -> dict[str, object]:
+    extra: dict[str, object] = {}
+    aim_rounded = round(aim_s, 1)
+    if aim_rounded > 0.0:
+        extra["aim_s"] = aim_rounded
+    if budget is not None:
+        bite_s = round(budget.get("bite_wait") + budget.get("settle"), 1)
+        reel_s = round(budget.get("reel"), 1)
+        eat_s = round(budget.get("eat"), 1)
+        verify_s = round(budget.get("verify"), 1)
+        pier_s = round(budget.get("pier"), 1)
+        if bite_s > 0.0:
+            extra["bite_s"] = bite_s
+        if reel_s > 0.0:
+            extra["reel_s"] = reel_s
+        if eat_s > 0.0:
+            extra["eat_s"] = eat_s
+        if verify_s > 0.0:
+            extra["verify_s"] = verify_s
+        if pier_s > 0.0:
+            extra["pier_s"] = pier_s
+    if cast_strategy_key == "adaptive_flick":
+        extra["motion_lead"] = motion_lead
+    elif cast_strategy_key == "independent_reticle":
+        extra["cast_aim_adaptive_predict"] = cast_aim_adaptive_predict
+        if cast_aim_status:
+            src = cast_aim_status.get("source")
+            if isinstance(src, str) and src:
+                extra["cast_aim_source"] = src
+            raw_cal_s = cast_aim_status.get("cal_s")
+            if isinstance(raw_cal_s, (int, float)) and float(raw_cal_s) > 0.0:
+                extra["cast_aim_cal_s"] = round(float(raw_cal_s), 1)
+    return extra
+
 
 @agent_action("maapetit.coastal_fishing")
 class CoastalFishingAction(CustomAction):
@@ -3149,10 +3211,12 @@ class CoastalFishingAction(CustomAction):
             warn_if_invalid_scheduled_footprints_time(runtime, footprints_state)
         target_quality = normalize_fish_target_quality(params.get("target_quality", "all"))
         cast_strategy = resolve_coastal_cast_strategy(params.get("cast_strategy"))
+        motion_lead = cast_strategy.key == "adaptive_flick" and params.get("motion_lead") is True
         independent_tracker = (
             CoastalAdaptiveTracker() if cast_strategy.aim_engine == "independent" else None
         )
         adaptive_predict = bool(params.get("cast_aim_adaptive_predict", False))
+        cast_aim_status: dict[str, object] = {}
         desired_offset_px = max(-40.0, min(260.0, float(params.get("coast_offset_px", 45.0))))
         auto_recover = not patrol_only and params.get("auto_recover") is True
         try:
@@ -3244,6 +3308,7 @@ class CoastalFishingAction(CustomAction):
         misses = 0
         hooked_lost = 0
         empty_casts = 0
+        aim_s = 0.0
         frames_seen = 0
         last_catch_at: float | None = None
         post_catch_wait_total = 0.0
@@ -3265,11 +3330,13 @@ class CoastalFishingAction(CustomAction):
             else FishingSessionTracker(
                 "coastal",
                 record_harvest=record_harvest,
-                meta={
-                    "target_quality": target_quality,
-                    "cast_strategy": cast_strategy.key,
-                    "maa_task_id": getattr(getattr(argv, "task_detail", None), "task_id", None),
-                },
+                meta=_build_coastal_tracker_meta(
+                    target_quality=target_quality,
+                    cast_strategy_key=cast_strategy.key,
+                    maa_task_id=getattr(getattr(argv, "task_detail", None), "task_id", None),
+                    motion_lead=motion_lead,
+                    adaptive_predict=adaptive_predict,
+                ),
                 clock=active_clock(),
             )
         )
@@ -3677,6 +3744,7 @@ class CoastalFishingAction(CustomAction):
                     mode="coastal",
                     tracker=independent_tracker,
                     auto_calibrate=bool(params.get("cast_aim_auto_calibrate", True)),
+                    status_out=cast_aim_status,
                 )
             side_cn = "左侧" if ocean_side == "left" else "右侧"
             runtime.log(f"已锁定最俯视视角，检测到海面位于画面{side_cn}，开始沿海岸线巡逻。", detail=True)
@@ -4277,44 +4345,48 @@ class CoastalFishingAction(CustomAction):
                                     if cast_strategy.key == "flick_cast":
                                         adaptive_tracker.begin_flick(runtime, "coastal")
                                     with timed("cast"):
-                                        if cast_strategy.aim_engine == "independent":
-                                            from maapetit.agent.cast_aim_entry import aim_and_cast_reticle_v2
+                                        _aim_t0 = task_time.monotonic()
+                                        try:
+                                            if cast_strategy.aim_engine == "independent":
+                                                from maapetit.agent.cast_aim_entry import aim_and_cast_reticle_v2
 
-                                            aim_res = aim_and_cast_reticle_v2(
-                                                runtime,
-                                                adapter,
-                                                coastal_vision,
-                                                fishing_vision,
-                                                mode="strict",
-                                                initial_target=best_fish,
-                                                ocean_side=ocean_side,
-                                                target_quality=target_quality,
-                                                abort_check=lambda _frame, _ret: stop_ctrl.timed_stop(),
-                                                verify_fish_before_release=cast_strategy.verify_fish_before_release,
-                                                predictive_lead=cast_strategy.predictive_lead,
-                                                direct_first_move=cast_strategy.direct_first_move,
-                                                calibration_mode="coastal",
-                                                session_tracker=independent_tracker,
-                                                adaptive_predict=adaptive_predict,
-                                            )
-                                        else:
-                                            aim_res = aim_and_cast_reticle(
-                                                runtime,
-                                                adapter,
-                                                coastal_vision,
-                                                fishing_vision,
-                                                mode="strict",
-                                                initial_target=best_fish,
-                                                ocean_side=ocean_side,
-                                                target_quality=target_quality,
-                                                tracker=adaptive_tracker,
-                                                abort_check=lambda _frame, _ret: stop_ctrl.timed_stop(),
-                                                verify_fish_before_release=cast_strategy.verify_fish_before_release,
-                                                predictive_lead=cast_strategy.predictive_lead,
-                                                motion_lead=cast_strategy.key == "adaptive_flick" and params.get("motion_lead") is True,
-                                                adaptive_mode="coastal" if cast_strategy.key == "adaptive_flick" else None,
-                                                direct_first_move=cast_strategy.direct_first_move,
-                                            )
+                                                aim_res = aim_and_cast_reticle_v2(
+                                                    runtime,
+                                                    adapter,
+                                                    coastal_vision,
+                                                    fishing_vision,
+                                                    mode="strict",
+                                                    initial_target=best_fish,
+                                                    ocean_side=ocean_side,
+                                                    target_quality=target_quality,
+                                                    abort_check=lambda _frame, _ret: stop_ctrl.timed_stop(),
+                                                    verify_fish_before_release=cast_strategy.verify_fish_before_release,
+                                                    predictive_lead=cast_strategy.predictive_lead,
+                                                    direct_first_move=cast_strategy.direct_first_move,
+                                                    calibration_mode="coastal",
+                                                    session_tracker=independent_tracker,
+                                                    adaptive_predict=adaptive_predict,
+                                                )
+                                            else:
+                                                aim_res = aim_and_cast_reticle(
+                                                    runtime,
+                                                    adapter,
+                                                    coastal_vision,
+                                                    fishing_vision,
+                                                    mode="strict",
+                                                    initial_target=best_fish,
+                                                    ocean_side=ocean_side,
+                                                    target_quality=target_quality,
+                                                    tracker=adaptive_tracker,
+                                                    abort_check=lambda _frame, _ret: stop_ctrl.timed_stop(),
+                                                    verify_fish_before_release=cast_strategy.verify_fish_before_release,
+                                                    predictive_lead=cast_strategy.predictive_lead,
+                                                    motion_lead=motion_lead,
+                                                    adaptive_mode="coastal" if cast_strategy.key == "adaptive_flick" else None,
+                                                    direct_first_move=cast_strategy.direct_first_move,
+                                                )
+                                        finally:
+                                            aim_s += max(0.0, task_time.monotonic() - _aim_t0)
                                     if cast_strategy.key == "flick_cast":
                                         adaptive_tracker.finish_flick(runtime, aim_res)
                                     if aim_res.status == "stopped" or runtime.stopped:
@@ -5800,6 +5872,7 @@ class CoastalFishingAction(CustomAction):
                     eats=eats,
                     turnarounds=turnarounds,
                     pier_bypasses=pier_bypasses,
+                    pier_bypass_mode=pier_bypass_mode,
                     target_quality=target_quality,
                     cast_strategy=cast_strategy.key,
                     always_sprint=always_sprint,
@@ -5810,7 +5883,17 @@ class CoastalFishingAction(CustomAction):
                     cancel_reasons=dict(cancel_reasons),
                     escaped=escaped,
                     misses=misses,
+                    hooked_lost=hooked_lost,
+                    empty_casts=empty_casts,
                     stop_reason=t_stop_reason,
+                    **_build_coastal_telemetry_extra(
+                        budget=budget,
+                        aim_s=aim_s,
+                        cast_strategy_key=cast_strategy.key,
+                        motion_lead=motion_lead,
+                        cast_aim_adaptive_predict=adaptive_predict,
+                        cast_aim_status=cast_aim_status,
+                    ),
                     **eat_metrics.summary(),
                 )
             adapter.release()

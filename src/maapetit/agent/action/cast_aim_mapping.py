@@ -48,7 +48,7 @@ from maapetit.agent.fishing_vision import FishingVision, ensure_fishing_rod_equi
 from maapetit.agent.fishing_shared import FishingModeConfig, pitch_to_top_down
 from maapetit.agent.cast_aim_user_guard import CastAimUserInputGuard, guarded_relative_move
 from maapetit.agent.navigation.controller import ForegroundInput, relative_camera
-from maapetit.agent.task_control import TaskStopped
+from maapetit.agent.task_control import TaskStopped, task_time
 
 
 # Player screen center is ~(640, 420).  When no explicit target points are
@@ -192,6 +192,7 @@ def ensure_cast_aim_ready(
     mode: str,
     tracker: CoastalAdaptiveTracker | None,
     auto_calibrate: bool = True,
+    status_out: dict[str, object] | None = None,
 ) -> bool:
     """Make the independent cast-aim entry usable, never stopping the fishing run.
 
@@ -200,14 +201,23 @@ def ensure_cast_aim_ready(
     including interference during the calibration, switches to the built-in
     default table and continues; later casts keep updating the gain from feedback.
     """
+    def _record_status(source: str, cal_s: float = 0.0) -> None:
+        if status_out is None:
+            return
+        status_out["source"] = source
+        if cal_s > 0.0:
+            status_out["cal_s"] = round(cal_s, 1)
+
     try:
         calibration_mode = normalize_cast_aim_mode(mode)
     except ValueError:
+        _record_status("none")
         return False
     viewport = getattr(runtime, "frame_viewport", None)
     content_size = getattr(viewport, "content_size", None)
     if content_size is None:
         runtime.log("无法读取游戏分辨率，抛竿瞄准本次使用通用倍率继续。", detail=True)
+        _record_status("none")
         return False
     content_size = (int(content_size[0]), int(content_size[1]))
     store = CastAimGainStore(calibration_mode, content_size)
@@ -228,9 +238,14 @@ def ensure_cast_aim_ready(
         except (OSError, ValueError):
             pass
         runtime.log("检测到已有抛竿标定，直接使用。", detail=True)
+        _record_status("cache")
         return True
 
+    cal_attempted = False
+    cal_elapsed_s = 0.0
     if auto_calibrate and not runtime.stopped:
+        cal_attempted = True
+        cal_started = task_time.monotonic()
         runtime.log(
             "首次使用独立标定瞄准：自动标定浮漂可达范围和鼠标移动倍率。"
             "标定期间请勿移动鼠标；失败会自动使用内置默认标定并继续钓鱼。"
@@ -252,6 +267,7 @@ def ensure_cast_aim_ready(
                 detail=True,
             )
             run = None
+        cal_elapsed_s = max(0.0, task_time.monotonic() - cal_started)
         if run is not None and run.succeeded:
             reach: CastAimReachMap | None = None
             if run.result is not None:
@@ -267,6 +283,7 @@ def ensure_cast_aim_ready(
             else:
                 _save_builtin_reach(calibration_mode, content_size)
             runtime.log("自动抛竿标定成功：浮漂可达范围和鼠标移动倍率已实测并保存，开始使用实测标定。")
+            _record_status("calibrated", cal_elapsed_s)
             return True
 
     applied = _apply_builtin_cast_aim(calibration_mode, content_size, tracker)
@@ -275,12 +292,14 @@ def ensure_cast_aim_ready(
             "自动抛竿标定未完成，已启用仅本次内存的内置默认标定并继续钓鱼；"
             "后续实际抛竿的反馈会继续优化倍率。"
         )
+        _record_status("calibration_fallback" if cal_attempted else "builtin", cal_elapsed_s)
     else:
         runtime.log(
             "当前分辨率没有可用标定，也没有内置默认；"
             "本次使用通用倍率继续，实际抛竿会继续学习。",
             detail=True,
         )
+        _record_status("calibration_failed" if cal_attempted else "none", cal_elapsed_s)
     return applied
 
 
