@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { command, query, watchJournal } from '@/services/hostClient';
 import clsx from 'clsx';
 import { SelectDropdown } from './ui/SelectDropdown';
+import { TabRail } from './ui/TabRail';
 import { toast } from 'sonner';
 import {
   ArrowLeft,
@@ -680,28 +681,17 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
               <ArrowLeft className="h-5 w-5 text-text-secondary" />
             </button>
           )}
-          <div role="tablist" aria-label={t('stats.page.tabs.label')} className="mp-rail min-w-0">
-            <div className="mp-rail-scroll">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'daily'}
-                onClick={() => setActiveTab('daily')}
-                className={clsx('mp-rail-tab', activeTab === 'daily' && 'active')}
-              >
-                {t('stats.page.tabs.daily')}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'overview'}
-                onClick={() => setActiveTab('overview')}
-                className={clsx('mp-rail-tab', activeTab === 'overview' && 'active')}
-              >
-                {t('stats.page.tabs.overview')}
-              </button>
-            </div>
-          </div>
+          <TabRail
+            ariaLabel={t('stats.page.tabs.label')}
+            activeId={activeTab}
+            items={[
+              { id: 'daily', content: t('stats.page.tabs.daily') },
+              { id: 'overview', content: t('stats.page.tabs.overview') },
+            ]}
+            layoutKey={`${t('stats.page.tabs.daily')}|${t('stats.page.tabs.overview')}`}
+            onSelect={setActiveTab}
+            className="min-w-0"
+          />
 
           {!isMobile && (sortedAccounts.length > 1 ? (
             <SelectDropdown

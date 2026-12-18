@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 import { SelectDropdown } from './ui/SelectDropdown';
+import { TabRail } from './ui/TabRail';
 import { BookOpen, Check, Pin, RotateCcw, Target } from 'lucide-react';
 import { useHandbookProgress } from '@/hooks/useHandbookProgress';
 import { CreatureAlbum } from './handbook/CreatureAlbum';
@@ -546,29 +547,23 @@ export function CreatureWorkbenchModal({
       saveFailed={saveFailed}
       headerLeft={
         isPage ? (
-          <div className="mp-rail" role="tablist" aria-label={label('area')}>
-            <div className="mp-rail-scroll">
-              {counts.map(({ area, count }) => {
-                const active = mode === 'browse' ? filters.area === area : plannerArea === area;
-                return (
-                  <button
-                    key={area}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() =>
-                      mode === 'browse' ? change('area', area) : setPlannerArea(area)
-                    }
-                    className={clsx('mp-rail-tab', active && 'is-active')}
-                  >
-                    <span>
-                      {mode === 'browse' ? `${areaLabel(area)} (${count})` : areaLabel(area)}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          <TabRail
+            ariaLabel={label('area')}
+            activeId={mode === 'browse' ? filters.area : plannerArea}
+            items={counts.map(({ area, count }) => ({
+              id: area,
+              content: (
+                <span>
+                  {mode === 'browse' ? `${areaLabel(area)} (${count})` : areaLabel(area)}
+                </span>
+              ),
+            }))}
+            layoutKey={`${mode}|${counts.map(({ area, count }) => `${area}:${count}`).join('|')}|${language}`}
+            onSelect={(area) => {
+              if (mode === 'browse') change('area', area);
+              else setPlannerArea(area);
+            }}
+          />
         ) : undefined
       }
       headerExtra={

@@ -23,6 +23,7 @@ import {
   type Islet,
 } from '@/utils/handbookStarsea';
 import { DialogFrame } from './ui/DialogFrame';
+import { TabRail } from './ui/TabRail';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { MobileSheet } from './shell/MobileSheet';
 import {
@@ -796,6 +797,17 @@ export function StarseaWorkbenchModal({
   if (isPage) {
     const regionTabs = [...regions.map((entry) => entry.id), 'encounter'];
     const viewModes = map ? (['map', 'grid', 'list'] as const) : (['grid', 'list'] as const);
+    const regionRailItems = regionTabs.map((id) => ({
+      id,
+      content: (
+        <span>
+          {getRegion(id)} ({filterIslets(id, '').length})
+        </span>
+      ),
+    }));
+    const regionRailLayoutKey = `${locale}|${regionRailItems
+      .map((item) => `${item.id}:${filterIslets(item.id, '').length}`)
+      .join('|')}`;
     return (
       <HandbookModal
         open={open}
@@ -807,27 +819,13 @@ export function StarseaWorkbenchModal({
         saveFailed={saveFailed}
         headerLeft={
           !isMobile ? (
-            <div className="mp-rail" role="tablist" aria-label={t('handbook.labels.area')}>
-              <div className="mp-rail-scroll">
-                {regionTabs.map((id) => {
-                  const active = region === id;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => changeRegion(id)}
-                      className={clsx('mp-rail-tab', active && 'is-active')}
-                    >
-                      <span>
-                        {getRegion(id)} ({filterIslets(id, '').length})
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            <TabRail
+              ariaLabel={t('handbook.labels.area')}
+              activeId={region}
+              items={regionRailItems}
+              layoutKey={regionRailLayoutKey}
+              onSelect={changeRegion}
+            />
           ) : undefined
         }
         headerExtra={
@@ -860,27 +858,14 @@ export function StarseaWorkbenchModal({
       >
         {isMobile && (
           <div className="shrink-0 border-b border-border bg-bg-canvas px-3 py-2">
-            <div className="mp-rail w-full" role="tablist" aria-label={t('handbook.labels.area')}>
-              <div className="mp-rail-scroll">
-                {regionTabs.map((id) => {
-                  const active = region === id;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => changeRegion(id)}
-                      className={clsx('mp-rail-tab', active && 'is-active')}
-                    >
-                      <span>
-                        {getRegion(id)} ({filterIslets(id, '').length})
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            <TabRail
+              ariaLabel={t('handbook.labels.area')}
+              activeId={region}
+              items={regionRailItems}
+              layoutKey={regionRailLayoutKey}
+              onSelect={changeRegion}
+              className="w-full"
+            />
           </div>
         )}
         <div className="flex-1 min-h-0 flex overflow-hidden">

@@ -14,6 +14,7 @@ import { useSaveWorkbenchProgress } from '@/hooks/useSaveWorkbenchProgress';
 import { AlbumControls } from './handbook/AlbumControls';
 import clsx from 'clsx';
 import { SelectDropdown } from './ui/SelectDropdown';
+import { TabRail } from './ui/TabRail';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -418,28 +419,20 @@ export function CropWorkbenchModal({
           <header className="mp-page-header">
             <div className="mp-page-header-left">
               {backBanner && <span className="hidden md:inline-flex shrink-0">{backBanner}</span>}
-              <div role="tablist" aria-label={t('cropWorkbench.title')} className="mp-rail min-w-0">
-                <div className="mp-rail-scroll">
-                  {cropTabs.map((item) => {
-                    const active = tab === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        onClick={() => {
-                          setDetailSeed(null);
-                          setTab(item.id);
-                        }}
-                        className={clsx('mp-rail-tab', active && 'is-active')}
-                      >
-                        <span>{item.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              <TabRail
+                ariaLabel={t('cropWorkbench.title')}
+                activeId={tab}
+                items={cropTabs.map((item) => ({
+                  id: item.id,
+                  content: item.label,
+                }))}
+                layoutKey={cropTabs.map((item) => item.label).join('|')}
+                onSelect={(id) => {
+                  setDetailSeed(null);
+                  setTab(id);
+                }}
+                className="min-w-0"
+              />
             </div>
             <div className="mp-page-header-right">
               <HandbookProgressPill

@@ -11,6 +11,7 @@ export const TAB_BAR_CANDIDATE_SELECTOR =
   '.mp-rail-scroll, .mp-rail, .mp-tabs, .mp-segmented, #tab-bar-area, [role="tablist"], [data-tab-wheel-scroll="true"]';
 
 const EXCLUDED_OVERLAY_SELECTOR = '[role="menu"], [role="listbox"]';
+const TAB_RAIL_SELECTOR = '[data-mp-tab-rail]';
 
 export interface TabBarWheelEventLike {
   target: EventTarget | null;
@@ -69,6 +70,9 @@ export function resolveTabBarScrollContainer(target: EventTarget | null): HTMLEl
   const start = asElement(target);
   if (!start) return null;
   if (start.closest(EXCLUDED_OVERLAY_SELECTOR)) return null;
+  // TabRail owns its own smooth scrolling and edge fall-through; the document-level
+  // fallback must not consume the same wheel event a second time.
+  if (start.closest(TAB_RAIL_SELECTOR)) return null;
 
   const candidate = start.closest<HTMLElement>(TAB_BAR_CANDIDATE_SELECTOR);
   if (!candidate) return null;

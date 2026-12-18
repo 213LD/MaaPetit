@@ -459,6 +459,9 @@ html.dark .mp-selection-indicator-segmented {
   background: transparent;
   box-shadow: none;
 }
+.mp-rail-scroll > .mp-selection-indicator-segmented {
+  border-radius: 4px;
+}
 .mp-flow-rail-scroll > .mp-selection-indicator-segmented {
   border-radius: 7px;
 }

@@ -1,12 +1,13 @@
 import * as React from 'react';
+import { readFileSync } from 'node:fs';
 import type { Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   FlowQuickPickMenu,
   canCloseFlowTab,
-  computeTabRailScrollLeftForItem,
-  computeTabRailWheelScrollDelta,
 } from '@/components/shell/DesktopMainWorkspace';
+import { computeTabRailScrollLeftForItem } from '@/components/ui/tabRailScroll';
+import { computeTabRailWheelScrollDelta } from '@/utils/tabBarWheelScroll';
 import { makeWorkbenchDom } from './stubs/workbenchDom';
 
 let dom: ReturnType<typeof makeWorkbenchDom>;
@@ -299,5 +300,17 @@ describe('FlowQuickPickMenu close actions', () => {
 
     expect(onCloseInstance).not.toHaveBeenCalled();
     expect(mouseDown.defaultPrevented).toBe(false);
+  });
+});
+
+describe('desktop flow tab reveal wiring', () => {
+  it('reveals the active flow tab again when quick-pick selects the current flow', () => {
+    const workspace = readFileSync(
+      new URL('../src/components/shell/DesktopMainWorkspace.tsx', import.meta.url),
+      'utf8',
+    );
+
+    expect(workspace).toContain('revealToken={flowRevealToken}');
+    expect(workspace).toContain('setFlowRevealToken((token) => token + 1)');
   });
 });

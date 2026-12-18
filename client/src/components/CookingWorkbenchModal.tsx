@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useModalFocusTrap } from './ui/Modal';
 import { DialogFrame } from './ui/DialogFrame';
+import { TabRail } from './ui/TabRail';
 import { ConfirmDialog } from './ConfirmDialog';
 import { CookingHandbookDetail } from './handbook/CookingHandbookDetail';
 import { HandbookBack, HandbookLayoutToggle, HandbookProgressPill, WorkbenchNavigationBack, handbookSelected, type HandbookLayout } from './handbook/HandbookUI';
@@ -646,33 +647,29 @@ export function CookingWorkbenchModal({
           <header className="mp-page-header">
             <div className="mp-page-header-left">
               {backBanner && <span className="hidden md:inline-flex shrink-0">{backBanner}</span>}
-              <div role="tablist" aria-label={t('cookingWorkbench.title')} className="mp-rail min-w-0">
-                <div className="mp-rail-scroll">
-                  {cookingTabs.map((item) => {
-                    const active = tab === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        onClick={() => {
-                          setDetailId(null);
-                          setTab(item.id);
-                        }}
-                        className={clsx('mp-rail-tab', active && 'is-active')}
-                      >
-                        <span>{item.label}</span>
-                        {item.id === 'pantry' && selectedPantry.size > 0 && (
-                          <span className="ml-1 text-xs tabular-nums opacity-75">
-                            ({selectedPantry.size})
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              <TabRail
+                ariaLabel={t('cookingWorkbench.title')}
+                activeId={tab}
+                items={cookingTabs.map((item) => ({
+                  id: item.id,
+                  content: (
+                    <>
+                      <span>{item.label}</span>
+                      {item.id === 'pantry' && selectedPantry.size > 0 && (
+                        <span className="text-xs tabular-nums opacity-75">
+                          ({selectedPantry.size})
+                        </span>
+                      )}
+                    </>
+                  ),
+                }))}
+                layoutKey={`${cookingTabs.map((item) => item.label).join('|')}|${selectedPantry.size}`}
+                onSelect={(id) => {
+                  setDetailId(null);
+                  setTab(id);
+                }}
+                className="min-w-0"
+              />
             </div>
             <div className="mp-page-header-right">
               <HandbookProgressPill
