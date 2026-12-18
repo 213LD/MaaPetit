@@ -1,23 +1,17 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { normalizeWindowPinSettings, useAppStore } from '@/stores/appStore';
-import { DEFAULT_PIN_CLICK_THROUGH_OPACITY, defaultWindowPinSettings } from '@/types/config';
+import { defaultWindowPinSettings, pinnedOpacity } from '@/types/config';
 
 describe('window pin settings', () => {
   beforeEach(() => {
     useAppStore.setState({ windowPin: { ...defaultWindowPinSettings } });
   });
 
-  it('starts unpinned, opaque, click-through on', () => {
-    // 置顶与透明度不持久化，冷启动必须回到这个状态；穿透是持久化偏好，默认开启。
+  it('starts unpinned, opaque and interactive', () => {
     expect(defaultWindowPinSettings.enabled).toBe(false);
-    expect(defaultWindowPinSettings.opacity).toBe(100);
-    expect(defaultWindowPinSettings.clickThrough).toBe(true);
-    expect(defaultWindowPinSettings.opacityCustomized).toBe(false);
-  });
-
-  it('uses 80% as the automatic opacity once click-through kicks in', () => {
-    expect(DEFAULT_PIN_CLICK_THROUGH_OPACITY).toBe(80);
+    expect(pinnedOpacity(defaultWindowPinSettings)).toBe(100);
+    expect(defaultWindowPinSettings.clickThrough).toBe(false);
   });
 
   it('clamps opacity into 40-100', () => {
@@ -25,9 +19,9 @@ describe('window pin settings', () => {
     expect(normalizeWindowPinSettings({ opacity: 400 }).opacity).toBe(100);
   });
 
-  it('falls back to opaque for non-finite opacity', () => {
-    expect(normalizeWindowPinSettings({ opacity: Number.NaN }).opacity).toBe(100);
-    expect(normalizeWindowPinSettings({ opacity: Number.POSITIVE_INFINITY }).opacity).toBe(100);
+  it('ignores non-finite opacity', () => {
+    expect(normalizeWindowPinSettings({ opacity: Number.NaN }).opacity).toBeUndefined();
+    expect(normalizeWindowPinSettings({ opacity: Number.POSITIVE_INFINITY }).opacity).toBeUndefined();
   });
 
   it('rounds opacity to integers', () => {
@@ -37,8 +31,7 @@ describe('window pin settings', () => {
   it('keeps the persisted click-through preference', () => {
     expect(normalizeWindowPinSettings({ clickThrough: false }).clickThrough).toBe(false);
     expect(normalizeWindowPinSettings({ clickThrough: true }).clickThrough).toBe(true);
-    // 缺省时回到默认开启，而不是被 Boolean(undefined) 判成关闭
-    expect(normalizeWindowPinSettings({}).clickThrough).toBe(true);
+    expect(normalizeWindowPinSettings({}).clickThrough).toBe(false);
   });
 
   it('returns defaults for missing or invalid input', () => {
@@ -46,43 +39,22 @@ describe('window pin settings', () => {
     expect(normalizeWindowPinSettings(null)).toEqual(defaultWindowPinSettings);
   });
 
-  it('marks opacity as user-customized only when the slider moves it', () => {
+  it('derives automatic opacity without storing a manual preference', () => {
     const { setWindowPin } = useAppStore.getState();
-
-    setWindowPin({ opacity: 65 });
-    expect(useAppStore.getState().windowPin.opacityCustomized).toBe(true);
-
-    // 自动套用默认值时会显式带 opacityCustomized，不能把自己标成“手动设置过”
-    useAppStore.setState({ windowPin: { ...defaultWindowPinSettings } });
-    setWindowPin({ opacity: 80, opacityCustomized: false });
-    expect(useAppStore.getState().windowPin.opacityCustomized).toBe(false);
-  });
-
-  it('auto-applies the default opacity in the same update that pins the window', () => {
-    // 置顶与 80% 必须在同一次状态更新里落定：分两步会先按 100% 同步给 Rust，窗口闪一下。
-    useAppStore.getState().setWindowPin({ enabled: true });
-
-    const { windowPin } = useAppStore.getState();
-    expect(windowPin.enabled).toBe(true);
-    expect(windowPin.opacity).toBe(DEFAULT_PIN_CLICK_THROUGH_OPACITY);
-    expect(windowPin.opacityCustomized).toBe(false);
-  });
-
-  it('keeps a manually chosen opacity when pinning again', () => {
-    const { setWindowPin } = useAppStore.getState();
-
-    setWindowPin({ opacity: 60 });
-    setWindowPin({ enabled: true });
-
-    expect(useAppStore.getState().windowPin.opacity).toBe(60);
-  });
-
-  it('does not dim the window while click-through is off', () => {
-    const { setWindowPin } = useAppStore.getState();
-
+    setWindowPin({ enabled: true, clickThrough: true });
+    expect(pinnedOpacity(useAppStore.getState().windowPin)).toBe(80);
+    expect(useAppStore.getState().windowPin.opacity).toBeUndefined();
     setWindowPin({ clickThrough: false });
-    setWindowPin({ enabled: true });
+    expect(pinnedOpacity(useAppStore.getState().windowPin)).toBe(100);
+  });
 
-    expect(useAppStore.getState().windowPin.opacity).toBe(100);
+  it.each([60, 80, 100])('keeps an explicit %i%% across pin and click-through changes', (opacity) => {
+    const { setWindowPin } = useAppStore.getState();
+    setWindowPin({ enabled: true, opacity });
+    setWindowPin({ enabled: false });
+    setWindowPin({ enabled: true, clickThrough: true });
+    expect(pinnedOpacity(useAppStore.getState().windowPin)).toBe(opacity);
+    setWindowPin({ clickThrough: false });
+    expect(pinnedOpacity(useAppStore.getState().windowPin)).toBe(opacity);
   });
 });

@@ -8,6 +8,7 @@ import clsx from 'clsx';
 import { useAppStore } from '@/stores/appStore';
 import { isTauri } from '@/utils/paths';
 import { ButtonGroup } from './ui/ButtonGroup';
+import { Tooltip } from './ui/Tooltip';
 
 function formatInvokeError(err: unknown): string {
   if (err instanceof Error && err.message) return err.message;
@@ -19,7 +20,8 @@ function formatInvokeError(err: unknown): string {
   }
 }
 
-export function MinimapToolbarButtons({ desktopHeaderMode = false }: { desktopHeaderMode?: boolean } = {}) {
+export function MinimapToolbarButtons({ placement = 'toolbar' }: { placement?: 'toolbar' | 'header' | 'status' }) {
+  const desktopHeaderMode = placement === 'header';
   const { t, i18n } = useTranslation();
   const minimap = useAppStore((state) => state.minimapSettings);
   const updateMinimapSettings = useAppStore((state) => state.updateMinimapSettings);
@@ -185,6 +187,39 @@ export function MinimapToolbarButtons({ desktopHeaderMode = false }: { desktopHe
       ? t('minimap.close')
       : t('minimap.open');
 
+  const editTitle = `${editing ? t('minimap.lockDone') : t('minimap.editMode')} (${minimap.editHotkey})`;
+  const modeTitle = isWindowed ? t('minimap.switchToOverlay') : t('minimap.switchToWindowed');
+
+  if (placement === 'status') {
+    const action = (label: string, active: boolean, onClick: () => Promise<void>, Icon: typeof MapIcon) => (
+      <Tooltip content={label}>
+        <button
+          type="button"
+          aria-label={label}
+          aria-pressed={active}
+          aria-disabled={busy}
+          onClick={() => void onClick()}
+          className={clsx(
+            'size-6 rounded-[4px] inline-flex items-center justify-center transition-colors',
+            active
+              ? 'text-accent bg-[var(--mp-accent-soft)]'
+              : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
+            busy && 'opacity-60',
+          )}
+        >
+          <Icon className="size-3.5" aria-hidden="true" />
+        </button>
+      </Tooltip>
+    );
+    return (
+      <div role="group" aria-label={t('minimap.toggleTitle')} className="inline-flex shrink-0 items-center gap-1">
+        {action(toggleTitle, visible, handleToggleWindow, MapIcon)}
+        {visible && action(editTitle, editing, handleToggleEdit, editing ? Lock : Pencil)}
+        {visible && action(modeTitle, isWindowed, handleToggleWindowMode, isWindowed ? Layers : AppWindow)}
+      </div>
+    );
+  }
+
   return (
     <ButtonGroup ariaLabel={t('minimap.toggleTitle')}>
       <button
@@ -223,11 +258,7 @@ export function MinimapToolbarButtons({ desktopHeaderMode = false }: { desktopHe
             ? 'bg-amber-500/20 text-amber-600 dark:text-amber-300'
             : !desktopHeaderMode && 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
         )}
-        title={
-          visible
-            ? `${editing ? t('minimap.lockDone') : t('minimap.editMode')} (${minimap.editHotkey})`
-            : t('minimap.requiresVisible')
-        }
+        title={visible ? editTitle : t('minimap.requiresVisible')}
       >
         {editing ? <Lock className="w-3.5 h-3.5" /> : <Pencil className="w-3.5 h-3.5" />}
       </button>
@@ -243,13 +274,7 @@ export function MinimapToolbarButtons({ desktopHeaderMode = false }: { desktopHe
             ? 'bg-indigo-500/20 text-indigo-600 dark:text-indigo-300'
             : !desktopHeaderMode && 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
         )}
-        title={
-          visible
-            ? isWindowed
-              ? t('minimap.switchToOverlay')
-              : t('minimap.switchToWindowed')
-            : t('minimap.requiresVisible')
-        }
+        title={visible ? modeTitle : t('minimap.requiresVisible')}
       >
         {isWindowed ? <Layers className="w-3.5 h-3.5" /> : <AppWindow className="w-3.5 h-3.5" />}
       </button>

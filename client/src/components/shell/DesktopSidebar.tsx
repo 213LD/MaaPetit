@@ -35,23 +35,23 @@ const PLANNING_ITEMS: SidebarNavItem[] = [
 ];
 
 const HANDBOOK_ITEMS: SidebarNavItem[] = [
-  { page: 'neighbor', labelKey: 'handbook.neighbors', fallback: '友邻手册', iconSrc: GAME_ICONS.npc },
-  { page: 'creature', labelKey: 'handbook.creatures', fallback: '生物手册', iconSrc: GAME_ICONS.shell },
-  { page: 'starsea', labelKey: 'handbook.starsea', fallback: '星海探索', iconSrc: GAME_ICONS.starsea },
+  { page: 'neighbor', labelKey: 'redesign.nav.neighbor', fallback: '友邻手册', iconSrc: GAME_ICONS.npc },
+  { page: 'creature', labelKey: 'redesign.nav.creature', fallback: '生物手册', iconSrc: GAME_ICONS.shell },
+  { page: 'starsea', labelKey: 'redesign.nav.starsea', fallback: '星海探索', iconSrc: GAME_ICONS.starsea },
 ];
 
 const COMMUNITY_TOOL_ITEMS: SidebarNavItem[] = [
-  { page: 'aggregator', labelKey: 'aggregator.tabTitle', fallback: '聚合站', iconSrc: GAME_ICONS.ticket },
+  { page: 'aggregator', labelKey: 'redesign.nav.marketShort', fallback: '聚合站', iconSrc: GAME_ICONS.ticket },
   {
     page: 'assist',
-    labelKey: 'residentAssist.title',
+    labelKey: 'redesign.nav.assistShort',
     fallback: '常驻辅助',
     iconSrc: GAME_ICONS.plan,
     desktopOnly: true,
   },
   {
     page: 'album',
-    labelKey: 'photoAlbum.navTitle',
+    labelKey: 'redesign.nav.album',
     fallback: '本地相册',
     icon: Images,
     desktopOnly: true,
@@ -221,7 +221,7 @@ export function DesktopSidebar() {
 
         {/* Group 2: 图鉴 */}
         <div className="space-y-1">
-          <NavGroupHeading label={t('handbook.menu', '图鉴')} />
+          <NavGroupHeading label={t('redesign.nav.handbooks', '星布谷图鉴')} />
           <div className="space-y-1">{HANDBOOK_ITEMS.map(renderNavItem)}</div>
         </div>
         {/* Group 3: 社区与工具 */}
@@ -238,10 +238,10 @@ export function DesktopSidebar() {
             onClick={() => void openDocsPage('', language)}
             title={
               collapsed
-                ? t('docs.center', '文档中心')
+                ? t('redesign.nav.docs', '文档中心')
                 : t('docs.openCenterHint', '在浏览器中打开在线文档中心')
             }
-            aria-label={collapsed ? t('docs.center', '文档中心') : undefined}
+            aria-label={collapsed ? t('redesign.nav.docs', '文档中心') : undefined}
             className={clsx(
               'w-full rounded-[8px] flex items-center text-[13px] select-none text-left focus-visible:outline-2 focus-visible:outline-accent text-text-secondary hover:bg-bg-hover hover:text-text-primary font-medium',
               RAIL_ROW,
@@ -252,7 +252,7 @@ export function DesktopSidebar() {
               strokeWidth={1.8}
               aria-hidden="true"
             />
-            <span className={RAIL_LABEL}>{t('docs.center', '文档中心')}</span>
+            <span className={RAIL_LABEL}>{t('redesign.nav.docs', '文档中心')}</span>
             <ExternalLink
               className="mp-nav-fade w-3 h-3 shrink-0 text-text-muted/75"
               strokeWidth={1.8}

@@ -566,16 +566,13 @@ function OptionListRenderer({
             type="button"
             onClick={() => setAdvancedExpanded((prev) => !prev)}
             aria-expanded={advancedExpanded}
-            className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-border/80 bg-bg-secondary/50 hover:bg-bg-hover/70 text-text-secondary hover:text-text-primary transition-colors cursor-pointer"
+            className="w-full flex items-center justify-between gap-2 py-1.5 text-text-secondary hover:text-text-primary transition-colors cursor-pointer"
           >
             <span className="flex items-center gap-1.5 text-[12px] font-medium">
               <SlidersHorizontal className="w-3.5 h-3.5 text-text-muted" />
               <span>{t('optionEditor.advancedOptions')}</span>
-              <span className="text-[11px] font-normal text-text-muted">
-                ({advancedKeys.length})
-              </span>
               {advancedModifiedCount > 0 && (
-                <span className="ml-1 px-1.5 py-0.5 rounded-full text-[11px] font-medium bg-accent/15 text-accent">
+                <span className="ml-1 text-[11px] font-medium text-accent">
                   {t('optionEditor.advancedModifiedCount', { count: advancedModifiedCount })}
                 </span>
               )}
@@ -587,7 +584,7 @@ function OptionListRenderer({
             )}
           </button>
           {advancedExpanded && (
-            <div className="mt-3 pl-2.5 border-l-2 border-border/70 divide-y divide-border [&>*]:py-3 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0">
+            <div className="mt-3 divide-y divide-border [&>*]:py-3 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0">
               {renderGroupList(advancedGroups, 'advanced')}
             </div>
           )}
@@ -1493,14 +1490,9 @@ export function TaskItem({
                 {t(`taskItem.status.${taskRunStatus}`)}
               </span>
             ) : (
-              !task.enabled &&
+              isMobile && !task.enabled &&
               !task.runOnce && (
-                <span
-                  className={clsx(
-                    'text-[12px] text-text-muted/80 whitespace-nowrap',
-                    !isMobile && 'group-hover:hidden',
-                  )}
-                >
+                <span className="text-[12px] text-text-muted/80 whitespace-nowrap">
                   {t('redesign.mobile.disabled', '未启用')}
                 </span>
               )
@@ -2255,7 +2247,7 @@ export function TaskDetailPanel({
         )}
         {/* Artideck 02a / 02b flat task header with 42px medallion + collapsible description */}
         <div className="flex items-start justify-between gap-4">
-          <div className="flex items-center gap-3.5 min-w-0">
+          <div className="flex items-start gap-3.5 min-w-0 flex-1">
             <TaskMedallion taskName={task.taskName} size="lg" />
             <div className="min-w-0">
               <div className={clsx('flex items-center gap-2 min-w-0', taskRunStatus === 'failed' && 'flex-wrap')}>
@@ -2285,16 +2277,29 @@ export function TaskDetailPanel({
                   />
                 )}
               </div>
-              <p className="text-[13px] text-text-secondary truncate mt-0.5 max-w-[64ch]">
-                {!canEditOptions
-                  ? t('taskItem.readonlyWhileRunning')
-                  : plainDescription ||
-                    (task.customName
-                      ? originalLabel
-                      : hasOptions
-                        ? t('taskItem.options', '任务参数')
-                        : t('redesign.task.noOptions'))}
-              </p>
+              {(!canEditOptions || !descOpen) && (
+                <p className="text-[13px] text-text-secondary truncate mt-0.5 max-w-[64ch]">
+                  {!canEditOptions
+                    ? t('taskItem.readonlyWhileRunning')
+                    : plainDescription ||
+                      (task.customName
+                        ? originalLabel
+                        : hasOptions
+                          ? t('taskItem.options', '任务参数')
+                          : t('redesign.task.noOptions'))}
+                </p>
+              )}
+              {hasDescription && descOpen && (
+                <div className="mt-1 text-[13px] text-text-secondary break-words">
+                  <DescriptionContent
+                    html={resolvedDescription.html}
+                    loading={resolvedDescription.loading}
+                    type={resolvedDescription.type}
+                    loaded={resolvedDescription.loaded}
+                    error={resolvedDescription.error}
+                  />
+                </div>
+              )}
             </div>
           </div>
 
@@ -2307,7 +2312,7 @@ export function TaskDetailPanel({
               className="inline-flex items-center gap-1 text-[13px] font-medium text-text-secondary hover:text-text-primary px-2 py-1 rounded-[6px] hover:bg-bg-hover transition-colors"
             >
               <BookOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>{t('docs.tutorial', '教程文档')}</span>
+              <span>{t('docs.tutorial', '教程')}</span>
               <ExternalLink className="w-3 h-3 opacity-70 shrink-0" aria-hidden="true" />
             </button>
             {hasDescription && (
@@ -2315,9 +2320,10 @@ export function TaskDetailPanel({
                 type="button"
                 onClick={() => setDescOpen((prev) => !prev)}
                 aria-expanded={descOpen}
-                className="inline-flex items-center gap-1 text-[13px] font-medium text-text-secondary hover:text-text-primary px-2 py-1 rounded-[6px] hover:bg-bg-hover transition-colors"
+                aria-label={t('taskItem.usageGuide')}
+                title={t('taskItem.usageGuide')}
+                className="mp-ghost-icon"
               >
-                <span>{t('taskItem.usageGuide', '使用说明')}</span>
                 <ChevronDown
                   className={clsx(
                     'w-3.5 h-3.5 transition-transform duration-150',
@@ -2328,19 +2334,6 @@ export function TaskDetailPanel({
             )}
           </div>
         </div>
-
-        {/* Collapsible description disclosure */}
-        {hasDescription && descOpen && (
-          <div className="rounded-[10px] border border-border bg-bg-panel/70 px-4 py-3">
-            <DescriptionContent
-              html={resolvedDescription.html}
-              loading={resolvedDescription.loading}
-              type={resolvedDescription.type}
-              loaded={resolvedDescription.loaded}
-              error={resolvedDescription.error}
-            />
-          </div>
-        )}
 
         {/* Artideck 02b live running telemetry strip between hairlines (Mobile deduplicates progress/elapsed already in subbar) */}
         {isInstanceRunning && runProgress && (

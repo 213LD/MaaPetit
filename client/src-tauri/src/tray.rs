@@ -26,15 +26,33 @@ pub fn get_minimize_to_tray() -> bool {
     MINIMIZE_TO_TRAY.load(Ordering::SeqCst)
 }
 
+/// 启动和切换界面语言时使用同一组托盘操作。
+fn tray_menu(
+    app: &AppHandle,
+    [show, start, stop, restore, quit]: [&str; 5],
+) -> tauri::Result<Menu<Wry>> {
+    let menu = Menu::new(app)?;
+    for (id, label) in [
+        ("show", show),
+        ("start", start),
+        ("stop", stop),
+        ("restore-clicks", restore),
+        ("quit", quit),
+    ] {
+        if id == "restore-clicks" && !cfg!(windows) {
+            continue;
+        }
+        menu.append(&MenuItem::with_id(app, id, label, true, None::<&str>)?)?;
+    }
+    Ok(menu)
+}
+
 /// 初始化系统托盘
 pub fn init_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    // 创建托盘菜单项
-    let show_i = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
-    let start_i = MenuItem::with_id(app, "start", "开始任务", true, None::<&str>)?;
-    let stop_i = MenuItem::with_id(app, "stop", "停止任务", true, None::<&str>)?;
-    let quit_i = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-
-    let menu = Menu::with_items(app, &[&show_i, &start_i, &stop_i, &quit_i])?;
+    let menu = tray_menu(
+        app,
+        ["显示主窗口", "开始任务", "停止任务", "关闭点击穿透", "退出"],
+    )?;
 
     // 获取图标
     let icon = app
@@ -52,6 +70,12 @@ pub fn init_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             let id = event.id.as_ref();
             match id {
                 "show" => {
+                    show_main_window(app);
+                }
+                "restore-clicks" => {
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.emit("tray-restore-clicks", ());
+                    }
                     show_main_window(app);
                 }
                 "start" => {
@@ -126,11 +150,9 @@ fn resolve_tray_icon_path(exe_dir: &Path, icon_path: &str) -> Result<PathBuf, St
         return Err("Invalid icon path: path traversal not allowed".to_string());
     }
 
-    let normalized_exe_dir =
-        maapetit_storage::normalize_path(&exe_dir.to_string_lossy());
-    let normalized_path = maapetit_storage::normalize_path(
-        &normalized_exe_dir.join(icon_path).to_string_lossy(),
-    );
+    let normalized_exe_dir = maapetit_storage::normalize_path(&exe_dir.to_string_lossy());
+    let normalized_path =
+        maapetit_storage::normalize_path(&normalized_exe_dir.join(icon_path).to_string_lossy());
 
     if !normalized_path.starts_with(&normalized_exe_dir) {
         return Err("Invalid icon path: must be within application directory".to_string());
@@ -191,19 +213,11 @@ pub fn update_tray_menu(
     show: &str,
     start: &str,
     stop: &str,
+    restore: &str,
     quit: &str,
 ) -> Result<(), String> {
-    let show_i = MenuItem::with_id(app, "show", show, true, None::<&str>)
-        .map_err(|e| format!("Failed to create show menu item: {}", e))?;
-    let start_i = MenuItem::with_id(app, "start", start, true, None::<&str>)
-        .map_err(|e| format!("Failed to create start menu item: {}", e))?;
-    let stop_i = MenuItem::with_id(app, "stop", stop, true, None::<&str>)
-        .map_err(|e| format!("Failed to create stop menu item: {}", e))?;
-    let quit_i = MenuItem::with_id(app, "quit", quit, true, None::<&str>)
-        .map_err(|e| format!("Failed to create quit menu item: {}", e))?;
-
-    let menu = Menu::with_items(app, &[&show_i, &start_i, &stop_i, &quit_i])
-        .map_err(|e| format!("Failed to build tray menu: {}", e))?;
+    let menu = tray_menu(app, [show, start, stop, restore, quit])
+        .map_err(|e| format!("Failed to build tray menu: {e}"))?;
 
     let tray_mutex = TRAY_ICON.get_or_init(|| Mutex::new(None));
     let guard = tray_mutex
@@ -282,9 +296,11 @@ mod tests {
         fs::write(&target_icon, b"png").unwrap();
 
         std::os::unix::fs::symlink(&target_res, exe_dir.join("resource")).unwrap();
-        let resolved =
-            resolve_tray_icon_path(&exe_dir, &exe_dir.join("resource/icon.png").to_string_lossy())
-                .unwrap();
+        let resolved = resolve_tray_icon_path(
+            &exe_dir,
+            &exe_dir.join("resource/icon.png").to_string_lossy(),
+        )
+        .unwrap();
         assert_eq!(fs::read(&resolved).unwrap(), b"png");
 
         let _ = fs::remove_dir_all(&exe_dir);

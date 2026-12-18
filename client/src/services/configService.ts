@@ -331,8 +331,18 @@ export function parseBackupSuffix(filename: string): number {
   return match ? Number.parseInt(match[1], 10) : 0;
 }
 
+const BACKUP_TIMESTAMP = /(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?:-\d+|\.\d+)?\.json$/;
+
+/** Display the host's local timestamp without shifting it to the browser's time zone. */
+export function backupLabel(filename: string): string {
+  const match = filename.match(BACKUP_TIMESTAMP);
+  if (!match) return filename;
+  const [, year, month, day, hour, minute, second] = match;
+  return `${year}-${month}-${day} ${hour}:${minute}:${second}`;
+}
+
 function parseTimestampFromFilename(filename: string): Date | null {
-  const match = filename.match(/(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?:-\d+|\.\d+)?\.json$/);
+  const match = filename.match(BACKUP_TIMESTAMP);
   if (!match) return null;
   return new Date(
     Number(match[1]),

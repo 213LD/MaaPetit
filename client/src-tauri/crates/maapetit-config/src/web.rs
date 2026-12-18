@@ -394,6 +394,9 @@ impl AppConfigState {
         let mut view = select(data, ROOT);
         view["version"] = data["version"].clone();
         view["settings"] = select(&data["settings"], SETTINGS);
+        if let Some(server) = data["settings"].get("gameServer").and_then(Value::as_str) {
+            view["settings"]["gameServer"] = json!(server);
+        }
         replace(&mut view["settings"], &data["settings"], DISPLAY);
         let notify = &data["settings"]["externalNotification"];
         if let Some(channels) = notify["configs"].as_array() {
@@ -481,6 +484,15 @@ impl AppConfigState {
         let mut config = (*snapshot.value).clone();
         replace(&mut config, incoming, ROOT);
         replace(&mut config["settings"], &incoming["settings"], SETTINGS);
+        // Older clients omit the clock setting. Keep the host's selection in that case.
+        if let Some(server) = incoming["settings"].get("gameServer") {
+            match server.as_str() {
+                Some("cn" | "asia" | "us" | "eu" | "cht") => {
+                    config["settings"]["gameServer"] = server.clone();
+                }
+                _ => return Err(Invalid("未知游戏区服")),
+            }
+        }
         let notify = &incoming["settings"]["externalNotification"];
         if notify.is_object() {
             config["settings"]["externalNotification"] =
@@ -852,6 +864,7 @@ mod tests {
             Err(Invalid(_))
         ));
         let mut config = config;
+        config["settings"]["gameServer"] = json!("us");
         config["instances"][0]
             .as_object_mut()
             .unwrap()
@@ -862,6 +875,7 @@ mod tests {
             Err(Conflict { .. })
         ));
         let mut read = store.web_config()["config"].take();
+        assert_eq!(read["settings"]["gameServer"], "us");
         assert_eq!(
             read["instances"][0]["tasks"][0]["optionValues"]["mode"]["value"],
             true
@@ -872,8 +886,10 @@ mod tests {
         );
         assert!(store.snapshot().value["instances"][0]["preActions"].is_null());
         assert!(store.snapshot().value["settings"]["devMode"].is_null());
+        read["settings"].as_object_mut().unwrap().remove("gameServer");
         read["instances"].as_array_mut().unwrap().reverse();
         store.apply_web(change(1, read)).unwrap();
+        assert_eq!(store.snapshot().value["settings"]["gameServer"], "us");
         assert_eq!(store.snapshot().value["instances"][0]["id"], "b");
         remove_dir_all(dir).unwrap();
     }

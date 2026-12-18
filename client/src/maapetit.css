@@ -460,7 +460,7 @@ html.dark .mp-selection-indicator-segmented {
   box-shadow: none;
 }
 .mp-flow-rail-scroll > .mp-selection-indicator-segmented {
-  border-radius: 4px;
+  border-radius: 7px;
 }
 
 /* Artideck recessed medallion badges */
@@ -656,6 +656,30 @@ html.dark .mp-select-trigger:hover:not(:disabled) {
   overflow: hidden;
   position: relative;
 }
+.mp-rail.mp-workflow-tabs {
+  height: 38px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  border-radius: 0;
+}
+.mp-ghost-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  color: var(--color-text-secondary);
+}
+.mp-ghost-icon:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+.mp-ghost-icon:disabled {
+  opacity: 0.5;
+}
 .mp-rail-scroll {
   display: inline-flex;
   align-items: center;
@@ -697,6 +721,8 @@ html.dark .mp-flow-rail-scroll {
   --mp-flow-tab-hover: color-mix(in srgb, var(--color-bg-hover, #2f3440) 60%, var(--color-bg-panel, #262a33));
 }
 .mp-flow-rail-scroll > .mp-rail-tab {
+  height: 34px;
+  border-radius: 7px;
   line-height: 20px;
 }
 .mp-flow-rail-scroll > .mp-rail-tab > .truncate {
@@ -1640,6 +1666,13 @@ html.dark select:not([multiple]):not([size]) {
   border: 1px solid var(--color-kbd-border, var(--color-border-strong));
   color: var(--color-kbd-text, var(--color-text-secondary));
   font-variant-numeric: tabular-nums;
+}
+
+.mp-status-key {
+  height: 1.25rem;
+  padding-inline: 0.375rem;
+  border-radius: 4px;
+  vertical-align: middle;
 }
 
 .mp-dialog-panel {

@@ -1,3 +1,4 @@
+import { Tooltip } from '@/components/ui/Tooltip';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -1675,6 +1676,7 @@ export function ConnectionPanel({
   };
 
   const deviceList = getDeviceList();
+  const liveWindows = isDesktopWindowController ? deviceList.filter((item) => !item.isHistorical) : [];
 
   // 状态指示器
   const StatusIndicator = () => {
@@ -2009,7 +2011,7 @@ export function ConnectionPanel({
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[14px] font-semibold text-text-primary">
-                    {deviceList.some((d) => !d.isHistorical) ? t('controller.selectGameWindow') : t('controller.gameWindowNotFound')}
+                    {t('controller.selectGameWindow')}
                   </span>
                   <div className="flex items-center gap-3">
                   {isConnected && !isRunning && (
@@ -2023,69 +2025,62 @@ export function ConnectionPanel({
                       <span>{t('controller.disconnect')}</span>
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={handleSearch}
-                    disabled={isSearching || isConnecting || isRunning}
-                    className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-accent hover:text-accent-hover disabled:opacity-50"
-                  >
-                    {isSearching ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <RefreshCw className="w-3.5 h-3.5" />
-                    )}
-                    <span>{t('controller.rescan')}</span>
-                  </button>
+                  <Tooltip content={t('controller.rescan')}>
+                    <button
+                      type="button"
+                      onClick={handleSearch}
+                      aria-busy={isSearching}
+                      disabled={isSearching || isConnecting || isRunning}
+                      aria-label={t('controller.rescan')}
+                      className="mp-ghost-icon"
+                    >
+                      {isSearching ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </Tooltip>
                   </div>
                 </div>
 
-                {!isConnected && !isConnecting && connectOnTaskStartOnly && (
-                  <p className="text-[12px] leading-5 text-text-secondary">
-                    {t('controller.idleStandbyHint')}
-                  </p>
-                )}
-
-                {deviceList.some((d) => !d.isHistorical) ? (
+                {liveWindows.length > 0 && (
                   <div className="space-y-2 max-h-56 overflow-y-auto">
-                    {deviceList
-                      .filter((d) => !d.isHistorical)
-                      .map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={item.onClick}
-                          disabled={isConnecting || isRunning}
-                          className={clsx(
-                            'w-full rounded-[10px] border px-3 py-2.5 text-left flex items-center justify-between gap-2 transition-colors disabled:opacity-60',
-                            item.selected
-                              ? 'border-accent bg-[var(--mp-accent-soft)]'
-                              : 'border-border bg-bg-canvas hover:border-border-strong hover:bg-bg-hover/60',
-                          )}
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="text-[13.5px] font-semibold text-text-primary truncate">
-                              {item.name}
-                            </div>
-                            <div className="text-[11.5px] text-text-muted truncate mt-0.5 font-mono">
-                              {item.description}
-                            </div>
+                    {liveWindows.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={item.onClick}
+                        disabled={isConnecting || isRunning}
+                        className={clsx(
+                          'w-full rounded-md px-2 py-2 text-left flex items-center justify-between gap-2 transition-colors disabled:opacity-60',
+                          item.selected
+                            ? 'bg-[var(--mp-accent-soft)]'
+                            : 'hover:bg-bg-hover',
+                        )}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div title={item.name} className="text-[13.5px] font-semibold text-text-primary truncate">
+                            {item.name}
                           </div>
-                          {item.selected && <Check className="w-4 h-4 text-accent shrink-0" />}
-                        </button>
-                      ))}
+                          {liveWindows.length > 1 && (
+                            <div className="text-[11.5px] text-text-muted truncate mt-0.5 font-mono">
+                              {item.description} · #{item.id}
+                            </div>
+                          )}
+                        </div>
+                        {item.selected && <Check className="w-4 h-4 text-accent shrink-0" />}
+                      </button>
+                    ))}
                   </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    <div className="rounded-[8px] border border-warning/40 bg-warning/10 px-3 py-2.5 text-xs leading-5 text-warning">
-                      {deviceError || t('controller.noMatchingWindow')}
-                    </div>
-                    <p className="text-[12px] leading-5 text-text-secondary">
-                      {t('controller.noMatchingWindowHint')}
-                    </p>
+                )}
+                {(deviceError || (!isSearching && liveWindows.length === 0)) && (
+                  <div role="status" className="text-xs leading-5 text-warning">
+                    {deviceError || t('controller.noMatchingWindow')}
                   </div>
                 )}
 
-                {allResources.length > 0 && (
+                {(allResources.length > 1 || (allResources.length === 1 && currentResourceName !== allResources[0].name)) && (
                   <div className="pt-3 border-t border-border flex items-center justify-between gap-3">
                     <span className="text-[12.5px] font-medium text-text-secondary shrink-0">
                       {t('resource.title', '资源包')}

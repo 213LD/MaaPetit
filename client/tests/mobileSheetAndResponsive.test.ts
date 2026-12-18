@@ -27,7 +27,7 @@ beforeEach(async () => {
   vi.stubGlobal('React', React);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('document', dom.document);
-  vi.stubGlobal('window', dom.document.defaultView);
+  vi.stubGlobal('window', Object.assign(dom.document.defaultView, { clearTimeout, setTimeout }));
   vi.stubGlobal('requestAnimationFrame', dom.scheduleFrame);
   vi.stubGlobal('cancelAnimationFrame', dom.cancelFrame);
   vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '0px' }));

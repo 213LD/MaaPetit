@@ -28,7 +28,8 @@ pub fn update_tray_menu(
     show: String,
     start: String,
     stop: String,
+    restore: String,
     quit: String,
 ) -> Result<(), String> {
-    tray::update_tray_menu(&app, &show, &start, &stop, &quit)
+    tray::update_tray_menu(&app, &show, &start, &stop, &restore, &quit)
 }

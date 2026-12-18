@@ -1,3 +1,4 @@
+import { useAppStore } from '@/stores/appStore';
 import { useModalFocusTrap } from './ui/Modal';
 import { DialogFrame } from './ui/DialogFrame';
 import { CropHandbookDetail } from './handbook/CropHandbookDetail';
@@ -280,7 +281,8 @@ export function CropWorkbenchModal({
     () => marketCrops.find((c) => c.seedId === marketSeedId) ?? marketCrops[0],
     [marketCrops, marketSeedId],
   );
-  const marketWindow = useMemo(() => cropMarketWindowInfo(now), [now]);
+  const server = useAppStore((state) => state.gameServer);
+  const marketWindow = useMemo(() => cropMarketWindowInfo(now, server), [now, server]);
   const marketPlan = useMemo(
     () =>
       evaluateCropMarketPlan({

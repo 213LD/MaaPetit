@@ -95,7 +95,7 @@ import {
   hasPendingConfigSave,
   useAppStore,
 } from '@/stores/appStore';
-import type { MxuConfig } from '@/types/config';
+import { pinnedOpacity, type MxuConfig } from '@/types/config';
 import type { ProjectInterface } from '@/types/interface';
 
 const initialState = useAppStore.getState();
@@ -864,6 +864,20 @@ describe('multi-client config sync stability (WebUI + Desktop)', () => {
     expect((h.saved[0].config.settings as Record<string, unknown>).theme).toBe('light');
   });
 
+  it('keeps the game clock independent of the market source across saves', async () => {
+    setTauriEnv(true);
+    useAppStore.getState().importConfig(makeConfig({ settings: { aggregatorSource: 'gameta_eu' } }));
+    expect(useAppStore.getState().gameServer).toBeUndefined();
+    useAppStore.getState().setConfigPersistenceReady(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    h.saved.length = 0;
+    useAppStore.getState().setGameServer('us');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(h.saved[0].config.settings).toMatchObject({ gameServer: 'us', aggregatorSource: 'gameta_eu' });
+    useAppStore.getState().importConfig(h.saved[0].config as unknown as MxuConfig);
+    expect(useAppStore.getState().gameServer).toBe('us');
+  });
+
   it('persists the click-through preference on its own', async () => {
     setTauriEnv(true);
     useAppStore.getState().importConfig(makeConfig());
@@ -872,13 +886,37 @@ describe('multi-client config sync stability (WebUI + Desktop)', () => {
     h.saved.length = 0;
 
     // 只切穿透开关、不动任何其它设置，也必须落盘——这是持久化订阅漏项时的典型回归。
-    useAppStore.getState().setWindowPin({ clickThrough: false });
+    useAppStore.getState().setWindowPin({ clickThrough: true });
     await vi.advanceTimersByTimeAsync(1000);
 
     expect(h.saved).toHaveLength(1);
     expect((h.saved[0].config.settings as Record<string, unknown>).windowPinClickThrough).toBe(
-      false,
+      true,
     );
+  });
+
+  it('saves only the final slider value and restores it without pinning on startup', async () => {
+    setTauriEnv(true);
+    const { importConfig, setConfigPersistenceReady, setWindowPin } = useAppStore.getState();
+    importConfig(makeConfig({ settings: { windowPinClickThrough: true } }));
+    setConfigPersistenceReady(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    h.saved.length = 0;
+
+    setWindowPin({ enabled: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(h.saved).toHaveLength(0);
+    setWindowPin({ opacity: 72 });
+    setWindowPin({ opacity: 65 });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(h.saved).toHaveLength(1);
+    const saved = h.saved[0].config as unknown as MxuConfig;
+    expect(saved.settings.windowPinOpacity).toBe(65);
+
+    importConfig(saved);
+    expect(useAppStore.getState().windowPin).toEqual({ enabled: false, clickThrough: true, opacity: 65 });
+    setWindowPin({ enabled: true });
+    expect(pinnedOpacity(useAppStore.getState().windowPin)).toBe(65);
   });
 
   it('keeps runtime pin state when applying a hot-synced config', async () => {
@@ -904,13 +942,13 @@ describe('multi-client config sync stability (WebUI + Desktop)', () => {
     setTauriEnv(true);
     useAppStore.getState().setWindowPin({ enabled: true, opacity: 55 });
 
-    // 冷启动（无 preserveLocal）只恢复持久化的穿透偏好，置顶与透明度回到默认
+    // 旧配置没有不透明度偏好，沿用自动值。
     useAppStore.getState().importConfig(makeConfig({ settings: { windowPinClickThrough: false } }));
 
     const { windowPin } = useAppStore.getState();
     expect(windowPin.enabled).toBe(false);
-    expect(windowPin.opacity).toBe(100);
-    expect(windowPin.opacityCustomized).toBe(false);
+    expect(windowPin.opacity).toBeUndefined();
+    expect(pinnedOpacity(windowPin)).toBe(100);
     expect(windowPin.clickThrough).toBe(false);
   });
 

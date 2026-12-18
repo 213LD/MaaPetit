@@ -755,8 +755,8 @@ export default {
     settings: 'Settings',
     statistics: 'Statistics & Fishing Report',
     about: 'About',
-    renameInstance: 'Rename Instance',
-    instanceName: 'Instance Name',
+    renameInstance: 'Rename Workflow',
+    instanceName: 'Workflow Name',
     dragToReorder: 'Drag to reorder',
     closeTabConfirmTitle: 'Close Tab',
     closeTabConfirmMessage: 'Are you sure you want to close "{{name}}"?',
@@ -777,21 +777,16 @@ export default {
     title: 'Keep on top',
     pinned: 'Pinned on top',
     enable: 'Always on top',
-    hint: 'Floats above the game in windowed or borderless fullscreen. Exclusive fullscreen is owned by the system and cannot be covered.',
-    clickThrough: 'Click through while pinned',
-    clickThroughHint: 'Clicks pass straight to the game underneath (placing crops, tapping friendship prompts). Only applies while pinned.',
+    clickThrough: 'Click-through',
     opacity: 'Opacity',
-    altTitle: 'Pinned windows click through by default',
-    altHintBefore: 'Hold',
-    altHintAfter: 'to interact with it temporarily (drag, adjust opacity, unpin). Click-through resumes as soon as you release it.',
-    noPersistHint: 'The pin and opacity are not saved — restarting resets them.',
-    clickThroughRemembered: 'The click-through toggle is remembered.',
+    interact: 'Hold <keycap>Alt</keycap> to interact',
+    disableClickThrough: 'Disable click-through',
   },
 
   // Settings
   settings: {
     hotkeyStartDesc: "Click the key box on the right and press a key or shortcut to record",
-    hotkeyStopDesc: "Immediately stops the running flow (must differ from Start hotkey)",
+    hotkeyStopDesc: "Immediately stops the running workflow (must differ from Start hotkey)",
     hotkeyToggleDesc: "Supports keyboard keys, shortcuts, and mouse Side 1 / Side 2 / Middle buttons",
     pressEscCancel: "Press Esc to cancel",
     title: 'Settings',
@@ -902,7 +897,7 @@ export default {
     hotkeysStartTasks: 'Start Tasks Hotkey',
     hotkeysStopTasks: 'Stop Tasks Hotkey',
     hotkeysHint:
-      'Effective only on the main screen, used to start/stop tasks of the current instance. Modifier combinations are supported (e.g. Ctrl+F10, Ctrl+Shift+F11); plain F5/F12 remain reserved by the system/browser.',
+      'Effective only on the main screen, used to start/stop tasks of the current workflow. Modifier combinations are supported (e.g. Ctrl+F10, Ctrl+Shift+F11); plain F5/F12 remain reserved by the system/browser.',
     hotkeysConflict:
       'Choose different shortcuts for starting tasks, stopping tasks and toggling Resident Assist.',
     hotkeysGlobal: 'Global hotkeys',
@@ -955,7 +950,7 @@ export default {
     helpImproveEnableAll: 'Enable all',
     helpImproveSoftwareDisabledHint:
       'Anonymous data reporting is disabled in debug / development builds.',
-    maxLogsPerInstance: 'Max logs per instance',
+    maxLogsPerInstance: 'Max logs per workflow',
     maxLogsPerInstanceHint:
       'Oldest logs will be discarded when exceeding the limit (recommended 500–2000)',
     resetWindowLayout: 'Reset Window Layout',
@@ -1333,13 +1328,13 @@ export default {
     taskItemCount: "{{count}} tasks",
     importToCreate: "Import configuration",
     presetHint: "You can add, remove, or edit tasks anytime after creating",
-    emptyFlowsTitle: "No flows yet",
-    emptyFlowsDesc: "Create a blank flow to arrange tasks freely, or start with one click from a built-in preset below",
+    emptyFlowsTitle: "No workflows yet",
+    emptyFlowsDesc: "Create a blank workflow to arrange tasks freely, or start with one click from a built-in preset below",
     resizeQueueHint: "Drag to resize queue width, double-click to reset",
-    closeMultipleFlowsConfirm: "Close the {{count}} selected flows? You can restore them from Recently Closed.",
+    closeMultipleFlowsConfirm: "Close the {{count}} selected workflows? You can restore them from Recently Closed.",
     title: 'Choose a Preset',
     hint: 'Apply a predefined task configuration to get started quickly',
-    emptyTitle: 'No tasks in this instance yet',
+    emptyTitle: 'No tasks in this workflow yet',
     emptySubtitle: 'Add tasks manually, import an existing config, or apply a preset below',
     emptySubtitleNoPreset: 'Add tasks below or import an existing configuration',
     applyPresetDivider: 'Or apply a preset',
@@ -1752,7 +1747,7 @@ export default {
     restore: 'Restore',
     import: 'Import',
     export: 'Export',
-    confirm: 'Replace instances, tasks and shared settings? A backup will be created first. Credentials, notification channels and local paths are excluded.',
+    confirm: 'Replace workflows, tasks and shared settings? A backup will be created first. Credentials, notification channels and local paths are excluded.',
     done: 'Done',
   },
   webserver: {
@@ -1870,8 +1865,8 @@ export default {
 
   // Onboarding
   onboarding: {
-    sidebarTitle: "Automation Flows",
-    sidebarMessage: "Automation Flows sit at the top of the left sidebar, followed by Planning, Handbook, Community Market, Resident Assist, and Statistics.",
+    sidebarTitle: "Workflows",
+    sidebarMessage: "Open Workflows at the top of the sidebar. Planning, Handbooks and Tools are grouped below.",
     startTitle: "Start running tasks",
     startMessage: "After configuring tasks and schedules, click Start Tasks in the top-right to run them in queue order; the bottom log drawer opens automatically while running.",
     title: 'Connect a Device',
@@ -1882,13 +1877,13 @@ export default {
     addTaskTitle: 'Add Tasks',
     addTaskMessage: 'Click here to browse available tasks and add the ones you need to the list.',
     desktopAddTaskMessage:
-      'Search and add more tasks to the current instance queue here, then click "Done" to return to task options.',
+      'Search and add more tasks to the current workflow queue here, then click "Done" to return to task options.',
     tabBarTitle: 'Manage Configurations',
     tabBarMessage:
       'Use the tabs at the top to create or switch between configurations — for example, one for daily automation and another for real-time utilities. Each configuration maintains its own tasks and device settings independently.',
     desktopTabBarMessage:
-      'Create, reorder, or switch instances in the left sidebar — each instance maintains its own task queue and device settings independently.',
-    taskListTitle: 'Instance Task Queue',
+      'Use the tabs at the top to create, reorder or switch workflows. Each has its own tasks and device settings.',
+    taskListTitle: 'Workflow Task Queue',
     taskListMessage:
       'Toggle tasks to run, drag to reorder execution priority, and select any task to configure its options in the right pane.',
     next: 'Next',
@@ -2084,7 +2079,6 @@ export default {
   schedule: {
     weekdaysMonToFri: "Mon–Fri",
     addPolicyBtn: "Add schedule",
-    clickPolicyHint: "Click a schedule to edit",
     editPolicyTitle: "Edit schedule",
     addPolicyTitle: "Add schedule",
     dialogDesc: "Applies to “{{name}}” · Missed or failed runs are logged automatically",
@@ -2143,7 +2137,7 @@ export default {
   // Context Menu
   contextMenu: {
     renameInstance: "Rename",
-    duplicateInstance: "Duplicate flow",
+    duplicateInstance: "Duplicate workflow",
     rename: "Rename",
     doubleClick: "Double-click",
     // Tab context menu
@@ -2583,10 +2577,10 @@ export default {
     linuxScreenCastTitle: 'Capture and input permissions',
     linuxScreenCastDesc: 'Wayland needs xdg-desktop-portal authorisation; Portal + UInput additionally requires read/write access to /dev/uinput.',
     goToMainLinux: 'Go to main window and connect later',
-    stepSelectPresets: 'Select Starter Instances',
-    selectPresetsTitle: 'Choose Starter Instances to Create',
-    selectPresetsPrompt: 'Check the preset workflows you want to start with—each creates its own instance. You can add presets or blank instances anytime from "+".',
-    selectPresetsBlankHint: 'No presets selected—1 blank instance will be created instead.',
+    stepSelectPresets: 'Select Starter Workflows',
+    selectPresetsTitle: 'Choose Starter Workflows to Create',
+    selectPresetsPrompt: 'Choose a preset for each workflow. Use + to add more presets or start from scratch.',
+    selectPresetsBlankHint: 'No presets selected—1 blank workflow will be created instead.',
   },
 
   // Preflight Check Dialog
@@ -2715,7 +2709,7 @@ export default {
     notifyFishingNamesCoverageUnknown: 'Whether the fish name list is complete cannot be confirmed',
     notifyFishingNamesUnknown: 'Fish names were not recorded; rare catches cannot be confirmed',
     notifyFishingStopReason: 'Stop reason: {{reason}}',
-    notifyFishingOverlapNote: 'Estimated from overlapping sessions; may include other instances',
+    notifyFishingOverlapNote: 'Estimated from overlapping sessions; may include other workflows',
     failureHints: {
       start_game:
         'Failed to launch game: verify the launcher path in settings, or launch Petit Planet manually to the main screen before running tasks.',
@@ -3169,10 +3163,18 @@ export default {
   },
   redesign: {
     nav: {
-      blankInstance: "New blank flow",
-      instances: 'Instances',
+      blankInstance: "New blank workflow",
+      instances: 'Workflows',
       planning: 'Planning',
-      communityAndTools: 'Community & Tools',
+      handbooks: 'Handbooks',
+      neighbor: 'Neighbors',
+      creature: 'Creatures',
+      starsea: 'Starsea',
+      marketShort: 'Community',
+      assistShort: 'Assist',
+      album: 'Album',
+      docs: 'Docs',
+      communityAndTools: 'Tools',
       community: 'Community & Tools',
       crop: 'Crops & Compost',
       flower: 'Flower Hybrid',
@@ -3184,11 +3186,16 @@ export default {
       expandSidebar: 'Expand sidebar',
       collapseSidebar: 'Collapse sidebar',
       sidebarLabel: 'Navigation',
-      newInstance: 'New Flow',
+      newInstance: 'New Workflow',
       running: 'Running',
     },
     status: {
-      dailyReset: 'Daily reset in {{time}}',
+      gameServer: 'Select game server',
+      dailyReset: 'Resets in {{time}}',
+      resetHoursMinutes: '{{hours}}h {{minutes}}m',
+      resetHours: '{{hours}}h',
+      resetMinutes: '{{minutes}}m',
+      resetSchedule: 'Resets daily at {{time}}',
       assistSummary: 'Assist {{key}} · {{state}} ({{count}}/{{total}})',
       on: 'On',
       off: 'Off',
@@ -3222,8 +3229,8 @@ export default {
       queueTab: 'Queue',
       configTab: 'Options',
       selectedCount: '{{selected}}/{{total}} selected',
-      currentFlowsHint: 'Active flows (tap to switch)',
-      activeFlowActions: 'Current flow · {{name}}',
+      currentFlowsHint: 'Active workflows (tap to switch)',
+      activeFlowActions: 'Current workflow · {{name}}',
       toolsAndManage: 'Tools & Management',
       taskActions: 'Task actions',
       moreActions: 'More actions',
@@ -3478,7 +3485,7 @@ export default {
       empty: {
         title: 'No fishing stats yet',
         desc: 'Once you run Fish Pond fishing, Coastal Patrol, Galactic Bazaar bridge loop or the resident auto reel-in, daily reports, purple/gold and Radiant yields and the all-time species ranking will accumulate here automatically.',
-        goFlows: 'Set up fishing tasks in flows',
+        goFlows: 'Set up fishing tasks in workflows',
         openAssist: 'Open resident assist',
       },
       profit: {
@@ -3661,7 +3668,7 @@ export default {
         empty: {
           title: 'No fishing stats yet',
           body: 'Once you run Pond fishing, Coastal Patrol, Bazaar Bridge or always-on auto-reel, daily reports, purple/gold and Radiant catches and all-time species rankings will build up here automatically.',
-          goFlows: 'Set up fishing tasks in Auto Flows',
+          goFlows: 'Set up fishing tasks in Workflows',
           openAssist: 'Open Always-on Assist',
         },
         profit: {
@@ -4092,7 +4099,7 @@ export default {
     loaded: "Framework loaded",
   },
   confirm: {
-    closeTabTitle: "Close flow",
+    closeTabTitle: "Close workflow",
   },
   fishingOverlay: {
     headerHint: "Click header to expand/collapse, drag to move",

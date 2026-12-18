@@ -1,45 +1,76 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Archive, ChevronDown, FileInput, FileOutput, History, Loader2, type LucideIcon } from 'lucide-react';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { SelectDropdown } from '@/components/ui/SelectDropdown';
+import { Tooltip } from '@/components/ui/Tooltip';
 import { command, query } from '@/services/hostClient';
-import { importConfiguration } from '@/services/configService';
+import { backupLabel, importConfiguration } from '@/services/configService';
 import { flushSaveConfigAsync } from '@/stores/appStore';
 
 const catalog = () => query<string[]>('config_backups', '/config/backups');
 const backup = () => command<string>('config_backup', '/config/backups');
 const snapshot = (backup: string | null) => command<unknown>('config_export', '/config/export', { backup });
 
+type Source = { kind: 'restore'; name: string } | { kind: 'import'; file: File };
+
+function TransferButton({ label, icon: Icon, onClick }: {
+  label: string;
+  icon: LucideIcon;
+  onClick: () => void;
+}) {
+  return (
+    <Tooltip content={label}>
+      <button type="button" className="mp-btn mp-btn-sm mp-btn-ghost !px-2" aria-label={label} onClick={onClick}>
+        <Icon className="size-4" aria-hidden="true" />
+        <span className="hidden @[36rem]:inline">{label}</span>
+      </button>
+    </Tooltip>
+  );
+}
+
 export function ConfigTransfer() {
   const { t } = useTranslation();
   const input = useRef<HTMLInputElement>(null);
   const [copies, setCopies] = useState<string[]>([]);
-  const [selected, select] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [message, show] = useState('');
+  const [source, setSource] = useState<Source | null>(null);
+  const [status, setStatus] = useState<'idle' | 'busy' | 'done' | { error: string }>('idle');
+  const busy = status === 'busy';
 
   useEffect(() => {
-    catalog().then(setCopies).catch(error => show(String(error)));
+    let active = true;
+    catalog().then(
+      (names) => { if (active) setCopies(names); },
+      (error) => { if (active) setStatus({ error: String(error) }); },
+    );
+    return () => { active = false; };
   }, []);
 
+  useEffect(() => {
+    if (status !== 'done') return;
+    const timer = setTimeout(() => setStatus('idle'), 2500);
+    return () => clearTimeout(timer);
+  }, [status]);
+
   async function perform(action: () => Promise<unknown>) {
-    setBusy(true);
-    show('');
+    setStatus('busy');
     try {
       await flushSaveConfigAsync();
       await action();
       setCopies(await catalog());
-      select('');
-      show(t('transfer.done'));
+      setStatus('done');
     } catch (error) {
-      show(error instanceof Error ? error.message : JSON.stringify(error));
-    } finally {
-      setBusy(false);
+      setStatus({ error: error instanceof Error ? error.message : String(error) });
     }
   }
 
-  function restore(source: () => Promise<unknown>) {
-    if (!window.confirm(t('transfer.confirm'))) return;
+  function restore() {
+    if (!source) return;
+    setSource(null);
     void perform(async () => {
-      const config = await source();
+      const config = source.kind === 'restore'
+        ? await snapshot(source.name)
+        : JSON.parse(await source.file.text());
       await backup();
       await importConfiguration(config);
     });
@@ -54,25 +85,82 @@ export function ConfigTransfer() {
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }
 
+  // The catalog is newest first. Distinguish backups made in the same second.
+  const labels = copies.map(backupLabel);
+  const options = copies.map((name, index) => ({
+    value: name,
+    label: labels[index],
+    description: labels[index] === labels[index - 1] || labels[index] === labels[index + 1] ? name : undefined,
+  }));
+  const confirmText = source?.kind === 'import' ? t('transfer.import') : t('transfer.restore');
+
   return (
-    <fieldset disabled={busy} className="mp-card flex flex-wrap items-center gap-3 p-3 text-sm">
-      <span className="font-medium">{t('transfer.title')}</span>
-      <button type="button" onClick={() => void perform(backup)}>{t('transfer.backup')}</button>
-      {copies.length > 0 && <>
-        <select className="max-w-48 bg-transparent" aria-label={t('transfer.restore')}
-          value={selected || copies[0]} onChange={e => select(e.target.value)}>
-          {copies.map(name => <option key={name}>{name}</option>)}
-        </select>
-        <button type="button" onClick={() => restore(() => snapshot(selected || copies[0]))}>{t('transfer.restore')}</button>
-      </>}
-      <input ref={input} hidden type="file" accept=".json,application/json" onChange={event => {
-        const file = event.target.files?.[0];
-        event.target.value = '';
-        if (file) restore(async () => JSON.parse(await file.text()));
-      }} />
-      <button type="button" onClick={() => input.current?.click()}>{t('transfer.import')}</button>
-      <button type="button" onClick={() => void perform(download)}>{t('transfer.export')}</button>
-      <output className="break-all">{message}</output>
-    </fieldset>
+    <>
+      <fieldset disabled={busy} aria-busy={busy} className="mp-card @container min-w-0">
+        <legend className="sr-only">{t('transfer.title')}</legend>
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2">
+          <div className="mp-set-row-label">
+            {t('transfer.title')}
+            {busy && <Loader2 className="size-4 animate-spin text-text-muted" aria-hidden="true" />}
+            <output className="text-xs font-normal text-success">{status === 'done' && t('transfer.done')}</output>
+          </div>
+          <div className="ml-auto flex items-center gap-1">
+            <TransferButton label={t('transfer.backup')} icon={Archive} onClick={() => void perform(backup)} />
+            {copies.length > 0 && (
+              <SelectDropdown
+                value=""
+                options={options}
+                disabled={busy}
+                ariaLabel={t('transfer.restore')}
+                minMenuWidth={228}
+                triggerClassName="px-2 text-[13px] font-medium tabular-nums"
+                compactTrigger={{
+                  content: (
+                    <>
+                      <History className="size-4" aria-hidden="true" />
+                      <span className="hidden @[36rem]:inline">{t('transfer.restore')}</span>
+                      <ChevronDown className="size-3.5" aria-hidden="true" />
+                    </>
+                  ),
+                  tooltip: t('transfer.restore'),
+                }}
+                onChange={(name) => setSource({ kind: 'restore', name })}
+              />
+            )}
+            <input
+              ref={input}
+              hidden
+              type="file"
+              accept=".json,application/json"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                if (file) setSource({ kind: 'import', file });
+              }}
+            />
+            <TransferButton label={t('transfer.import')} icon={FileInput} onClick={() => input.current?.click()} />
+            <TransferButton label={t('transfer.export')} icon={FileOutput} onClick={() => void perform(download)} />
+          </div>
+        </div>
+        {typeof status === 'object' && (
+          <p role="alert" className="break-words px-4 pb-3 text-sm text-error">{status.error}</p>
+        )}
+      </fieldset>
+      <ConfirmDialog
+        open={source !== null}
+        title={confirmText}
+        message={t('transfer.confirm')}
+        confirmText={confirmText}
+        cancelText={t('common.cancel')}
+        confirmOnEnter={false}
+        destructive
+        onCancel={() => setSource(null)}
+        onConfirm={restore}
+      >
+        <p className="break-all text-sm text-text-primary">
+          {source?.kind === 'import' ? source.file.name : source?.name}
+        </p>
+      </ConfirmDialog>
+    </>
   );
 }

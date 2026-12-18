@@ -109,9 +109,10 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
     return () => window.clearInterval(timer);
   }, []);
 
-  const dayKey = petitServerDayKey(now);
-  const resetCountdown = nextDailyResetCountdown(now);
-  const market = cropMarketWindowInfo(now);
+  const server = useAppStore((state) => state.gameServer);
+  const dayKey = petitServerDayKey(now, server);
+  const resetCountdown = nextDailyResetCountdown(now, server);
+  const market = cropMarketWindowInfo(now, server);
   const marketNextClock = market.nextLabel.split(' ')[0] || '';
 
   const enabledItems = useMemo(

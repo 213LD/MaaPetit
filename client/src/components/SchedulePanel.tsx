@@ -157,7 +157,7 @@ export function ScheduleQuickPopover({
   );
 
   const footerBar = (
-    <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-t border-border bg-bg-panel/40">
+    <div className="flex items-center px-4 py-2.5 border-t border-border bg-bg-panel/40">
       <button
         type="button"
         onClick={onAddPolicy}
@@ -166,7 +166,6 @@ export function ScheduleQuickPopover({
         <Plus className="w-3.5 h-3.5" />
         <span>{t('schedule.addPolicyBtn')}</span>
       </button>
-      <span className="text-xs text-text-muted">{t('schedule.clickPolicyHint')}</span>
     </div>
   );
 

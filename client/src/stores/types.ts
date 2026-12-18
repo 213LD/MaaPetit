@@ -12,6 +12,7 @@ import type {
   WindowPosition,
   UpdateChannel,
   AggregatorSource,
+  GameServer,
   MirrorChyanSettings,
   ProxySettings,
   RecentlyClosedInstance,
@@ -205,6 +206,8 @@ export interface AppState {
   /** 社区市场（聚合站）数据源 */
   aggregatorSource: AggregatorSource;
   setAggregatorSource: (source: AggregatorSource) => void;
+  gameServer: GameServer | undefined;
+  setGameServer: (server: GameServer) => void;
   /** 每个实例最多保留的日志条数（超出自动丢弃最旧的） */
   maxLogsPerInstance: number;
   autoClearLogsOnLaunch: boolean;

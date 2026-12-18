@@ -628,6 +628,7 @@ function App() {
       show: t('tray.showWindow'),
       start: t('tray.startTasks'),
       stop: t('tray.stopTasks'),
+      restore: t('windowPin.disableClickThrough'),
       quit: t('tray.quit'),
     }).catch((err) => {
       log.warn('更新托盘菜单语言失败:', err);
@@ -1838,10 +1839,14 @@ function App() {
 
     let unlistenStart: (() => void) | null = null;
     let unlistenStop: (() => void) | null = null;
-
+    let unlistenRestore: (() => void) | null = null;
     const setupTrayListeners = async () => {
       try {
         const { listen } = await import('@tauri-apps/api/event');
+
+        unlistenRestore = await listen('tray-restore-clicks', () => {
+          useAppStore.getState().setWindowPin({ clickThrough: false });
+        });
 
         unlistenStart = await listen('tray-start-tasks', () => {
           log.info('收到托盘开始任务事件');
@@ -1865,7 +1870,8 @@ function App() {
 
     return () => {
       if (unlistenStart) unlistenStart();
-      if (unlistenStop) unlistenStop();
+      unlistenStop?.();
+      unlistenRestore?.();
     };
   }, []);
 

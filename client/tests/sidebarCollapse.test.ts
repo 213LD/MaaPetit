@@ -226,7 +226,7 @@ describe('desktop navigation collapse', () => {
     expect(css).not.toMatch(/\.mp-sidebar-toggle\s*\{[^}]*background:\s*var\(--mp-btn-bg\);/s);
   });
 
-  it('keeps StatusBar trigger behavior while collapsing the connection pill to its state dot', () => {
+  it('keeps the flat desktop connection control usable when collapsed', () => {
     expect(statusBar).toMatch(/'w-\[var\(--mp-sidebar-collapsed-width\)\]'\s*:\s*'w-\[var\(--mp-sidebar-width\)\]'/);
     expect(statusBar).toContain('id="connection-panel"');
     expect(statusBar).toContain('data-connect-trigger="true"');
@@ -235,11 +235,12 @@ describe('desktop navigation collapse', () => {
     expect(statusBar).toContain('connectionPill.dotClassName');
     // The label and chevron stay mounted and fold in with the seam instead of unmounting.
     expect(statusBar).toContain('mp-nav-rail mp-nav-seam');
-    expect(statusBar).toContain("className={clsx('mp-conn-pill mp-nav-conn', connectionPill.className)}");
+    expect(statusBar).toContain('className="mp-nav-conn ');
+    expect(statusBar).not.toContain('mp-conn-pill mp-nav-conn');
     expect(statusBar).toContain('mp-nav-fade mp-nav-fade-conn');
     expect(statusBar).toContain('<span className="min-w-0 truncate">{connectionPill.label}</span>');
     expect(statusBar).not.toContain('!sidebarCollapsed &&');
-    expect(statusBar).toContain('aria-label={sidebarCollapsed ? connectionPill.label : undefined}');
+    expect(statusBar).toContain('aria-label={deviceLabel ?');
   });
 
   it('keeps the daily-reset readout on the narrow status bar now that the drawer is gone', () => {

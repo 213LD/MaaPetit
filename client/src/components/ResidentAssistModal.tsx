@@ -246,7 +246,7 @@ export function ResidentAssistModal({
           className="mp-btn mp-btn-sm mp-header-action"
         >
           <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
-          <span className="mp-header-action-label">{t('docs.tutorial', '教程文档')}</span>
+          <span className="mp-header-action-label">{t('docs.tutorial', '教程')}</span>
           <ExternalLink className="h-3 w-3 opacity-70 mp-header-action-label" aria-hidden="true" />
         </button>
         <button

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { parseBackupSuffix, sanitizeCredentialBackup } from '@/services/configService';
+import { backupLabel, parseBackupSuffix, sanitizeCredentialBackup } from '@/services/configService';
 
 const CDK = 'SUPER_SECRET_CDK_1234';
 const PAT = 'ghp_SUPERSECRETPATVALUE';
@@ -129,6 +129,14 @@ describe('configService.sanitizeCredentialBackup', () => {
   it('returns null for comment-only content that may still embed a secret', () => {
     const input = `// cdk: ${CDK}\n// githubPat: ${PAT}`;
     expect(sanitizeCredentialBackup(input)).toBeNull();
+  });
+});
+
+describe('backupLabel', () => {
+  it('shows host wall time for current and legacy backup names', () => {
+    expect(backupLabel('mxu-MaaPetit-20261218-090510.345678.json')).toBe('2026-12-18 09:05:10');
+    expect(backupLabel('mxu-MaaPetit-20261218-090510-2.json')).toBe('2026-12-18 09:05:10');
+    expect(backupLabel('manual.json')).toBe('manual.json');
   });
 });
 
