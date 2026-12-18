@@ -17,6 +17,7 @@ from maapetit.agent.fish_rarity import normalize_english_ocr_text
 from maapetit.agent.game_view import panel_roi
 from maapetit.agent.img_types import Frame
 from maapetit.agent.navigation import map_session
+from maapetit.agent.zh_text import normalize_zh_ocr
 
 if TYPE_CHECKING:
     from maapetit.agent.daily.runtime import Runtime
@@ -328,12 +329,12 @@ def _is_map_blocking(runtime: RuntimeProtocol, frame: Frame) -> bool:
 
 def _normalize_guide_button_line(text: str) -> str:
     """Strip OCR punctuation/space noise so an acknowledgement pill reads as one comparable token."""
-    return re.sub(r"[\s·・.,，。！!？?「」『』【】()（）\-—_~]", "", text).casefold()
+    return re.sub(r"[\s·・.,，。！!？?「」『』【】()（）\-—_~]", "", normalize_zh_ocr(text)).casefold()
 
 
 def _matches_guide_confirm_lines(texts: Iterable[str]) -> bool:
     """Return True when a whole OCR line is a safe read-only acknowledgement pill label."""
-    lines = [t.strip() for t in texts if t.strip()]
+    lines = [normalize_zh_ocr(t.strip()) for t in texts if t.strip()]
     if not lines:
         return False
     joined = "".join(lines)
@@ -344,7 +345,7 @@ def _matches_guide_confirm_lines(texts: Iterable[str]) -> bool:
 
 def _matches_blocking_overlay_texts(texts: Iterable[str]) -> str | None:
     """Return overlay kind ('monthly_card' | 'reward_overlay' | 'friend_summary' | 'phone_menu' | 'quick_food_panel' | 'guide_confirm') if OCR matches a safe AFK blocking popup."""
-    lines = [t.strip() for t in texts if t.strip()]
+    lines = [normalize_zh_ocr(t.strip()) for t in texts if t.strip()]
     if not lines:
         return None
     joined = "".join(lines)
@@ -569,7 +570,7 @@ def _find_guide_confirm_click_xy(frame: Frame, hits: Sequence[OCRHitLike]) -> tu
 def _fishing_menu_kind(hits: Sequence[OCRHit]) -> str | None:
     kind = _matches_blocking_overlay_texts(h.text for h in hits)
     if kind == "phone_menu":
-        left = "".join(h.text for h in hits if h.box[0] < 560)
+        left = normalize_zh_ocr("".join(h.text for h in hits if h.box[0] < 560))
         return kind if sum(kw in left for kw in PHONE_MENU_APP_KEYWORDS) >= 2 else None
     return kind if kind == "quick_food_panel" else None
 
@@ -721,7 +722,7 @@ class _PopupTrace:
 
 def _has_summary_text(texts: Iterable[str]) -> bool:
     """A partial summary can veto other actions, but never authorize a click."""
-    compact = "".join("".join(texts).split())
+    compact = "".join(normalize_zh_ocr("".join(texts)).split())
     return any(word in compact for word in (*FRIEND_SUMMARY_KEYWORDS, "结成挚友"))
 
 
@@ -958,7 +959,7 @@ _UNKNOWN_OVERLAY_ENGLISH_FORBIDDEN_RE = re.compile(
 
 def _overlay_label(text: str) -> str:
     """Fold OCR gaps in a whole Skip label without joining other English words."""
-    label = normalize_english_ocr_text(text)
+    label = normalize_english_ocr_text(normalize_zh_ocr(text))
     compact = label.replace(" ", "")
     return compact if compact in _OVERLAY_SKIP_BUTTONS else label
 

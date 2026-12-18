@@ -16,6 +16,7 @@ from maapetit.agent.ort_ctypes import create_ort_session
 from maapetit.agent.star_clipboard import ClipboardNotice, TextClipboard
 from maapetit.agent.task_control import active_session, task_time
 from maapetit.agent.visit_status import has_visit_skip_prompt, star_visit_rejection, visit_status_text
+from maapetit.agent.zh_text import normalize_zh_ocr
 
 type Point = tuple[int, int]
 
@@ -288,7 +289,7 @@ def _wait_for_arrival(rt: Runtime, *, timeout: float = 90.0, expired: Callable[[
         # Toasts, the skip prompt and the return-home HUD are above this band.
         safe = frame.copy()
         safe[280:406, 365:930] = 0
-        labels = [("".join(hit.text.split()), hit) for hit in rt.ocr(frame=safe) if hit.score >= .65]
+        labels = [("".join(normalize_zh_ocr(hit.text).split()), hit) for hit in rt.ocr(frame=safe) if hit.score >= .65]
         if expired() or rt.stopped:
             return False
         text = visit_status_text(labels)

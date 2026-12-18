@@ -132,7 +132,13 @@ class I18nIntegrityTests(unittest.TestCase):
         )
 
         # zh_tw / ja_jp / ko_kr / vi_vn may lag behind newly added keys (client falls back to zh_cn / en_us),
-        # so enforce distinct welcome messages, valid non-orphan keys, and no unexpected CJK in ko_kr / vi_vn.
+        # so enforce distinct welcome messages, valid non-orphan keys, no simplified residue in zh_tw,
+        # and no unexpected CJK in ko_kr / vi_vn.
+        strictly_simplified = re.compile(
+            r"[认设网标络识图录帐号萤机义链缓时单队调试贴导创过户务显盘统软进绪视频弹钮选区运径启闭实块内线数据环变码赞关词检测获联鉴签饥饿筑墙别闲酱库来欢项]"
+        )
+        # Strip inline code / paths / URLs before checking simplified residue.
+        protected_span = re.compile(r"%USERPROFILE%[^\s`\"'）)》」]*|`[^`\n]+`|https?://[^\s)\"'>]+")
         welcome_texts = {"zh_cn": zh["interface.welcome"], "en_us": en["interface.welcome"]}
         extra_locales: dict[str, dict[str, str]] = {}
         for code in ("zh_tw", "ja_jp", "ko_kr", "vi_vn"):
@@ -140,6 +146,17 @@ class I18nIntegrityTests(unittest.TestCase):
             extra_locales[code] = loc
             self.assertIn("interface.welcome", loc, f"Missing interface.welcome in {code}.json")
             welcome_texts[code] = loc["interface.welcome"]
+            if code == "zh_tw":
+                simp_in_zh_tw = {
+                    k: strictly_simplified.findall(protected_span.sub("", v))
+                    for k, v in loc.items()
+                    if strictly_simplified.search(protected_span.sub("", v))
+                }
+                self.assertEqual(
+                    simp_in_zh_tw,
+                    {},
+                    f"Unexpected simplified Chinese characters in zh_tw.json: {simp_in_zh_tw}",
+                )
             if code in ("ko_kr", "vi_vn"):
                 cjk_in_loc = {k: v for k, v in loc.items() if CJK_RE.search(v)}
                 self.assertEqual(cjk_in_loc, {}, f"Unexpected CJK characters in {code}.json: {cjk_in_loc}")

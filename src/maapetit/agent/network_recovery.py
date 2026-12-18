@@ -20,6 +20,7 @@ import numpy as np
 from maapetit.agent.img_types import Frame
 from maapetit.agent.client_config import node_action_params
 from maapetit.agent.task_control import task_time
+from maapetit.agent.zh_text import normalize_zh_ocr
 
 if TYPE_CHECKING:
     from maapetit.agent.daily.runtime import OCRHit
@@ -493,7 +494,7 @@ def classify_network_disconnect_hits(
     vscale = _clamp_vscale(vertical_scale)
     parsed: list[tuple[str, tuple[int, int] | None]] = []
     for hit in hits:
-        text = hit.text.strip()
+        text = normalize_zh_ocr(hit.text.strip())
         if not text:
             continue
         parsed.append((text, _valid_hit_center(hit)))

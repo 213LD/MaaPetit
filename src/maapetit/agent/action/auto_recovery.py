@@ -19,6 +19,7 @@ from maapetit.agent.navigation.controller import relative_camera
 from maapetit.agent.registration import agent_action
 from maapetit.agent.star_visit import normalize_code, visit_by_star_code
 from maapetit.agent.task_control import task_time
+from maapetit.agent.zh_text import normalize_zh_ocr
 from maapetit.agent.visit_status import (
     has_visit_skip_prompt as _has_visit_skip_prompt,
     visit_rejection as _visit_rejection,
@@ -71,7 +72,7 @@ def _read_labels(runtime: Runtime, roi: tuple[int, int, int, int], *, frame=None
     if frame is None:
         frame = runtime.capture()
     return [
-        ("".join(hit.text.split()), hit)
+        ("".join(normalize_zh_ocr(hit.text).split()), hit)
         for hit in runtime.ocr(roi=roi, frame=frame)
         if _hit_in_roi(hit, roi)
     ]

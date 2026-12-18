@@ -22,6 +22,7 @@ from maapetit.agent.diagnostics import save_image
 from maapetit.agent.file_io import write_json
 from maapetit.agent.registration import agent_action
 from maapetit.agent.telemetry import record_task_metrics
+from maapetit.agent.zh_text import normalize_zh_ocr
 from maapetit.paths import app_root
 
 ROOT = app_root()
@@ -143,10 +144,11 @@ class InspectUIAction(CustomAction):
         phone = runtime.ui.is_phone_open(frame=frame)
         hits = runtime.ocr(frame=frame)
 
+        norm_texts = [normalize_zh_ocr(hit.text) for hit in hits]
         detected_apps = [
             app_id
             for app_id, labels in PHONE_APPS.items()
-            if any(any(lbl in hit.text for lbl in labels) for hit in hits)
+            if any(any(lbl in text for lbl in labels) for text in norm_texts)
         ]
         detected_missions = [
             {"text": hit.text, "tier": tier, "box": list(hit.box)}

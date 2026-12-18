@@ -20,12 +20,14 @@ from maa.define import OCRResult
 
 from maapetit.agent.claim_assist import dismiss_encyclopedia_reward, has_reward_popup
 from maapetit.agent.client_config import parse_custom_param
+from maapetit.agent.creature_catalog import lookup_creature
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.game_view import GameViewport, REFERENCE_VIEWPORT
 from maapetit.agent.img_types import Frame
 from maapetit.agent.registration import agent_action
 from maapetit.agent.runtime_paths import data_directory
 from maapetit.agent.task_control import TaskStopped
+from maapetit.agent.zh_text import normalize_zh_ocr, normalize_zh_recipe_name, to_simplified
 from maapetit.paths import app_root
 
 # duration (ms), settling time (s), swipe distance in uniform 1280-wide UI pixels
@@ -264,6 +266,19 @@ class Reader:
             str(hit.text) for hit in detail.filtered_results if isinstance(hit, OCRResult)
         ).strip()
 
+    @staticmethod
+    def _canonicalize_name(tab: str, raw_name: str) -> str:
+        text = raw_name.strip()
+        if not text:
+            return ""
+        if tab in ("fish", "land", "star"):
+            entry = lookup_creature(text)
+            if entry is not None:
+                return entry.name
+            return to_simplified(text)
+        if tab in ("dishes", "crop"):
+            return normalize_zh_recipe_name(text)
+        return to_simplified(text)
 
 class Scanner:
     def __init__(
@@ -306,7 +321,7 @@ class Scanner:
         names: list[str] = []
         for patch in patches:
             self.check()
-            names.append(reader.read_name(patch))
+            names.append(Reader._canonicalize_name(tab, reader.read_name(patch)))
             if len(names) % 10 == 0:
                 self.report(f"{label} · 正在识别 {len(names)}/{len(patches)}")
         self.check()
@@ -387,7 +402,7 @@ class Scanner:
                 dismiss_encyclopedia_reward(self.rt)
                 continue
             hits = self.rt.ocr(roi=(0, 0, 340, 90), frame=frame, anchor="hud")
-            joined = "".join(hit.text for hit in hits)
+            joined = normalize_zh_ocr("".join(hit.text for hit in hits))
             if "万象收藏" in joined and "收藏值" not in joined:
                 return True, frame
             self.rt.sleep(0.25)
@@ -416,8 +431,10 @@ class Scanner:
             if has_reward_popup(self.rt, norm):
                 dismiss_encyclopedia_reward(self.rt)
                 continue
-            text = "".join(
-                h.text for h in self.rt.ocr(roi=(0, 0, 475, 85), frame=norm, anchor="hud")
+            text = normalize_zh_ocr(
+                "".join(
+                    h.text for h in self.rt.ocr(roi=(0, 0, 475, 85), frame=norm, anchor="hud")
+                )
             )
             count = re.search(r"(\d+)\s*/\s*(\d+)", text)
             if count:

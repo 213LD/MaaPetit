@@ -8,7 +8,7 @@
   "MaaPetit_StartGame_Enter": {
     "recognition": "OCR",
     "roi": [150, 360, 980, 340],
-    "expected": "点击.*进入游戏|点击.*开始游戏|[Tt]ap.*[Ee]nter|[Cc]lick.*[Ee]nter",
+    "expected": "点击.*进入游戏|点击.*开始游戏|點擊.*進入遊戲|點擊.*開始遊戲|[Tt]ap.*[Ee]nter|[Cc]lick.*[Ee]nter",
     "action": "Click",
     "post_delay": 1000
   },
@@ -21,7 +21,7 @@
   "MaaPetit_StartGame_Loading": {
     "recognition": "OCR",
     "roi": [300, 560, 680, 130],
-    "expected": "正在[进進]入|加载中|加載中",
+    "expected": "正在[进進]入|加载中|加載中|載入中",
     "action": "DoNothing"
   },
   "MaaPetit_StartGame_UpdateTitle": {
@@ -33,7 +33,7 @@
   "MaaPetit_StartGame_UpdateBody": {
     "recognition": "OCR",
     "roi": [490, 305, 310, 110],
-    "expected": "资源文件.*更新|資源文件.*更新|是否更新资源|是否更新資源",
+    "expected": "资源文件.*更新|資源文件.*更新|資源檔案.*更新|是否更新资源|是否更新資源",
     "action": "DoNothing"
   },
   "MaaPetit_StartGame_UpdateDialog": {
@@ -83,7 +83,7 @@
   "MaaPetit_StartGame_Login": {
     "recognition": "OCR",
     "roi": [320, 340, 640, 360],
-    "expected": "^登录$|^登錄$",
+    "expected": "^登录$|^登錄$|^登入$",
     "action": "Click",
     "post_delay": 1000
   }

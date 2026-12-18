@@ -18,6 +18,7 @@ from maapetit.agent.navigation.models import NavigationError
 from maapetit.agent.navigation.controller import is_win32_controller_info
 from maapetit.agent.recipe_survey import read_exploration_picker
 from maapetit.agent.registration import agent_action
+from maapetit.agent.zh_text import normalize_zh_recipe_name
 
 
 TITLE_ROI = (475, 175, 195, 48)
@@ -26,7 +27,8 @@ QUALITY = {"purple": "特优（紫色）", "gold": "顶级（金色）"}
 
 
 def recipe_key(text: str) -> str:
-    return re.sub(r"[^\w]", "", unicodedata.normalize("NFKC", text)).casefold()
+    cleaned = re.sub(r"[^\w]", "", unicodedata.normalize("NFKC", text)).casefold()
+    return normalize_zh_recipe_name(cleaned)
 
 
 def recipe_card(recipe: dict[str, Any]) -> str:

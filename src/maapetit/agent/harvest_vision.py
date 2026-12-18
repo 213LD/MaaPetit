@@ -45,6 +45,7 @@ from maapetit.agent.fishing_vision import (
 from maapetit.agent.fish_rarity import normalize_english_ocr_text
 from maapetit.agent.game_view import scale_bottom_anchored_roi
 from maapetit.agent.img_types import Frame, MaskBool
+from maapetit.agent.zh_text import to_simplified
 
 # Vertical split inside `CATCH_TOAST_STACK_ROI = (64, 326, 450, 128)`:
 # The newest (bottom) toast row sits at y≈386..438; any previous stacked row shifts above y≈382.
@@ -137,7 +138,7 @@ def _match_toast_line_to_creature(
     if not text:
         return (None, False)
     is_radiant = is_radiant_catch_text((text,))
-    cleaned = _RADIANT_SUFFIX_RE.sub("", text)
+    cleaned = _RADIANT_SUFFIX_RE.sub("", to_simplified(text))
     cleaned = _LEADING_PREFIX_RE.sub("", cleaned)
     cleaned = _TRAILING_QTY_RE.sub("", cleaned)
     cleaned = _ENGLISH_RADIANT_LABEL_RE.sub("", cleaned)
@@ -300,7 +301,7 @@ def extract_creature_dialogue_info(texts: Iterable[str]) -> CreatureCatchObserva
     is_radiant = is_radiant_catch_text(lines)
     joined = "".join(lines)
     joined_spaced = " ".join(lines)
-    compact = "".join(joined.split()).replace("煥", "焕").replace("發", "发")
+    compact = to_simplified("".join(joined.split()))
     normalized_en = normalize_english_ocr_text(joined_spaced)
 
     # 1. English catch dialogue path.

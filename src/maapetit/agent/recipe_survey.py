@@ -4,6 +4,8 @@ import json
 
 import cv2
 
+from maapetit.agent.zh_text import normalize_zh_ocr
+
 
 PICKER_LABEL_ROI = (129, 10, 98, 27)
 PICKER_NAME_ROI = (130, 39, 238, 35)
@@ -12,7 +14,7 @@ PICKER_NAME_ROI = (130, 39, 238, 35)
 def read_exploration_picker(read_roi):
     """Identify the dedicated exploration picker by its title and dish name."""
     label = read_roi(PICKER_LABEL_ROI)
-    if "".join(label.split()) != "探索菜肴":
+    if "".join(normalize_zh_ocr(label).split()) != "探索菜肴":
         return ""
     return read_roi(PICKER_NAME_ROI).strip()
 
@@ -36,7 +38,7 @@ def read_card(frame, vision, read_text):
             return dish, "待探索"
         # Ingredient pickers and free cooking share the cook button.
         label = read_text(frame[652:706, 80:218])
-        if "切换至自由烹饪" not in label.replace(" ", ""):
+        if "切换至自由烹饪" not in "".join(normalize_zh_ocr(label).split()):
             return None
         state = "已掌握"
     else:

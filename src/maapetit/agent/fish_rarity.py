@@ -15,6 +15,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from maapetit.agent.zh_text import TRAD_TO_SIMP as _TRAD_TO_SIMP
+
 RARE_TIERS = ("gold", "purple")
 
 GOLD_FISH_NAMES: frozenset[str] = frozenset(
@@ -383,95 +385,7 @@ def normalize_english_ocr_text(text: str) -> str:
     return " ".join(m.group(0) for m in _ENGLISH_WORD_RE.finditer(folded))
 
 
-_TRAD_TO_SIMP = str.maketrans(
-    {
-        "魚": "鱼",
-        "鮭": "鲑",
-        "鯧": "鲳",
-        "鱒": "鳟",
-        "鯉": "鲤",
-        "鱸": "鲈",
-        "鰻": "鳗",
-        "鰍": "鳅",
-        "鮪": "鲔",
-        "鯛": "鲷",
-        "鱖": "鳜",
-        "鱈": "鳕",
-        "鯽": "鲫",
-        "鱔": "鳝",
-        "鰉": "鳇",
-        "鰭": "鳍",
-        "魨": "鲀",
-        "鮃": "鲆",
-        "鰨": "鳎",
-        "鰺": "鲹",
-        "鱂": "鳉",
-        "鯷": "鳀",
-        "鰟": "鳑",
-        "鮍": "鲏",
-        "鱧": "鳢",
-        "鸚": "鹦",
-        "鰓": "鳃",
-        "紅": "红",
-        "藍": "蓝",
-        "黃": "黄",
-        "銀": "银",
-        "東": "东",
-        "雲": "云",
-        "紋": "纹",
-        "龍": "龙",
-        "鱷": "鳄",
-        "帶": "带",
-        "麗": "丽",
-        "點": "点",
-        "線": "线",
-        "鱗": "鳞",
-        "雙": "双",
-        "條": "条",
-        "頭": "头",
-        "體": "体",
-        "烏": "乌",
-        "鰣": "鲥",
-        "馬": "马",
-        "羅": "罗",
-        "燈": "灯",
-        "燭": "烛",
-        "櫻": "樱",
-        "單": "单",
-        "圖": "图",
-        "寶": "宝",
-        "寫": "写",
-        "淺": "浅",
-        "蓋": "盖",
-        "軟": "软",
-        "鈍": "钝",
-        "錦": "锦",
-        "鑷": "镊",
-        "鑽": "钻",
-        "間": "间",
-        "陰": "阴",
-        "陽": "阳",
-        "電": "电",
-        "額": "额",
-        "齒": "齿",
-        "藥": "药",
-        "車": "车",
-        "豬": "猪",
-        "費": "费",
-        "獅": "狮",
-        "橫": "横",
-        "擬": "拟",
-        "繩": "绳",
-        "鉤": "钩",
-        "閃": "闪",
-        "圓": "圆",
-        "吳": "吴",
-        "紀": "纪",
-        "釘": "钉",
-        "煥": "焕",
-        "發": "发",
-    }
-)
+# Shared Traditional -> Simplified table imported from `maapetit.agent.zh_text` as `_TRAD_TO_SIMP`.
 
 # Deterministic Chinese OCR / BWIKI / GameNavi former-name / zh-TW regional aliases
 # mapped to the canonical simplified Chinese ledger keys.

@@ -24,6 +24,7 @@ from maapetit.agent.network_recovery import (
 from maapetit.agent.registration import agent_action
 from maapetit.agent.task_control import task_time
 from maapetit.agent.telemetry import record_task_metrics
+from maapetit.agent.zh_text import normalize_zh_ocr
 
 ITEM_ORDER = ("meat", "egg", "milk")
 ITEM_CN_NAME = {
@@ -95,7 +96,7 @@ _STOCK_NUM_RE = re.compile(r"[x×*]?\d+")
 
 
 def _clean_ocr_label(text: str) -> str:
-    return _LABEL_STRIP_RE.sub("", str(text or "")).casefold()
+    return _LABEL_STRIP_RE.sub("", normalize_zh_ocr(str(text or ""))).casefold()
 
 
 @dataclass(frozen=True)
@@ -765,12 +766,15 @@ class ShopBulkBuyVision:
                 return (False, "modal_ocr_empty")
 
             for hit in hits:
-                lowered = str(hit.text).casefold()
+                lowered = normalize_zh_ocr(str(hit.text)).casefold()
                 if any(kw in lowered for kw in MODAL_FORBIDDEN_KEYWORDS):
                     return (False, "forbidden_modal_keyword")
 
             header_hits = [h for h in hits if h.center[1] <= y0 + 0.06 * mh]
-            if not any(any(t in str(h.text).casefold() for t in MODAL_HEADER_TITLES) for h in header_hits):
+            if not any(
+                any(t in normalize_zh_ocr(str(h.text)).casefold() for t in MODAL_HEADER_TITLES)
+                for h in header_hits
+            ):
                 return (False, "modal_header_mismatch")
 
             title_hits = [

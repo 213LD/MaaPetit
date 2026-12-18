@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Sequence
 
 from maapetit.agent.img_types import Frame
+from maapetit.agent.zh_text import normalize_zh_ocr
 from .catalog import PHONE_APPS
 from .runtime import FULL_ROI, OCRHit, Runtime
 
@@ -56,23 +57,25 @@ class GameUI:
 
     def is_phone_open(self, frame: Frame | None = None) -> bool:
         hits = self.runtime.ocr(frame=frame)
+        norm_texts = [normalize_zh_ocr(hit.text) for hit in hits]
         matched_apps = set()
         for app_id, labels in PHONE_APPS.items():
-            for hit in hits:
-                if any(label in hit.text for label in labels):
+            for text in norm_texts:
+                if any(label in text for label in labels):
                     matched_apps.add(app_id)
                     break
         # Phone desktop shows multiple App labels simultaneously.
         return len(matched_apps) >= 3
 
     def _dismiss_exit_dialog(self, hits: Sequence[OCRHit]) -> bool:
-        joined = "".join(hit.text for hit in hits)
+        norm_hits = [(normalize_zh_ocr(hit.text), hit) for hit in hits]
+        joined = "".join(text for text, _ in norm_hits)
         if any(kw in joined for kw in ("重新连接", "网络异常", "网络波动", "请重新登录")):
             return False
-        if any(any(kw in hit.text for kw in EXIT_DIALOG_KEYWORDS) for hit in hits):
+        if any(any(kw in text for kw in EXIT_DIALOG_KEYWORDS) for text, _ in norm_hits):
             for kw in CANCEL_KEYWORDS:
-                for hit in hits:
-                    if kw in hit.text:
+                for text, hit in norm_hits:
+                    if kw in text:
                         self.runtime.click_box(hit.box, post_delay=0.5)
                         return True
             self.runtime.press_key("menu", post_delay=0.5)
@@ -93,12 +96,13 @@ class GameUI:
             if self._dismiss_exit_dialog(hits):
                 dismissed += 1
                 continue
+            norm_hits = [(normalize_zh_ocr(hit.text), hit) for hit in hits]
             clicked = False
             for kw in keywords:
-                for hit in hits:
-                    if kw in hit.text:
+                for text, hit in norm_hits:
+                    if kw in text:
                         # Avoid clicking makeup sign-in or destructive buttons.
-                        if any(danger in hit.text for danger in ("补签", "购买", "充值", "支付", "续费", "退出")):
+                        if any(danger in text for danger in ("补签", "购买", "充值", "支付", "续费", "退出")):
                             continue
                         if kw in (
                             "点击任意处领取奖励",
@@ -225,12 +229,14 @@ class GameUI:
                 break
             frame = self.runtime.capture()
             hits = self.runtime.ocr(roi=roi, frame=frame)
+            norm_hits = [(normalize_zh_ocr(hit.text), hit) for hit in hits]
             target: OCRHit | None = None
             for kw in keywords:
-                for hit in hits:
-                    if kw not in hit.text:
+                norm_kw = normalize_zh_ocr(kw)
+                for text, hit in norm_hits:
+                    if norm_kw not in text:
                         continue
-                    if any(bad in hit.text for bad in forbid_keywords):
+                    if any(normalize_zh_ocr(bad) in text for bad in forbid_keywords):
                         continue
                     target = hit
                     break

@@ -45,6 +45,7 @@ from maapetit.agent.navigation.models import GameWindowClosed
 from maapetit.agent.scheduling import PeriodicSchedule
 from maapetit.agent.task_control import TaskStopped, active_session
 from maapetit.agent.vision import anisotropic_scale
+from maapetit.agent.zh_text import normalize_zh_ocr
 
 if TYPE_CHECKING:
     from maapetit.agent.claim_assist import CollectionAssistVision
@@ -104,11 +105,11 @@ _CHOICE_NORM_RE = re.compile(r"[\s·•:：，,。.!！?？~～…]+")
 
 
 def _normalize_pickup_text(text: str) -> str:
-    return _PICKUP_SEP_RE.sub("", text or "")
+    return _PICKUP_SEP_RE.sub("", normalize_zh_ocr(text or ""))
 
 
 def _normalize_choice_text(text: str) -> str:
-    return _CHOICE_NORM_RE.sub("", text or "")
+    return _CHOICE_NORM_RE.sub("", normalize_zh_ocr(text or ""))
 
 
 def parse_pickup_keywords(raw: str | Iterable[str] | None) -> tuple[str, ...]:

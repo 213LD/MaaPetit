@@ -111,6 +111,7 @@ from maapetit.agent.ui_overlays import (
     recover_unknown_fishing_overlay,
 )
 from maapetit.agent.vision import anisotropic_scale
+from maapetit.agent.zh_text import to_simplified
 from maapetit.paths import app_root
 
 if TYPE_CHECKING:
@@ -268,7 +269,7 @@ class CatchOcrResult:
 def is_radiant_catch_text(texts: Iterable[str]) -> bool:
     """Return True when catch OCR lines indicate a radiant (`焕彩`) individual."""
     lines = list(texts)
-    joined = "".join("".join(lines).split()).replace("煥", "焕").replace("發", "发")
+    joined = to_simplified("".join("".join(lines).split()))
     if any(kw in joined for kw in _RADIANT_KEYWORDS):
         return True
     if _ENGLISH_RADIANT_CATCH_RE.search(normalize_english_ocr_text(" ".join(lines))):
@@ -316,22 +317,24 @@ def _match_known_fish_in_text(text: str, *, prefer_rightmost: bool = True) -> st
     if normalized in ALL_KNOWN_FISH_NAMES:
         return normalized
     best: tuple[int, int, str] | None = None
-    for candidate in ALL_KNOWN_FISH_NAMES:
-        pos = text.rfind(candidate) if prefer_rightmost else text.find(candidate)
-        if pos < 0:
-            continue
-        end_pos = pos + len(candidate)
-        score = (end_pos, len(candidate), candidate) if prefer_rightmost else (len(candidate), -pos, candidate)
-        if best is None or score > best:
-            best = score
-    for alias, target in _SAFE_LONG_CHINESE_ALIASES.items():
-        pos = text.rfind(alias) if prefer_rightmost else text.find(alias)
-        if pos < 0:
-            continue
-        end_pos = pos + len(alias)
-        score = (end_pos, len(alias), target) if prefer_rightmost else (len(alias), -pos, target)
-        if best is None or score > best:
-            best = score
+    search_texts = (text,) if text.isascii() else (text, to_simplified(text))
+    for haystack in search_texts:
+        for candidate in ALL_KNOWN_FISH_NAMES:
+            pos = haystack.rfind(candidate) if prefer_rightmost else haystack.find(candidate)
+            if pos < 0:
+                continue
+            end_pos = pos + len(candidate)
+            score = (end_pos, len(candidate), candidate) if prefer_rightmost else (len(candidate), -pos, candidate)
+            if best is None or score > best:
+                best = score
+        for alias, target in _SAFE_LONG_CHINESE_ALIASES.items():
+            pos = haystack.rfind(alias) if prefer_rightmost else haystack.find(alias)
+            if pos < 0:
+                continue
+            end_pos = pos + len(alias)
+            score = (end_pos, len(alias), target) if prefer_rightmost else (len(alias), -pos, target)
+            if best is None or score > best:
+                best = score
     return best[2] if best is not None else None
 
 
@@ -355,7 +358,7 @@ def extract_catch_info(
         if english_match:
             return CatchOcrResult(ENGLISH_FISH_ALIASES[english_match["name"]], is_radiant)
 
-        compact_joined = "".join(joined.split()).replace("煥", "焕").replace("發", "发")
+        compact_joined = to_simplified("".join(joined.split()))
         has_radiant_suffix = _RADIANT_SUFFIX_RE.search(compact_joined) is not None
         core = _RADIANT_SUFFIX_RE.sub("", compact_joined)
 
@@ -411,7 +414,7 @@ def extract_catch_info(
 
         # 4. Short prefix-stripped fallback for complete bare catch sentences without "的/是".
         for raw in lines:
-            compact_raw = "".join(raw.split()).replace("煥", "焕").replace("發", "发")
+            compact_raw = to_simplified("".join(raw.split()))
             if _LEADING_PREFIX_RE.search(compact_raw) is None:
                 continue
             line_has_radiant_suffix = _RADIANT_SUFFIX_RE.search(compact_raw) is not None
@@ -435,7 +438,7 @@ def extract_catch_info(
     # 1. Exact catalog & alias match across all toast lines (Chinese, zh-TW, English, OCR/wiki aliases).
     cleaned_lines: list[tuple[str, str]] = []
     for raw in lines:
-        cleaned = _RADIANT_SUFFIX_RE.sub("", raw)
+        cleaned = _RADIANT_SUFFIX_RE.sub("", to_simplified(raw))
         cleaned = _LEADING_PREFIX_RE.sub("", cleaned)
         cleaned = _TRAILING_QTY_RE.sub("", cleaned)
         cleaned = _ENGLISH_RADIANT_LABEL_RE.sub("", cleaned)

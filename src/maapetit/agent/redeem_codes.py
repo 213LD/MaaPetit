@@ -17,6 +17,7 @@ from maapetit.agent.account_state import account_state_lock, load_account_state,
 from maapetit.agent.daily.clock import SERVER_TIMEZONE, server_now
 from maapetit.agent.file_io import read_json, write_json
 from maapetit.agent.fishing_stats import normalize_account_key
+from maapetit.agent.zh_text import normalize_zh_ocr
 from maapetit.paths import app_root
 
 REDEEM_CODES_API_URL = "https://petiti-planet.holyfox.net/api/codes"
@@ -113,7 +114,7 @@ def parse_redeem_codes(raw: str) -> list[str]:
 
 def classify_redeem_message(msg_text: str) -> RedeemOutcome:
     """Classify an in-game redeem result toast/modal into redeemed, invalid, or transient."""
-    text = str(msg_text or "").strip()
+    text = normalize_zh_ocr(str(msg_text or "").strip())
     if not text:
         return "transient"
     # Explicit transient / maintenance / pre-open notices must never blacklist a code.

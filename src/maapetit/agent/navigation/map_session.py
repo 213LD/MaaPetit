@@ -22,6 +22,7 @@ from maapetit.agent.game_view import (
 from maapetit.agent.vision import anisotropic_scale
 from maapetit.agent.img_types import Frame
 from maapetit.agent.task_control import TaskStopped
+from maapetit.agent.zh_text import normalize_zh_ocr
 
 from .models import GameWindowClosed
 
@@ -425,7 +426,8 @@ def read_selected_slot_name(runtime: Any, frame: Frame, fallback: str) -> str:
     hits = runtime.ocr(roi=MAP_SELECTED_NAME_ROI, frame=frame)
     for hit in hits:
         txt = "".join(str(getattr(hit, "text", "")).split())
-        if txt and not any(k in txt for k in _SLOT_NAME_SKIP_KEYWORDS):
+        norm_txt = normalize_zh_ocr(txt)
+        if txt and not any(k in norm_txt for k in _SLOT_NAME_SKIP_KEYWORDS):
             return txt
     return fallback
 

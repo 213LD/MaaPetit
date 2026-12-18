@@ -13,6 +13,7 @@ from collections.abc import Sequence
 import re
 from typing import Any
 
+from maapetit.agent.zh_text import normalize_zh_ocr, normalize_zh_recipe_name
 from .catalog import (
     CROP_MARKET_CROPS,
     CROP_MARKET_DAILY_LIMIT,
@@ -33,7 +34,7 @@ _PERCENT_RE = re.compile(r"([+-]?\d{2,3})\s*%")
 
 def _extract_ratio_near_crop(hits: Sequence[OCRHit], crop_name: str) -> int | None:
     """Find percentage price ratio (e.g., '180%' or '+60%' -> 160%) near a crop label."""
-    crop_hit = next((h for h in hits if crop_name in h.text), None)
+    crop_hit = next((h for h in hits if crop_name in normalize_zh_recipe_name(h.text)), None)
     if crop_hit is None:
         return None
     # First check inline percentage inside the same OCR line.
@@ -106,11 +107,12 @@ def run_star_express(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
 
         frame = runtime.capture()
         hits = runtime.ocr(frame=frame)
-        if any("今日接单次数已达上限" in h.text or "已全部送达" in h.text for h in hits):
+        norm_texts = [normalize_zh_ocr(h.text) for h in hits]
+        if any("今日接单次数已达上限" in t or "已全部送达" in t for t in norm_texts):
             return ModuleResult("星订单接单", "done", "今日星订单已达接单上限或全部送达")
 
         for npc in STAR_EXPRESS_NPCS:
-            if any(npc in h.text for h in hits):
+            if any(npc in t for t in norm_texts):
                 detected_npcs.append(npc)
 
         # Accept deliverable / available orders up to configured cap.
@@ -170,7 +172,11 @@ def run_crop_market(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     try:
         frame = runtime.capture()
         hits = runtime.ocr(frame=frame)
-        if any("已达到今日售卖上限" in h.text or "收购次数已达上限" in h.text for h in hits):
+        if any(
+            "已达到今日售卖上限" in normalize_zh_ocr(h.text)
+            or "收购次数已达上限" in normalize_zh_ocr(h.text)
+            for h in hits
+        ):
             return ModuleResult("格连菜市查价/出货", "done", "今日格连菜市收购次数已达上限")
 
         for crop_name in CROP_MARKET_CROPS:
@@ -179,8 +185,13 @@ def run_crop_market(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
                 continue
             observed_prices.append(f"{crop_name}:{ratio}%")
             if min_ratio > 0 and ratio >= min_ratio and not runtime.stopped:
-                crop_hit = runtime.click_text((crop_name,), post_delay=0.6)
-                if crop_hit is None:
+                crop_hit = next(
+                    (h for h in hits if crop_name in normalize_zh_recipe_name(h.text)),
+                    None,
+                )
+                if crop_hit is not None:
+                    runtime.click_box(crop_hit.box, post_delay=0.6)
+                elif runtime.click_text((crop_name,), post_delay=0.6) is None:
                     continue
                 if runtime.click_text(("全部出售", "一键出售", "出售", "卖出"), post_delay=0.7) is not None:
                     runtime.click_text(("确认", "确定"), post_delay=0.6)
@@ -402,8 +413,9 @@ def run_npc_daily_social(runtime: Runtime, config: dict[str, Any]) -> ModuleResu
 
     frame = runtime.capture()
     hits = runtime.ocr(frame=frame)
-    current_npc = next((name for name in NPC_GIFT_PREFERENCES if any(name in h.text for h in hits)), None)
-    chat_available = any(any(kw in h.text for kw in ("聊一聊", "闲聊", "交谈", "送礼", "赠礼")) for h in hits)
+    norm_texts = [normalize_zh_ocr(h.text) for h in hits]
+    current_npc = next((name for name in NPC_GIFT_PREFERENCES if any(name in t for t in norm_texts)), None)
+    chat_available = any(any(kw in t for kw in ("聊一聊", "闲聊", "交谈", "送礼", "赠礼")) for t in norm_texts)
 
     if not chat_available and current_npc is None:
         return ModuleResult(
@@ -425,7 +437,7 @@ def run_npc_daily_social(runtime: Runtime, config: dict[str, Any]) -> ModuleResu
                     liked = prefs.get("like", ())
                     disliked = prefs.get("dislike", ())
                     chosen = runtime.click_text(liked, post_delay=0.6) if liked else None
-                    if chosen is not None and not any(bad in chosen.text for bad in disliked):
+                    if chosen is not None and not any(bad in normalize_zh_ocr(chosen.text) for bad in disliked):
                         if runtime.click_text(("赠送", "送出", "确认", "确定"), post_delay=0.8) is not None:
                             actions += 1
                             runtime.ui.dismiss_popups(max_attempts=3)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from maapetit.agent.zh_text import normalize_zh_ocr
 from .catalog import (
     ACTIVITY_DAILY_TABS,
     ModuleResult,
@@ -27,7 +28,7 @@ def run_vip_card(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     if reward_status == "blocked":
         return ModuleResult("种星月卡", "not_found", "未确认月卡/季卡奖励弹窗关闭，已停止点击")
     vip_visible = any(
-        any(kw in hit.text for kw in ("种星月卡", "月卡", "露芽", "每日福利"))
+        any(kw in normalize_zh_ocr(hit.text) for kw in ("种星月卡", "月卡", "露芽", "每日福利"))
         for hit in hits
     )
     if vip_visible:
@@ -66,7 +67,14 @@ def run_activity_center(runtime: Runtime, config: dict[str, Any]) -> ModuleResul
             for tab_name in ACTIVITY_DAILY_TABS:
                 if tab_name in visited_tabs or runtime.stopped:
                     continue
-                match = next((h for h in tab_hits if tab_name[:4] in h.text or h.text in tab_name), None)
+                match = next(
+                    (
+                        h
+                        for h in tab_hits
+                        if tab_name[:4] in normalize_zh_ocr(h.text) or normalize_zh_ocr(h.text) in tab_name
+                    ),
+                    None,
+                )
                 if match is None:
                     continue
                 visited_tabs.append(tab_name)

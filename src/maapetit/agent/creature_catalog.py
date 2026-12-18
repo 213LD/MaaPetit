@@ -27,6 +27,7 @@ from maapetit.agent.fish_rarity import (
     resolve_fish_rarity,
     resolve_truncated_fish_name,
 )
+from maapetit.agent.zh_text import to_simplified
 from maapetit.paths import app_root
 
 CreatureKind = Literal["fish", "shore", "insect"]
@@ -389,8 +390,11 @@ ENGLISH_SHORE_INSECT_ALIASES: dict[str, str] = {
     "zebra mantis shrimp": "斑马螳螂虾",
 }
 
-# Common simplified/OCR variants for shore/insect names (e.g. 酢浆灰蝶 vs 酢漿灰蝶).
+# Common simplified/OCR variants for shore/insect names (e.g. 酢浆灰蝶 vs 酢漿灰蝶),
+# plus simplified forms of every Traditional regional alias so pre-simplified dialogue
+# OCR lines (e.g. `海倫娜閃蝶` -> `海伦娜闪蝶`) still resolve cleanly.
 CHINESE_SHORE_INSECT_ALIASES: dict[str, str] = {
+    **{to_simplified(k): v for k, v in TRAD_SHORE_INSECT_ALIASES.items()},
     **TRAD_SHORE_INSECT_ALIASES,
     "酢浆灰蝶": "酢漿灰蝶",
 }
@@ -483,6 +487,13 @@ def normalize_creature_lookup_name(name: str | None) -> str:
     alias_hit = CHINESE_SHORE_INSECT_ALIASES.get(raw)
     if alias_hit and alias_hit in _CATALOG:
         return alias_hit
+    simplified = to_simplified(raw)
+    if simplified != raw:
+        if simplified in _CATALOG:
+            return simplified
+        simp_alias = CHINESE_SHORE_INSECT_ALIASES.get(simplified)
+        if simp_alias and simp_alias in _CATALOG:
+            return simp_alias
     english_key = normalize_english_ocr_text(raw)
     if english_key:
         en_hit = ALL_ENGLISH_CREATURE_ALIASES.get(english_key)
@@ -491,7 +502,7 @@ def normalize_creature_lookup_name(name: str | None) -> str:
     fish_norm = normalize_fish_lookup_name(raw)
     if fish_norm in _CATALOG:
         return fish_norm
-    return raw
+    return simplified if simplified in _CATALOG else raw
 
 
 def lookup_creature(
@@ -619,30 +630,32 @@ def match_known_creature_in_text(
         return direct
 
     best: tuple[int, int, CreatureEntry] | None = None
-    for name, entry in _CATALOG.items():
-        if allowed_kinds is not None and entry.kind not in allowed_kinds:
-            continue
-        pos = text.rfind(name) if prefer_rightmost else text.find(name)
-        if pos < 0:
-            continue
-        end_pos = pos + len(name)
-        score = (end_pos, len(name)) if prefer_rightmost else (len(name), -pos)
-        if best is None or score > (best[0], best[1]):
-            best = (score[0], score[1], entry)
+    search_texts = (text,) if text.isascii() else (text, to_simplified(text))
+    for haystack in search_texts:
+        for name, entry in _CATALOG.items():
+            if allowed_kinds is not None and entry.kind not in allowed_kinds:
+                continue
+            pos = haystack.rfind(name) if prefer_rightmost else haystack.find(name)
+            if pos < 0:
+                continue
+            end_pos = pos + len(name)
+            score = (end_pos, len(name)) if prefer_rightmost else (len(name), -pos)
+            if best is None or score > (best[0], best[1]):
+                best = (score[0], score[1], entry)
 
-    for alias, target in _SAFE_LONG_CHINESE_CREATURE_ALIASES.items():
-        entry = _CATALOG.get(target)
-        if entry is None:
-            continue
-        if allowed_kinds is not None and entry.kind not in allowed_kinds:
-            continue
-        pos = text.rfind(alias) if prefer_rightmost else text.find(alias)
-        if pos < 0:
-            continue
-        end_pos = pos + len(alias)
-        score = (end_pos, len(alias)) if prefer_rightmost else (len(alias), -pos)
-        if best is None or score > (best[0], best[1]):
-            best = (score[0], score[1], entry)
+        for alias, target in _SAFE_LONG_CHINESE_CREATURE_ALIASES.items():
+            entry = _CATALOG.get(target)
+            if entry is None:
+                continue
+            if allowed_kinds is not None and entry.kind not in allowed_kinds:
+                continue
+            pos = haystack.rfind(alias) if prefer_rightmost else haystack.find(alias)
+            if pos < 0:
+                continue
+            end_pos = pos + len(alias)
+            score = (end_pos, len(alias)) if prefer_rightmost else (len(alias), -pos)
+            if best is None or score > (best[0], best[1]):
+                best = (score[0], score[1], entry)
 
     return best[2] if best is not None else None
 

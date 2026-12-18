@@ -22,6 +22,7 @@ from maapetit.agent.game_view import horizontal_scale_of, hud_roi, panel_roi
 from maapetit.agent.img_types import Frame
 from maapetit.agent.daily.runtime import RESOURCE
 from maapetit.agent.vision import anisotropic_scale, prepared_template
+from maapetit.agent.zh_text import normalize_zh_ocr
 
 from .models import EatMetrics, FoodBagBackoff
 
@@ -162,8 +163,8 @@ def _min_zero_pixels(scale: float) -> int:
 def _matches_any_keyword(text: str, keywords: Iterable[str]) -> bool:
     if not text:
         return False
-    lowered = text.casefold()
-    return any(kw.casefold() in lowered for kw in keywords)
+    lowered = normalize_zh_ocr(text).casefold()
+    return any(normalize_zh_ocr(kw).casefold() in lowered for kw in keywords)
 
 
 def _matches_ocr_lines(texts: Iterable[str], keywords: Iterable[str]) -> bool:

@@ -764,7 +764,7 @@ export default {
     closeMultiTabConfirmMessage: '確定要關閉 {{count}} 個配置嗎？',
   },
 
-  // 視窗控制按钮
+  // 視窗控制按鈕
   windowControls: {
     minimize: '最小化',
     maximize: '最大化',
@@ -1116,7 +1116,7 @@ export default {
     checkboxMaximumExceeded:
       '{{scope}}的選項「{{option}}」最多只能選擇 {{max}} 項，目前選擇了 {{count}} 項',
     inputValidationFailed: '{{scope}}的選項「{{option}}」設定無效：{{reason}}',
-    // 自動連接相关
+    // 自動連接相關
     autoConnect: {
       searching: '搜尋裝置...',
       searchingWindow: '搜尋視窗...',
@@ -1152,7 +1152,7 @@ export default {
     noCompatibleTasks: '沒有相容於目前控制器和資源的任務',
   },
 
-  // 任務项
+  // 任務項目
   taskItem: {
     crownCompleted: "已完成",
     crownClaimable: "待領獎",
@@ -1188,8 +1188,8 @@ export default {
     cannotEditRunningTask: '已執行或正在執行的任務無法編輯選項',
     // 描述內容載入
     loadingDescription: '載入描述中...',
-    loadedFromFile: '內容来自本機檔案',
-    loadedFromUrl: '內容来自網路',
+    loadedFromFile: '內容來自本機檔案',
+    loadedFromUrl: '內容來自網路',
     loadDescriptionFailed: '載入失敗',
     // 任務執行狀態
     status: {
@@ -1291,8 +1291,8 @@ export default {
     flickResetEmpty: '目前模式沒有校準紀錄。',
     flickResetFailed: '重設失敗，請確認任務已停止且資料目錄可寫入。',
     loadingDescription: '載入描述中...',
-    loadedFromFile: '內容来自本機檔案',
-    loadedFromUrl: '內容来自網路',
+    loadedFromFile: '內容來自本機檔案',
+    loadedFromUrl: '內容來自網路',
     loadDescriptionFailed: '載入失敗',
     searchPlaceholder: '搜尋選項...',
     noMatchingOptions: '無匹配選項',
@@ -1831,7 +1831,7 @@ export default {
     recoveryFailed: '設定檔已損壞且沒有可用的備份，已重設為預設設定',
   },
 
-  // 欢迎彈窗
+  // 歡迎彈窗
   welcome: {
     fromSettingsHint: "來自設定 · 關於「檢視歡迎資訊」",
     dismiss: '我知道了',
@@ -1904,11 +1904,11 @@ export default {
     channel: '更新頻道',
     channelStable: '正式版',
     channelBeta: '公測版',
-    cdk: 'Mirror酱 CDK',
+    cdk: 'Mirror醬 CDK',
     cdkPlaceholder: '輸入您的 CDK（可選）',
-    serviceName: 'Mirror酱',
+    serviceName: 'Mirror醬',
     cdkHintAfterLink:
-      ' 是獨立的第三方更新加速服務。CDK 僅用於從 Mirror酱 CDN 下載「{{projectName}}」的更新包，不影響軟體功能，也不是「{{projectName}}」的收費項目；未填寫 CDK 時會自動回退到 GitHub 免費線路。CDK 需在 Mirror酱訂閱取得，部分訂閱收益會回饋專案開發者。',
+      ' 是獨立的第三方更新加速服務。CDK 僅用於從 Mirror醬 CDN 下載「{{projectName}}」的更新包，不影響軟體功能，也不是「{{projectName}}」的收費項目；未填寫 CDK 時會自動回退到 GitHub 免費線路。CDK 需在 Mirror醬訂閱取得，部分訂閱收益會回饋專案開發者。',
     getCdk: '沒有CDK？立即訂閱',
     cdkHint: '請檢查您的 CDK 是否正確或已過期',
     slowDownloadHint: '其他管道',
@@ -1986,7 +1986,7 @@ export default {
     retry: '重試',
     preparingDownload: '準備下載...',
     downloadFromGitHub: '透過 海外渠道（GitHub）下載',
-    downloadFromMirrorChyan: '透過 Mirror酱 CDN 下載',
+    downloadFromMirrorChyan: '透過 Mirror醬 CDN 下載',
     // 更新安裝
     installing: '正在安裝更新...',
     installComplete: '安裝完成',
@@ -2023,7 +2023,7 @@ export default {
     updateCompleteMessage: '已成功更新到最新版本',
     previousVersion: '更新前版本',
     gotIt: '知道了',
-    // MirrorChyan API 錯誤码
+    // MirrorChyan API 錯誤碼
     errors: {
       1001: '參數不正確，請檢查設定',
       7001: 'CDK 已過期，請續費或更換 CDK',
@@ -2185,18 +2185,18 @@ export default {
     retry: '重試',
   },
 
-  // VC++ 執行库
+  // VC++ 執行庫
   vcredist: {
     missingBadge: "缺少執行階段元件",
     downloadingFile: "正在下載 {{filename}}",
     downloadBlockedHint: "若下載受阻，可點擊下方按鈕手動重試或前往微軟官方頁面取得。",
     title: '缺少執行庫或版本過舊',
     description: 'MaaFramework 需要最新版本的 Microsoft Visual C++ 執行庫才能正常工作。',
-    downloading: '正在下載執行库...',
+    downloading: '正在下載執行庫...',
     downloadFailed: '下載失敗',
     waitingInstall: '正在等待安裝完成，請在彈出的安裝程式中完成安裝...',
     retrying: '正在重新載入...',
-    success: '執行库安裝成功！',
+    success: '執行庫安裝成功！',
     stillFailed: '安裝完成，但載入仍然失敗。請重啟電腦後再試。',
     restartHint: '如果問題仍然存在，請重啟電腦後再試。',
     manualDownload: '手動下載',
@@ -2242,7 +2242,7 @@ export default {
     patchOverlayToast:
       '偵測到目錄殘留增量包檔案（changes.json），建議使用軟體內自動更新或覆蓋完整包，避免檔案錯亂。',
     downloadFull: '前往下載完整包',
-    hint: '小提示：建議解壓到一個專門的資料夾，比如「D:\\MaaXXX」，别放桌面或者下載資料夾，那樣更方便管理。',
+    hint: '小提示：建議解壓到一個專門的資料夾，比如「D:\\MaaXXX」，別放桌面或者下載資料夾，那樣更方便管理。',
     exit: '退出程式',
   },
   // 代理設定
@@ -2251,7 +2251,7 @@ export default {
     url: '代理位址',
     urlPlaceholder: '例如：http://127.0.0.1:7890',
     urlHint: '支援 HTTP/SOCKS5，留空時自動跟隨系統代理或直連',
-    urlHintDisabled: '已填寫 Mirror酱 CDK，代理功能已停用',
+    urlHintDisabled: '已填寫 Mirror醬 CDK，代理功能已停用',
     invalid: '代理位址格式不正確',
     examples: '示例格式',
   },
