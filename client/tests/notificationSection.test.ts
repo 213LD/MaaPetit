@@ -6,6 +6,7 @@ import { inspectChannel } from '@/notifications/channel';
 import { reportMarkdownPreview, reportPreview, catchPreviewLanguage } from '@/notifications/reportPreview';
 import { NotificationSection } from '@/components/settings/NotificationSection';
 import { NotificationHistory } from '@/components/settings/notification/DeliveryReceipt';
+import { QqMarkdownPreview } from '@/components/settings/notification/QqMarkdownPreview';
 import { defaultExternalNotificationSettings } from '@/types/config';
 
 const settings = vi.hoisted(() => ({
@@ -123,23 +124,42 @@ it('keeps fishing statistics enabled in both detail modes', () => {
   expect(compactToggle).toContain('aria-checked="true"');
   expect(compactToggle).not.toContain('disabled=""');
   expect(activeDetailLabel(compact)).toBe('notificationReport.detailCompact');
-  expect(compact).toContain('失败任务 #2');
-  expect(compact).toContain('抛竿 52 次 · 渔获 48 条');
+  expect(compact).toContain('✗ 失败：#2 领取飞件箱');
+  expect(compact).toContain('✓ 成功 1/2：#1');
+  expect(compact).toContain('渔获 48 · 96 条/时 · 进食 2 次');
+  expect(compact).toContain('炫彩 1 · 金品质 3 · 紫品质 7');
+  expect(compact).toContain('MaaPetit 敬上');
   expect(compact).not.toContain('虹鳟');
   expect(compact).not.toContain('<select');
   expect(compact).not.toContain('type="checkbox"');
 
   settings.detailLevel = 'detailed';
   const detailed = renderToStaticMarkup(createElement(NotificationSection));
-  expect(detailed).toContain('12-16 · 定时 · 任务失败');
-  expect(detailed).toContain('已确认成功 1 项 · 失败 1 项');
-  expect(detailed).toContain('紫品质  虹鳟 ×7');
+  expect(detailed).toContain('【任务失败】定时 · 12-16');
+  expect(detailed).toContain('✗ 失败 1 项：#2 领取飞件箱');
+  expect(detailed).toContain('✓ 成功 1 项：#1');
+  expect(detailed).toContain('效率 96 条/时');
+  expect(detailed).toContain('进食 2 次');
+  expect(detailed).toContain('炫彩 1｜金鳟 ×1');
+  expect(detailed).toContain('紫品质 7｜虹鳟 ×7');
+  expect(detailed).toContain('MaaPetit 敬上');
+  expect(detailed).not.toContain('未记录');
+  expect(detailed).not.toContain('未识别渔获 0');
   expect(detailed).toContain('aggregator.priceSubscriptions.title');
   const detailedToggle = fishingToggle(detailed);
   expect(detailedToggle).toBeDefined();
   expect(detailedToggle).toContain('aria-checked="true"');
   expect(detailedToggle).not.toContain('disabled=""');
   expect(activeDetailLabel(detailed)).toBe('notificationReport.detailDetailed');
+});
+
+it('labels each preview outside its message border without changing the message body', () => {
+  const html = renderToStaticMarkup(createElement(NotificationSection));
+  const cards = Array.from(html.matchAll(/<figcaption[^>]*>(.*?)<\/figcaption><div class="[^"]*\bborder\b[^"]*"><pre[^>]*>(.*?)<\/pre>/gs));
+  expect(cards.map(card => card[1])).toEqual(['notificationReport.intervalPreview', 'notificationReport.endPreview']);
+  expect(cards[0][2]).toContain('星空街市绕桥钓鱼进度');
+  expect(cards[1][2]).toContain('任务失败');
+  for (const card of cards) expect(card[2]).not.toContain('notificationReport.');
 });
 
 it('marks the chosen QQ format and shows its experimental preview', () => {
@@ -227,11 +247,11 @@ it('does not infer missing credentials or expose desktop-only links on the web',
 });
 
 it('matches the host language fallback and omits disabled statistics', () => {
-  expect(reportPreview('ja-JP', 'detailed', false)).toEqual({
-    title: '12-16 · Scheduled · Failed',
-    content: '09:00 to 09:35 (about 35 min)\nConfirmed succeeded 1 · Failed 1\nSucceeded jobs #1\nFailed jobs #2\nCheck the local run history\nMaaPetit',
+  expect(reportPreview('ja-JP', 'detailed', false)).toMatchObject({
+    title: 'Failed · Scheduled · 12-16',
+    content: '09:00–09:35 · about 35 min\n──────────\n✗ Failed 1: #2 Claim Mailbox\n✓ Succeeded 1: #1\nCheck the local run history\n\nRegards, MaaPetit',
   });
-  expect(reportPreview('system', 'compact', false).content).toBe('09:00 至 09:35（约 35 分钟）\n成功 1/2\n失败任务 #2\nMaaPetit敬上');
+  expect(reportPreview('system', 'compact', false).content).toBe('09:00–09:35 · 约 35 分钟\n✗ 失败：#2 领取飞件箱\n✓ 成功 1/2：#1\n\nMaaPetit 敬上');
 });
 
 const hook = { type: 'customWebhook' as const, url: 'https://example.org/private', headers: '', body: '{"text":"{title} {content} {time}"}' };
@@ -275,13 +295,39 @@ it.each(['system', 'zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR'])(
   },
 );
 
-it('formats QQ Markdown previews with escaped titles and bodies', () => {
-  expect(reportMarkdownPreview({ title: '[Report] *today*', content: 'Job #1\nMaaPetit' }))
-    .toBe('**\\[Report\\] \\*today\\***\n\nJob \\#1\nMaaPetit');
-  for (const event of ['progress', 'failure'] as const) {
-    const example = reportPreview('zh-CN', 'detailed', true, event);
-    expect(reportMarkdownPreview(example)).toMatch(/\nMaaPetit敬上$/);
+it.each(['compact', 'detailed'] as const)('keeps named failures in %s reports without leaking QQ markup', detail => {
+  for (const include of [true, false]) {
+    const failure = reportPreview('zh-CN', detail, include);
+    const md = reportMarkdownPreview(failure);
+    expect(md).toContain('❌');
+    expect(md).toContain('：#2 领取飞件箱');
+    expect(failure.content).toContain('：#2 领取飞件箱');
+    expect(failure.content).not.toMatch(/❌|🎣|###|\*\*/);
+    expect(md.includes('进食 2 次')).toBe(include);
+    expect(failure.content.includes('进食 2 次')).toBe(include);
   }
+});
+
+it('formats QQ Markdown previews with host layouts and line-start escaping', () => {
+  expect(reportMarkdownPreview({ title: '[Report] *today*', content: '# Heading\nJob #1\nMaaPetit 敬上' }))
+    .toBe('**\\[Report\\] \\*today\\***\n\n\\# Heading\nJob #1\nMaaPetit 敬上');
+  for (const event of ['progress', 'failure'] as const) {
+    const detailed = reportPreview('zh-CN', 'detailed', true, event);
+    const md = reportMarkdownPreview(detailed);
+    expect(md).toMatch(/^### /);
+    expect(md).not.toContain('\\#');
+    expect(md).toMatch(/\n\nMaaPetit 敬上$/);
+    const compact = reportPreview('zh-CN', 'compact', true, event);
+    expect(reportMarkdownPreview(compact)).toMatch(/\n\nMaaPetit 敬上$/);
+  }
+  const rendered = renderToStaticMarkup(createElement(QqMarkdownPreview, {
+    markdown: reportMarkdownPreview(reportPreview('zh-CN', 'detailed', true, 'failure')),
+  }));
+  expect(rendered).toContain('<blockquote');
+  expect(rendered).toContain('<hr');
+  expect(rendered).toContain('<strong');
+  expect(rendered).not.toContain('###');
+  expect(rendered).not.toContain('**');
 });
 
 it('renders the current history, including empty, pending and omitted states', () => {

@@ -284,19 +284,26 @@ fn http_client(
         .map_err(|error| report_reqwest_error(operation, RequestStage::ClientBuild, &error, None))
 }
 
+/// Escape report text so QQ Markdown shows it literally.
+///
+/// Inline markers are always escaped. Block markers (`#`, `+`, `-`, `>`) only
+/// take effect at the start of a line, so `#2` inside a sentence stays readable.
+pub fn markdown_escape(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut line_start = true;
+    for character in text.chars() {
+        if (line_start && "#+->".contains(character)) || "\\*_{}[]!|<`~".contains(character) {
+            result.push('\\');
+        }
+        result.push(character);
+        line_start = character == '\n' || (line_start && character == ' ');
+    }
+    result
+}
+
 /// Adapt a plain report without interpreting data as Markdown.
 pub fn report_markdown(title: &str, body: &str) -> String {
-    fn escape(text: &str) -> String {
-        let mut result = String::with_capacity(text.len());
-        for character in text.chars() {
-            if "\\*_{}[]()#+!|<>".contains(character) {
-                result.push('\\');
-            }
-            result.push(character);
-        }
-        result
-    }
-    format!("**{}**\n\n{}", escape(title), escape(body))
+    format!("**{}**\n\n{}", markdown_escape(title), markdown_escape(body))
 }
 
 impl NotificationConfig {
@@ -1846,18 +1853,21 @@ fn test_message(config: &mut NotificationConfig, locale: Option<&str>) -> (Strin
         Some("ja-JP") => "MaaPetit より",
         Some("ko-KR") => "MaaPetit 드림",
         Some("vi-VN") => "Trân trọng, MaaPetit",
-        _ => "MaaPetit敬上",
+        _ => "MaaPetit 敬上",
     };
     if config.kind == "qqBot" && config.format.as_deref() == Some("markdown") {
         let sample = match locale {
-            Some("en-US") => "🎣 Fishing summary\n⏱️ Duration 10 min\n1 session · 12 casts · 8 caught · 2 escaped · 2 timed out\n🟨Gold 1 · 🟪Purple 2 · Gold edge 1 · New 1\nRare catches · 🟨Gold ×1 · 🟪Purple ×2\nStop reason · Completed",
-            Some("zh-TW") => "🎣 釣魚小結\n⏱️ 釣魚用時 10 分鐘\n1 場 · 拋竿 12 · 漁獲 8 · 逃脫 2 · 超時 2\n🟨金色 1 · 🟪紫色 2 · 金邊 1 · 新魚種 1\n稀有漁獲 · 🟨金色 ×1 · 🟪紫色 ×2\n停止原因 · 已完成",
-            Some("ja-JP") => "🎣 釣りのまとめ\n⏱️ 釣り時間 10 分\n1 回 · 投げ 12 · 釣果 8 · 逃げ 2 · 時間切れ 2\n🟨金 1 · 🟪紫 2 · 金枠 1 · 新種 1\nレア釣果 · 🟨金 ×1 · 🟪紫 ×2\n終了理由 · 完了",
-            Some("vi-VN") => "🎣 Tóm tắt câu cá\n⏱️ Thời gian câu 10 phút\n1 lượt · 12 lần quăng · 8 con câu được · 2 con thoát · 2 lần hết giờ\n🟨Vàng 1 · 🟪Tím 2 · Viền vàng 1 · Loài mới 1\nCá hiếm · 🟨Vàng ×1 · 🟪Tím ×2\nLý do dừng · Hoàn tất",
-            Some("ko-KR") => "🎣 낚시 요약\n⏱️ 낚시 시간 10분\n1회 · 투척 12 · 어획 8 · 도주 2 · 시간 초과 2\n🟨금색 1 · 🟪보라색 2 · 금테 1 · 신규 1\n희귀 어획 · 🟨금색 ×1 · 🟪보라색 ×2\n종료 사유 · 완료",
-            _ => "🎣 钓鱼小结\n⏱️ 钓鱼用时 10 分钟\n1 场 · 抛竿 12 · 渔获 8 · 逃脱 2 · 超时 2\n🟨金色 1 · 🟪紫色 2 · 金边 1 · 新鱼种 1\n稀有渔获 · 🟨金色 ×1 · 🟪紫色 ×2\n停止原因 · 已完成",
+            Some("en-US") => "> Sample notification · 10 min\n\n**🎣 Fishing summary · 1 session · 10 min**\n**Catches 8** / Casts 12 · Rate **48 fish/h**\nEscaped 2 · Timeouts 2 · Ate 1\n\n🌈 **Radiant 1**\n🟡 **Gold quality 1**\n🟣 **Purple quality 2**\n✨ Gold border **1** · New species **1**\n⏹️ Stop reason · Completed",
+            Some("zh-TW") => "> 測試樣例 · 約 10 分鐘\n\n**🎣 釣魚小結 · 1 場 · 10 分鐘**\n**漁獲 8** / 拋竿 12 · 效率 **48 條/時**\n逃脫 2 · 逾時 2 · 進食 1 次\n\n🌈 **炫彩 1**\n🟡 **金品質 1**\n🟣 **紫品質 2**\n✨ 金邊 **1** · 新魚種 **1**\n⏹️ 停止原因 · 已完成",
+            Some("ja-JP") => "> テストサンプル · 約 10 分\n\n**🎣 釣りのまとめ · 1 回 · 10 分**\n**釣果 8** / 投げ 12 · 効率 **48 匹/時**\n逃げ 2 · 時間切れ 2 · 食事 1 回\n\n🌈 **ラディアント 1**\n🟡 **金品質 1**\n🟣 **紫品質 2**\n✨ 金枠 **1** · 新種 **1**\n⏹️ 終了理由 · 完了",
+            Some("vi-VN") => "> Mẫu kiểm tra · khoảng 10 phút\n\n**🎣 Tóm tắt câu cá · 1 lượt · 10 phút**\n**Câu được 8** / Quăng 12 · Tốc độ **48 con/giờ**\nThoát 2 · Hết giờ 2 · Ăn 1 lần\n\n🌈 **Lấp lánh 1**\n🟡 **Phẩm chất vàng 1**\n🟣 **Phẩm chất tím 2**\n✨ Viền vàng **1** · Loài mới **1**\n⏹️ Lý do dừng · Hoàn tất",
+            Some("ko-KR") => "> 테스트 샘플 · 약 10분\n\n**🎣 낚시 요약 · 1회 · 10분**\n**어획 8** / 투척 12 · 효율 **48 마리/시**\n도주 2 · 시간 초과 2 · 식사 1회\n\n🌈 **찬란 1**\n🟡 **금색 1**\n🟣 **보라색 2**\n✨ 금테 **1** · 신규 **1**\n⏹️ 종료 사유 · 완료",
+            _ => "> 测试样例 · 约 10 分钟\n\n**🎣 钓鱼小结 · 1 场 · 10 分钟**\n**渔获 8** / 抛竿 12 · 效率 **48 条/时**\n逃脱 2 · 超时 2 · 进食 1 次\n\n🌈 **炫彩 1**\n🟡 **金品质 1**\n🟣 **紫品质 2**\n✨ 金边 **1** · 新鱼种 **1**\n⏹️ 停止原因 · 已完成",
         };
-        config.qq_markdown = Some(format!("**{title}**\n\n{sample}\n\n{sign_off}"));
+        config.qq_markdown = Some(format!(
+            "### 🎣 {}\n\n{sample}\n\n{sign_off}",
+            markdown_escape(&title)
+        ));
     }
     (title, format!("{content}\n\n{sign_off}"))
 }

@@ -12,6 +12,8 @@ export default {
     fishingCompactCatches: '釣果：{{value}}',
     fishingCompactDuration: '所要時間：{{value}}',
     fishingCompactQuality: '品質：金 {{gold}} · 紫 {{purple}}',
+    intervalPreview: '定期通知',
+    endPreview: 'タスク終了通知',
     previewTitle: '通知のサンプルプレビュー',
     previewHint: "ローカルの例です。送信しません。Webhook は既定の形式を表示します。カスタムテンプレートでは本文が省略される場合があります。",
     previewConfig: 'デイリー報酬',

@@ -376,6 +376,10 @@ impl TaskGroup {
         self.jobs.power = None;
     }
 
+    pub fn submitted(&self) -> &crate::SubmittedJobs {
+        &self.jobs.submitted
+    }
+
     /// IDs accepted by MaaFramework.
     pub fn ids(&self) -> &[i64] {
         &self.jobs.ids
@@ -522,7 +526,9 @@ impl TaskGroup {
         let Some(ids) = self.reservation.finished_ids(&self.jobs.tasker) else {
             return true;
         };
-        self.jobs.expected += ids.len().saturating_sub(self.jobs.ids.len());
+        if let Some(appended) = ids.get(self.jobs.ids.len()..) {
+            self.jobs.expected = self.jobs.submitted.append(self.jobs.expected, appended);
+        }
         self.jobs.ids = ids;
         false
     }

@@ -12,6 +12,8 @@ export default {
     fishingCompactCatches: '어획: {{value}}',
     fishingCompactDuration: '소요 시간: {{value}}',
     fishingCompactQuality: '품질: 금 {{gold}} · 보라 {{purple}}',
+    intervalPreview: '주기 알림',
+    endPreview: '작업 종료 알림',
     previewTitle: '알림 예시 미리보기',
     previewHint: "로컬 예시이며 전송하지 않습니다. Webhook은 기본 형식을 표시합니다. 사용자 지정 템플릿은 본문을 생략할 수 있습니다.",
     previewConfig: '일일 보상',

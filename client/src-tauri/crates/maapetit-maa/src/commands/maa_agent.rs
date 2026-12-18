@@ -1041,6 +1041,7 @@ async fn start_single_agent(
 }
 
 pub(super) struct Jobs {
+    pub(super) submitted: crate::SubmittedJobs,
     pub(super) timeouts: tokio::sync::watch::Receiver<Option<crate::NoCatch>>,
     #[cfg(windows)]
     pub(super) regular: bool,
@@ -1228,6 +1229,7 @@ pub(super) async fn start_tasks(
         .collect::<Vec<_>>());
     debug!("[start_tasks] Submitting {} tasks...", tasks.len());
     let task_ids_ret;
+    let mut submitted = crate::SubmittedJobs::default();
     {
         // 初始化/追加后端 TaskRunState（单一真相来源）并缓存 task_ids
         debug!(
@@ -1271,6 +1273,9 @@ pub(super) async fn start_tasks(
                     #[cfg(windows)]
                     {
                         regular |= task.entry != "MaaPetit_Exploration";
+                    }
+                    if reset_state {
+                        submitted.accepted(job.id, idx + 1, &task.entry, task.task_name.as_deref());
                     }
                     instance
                         .task_run_state
@@ -1321,6 +1326,7 @@ pub(super) async fn start_tasks(
     );
 
     Ok(Jobs {
+        submitted,
         timeouts,
         #[cfg(windows)]
         regular,

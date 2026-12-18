@@ -87,8 +87,19 @@ pub(super) struct Summary {
     fishing: Option<FishingEvidence>,
 }
 
-impl From<&Record> for Summary {
-    fn from(record: &Record) -> Self {
+impl Summary {
+    pub(super) fn final_run(
+        record: &Record,
+        submitted: Option<&maapetit_maa::SubmittedJobs>,
+    ) -> Self {
+        Self::summarize(record, |id| submitted.and_then(|jobs| jobs.lookup(id)))
+    }
+
+    fn summarize(
+        record: &Record,
+        lookup: impl Fn(i64) -> Option<(usize, Option<maapetit_maa::BuiltinTask>)>,
+    ) -> Self {
+        use crate::report::ReportJob;
         let outcome = match record.outcome {
             Outcome::Completed => Some(ReportOutcome::Completed),
             Outcome::Failed => Some(ReportOutcome::Failed),
@@ -99,10 +110,11 @@ impl From<&Record> for Summary {
         let report = outcome.map(|outcome| {
             let mut succeeded = Vec::new();
             let mut failed = Vec::new();
-            for (index, (_, status)) in record.tasks.iter().enumerate() {
+            for (index, (id, status)) in record.tasks.iter().enumerate() {
+                let (position, task) = lookup(*id).unwrap_or((index + 1, None));
                 match status {
-                    TaskStatus::Succeeded => succeeded.push(index + 1),
-                    TaskStatus::Failed => failed.push(index + 1),
+                    TaskStatus::Succeeded => succeeded.push(ReportJob::new(position, None)),
+                    TaskStatus::Failed => failed.push(ReportJob::new(position, task)),
                     _ => (),
                 }
             }
@@ -274,22 +286,30 @@ fn uses_qq_markdown(target: &maapetit_notification::NotificationConfig) -> bool 
     target.kind == "qqBot" && target.format.as_deref() == Some("markdown")
 }
 
+fn prepare_qq_markdown(
+    channels: &mut [maapetit_notification::NotificationConfig],
+    title: &str,
+    body: &str,
+    mut markdown: Option<String>,
+) {
+    for target in channels
+        .iter_mut()
+        .filter(|target| uses_qq_markdown(target))
+    {
+        let rendered = markdown.get_or_insert_with(|| {
+            maapetit_notification::report_markdown(&format!("🔔 {title}"), body)
+        });
+        target.qq_markdown = Some(rendered.clone());
+    }
+}
+
 pub(super) async fn dispatch(
     mut channels: Vec<maapetit_notification::NotificationConfig>,
     title: String,
     body: String,
     qq_markdown: Option<String>,
 ) -> Vec<maapetit_notification::ChannelDeliveryResult> {
-    for target in channels
-        .iter_mut()
-        .filter(|target| uses_qq_markdown(target))
-    {
-        target.qq_markdown = Some(
-            qq_markdown
-                .clone()
-                .unwrap_or_else(|| maapetit_notification::report_markdown(&title, &body)),
-        );
-    }
+    prepare_qq_markdown(&mut channels, &title, &body, qq_markdown);
     maapetit_notification::send_external_notifications_v2(channels, title, body)
         .await
         .into_iter()
@@ -379,7 +399,14 @@ pub(super) async fn radiant(
                 Source::RadiantCatch,
                 None,
                 recipients.iter().map(|target| target.identity()),
-                dispatch(targets, title, body, None),
+                async {
+                    // The radiant catch title already includes its own decoration.
+                    let markdown = targets
+                        .iter()
+                        .any(uses_qq_markdown)
+                        .then(|| maapetit_notification::report_markdown(&title, &body));
+                    dispatch(targets, title, body, markdown).await
+                },
             ).await;
         }
     }
@@ -390,6 +417,35 @@ mod tests {
     use super::*;
     use crate::history::{Run, Trigger};
     use serde_json::json;
+
+    #[test]
+    fn only_markdown_targets_receive_decorated_notices_once() {
+        let mut channels: Vec<maapetit_notification::NotificationConfig> =
+            serde_json::from_value(json!([
+                {"type":"qqBot","format":"markdown","id":"first"},
+                {"type":"qqBot","format":"markdown","id":"second"},
+                {"type":"qqBot","format":"plain","id":"plain"},
+                {"type":"customWebhook","id":"hook"}
+            ]))
+            .unwrap();
+        for (title, supplied, expected) in [
+            ("[Alert]", None, "**🔔 \\[Alert\\]**\n\nJob #1"),
+            (
+                "✨ Catch ✨",
+                Some(maapetit_notification::report_markdown("✨ Catch ✨", "Job #1")),
+                "**✨ Catch ✨**\n\nJob #1",
+            ),
+            ("Run", Some("**✅ Run**".to_string()), "**✅ Run**"),
+        ] {
+            prepare_qq_markdown(&mut channels, title, "Job #1", supplied);
+            for target in &channels[..2] {
+                assert_eq!(target.qq_markdown.as_deref(), Some(expected));
+            }
+            assert!(channels[2..]
+                .iter()
+                .all(|target| target.qq_markdown.is_none()));
+        }
+    }
 
     #[tokio::test]
     async fn headless_catches_deduplicate() {
@@ -474,6 +530,76 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
+    #[tokio::test]
+    async fn named_failures_send_once_per_run_in_both_layouts() {
+        use axum::{routing::post, Json, Router};
+        use maapetit_maa::BuiltinTask;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let router = Router::new().route(
+            "/",
+            post(move |Json(message): Json<Value>| async move {
+                tx.send(message).await.unwrap();
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let config = AppConfigState::open(&root, &root);
+        let mut record = Run::new("private-instance", Trigger::Manual).finish(Err(Outcome::Failed));
+        record.expected = 8;
+        record.tasks = [91, 23, 32, 9, 4, 2, 1]
+            .map(|id| (id, TaskStatus::Failed))
+            .into();
+        // Position 1 was never admitted. Only submitted identities can supply a name.
+        let lookup = |id| match id {
+            91 => Some((2, BuiltinTask::named("claim_mail"))),
+            23 => Some((3, BuiltinTask::named("claim_mail"))),
+            32 => Some((4, None)),
+            9 => Some((5, BuiltinTask::named("tree_chopping"))),
+            4 => Some((6, None)),
+            _ => None,
+        };
+        for detail in ["compact", "detailed"] {
+            config.commit(config.snapshot().revision,json!({"version":"1.0","instances":[],"settings":{
+                "language":"zh-CN","externalNotification":{"delivery":{"enable":true,"sendWhenError":true,"detailLevel":detail},
+                "configs":[{"type":"customWebhook","id":"local","url":url,"body":r#"{"text":"{content}"}"#}]}
+            }})).unwrap();
+            let summary = Summary::summarize(&record, lookup);
+            let plan = summary.plan(&config).unwrap();
+            summary.send(&config, plan).await;
+            let payload = rx.try_recv().unwrap();
+            let body = payload["text"].as_str().unwrap();
+            assert!(
+                body.contains(
+                    "#2 领取飞件箱、#3 领取飞件箱、#4、#5 自动砍树、#6（另 2 项）"
+                ),
+                "{body}"
+            );
+            assert!(!body.contains("private-instance"));
+            assert!(rx.try_recv().is_err());
+        }
+        record.outcome = Outcome::Stopped;
+        let stopped = Summary::summarize(&record, lookup);
+        assert!(stopped.plan(&config).is_none());
+        assert!(stopped
+            .report
+            .unwrap()
+            .render(&chrono::Utc, Some("en-US"), true, false, None)
+            .1
+            .contains("#5 Auto Tree Chopping"));
+        record.outcome = Outcome::Rejected;
+        assert!(!Summary::summarize(&record, lookup)
+            .report
+            .unwrap()
+            .render(&chrono::Utc, None, true, false, None)
+            .1
+            .contains("#2"));
+        server.abort();
+        drop(config);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn stopped_and_rejected_runs_use_distinct_preferences() {
         for outcome in [
@@ -483,7 +609,7 @@ mod tests {
             Outcome::Rejected,
         ] {
             let record = Run::new("one", Trigger::Manual).finish(Err(outcome));
-            let report = Summary::from(&record);
+            let report = Summary::final_run(&record, None);
             let enabled = |delivery| {
                 crate::automatic_targets::allows(&json!({"delivery":delivery}), report.preference())
             };
@@ -586,7 +712,7 @@ mod tests {
         let mut revision = 0;
         let mut main_report = None;
         for (run, include, busy, counts) in [
-            ("owned-run", true, false, Some("Casts 3 · Catches 1")),
+            ("owned-run", true, false, Some("Catches 1 / Casts 3")),
             ("missing-run", true, false, None),
             ("owned-run", false, false, None),
             ("owned-run", true, true, None),
@@ -615,7 +741,7 @@ mod tests {
                     }),
                 )
                 .unwrap();
-            let mut report = Summary::from(&record);
+            let mut report = Summary::final_run(&record, None);
             report.fishing = Some(FishingEvidence {
                 run: run.into(),
                 tasks: vec![7],
@@ -627,17 +753,17 @@ mod tests {
             assert!(message["title"]
                 .as_str()
                 .unwrap()
-                .ends_with(" · Manual · Completed"));
+                .starts_with("Completed · Manual · "));
             let mut lines = message["text"].as_str().unwrap().lines();
             let main = lines.next().unwrap();
             assert!(main.contains("about"));
             assert_eq!(main, &*main_report.get_or_insert_with(|| main.to_owned()));
             let appendix: Vec<_> = lines.collect();
-            assert_eq!(appendix.last(), Some(&"MaaPetit"));
+            assert_eq!(appendix.last(), Some(&"Regards, MaaPetit"));
             if let Some(counts) = counts {
                 assert!(appendix.iter().any(|line| line.contains(counts)));
             } else {
-                assert_eq!(appendix, ["MaaPetit"]);
+                assert_eq!(appendix, ["", "Regards, MaaPetit"]);
             }
         }
 
@@ -711,7 +837,7 @@ mod tests {
                 std::collections::BTreeSet::from(["/one", "/two"])
             );
             assert_eq!(message, copy);
-            assert!(message["title"].as_str().unwrap().ends_with(heading));
+            assert!(message["title"].as_str().unwrap().starts_with(heading));
             let body = message["text"].as_str().unwrap();
             if let Some(content) = content {
                 assert!(body.contains(content), "{body}");
@@ -731,7 +857,7 @@ mod tests {
         let summary = progress(Some(7));
         let plan = summary.plan(&config).unwrap();
         summary.send(&config, plan).await;
-        expect_delivery(heading, Some("Casts 5 · Catches 4"));
+        expect_delivery(heading, Some("Catches 4 / Casts 5"));
 
         let summary = progress(Some(42));
         let plan = summary.plan(&config).unwrap();
@@ -766,14 +892,14 @@ mod tests {
         let run_id = run.id().to_owned();
         drop(active);
         let record = run.finish(Err(Outcome::Completed));
-        let mut summary = Summary::from(&record);
+        let mut summary = Summary::final_run(&record, None);
         summary.fishing = Some(FishingEvidence {
             run: run_id,
             tasks: vec![7],
         });
         let plan = summary.plan(&config).unwrap();
         summary.send(&config, plan).await;
-        expect_delivery("Completed", Some("Casts 6 · Catches 5"));
+        expect_delivery("Completed", Some("Catches 5 / Casts 6"));
         server.abort();
         drop(config);
         std::fs::remove_dir_all(root).unwrap();
@@ -841,7 +967,7 @@ mod tests {
     #[tokio::test]
     async fn missing_evidence_and_disabled_statistics_leave_the_report_enabled() {
         let record = Run::new("one", Trigger::Manual).finish(Err(Outcome::Completed));
-        let mut report = Summary::from(&record);
+        let mut report = Summary::final_run(&record, None);
         let delivery = json!({"enable":true});
         assert!(report
             .fishing_stats(std::path::Path::new(""), &delivery)

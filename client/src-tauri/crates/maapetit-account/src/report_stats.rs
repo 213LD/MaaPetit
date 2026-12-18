@@ -12,6 +12,7 @@ pub enum FishingMetric {
     New,
     Escaped,
     Timeouts,
+    Eats,
     Unidentified,
 }
 
@@ -26,6 +27,7 @@ impl FishingMetric {
             Self::New => "new_catches",
             Self::Escaped => "escaped",
             Self::Timeouts => "timeouts",
+            Self::Eats => "eats",
             Self::Unidentified => "unidentified_catches",
         }
     }
@@ -49,7 +51,7 @@ pub struct FishingReportStats {
     counts: (u64, u64),
     sessions: usize,
     metrics: BTreeMap<&'static str, (Option<u64>, usize)>,
-    names: [BTreeMap<String, u64>; 2],
+    names: [BTreeMap<String, u64>; 3],
     recognition: (usize, usize),
     stop: Option<(DateTime<Utc>, FishingStop)>,
 }
@@ -74,7 +76,7 @@ impl<'a> SessionStats<'a> {
     }
 }
 
-const METRICS: [FishingMetric; 9] = [
+const METRICS: [FishingMetric; 10] = [
     FishingMetric::Duration,
     FishingMetric::Gold,
     FishingMetric::Purple,
@@ -83,6 +85,7 @@ const METRICS: [FishingMetric; 9] = [
     FishingMetric::New,
     FishingMetric::Escaped,
     FishingMetric::Timeouts,
+    FishingMetric::Eats,
     FishingMetric::Unidentified,
 ];
 
@@ -132,29 +135,34 @@ impl FishingReportStats {
     }
 
     fn add_names(&mut self, stats: &SessionStats<'_>, catches: u64) -> Option<()> {
-        let (Some(fish), Some(rarity)) = (
+        if let (Some(fish), Some(rarity)) = (
             stats.agreed("fish").and_then(Value::as_object),
             stats.agreed("fish_rarity"),
-        ) else {
-            return Some(());
-        };
-        for (name, count) in fish {
-            // Rarity comes from the agent's classified journal. Accept only short
-            // Han display names, which cannot contain markup, URLs or account IDs.
-            if name.is_empty()
-                || name.chars().count() > 24
-                || !name.chars().all(|c| matches!(c, '\u{3400}'..='\u{9fff}'))
-            {
-                continue;
+        ) {
+            for (name, count) in fish {
+                if !is_safe_fish_name(name) {
+                    continue;
+                }
+                let tier = match rarity[name.as_str()].as_str() {
+                    Some("gold") => 0,
+                    Some("purple") => 1,
+                    _ => continue,
+                };
+                if let Some(count) = count.as_u64().filter(|count| (1..=catches).contains(count)) {
+                    let sum = self.names[tier].entry(name.to_owned()).or_default();
+                    *sum = sum.checked_add(count)?;
+                }
             }
-            let tier = match rarity[name.as_str()].as_str() {
-                Some("gold") => 0,
-                Some("purple") => 1,
-                _ => continue,
-            };
-            if let Some(count) = count.as_u64().filter(|count| (1..=catches).contains(count)) {
-                let sum = self.names[tier].entry(name.to_owned()).or_default();
-                *sum = sum.checked_add(count)?;
+        }
+        if let Some(radiant) = stats.agreed("radiant_fish").and_then(Value::as_object) {
+            for (name, count) in radiant {
+                if !is_safe_fish_name(name) {
+                    continue;
+                }
+                if let Some(count) = count.as_u64().filter(|count| (1..=catches).contains(count)) {
+                    let sum = self.names[2].entry(name.to_owned()).or_default();
+                    *sum = sum.checked_add(count)?;
+                }
             }
         }
         Some(())
@@ -181,6 +189,7 @@ impl FishingReportStats {
         let names = match tier {
             FishingMetric::Gold => &self.names[0],
             FishingMetric::Purple => &self.names[1],
+            FishingMetric::Radiant => &self.names[2],
             _ => return Vec::new(),
         };
         let mut names: Vec<_> = names
@@ -190,6 +199,14 @@ impl FishingReportStats {
         names.sort_unstable_by_key(|&(name, count)| (std::cmp::Reverse(count), name));
         names
     }
+}
+
+fn is_safe_fish_name(name: &str) -> bool {
+    // Rarity comes from the agent's classified journal. Accept only short
+    // Han display names, which cannot contain markup, URLs or account IDs.
+    !name.is_empty()
+        && name.chars().count() <= 24
+        && name.chars().all(|c| matches!(c, '\u{3400}'..='\u{9fff}'))
 }
 
 fn confirmed_stop(stats: &SessionStats<'_>) -> Option<(DateTime<Utc>, FishingStop)> {
@@ -244,5 +261,19 @@ mod tests {
         }
         let unfinished = json!({"stop_reason":"已达到 3 分钟"});
         assert!(confirmed_stop(&SessionStats::new(&unfinished)).is_none());
+    }
+
+    #[test]
+    fn aggregates_eats_and_safe_radiant_fish_names() {
+        let entry = json!({
+            "casts": 10, "catches": 8, "eats": 2,
+            "radiant_catches": 1, "record_harvest": true,
+            "radiant_fish": {"金鳟": 1, "bad*name": 1}
+        });
+        let session = SessionStats::new(&entry);
+        let stats = FishingReportStats::aggregate([((10, 8), &session)]).unwrap();
+        assert_eq!(stats.metric(FishingMetric::Eats), Some((2, 1)));
+        assert_eq!(stats.metric(FishingMetric::Radiant), Some((1, 1)));
+        assert_eq!(stats.rare_names(FishingMetric::Radiant), vec![("金鳟", 1)]);
     }
 }

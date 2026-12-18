@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn markdown_escape_keeps_midline_hashes_and_escapes_block_markers() {
+    assert_eq!(markdown_escape("Job #1 & #2 (ok)"), "Job #1 & #2 (ok)");
+    assert_eq!(markdown_escape("12-16 · 09:00–09:30"), "12-16 · 09:00–09:30");
+    assert_eq!(
+        markdown_escape("# heading\n  > quote\n- item\n[a] *b* _c_ `d`"),
+        "\\# heading\n  \\> quote\n\\- item\n\\[a\\] \\*b\\* \\_c\\_ \\`d\\`"
+    );
+    assert_eq!(
+        report_markdown("[Report] *today*", "# Title\nJob #1"),
+        "**\\[Report\\] \\*today\\***\n\n\\# Title\nJob #1"
+    );
+}
+
+#[test]
 fn plain_test_notifications_keep_the_source_in_every_locale() {
     for locale in ["zh-CN", "zh-TW", "en-US", "ja-JP", "ko-KR", "vi-VN"] {
         for kind in ["customWebhook", "qqBot"] {

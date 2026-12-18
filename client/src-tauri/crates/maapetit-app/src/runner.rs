@@ -299,7 +299,8 @@ impl Runner {
             // Close admission while we still own the run, before a successor can start.
             self.maa.runs.close();
         }
-        let mut summary = Summary::from(&record);
+        let mut summary =
+            Summary::final_run(&record, result.as_ref().ok().map(maa::TaskGroup::submitted));
         if let Ok(group) = &result {
             summary.final_fishing(&record, group);
         }

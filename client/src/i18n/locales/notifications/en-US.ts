@@ -12,6 +12,8 @@ export default {
     fishingCompactCatches: 'Catch: {{value}}',
     fishingCompactDuration: 'Fishing time: {{value}}',
     fishingCompactQuality: 'Quality: Gold {{gold}} · Purple {{purple}}',
+    intervalPreview: 'Interval notification',
+    endPreview: 'End-of-run notification',
     previewTitle: 'Sample notification',
     previewHint: "Local examples only. No messages are sent. Webhook shows the default format. Custom templates can omit the body.",
     previewConfig: 'Daily rewards',

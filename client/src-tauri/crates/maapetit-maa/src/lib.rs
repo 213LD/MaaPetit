@@ -1,5 +1,7 @@
 //! MaaFramework runtime, agents, callbacks and task lifecycle.
 
+mod submitted;
+pub use submitted::{BuiltinTask, SubmittedJobs};
 mod agent;
 mod no_catch;
 pub use no_catch::{FishingScene, NoCatch};

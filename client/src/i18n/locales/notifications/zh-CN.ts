@@ -12,6 +12,8 @@ export default {
     fishingCompactCatches: '渔获：{{value}}',
     fishingCompactDuration: '用时：{{value}}',
     fishingCompactQuality: '品质：金 {{gold}} · 紫 {{purple}}',
+    intervalPreview: '间隔通知',
+    endPreview: '任务结束通知',
     previewTitle: '通知示意预览',
     previewHint: "仅使用本地示例，不发送消息。Webhook 展示默认格式，自定义模板可能省略正文。",
     previewConfig: '日常领奖',
