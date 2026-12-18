@@ -101,8 +101,10 @@
 
 ### 通知
 
+桌面主窗口通过 `notification_delivery_history` 读取历史，已授权 Web 使用 `GET /notifications/history`。两者读取同一份进程内快照，含 `automatic` 和 `tests`。渠道回执使用脱敏 ID，每笔最多列出 64 个渠道，另以 `omittedChannels` 标明省略数量。查询不发起投递，宿主重启后历史清空。
+
 - IPC　`send_external_notifications`、`send_external_notifications_v2`、`test_external_notification`、`test_external_notification_v2`、`qq_bind_start`、`qq_bind_poll`
-- HTTP　`POST /notifications/test`、`POST /notifications/qq/start`、`POST /notifications/qq/poll`
+- HTTP　`GET /notifications/history`、`POST /notifications/test`、`POST /notifications/qq/start`、`POST /notifications/qq/poll`
 
 ### 完整性校验
 

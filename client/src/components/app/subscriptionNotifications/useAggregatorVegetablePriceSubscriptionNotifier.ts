@@ -10,8 +10,8 @@ import {
   buildAggregatorVegetablePriceAlertText,
   dispatchAggregatorVegetablePriceSubscriptions,
   loadAggregatorVegetablePriceSubscriptions,
-  saveAggregatorVegetablePriceSubscriptions,
-  type VegetablePriceSessionHigh,
+  persistVegetablePriceDispatch,
+  retryVegetablePriceSettlement,
 } from '@/aggregator/aggregatorVegetablePriceSubscriptions';
 
 const CHECK_INTERVAL_MS = 5 * 60_000;
@@ -22,7 +22,6 @@ export function useAggregatorVegetablePriceSubscriptionNotifier(): void {
   const running = useRef(false);
   const retryAt = useRef(0);
   const lastCheckAt = useRef(0);
-  const sentHighBySubscription = useRef(new Map<string, VegetablePriceSessionHigh>());
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -32,6 +31,7 @@ export function useAggregatorVegetablePriceSubscriptionNotifier(): void {
       const checkedAt = Date.now();
       if (!active || running.current || checkedAt < retryAt.current || checkedAt - lastCheckAt.current < MIN_WAKE_INTERVAL_MS) return;
 
+      if (!retryVegetablePriceSettlement()) return;
       const subscriptions = loadAggregatorVegetablePriceSubscriptions();
       if (!subscriptions.length) return;
 
@@ -63,7 +63,9 @@ export function useAggregatorVegetablePriceSubscriptionNotifier(): void {
           },
           // Keep the high-water mark for uncertain sends too. A higher price
           // or a new market window remains a distinct notification.
-          async (content) => (await plan.submit(i18n.t('aggregator.priceSubscriptions.notificationTitle'), content)) !== false,
+          (content, batch) => persistVegetablePriceDispatch(batch, plan.requestId, () =>
+            plan.submit(i18n.t('aggregator.priceSubscriptions.notificationTitle'), content).then(({ outcome }) =>
+                outcome === 'unconfirmed' ? outcome : outcome === 'accepted')),
           (batch) => buildAggregatorVegetablePriceAlertText(batch, {
             allCrops: i18n.t('aggregator.priceSubscriptions.allCrops'),
             highestPrice: i18n.t('aggregator.priceSubscriptions.highestPrice'),
@@ -74,35 +76,12 @@ export function useAggregatorVegetablePriceSubscriptionNotifier(): void {
           }),
           loadAggregatorVegetablePriceSubscriptions,
           {
-            sentHighs: sentHighBySubscription.current,
             isActive: () => active,
             onFetchError: (_subscription, error) => {
               loggers.app.warn('聚合站菜价订阅读取失败，已跳过该项:', error);
             },
           },
         );
-        if (result.delivered.length) {
-          for (const alert of result.delivered) {
-            sentHighBySubscription.current.set(alert.subscription.id, {
-              windowKey: alert.windowKey,
-              price: alert.price,
-            });
-          }
-          const deliveredById = new Map(result.delivered.map((alert) => [alert.subscription.id, alert]));
-          const current = loadAggregatorVegetablePriceSubscriptions();
-          const updated = current.map((subscription) => {
-            const alert = deliveredById.get(subscription.id);
-            return alert && subscription.crop === alert.subscription.crop
-              ? { ...subscription, lastNotifiedWindow: alert.windowKey, lastNotifiedPrice: alert.price }
-              : subscription;
-          });
-          if (!saveAggregatorVegetablePriceSubscriptions(updated)) {
-            loggers.app.warn('菜价提醒已发送，但本机未能保存提醒状态。');
-            retryAt.current = Date.now() + RETRY_INTERVAL_MS;
-            return;
-          }
-        }
-
         retryAt.current = result.sendFailed || result.hadFailures || result.hasMore ? Date.now() + RETRY_INTERVAL_MS : 0;
       } catch (error) {
         retryAt.current = Date.now() + RETRY_INTERVAL_MS;

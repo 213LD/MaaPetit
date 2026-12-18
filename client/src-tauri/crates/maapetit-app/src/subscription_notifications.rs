@@ -1,6 +1,7 @@
 use crate::{
     automatic_targets::{Plan, Recipient},
     delivery,
+    delivery_history::{self, Source},
 };
 use maapetit_config::AppConfigState;
 use std::{
@@ -18,6 +19,7 @@ pub enum SubscriptionKind {
 
 struct Pending {
     token: uuid::Uuid,
+    request_id: uuid::Uuid,
     deadline: Instant,
     plan: Option<Plan>,
 }
@@ -35,6 +37,7 @@ const SUBMISSION_LIFETIME: Duration = Duration::from_secs(120);
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionNotification {
     token: String,
+    request_id: String,
     recipients: Vec<Recipient>,
 }
 
@@ -54,30 +57,37 @@ pub fn begin_subscription_notification(
     }
     let plan = Plan::capture(config, &config.snapshot(), None)?;
     let token = uuid::Uuid::new_v4();
+    let request_id = uuid::Uuid::new_v4();
     let recipients = plan.recipients();
     plans.0.insert(
         kind,
         Pending {
             token,
+            request_id,
             deadline: time + PLAN_LIFETIME,
             plan: Some(plan),
         },
     );
     Some(SubscriptionNotification {
         token: token.to_string(),
+        request_id: request_id.to_string(),
         recipients,
     })
 }
 
 impl Plans {
-    fn take(&mut self, token: uuid::Uuid, now: Instant) -> Option<Plan> {
-        let pending = self.0.values_mut().find(|pending| pending.token == token)?;
+    fn take(&mut self, token: uuid::Uuid, now: Instant) -> Option<(Plan, uuid::Uuid, Source)> {
+        let (kind, pending) = self.0.iter_mut().find(|(_, pending)| pending.token == token)?;
         if pending.deadline <= now {
             return None;
         }
         let plan = pending.plan.take()?;
         pending.deadline = now + SUBMISSION_LIFETIME;
-        Some(plan)
+        let source = match kind {
+            SubscriptionKind::Shopping => Source::Shopping,
+            SubscriptionKind::VegetablePrice => Source::VegetablePrice,
+        };
+        Some((plan, pending.request_id, source))
     }
 }
 
@@ -93,17 +103,27 @@ pub async fn submit_subscription_notification(
     title: String,
     body: String,
 ) -> Vec<maapetit_notification::ChannelDeliveryResult> {
-    let Some(plan) = uuid::Uuid::parse_str(token)
+    let Some((plan, request_id, source)) = uuid::Uuid::parse_str(token)
         .ok()
         .and_then(|token| PLANS.lock().ok()?.take(token, Instant::now()))
     else {
         return Vec::new();
     };
+    let recipients = plan.recipients();
     let targets = plan.resolve(config, &config.snapshot());
-    if targets.is_empty() || title.trim().is_empty() || body.trim().is_empty() {
-        return Vec::new();
-    }
-    delivery::dispatch(targets, title, body, None).await
+    delivery_history::track(
+        config,
+        request_id,
+        source,
+        None,
+        recipients.iter().map(|target| target.identity()),
+        async {
+            if targets.is_empty() || title.trim().is_empty() || body.trim().is_empty() {
+                return Vec::new();
+            }
+            delivery::dispatch(targets, title, body, None).await
+        },
+    ).await
 }
 
 #[cfg(test)]
@@ -160,6 +180,15 @@ mod tests {
         let next = begin_subscription_notification(&config, shopping).unwrap();
         cancel_subscription_notification(&next.token);
         assert!(rx.try_recv().is_err());
+        let history = serde_json::to_value(crate::notification_delivery_history(&config)).unwrap();
+        assert_eq!(history["automatic"].as_array().unwrap().len(), 1);
+        assert_eq!(history["automatic"][0]["requestId"], plan.request_id);
+        assert_eq!(history["automatic"][0]["channels"][0]["status"], "accepted");
+        assert!(history["tests"].as_array().unwrap().is_empty());
+        let public_json = history.to_string();
+        assert!(!public_json.contains(&url));
+        assert!(!public_json.contains(text));
+        assert!(!public_json.contains(&plan.token));
 
         server.abort();
         drop(config);
@@ -179,6 +208,7 @@ mod tests {
         })).unwrap();
         let time = Instant::now();
         let make_pending = || Pending {
+            request_id: uuid::Uuid::new_v4(),
             token: uuid::Uuid::new_v4(),
             deadline: time + PLAN_LIFETIME,
             plan: Plan::capture(&config, &config.snapshot(), None),

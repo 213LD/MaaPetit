@@ -1173,11 +1173,23 @@ pub async fn test_external_notification(
 #[tauri::command]
 pub async fn test_external_notification_v2(
     window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppConfigState>>,
     config: NotificationConfig,
     locale: Option<String>,
 ) -> Result<ChannelDeliveryResult, &'static str> {
     check_notification_window(&window, std::slice::from_ref(&config))?;
-    Ok(maapetit_notification::test_external_notification_v2(config, locale).await)
+    Ok(maapetit_app::test_notification(&state, config, locale).await)
+}
+
+#[tauri::command]
+pub fn notification_delivery_history(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppConfigState>>,
+) -> Result<maapetit_app::DeliveryHistorySnapshot, &'static str> {
+    if window.label() != "main" {
+        return Err("Notification history requires the main window");
+    }
+    Ok(maapetit_app::notification_delivery_history(&state))
 }
 
 #[tauri::command]

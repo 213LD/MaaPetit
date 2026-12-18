@@ -98,8 +98,19 @@ export function testWeixinNotification(id: string, locale?: string) {
   if (config?.id === id) return testChannel(config, locale);
 }
 
+const TEST_CLICK_WINDOW_MS = 750;
+const recentTestClicks = new Map<string, number>();
+
 async function testChannel(config: { id: string; type: string }, locale?: string) {
-  if (useAppStore.getState().notificationDeliveryHistory.pendingTests.has(config.id)) return;
+  const now = performance.now();
+  for (const [id, until] of recentTestClicks) {
+    if (until <= now) recentTestClicks.delete(id);
+  }
+  const id = JSON.stringify([config.type, config.id]);
+  if (recentTestClicks.has(id) || useAppStore.getState().notificationDeliveryHistory.pendingTests.has(config.id)) return;
+
+  // A fast receipt can clear the in-flight state before the second click arrives.
+  recentTestClicks.set(id, now + TEST_CLICK_WINDOW_MS);
   return deliver([config], 'test', async () => [
     await command<ChannelDeliveryResult>('test_external_notification_v2', '/notifications/test', { config, locale }),
   ]);

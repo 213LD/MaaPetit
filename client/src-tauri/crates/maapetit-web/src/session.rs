@@ -506,6 +506,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn notification_history_requires_a_live_session_and_is_read_only() {
+        let sessions = Arc::new(Sessions::default());
+        let key = sessions.redeem(&sessions.issue(), "browser").unwrap();
+        let api = router(state(sessions.clone()));
+        let request = |method, origin| {
+            axum::http::Request::builder()
+                .method(method)
+                .uri("/api/notifications/history")
+                .header("host", "127.0.0.1:12701")
+                .header("origin", origin)
+                .header("cookie", format!("maapetit_session={key}"))
+                .body(Body::empty())
+                .unwrap()
+        };
+        let valid = "http://127.0.0.1:12701";
+        let response = api.clone().oneshot(request("GET", valid)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        let body = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"automatic": [], "tests": []})
+        );
+        let response = api.clone().oneshot(request("POST", valid)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let response = api.clone().oneshot(request("GET", "https://invalid.test")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        sessions.revoke("all").unwrap();
+        let response = api.oneshot(request("GET", valid)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
     async fn http2_reaches_session_authentication() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

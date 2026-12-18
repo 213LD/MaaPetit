@@ -2,6 +2,7 @@ import clsx from 'clsx';
 import { useTranslation } from 'react-i18next';
 import type { ChannelDeliveryResult, DeliveryHistory, DeliveryStatus } from '@/stores/types';
 import { HelpTip } from '@/components/ui/HelpTip';
+import type { NotificationHistorySnapshot, NotificationRequest } from '@/types/notificationDelivery';
 
 const deliveryStatuses: DeliveryStatus[] = ['accepted', 'failed', 'partial', 'unknown', 'not_attempted'];
 const deliveryStatusPill: Record<DeliveryStatus, string> = {
@@ -19,7 +20,7 @@ function formatClock(timestamp: number): string {
 }
 
 export function DeliveryReceipt({ result, feedback }: {
-  result: ChannelDeliveryResult;
+  result: Pick<ChannelDeliveryResult, 'status' | 'phase' | 'acceptedSegments' | 'totalSegments'> & { error?: string | null };
   feedback?: string;
 }) {
   const { t } = useTranslation();
@@ -72,6 +73,71 @@ export function LatestDelivery({ latest }: Pick<DeliveryHistory, 'latest'>) {
           </span>
         </div>
       </div>
+    </div>
+  );
+}
+
+const historyChannels = {
+  customWebhook: 'Webhook',
+  qqBot: 'QQ',
+  clawbotLive: 'WeChat',
+  other: null,
+} as const;
+
+function RequestList({ requests }: { requests: NotificationRequest[] }) {
+  const { t } = useTranslation();
+  return (
+    <ul className="max-h-80 space-y-2 overflow-auto">
+      {requests.map(request => (
+        <li key={request.requestId} className="mp-card px-4 py-3 text-xs space-y-1">
+          <div className="flex flex-wrap justify-between gap-2">
+            <span>{t(`notification.historySource.${request.source}`)}</span>
+            <time dateTime={new Date(request.startedAt).toISOString()}>
+              {new Date(request.startedAt).toLocaleString()}
+            </time>
+          </div>
+          <ul className="space-y-1">
+            {request.channels.map((channel, index) => (
+              <li key={`${channel.id}:${index}`} className="flex flex-wrap items-center gap-2">
+                <span>{historyChannels[channel.type] ?? t('notification.historyOtherChannel')} {channel.id.slice(0, 8)}</span>
+                {channel.status ? <DeliveryReceipt result={channel} /> : (
+                  <span className="text-text-muted">{t('notification.historyPending')}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+          {Boolean(request.omittedChannels) && (
+            <p className="text-text-muted">{t('notification.historyOmittedChannels', { count: request.omittedChannels })}</p>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function NotificationHistory({ snapshot }: { snapshot: NotificationHistorySnapshot }) {
+  const { t } = useTranslation();
+  return (
+    <div className="space-y-3">
+      <div className="inline-flex items-center gap-1 text-sm font-bold text-text-primary">
+        {t('notification.historyTitle')}
+        <HelpTip alwaysVisible content={t('notification.hostHistoryHint')} />
+      </div>
+      {!snapshot.automatic.length && !snapshot.tests.length && (
+        <p className="text-xs text-text-muted">{t('notification.historyEmpty')}</p>
+      )}
+      {snapshot.automatic.length > 0 && (
+        <details open>
+          <summary className="cursor-pointer text-xs">{t('notification.historyAutomatic')}</summary>
+          <RequestList requests={snapshot.automatic} />
+        </details>
+      )}
+      {snapshot.tests.length > 0 && (
+        <details open>
+          <summary className="cursor-pointer text-xs">{t('notification.lastSendTest')}</summary>
+          <RequestList requests={snapshot.tests} />
+        </details>
+      )}
     </div>
   );
 }

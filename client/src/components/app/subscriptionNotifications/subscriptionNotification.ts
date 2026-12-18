@@ -6,6 +6,7 @@ import { handleWeixinResult } from '@/utils/weixinSession';
 
 interface SubscriptionNotification {
   token: string;
+  requestId?: string;
   recipients: { id: string; type: string }[];
 }
 
@@ -13,13 +14,16 @@ export async function beginSubscriptionNotification(kind: 'shopping' | 'vegetabl
   const plan = await invoke<SubscriptionNotification | null>('begin_subscription_notification', { kind });
   if (!plan) return null;
   const { token, recipients } = plan;
+  const requestId = plan.requestId ?? crypto.randomUUID();
   return {
-    async submit(title: string, body: string): Promise<boolean | 'unconfirmed'> {
+    requestId,
+    async submit(title: string, body: string) {
       const state = useAppStore.getState();
-      const generation = state.beginNotificationDispatch(recipients.map(({ id }) => id), 'run');
+      const generation = plan.requestId ? null : state.beginNotificationDispatch(recipients.map(({ id }) => id), 'run');
       let results: ChannelDeliveryResult[];
       try {
-        results = await invoke<ChannelDeliveryResult[]>('submit_subscription_notification', { token, title, body });
+        results = (await invoke<ChannelDeliveryResult[]>('submit_subscription_notification', { token, title, body }))
+          .map(normalizeDeliveryResult);
       } catch {
         // The host may already have sent the batch when the IPC reply was lost.
         results = recipients.map(({ id, type }) => normalizeDeliveryResult({ id, type, success: false }));
@@ -31,12 +35,11 @@ export async function beginSubscriptionNotification(kind: 'shopping' | 'vegetabl
           currentSegment: { index: null, state: 'not_started' }, safeErrorCode: null,
         });
       receipts.forEach(handleWeixinResult);
-      state.finishNotificationDispatch(generation, receipts, 'run');
-      if (receipts.some(result => result.success)) return true;
-      // A WeChat candidate, a lost reply or a partially accepted QQ batch
-      // must not trigger another automatic submission of the same reminder.
-      if (receipts.some(result => result.status === 'unknown' || result.status === 'partial')) return 'unconfirmed';
-      return false;
+      if (generation !== null) state.finishNotificationDispatch(generation, receipts, 'run');
+      const outcome = receipts.some(result => result.success) ? 'accepted'
+        : receipts.some(result => result.status === 'unknown' || result.status === 'partial') ? 'unconfirmed'
+        : 'notAccepted';
+      return { requestId, receipts, outcome } as const;
     },
     cancel() {
       return invoke<void>('cancel_subscription_notification', { token });

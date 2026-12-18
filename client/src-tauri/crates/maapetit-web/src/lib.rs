@@ -511,6 +511,7 @@ protected_routes! {
     get "/harvest-stats" => account::get_harvest_stats,
     post "/harvest-stats/clear" => account::clear_harvest_stats,
     post "/stats-accounts/delete" => account::delete_stats_account,
+    get "/notifications/history" => notifications::history,
     post "/notifications/test" => notifications::test,
     post "/notifications/qq/start" => notifications::start,
     post "/notifications/qq/poll" => notifications::poll,

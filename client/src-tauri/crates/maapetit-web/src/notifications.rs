@@ -10,11 +10,15 @@ pub(super) struct Test {
 }
 
 /// Test only a newly supplied complete channel, never substitute stored secrets.
-pub(super) async fn test(Json(request): Json<Test>) -> impl IntoResponse {
+pub(super) async fn test(State(state): State<WebState>, Json(request): Json<Test>) -> impl IntoResponse {
     if request.config.kind == "clawbotLive" {
         return StatusCode::FORBIDDEN.into_response();
     }
-    Json(notify::test_external_notification_v2(request.config, request.locale).await).into_response()
+    Json(maapetit_app::test_notification(&state.app_config, request.config, request.locale).await).into_response()
+}
+
+pub(super) async fn history(State(state): State<WebState>) -> impl IntoResponse {
+    Json(maapetit_app::notification_delivery_history(&state.app_config))
 }
 
 /// Begin a new scan-to-bind session.

@@ -1,7 +1,8 @@
 //! Final reports are built from native task statuses, never from callback arrival order.
 use crate::{
     automatic_targets::{notification, receipt_weixin_id, Plan},
-    history::{Outcome, Record},
+    delivery_history::{self, Source},
+    history::{Outcome, Record, Trigger},
     report::{ReportOutcome, RunReport},
 };
 use maapetit_config::AppConfigState;
@@ -66,6 +67,8 @@ enum Report {
 pub(super) struct Summary {
     report: Option<RunReport>,
     result: Report,
+    trigger: Trigger,
+    run_id: Option<uuid::Uuid>,
     fishing: Option<FishingEvidence>,
 }
 
@@ -99,6 +102,8 @@ impl From<&Record> for Summary {
         Self {
             report,
             result: Report::Final(record.outcome),
+            trigger: record.run.trigger,
+            run_id: uuid::Uuid::parse_str(record.run.id()).ok(),
             fishing: None,
         }
     }
@@ -123,6 +128,8 @@ impl Summary {
                 chrono::Utc::now().timestamp_millis(),
             )),
             result: Report::Progress(mode),
+            trigger: run.trigger,
+            run_id: uuid::Uuid::parse_str(run.id()).ok(),
             fishing: task.map(|task| FishingEvidence {
                 run: run.id().into(),
                 tasks: vec![task],
@@ -175,6 +182,16 @@ impl Summary {
         }
     }
 
+    fn source(&self) -> Source {
+        match self.result {
+            Report::Final(Outcome::Completed) => Source::Completed,
+            Report::Final(Outcome::Stopped) => Source::Stopped,
+            Report::Final(Outcome::Rejected) if matches!(self.trigger, Trigger::Schedule | Trigger::Startup) => Source::StartFailed,
+            Report::Final(_) => Source::Failed,
+            Report::Progress(_) => Source::FishingProgress,
+        }
+    }
+
     pub(super) async fn send(self, config: &AppConfigState, plan: Plan) {
         self.send_using(config, plan, Self::fishing_stats).await;
     }
@@ -192,25 +209,34 @@ impl Summary {
         let Some(report) = self.report.as_ref() else {
             return;
         };
-        let snapshot = config.snapshot();
-        let stats = load(&self, config.data(), &notification(&snapshot)["delivery"]).await;
-
-        let current = config.snapshot();
-        let settings = &current.value["settings"];
-        let delivery = &notification(&current)["delivery"];
-        let targets = plan.resolve(config, &current);
-        if targets.is_empty() {
-            return;
-        }
-        let (title, body, qq_markdown) = report.render_delivery(
-            &chrono::Local,
-            settings["language"].as_str(),
-            delivery["detailLevel"] != "compact",
-            delivery["includeFishingStats"] != false,
-            stats.as_ref(),
-            targets.iter().any(uses_qq_markdown),
-        );
-        dispatch(targets, title, body, qq_markdown).await;
+        let recipients = plan.recipients();
+        delivery_history::track(
+            config,
+            uuid::Uuid::new_v4(),
+            self.source(),
+            self.run_id,
+            recipients.iter().map(|target| target.identity()),
+            async {
+                let snapshot = config.snapshot();
+                let stats = load(&self, config.data(), &notification(&snapshot)["delivery"]).await;
+                let current = config.snapshot();
+                let settings = &current.value["settings"];
+                let delivery = &notification(&current)["delivery"];
+                let targets = plan.resolve(config, &current);
+                if targets.is_empty() {
+                    return Vec::new();
+                }
+                let (title, body, qq_markdown) = report.render_delivery(
+                    &chrono::Local,
+                    settings["language"].as_str(),
+                    delivery["detailLevel"] != "compact",
+                    delivery["includeFishingStats"] != false,
+                    stats.as_ref(),
+                    targets.iter().any(uses_qq_markdown),
+                );
+                dispatch(targets, title, body, qq_markdown).await
+            },
+        ).await;
     }
 }
 
@@ -315,8 +341,16 @@ pub(super) async fn radiant(
             continue;
         };
         if let Some(plan) = Plan::capture(config, &snapshot, Some("sendOnRadiantCatch")) {
+            let recipients = plan.recipients();
             let targets = plan.resolve(config, &config.snapshot());
-            dispatch(targets, title, body, None).await;
+            delivery_history::track(
+                config,
+                uuid::Uuid::new_v4(),
+                Source::RadiantCatch,
+                None,
+                recipients.iter().map(|target| target.identity()),
+                dispatch(targets, title, body, None),
+            ).await;
         }
     }
 }

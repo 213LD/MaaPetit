@@ -9,7 +9,8 @@ import {
   buildAggregatorReminderItemText,
   dispatchDueAggregatorItemSubscriptions,
   loadAggregatorItemSubscriptions,
-  saveAggregatorItemSubscriptions,
+  persistShoppingDispatch,
+  retryShoppingSettlement,
 } from '@/aggregator/aggregatorItemSubscriptions';
 import { loggers } from '@/utils/logger';
 
@@ -19,7 +20,6 @@ const RETRY_INTERVAL_MS = 5 * 60_000;
 export function useAggregatorItemSubscriptionNotifier(): void {
   const running = useRef(false);
   const retryAt = useRef(0);
-  const sentDuringSession = useRef(new Set<string>());
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -28,8 +28,8 @@ export function useAggregatorItemSubscriptionNotifier(): void {
     const checkSubscriptions = async () => {
       if (!active || running.current || Date.now() < retryAt.current) return;
 
-      const subscriptions = loadAggregatorItemSubscriptions()
-        .filter((item) => !sentDuringSession.current.has(item.id));
+      if (!retryShoppingSettlement()) return;
+      const subscriptions = loadAggregatorItemSubscriptions();
       if (!subscriptions.some((item) => !item.sentAt && item.remindAt <= Date.now())) return;
 
       running.current = true;
@@ -53,8 +53,10 @@ export function useAggregatorItemSubscriptionNotifier(): void {
             }
             return response.data.items ?? [];
           },
-          (content) => active
-            ? plan.submit(i18n.t('aggregator.subscriptions.notificationTitle'), content)
+          (content, items) => active
+            ? persistShoppingDispatch(items, plan.requestId, Date.now(), () =>
+              plan.submit(i18n.t('aggregator.subscriptions.notificationTitle'), content).then(({ outcome }) =>
+                outcome === 'unconfirmed' ? outcome : outcome === 'accepted'))
             : Promise.resolve(false),
           (itemName, listings) => buildAggregatorReminderItemText(itemName, listings, {
             noListings: i18n.t('aggregator.subscriptions.notificationNoListings'),
@@ -65,26 +67,11 @@ export function useAggregatorItemSubscriptionNotifier(): void {
             const current = loadAggregatorItemSubscriptions();
             return items.filter((snapshot) => current.some((item) =>
               item.id === snapshot.id && item.remindAt === snapshot.remindAt && !item.sentAt
-                && item.remindAt <= Date.now() && !sentDuringSession.current.has(item.id),
+                && item.remindAt <= Date.now(),
             ));
           },
         );
 
-        if (result.sentIds.length) {
-          for (const id of result.sentIds) sentDuringSession.current.add(id);
-          const sentIds = new Set(result.sentIds);
-          const current = loadAggregatorItemSubscriptions();
-          const scheduledTimes = new Map(subscriptions.map((item) => [item.id, item.remindAt]));
-          const sentAt = Date.now();
-          const updated = current.map((item) => sentIds.has(item.id) && scheduledTimes.get(item.id) === item.remindAt && !item.sentAt
-            ? { ...item, sentAt, unconfirmed: result.unconfirmed ? true as const : undefined }
-            : item);
-          if (!saveAggregatorItemSubscriptions(updated)) {
-            loggers.app.warn('购物提醒已发送，但本机未能保存提醒状态。');
-            retryAt.current = Date.now() + RETRY_INTERVAL_MS;
-            return;
-          }
-        }
         retryAt.current = result.retryIds.length ? Date.now() + RETRY_INTERVAL_MS : 0;
       } catch (error) {
         retryAt.current = Date.now() + RETRY_INTERVAL_MS;

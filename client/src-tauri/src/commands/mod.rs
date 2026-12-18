@@ -141,6 +141,7 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         core_bridge::send_external_notifications_v2,
         core_bridge::test_external_notification,
         core_bridge::test_external_notification_v2,
+        core_bridge::notification_delivery_history,
         core_bridge::qq_bind_start,
         core_bridge::qq_bind_poll,
         // 系统相关命令

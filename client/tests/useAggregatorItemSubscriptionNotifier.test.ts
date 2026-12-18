@@ -70,14 +70,14 @@ describe('subscription receipts', () => {
     const plan = await start();
     const receipt = { id: 'wx', type: 'clawbotLive', status, success: false, safeErrorCode: 'weixin_candidate' };
     bridge.invoke.mockResolvedValueOnce([receipt]);
-    expect(await plan.submit('title', 'body')).toBe('unconfirmed');
+    expect(await plan.submit('title', 'body')).toMatchObject({ outcome: 'unconfirmed' });
     expect(bridge.finishNotificationDispatch).toHaveBeenCalledWith(7, [receipt], 'run');
   });
 
   it('keeps revoked targets retryable and closes their pending history', async () => {
     const plan = await start();
     bridge.invoke.mockResolvedValueOnce([]);
-    expect(await plan.submit('title', 'body')).toBe(false);
+    expect(await plan.submit('title', 'body')).toMatchObject({ outcome: 'notAccepted' });
     expect(bridge.finishNotificationDispatch).toHaveBeenCalledWith(7, [
       expect.objectContaining({ id: 'wx', status: 'not_attempted', success: false }),
     ], 'run');
@@ -86,7 +86,7 @@ describe('subscription receipts', () => {
   it('does not resubmit after losing the host reply', async () => {
     const plan = await start();
     bridge.invoke.mockRejectedValueOnce(new Error('IPC interrupted'));
-    expect(await plan.submit('title', 'body')).toBe('unconfirmed');
+    expect(await plan.submit('title', 'body')).toMatchObject({ outcome: 'unconfirmed' });
     expect(bridge.finishNotificationDispatch).toHaveBeenCalledWith(7, [
       expect.objectContaining({ id: 'wx', status: 'unknown', success: false }),
     ], 'run');
@@ -105,7 +105,7 @@ afterEach(() => {
 });
 
 describe('aggregator item subscription notifier', () => {
-  it('backs off after a successful notification cannot be saved and ignores focus until retry time', async () => {
+  it('backs off when the pending state cannot be saved before sending', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
     vi.setSystemTime(Date.parse('2026-12-14T09:00:00+08:00'));
     const subscription = { id: 'due', itemName: '小麦', remindAt: Date.now() - 1 };
@@ -129,8 +129,8 @@ describe('aggregator item subscription notifier', () => {
       windowKey: 'shop_items',
       data: { items: [{ id: 1, item_name: '小麦', star_code: 'AA11BB22' }] },
     });
-    notifier.begin.mockResolvedValue({ submit: notifier.dispatch, cancel: vi.fn() });
-    notifier.dispatch.mockResolvedValue(true);
+    notifier.begin.mockResolvedValue({ requestId: 'request', submit: notifier.dispatch, cancel: vi.fn() });
+    notifier.dispatch.mockResolvedValue({ outcome: 'accepted' });
 
     hookHarness.begin();
     useAggregatorItemSubscriptionNotifier();
@@ -138,7 +138,7 @@ describe('aggregator item subscription notifier', () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(notifier.fetch).toHaveBeenCalledTimes(1);
-    expect(notifier.dispatch).toHaveBeenCalledTimes(1);
+    expect(notifier.dispatch).not.toHaveBeenCalled();
     expect(notifier.fetch.mock.calls[0][0]).not.toHaveProperty('forceRefresh', true);
 
     notifier.windowListeners.get('focus')?.();
@@ -146,16 +146,17 @@ describe('aggregator item subscription notifier', () => {
     await vi.advanceTimersByTimeAsync(30_000);
 
     expect(notifier.fetch).toHaveBeenCalledTimes(1);
-    expect(notifier.dispatch).toHaveBeenCalledTimes(1);
+    expect(notifier.dispatch).not.toHaveBeenCalled();
   });
 
   it.each([false, 'unconfirmed'] as const)('persists only attempted reminders after a %s result', async (outcome) => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
     vi.setSystemTime(Date.parse('2026-12-14T09:00:00+08:00'));
     const subscription = { id: 'due', itemName: '小麦', remindAt: Date.now() - 1 };
+    let saved = JSON.stringify([subscription]);
     vi.stubGlobal('localStorage', {
-      getItem: (key: string) => key === storageKey ? JSON.stringify([subscription]) : null,
-      setItem: vi.fn(),
+      getItem: (key: string) => key === storageKey ? saved : null,
+      setItem: vi.fn((_key, value: string) => { saved = value; }),
     });
     vi.stubGlobal('window', {
       setInterval,
@@ -170,8 +171,8 @@ describe('aggregator item subscription notifier', () => {
       removeEventListener: vi.fn(),
     });
     notifier.fetch.mockResolvedValue({ stale: false, windowKey: 'shop_items', data: { items: [] } });
-    notifier.begin.mockResolvedValue({ submit: notifier.dispatch, cancel: vi.fn() });
-    notifier.dispatch.mockResolvedValue(outcome);
+    notifier.begin.mockResolvedValue({ requestId: 'request', submit: notifier.dispatch, cancel: vi.fn() });
+    notifier.dispatch.mockResolvedValue({ outcome: outcome === false ? 'notAccepted' : outcome });
 
     hookHarness.begin();
     useAggregatorItemSubscriptionNotifier();
@@ -181,11 +182,16 @@ describe('aggregator item subscription notifier', () => {
     expect(notifier.begin).toHaveBeenCalledWith('shopping');
     expect(notifier.dispatch).toHaveBeenCalledWith(expect.any(String), expect.any(String));
     if (outcome === false) {
-      expect(localStorage.setItem).not.toHaveBeenCalled();
+      expect(localStorage.setItem).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(saved)).toEqual([subscription]);
     } else {
       const [key, value] = vi.mocked(localStorage.setItem).mock.calls[0];
       expect(key).toBe(storageKey);
-      expect(JSON.parse(value)).toEqual([{ ...subscription, sentAt: Date.now(), unconfirmed: true }]);
+      expect(JSON.parse(value)).toEqual([{ ...subscription, sentAt: Date.now(), unconfirmed: true, pendingRequestId: 'request' }]);
+      hookHarness.clear();
+      hookHarness.begin();
+      useAggregatorItemSubscriptionNotifier();
+      hookHarness.flush();
       await vi.advanceTimersByTimeAsync(300_000);
       expect(notifier.dispatch).toHaveBeenCalledTimes(1);
     }

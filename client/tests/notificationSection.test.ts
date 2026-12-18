@@ -4,6 +4,7 @@ import { expect, it, vi } from 'vitest';
 import { inspectChannel } from '@/notifications/channel';
 import { reportMarkdownPreview, reportPreview, catchPreviewLanguage } from '@/notifications/reportPreview';
 import { NotificationSection } from '@/components/settings/NotificationSection';
+import { NotificationHistory } from '@/components/settings/notification/DeliveryReceipt';
 import { defaultExternalNotificationSettings } from '@/types/config';
 
 const settings = vi.hoisted(() => ({
@@ -73,6 +74,10 @@ vi.mock('@/stores/appStore', async () => {
     }),
   };
 });
+
+vi.mock('@/components/settings/notification/useNotificationHistory', () => ({
+  useNotificationHistory: () => ({ status: 'legacy' }),
+}));
 
 function fishingToggle(markup: string): string | undefined {
   return markup.match(
@@ -271,4 +276,18 @@ it('formats QQ Markdown previews with escaped titles and bodies', () => {
     const example = reportPreview('zh-CN', 'detailed', true, event);
     expect(reportMarkdownPreview(example)).toMatch(/\nMaaPetit敬上$/);
   }
+});
+
+it('renders the current history, including empty, pending and omitted states', () => {
+  const empty = renderToStaticMarkup(createElement(NotificationHistory, { snapshot: { automatic: [], tests: [] } }));
+  expect(empty).toContain('notification.historyEmpty');
+  const entry = { requestId: 'auto', source: 'completed' as const, runId: null, startedAt: 1,
+    finishedAt: null, channels: [{ type: 'customWebhook' as const, id: 'abcdefgh' }], omittedChannels: 3 };
+  const html = renderToStaticMarkup(createElement(NotificationHistory, { snapshot: {
+    automatic: [entry], tests: [{ ...entry, requestId: 'test', source: 'test' }],
+  } }));
+  expect(html).toContain('notification.historyAutomatic');
+  expect(html).toContain('notification.lastSendTest');
+  expect(html).toContain('notification.historyPending');
+  expect(html).toContain('notification.historyOmittedChannels');
 });

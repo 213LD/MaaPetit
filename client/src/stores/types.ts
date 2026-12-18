@@ -1,3 +1,4 @@
+import type { ChannelDeliveryResult } from '@/types/notificationDelivery';
 import type {
   ProjectInterface,
   Instance,
@@ -166,23 +167,8 @@ export interface GlobalHotkeyError {
   message: string;
 }
 
-export type DeliveryStatus = 'accepted' | 'failed' | 'partial' | 'unknown' | 'not_attempted';
-export type DeliveryPhase = 'validation' | 'token' | 'connect' | 'send' | 'response' | 'finished';
-export type SegmentState = 'not_started' | 'in_flight' | 'accepted' | 'rejected' | 'unknown';
+export type { ChannelDeliveryResult, DeliveryStatus, DeliveryPhase, SegmentState } from '@/types/notificationDelivery';
 export type DeliverySource = 'run' | 'test' | 'radiant';
-
-export interface ChannelDeliveryResult {
-  id: string;
-  type: string;
-  success: boolean;
-  error: string | null;
-  status: DeliveryStatus;
-  phase: DeliveryPhase | null;
-  acceptedSegments: number;
-  totalSegments: number | null;
-  currentSegment: { index: number | null; state: SegmentState };
-  safeErrorCode: string | null;
-}
 
 export interface DeliveryHistory {
   generation: number;

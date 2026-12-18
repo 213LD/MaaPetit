@@ -239,6 +239,8 @@ mod tests {
 
 mod automatic_targets;
 mod delivery;
+mod delivery_history;
+pub use delivery_history::{notification_delivery_history, test_notification, DeliveryHistorySnapshot};
 mod subscription_notifications;
 pub use subscription_notifications::{
     begin_subscription_notification, cancel_subscription_notification,

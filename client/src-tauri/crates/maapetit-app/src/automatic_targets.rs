@@ -18,6 +18,12 @@ pub(super) struct Recipient {
     kind: String,
 }
 
+impl Recipient {
+    pub(super) fn identity(&self) -> (&str, &str) {
+        (&self.id, &self.kind)
+    }
+}
+
 impl Plan {
     pub(super) fn capture(
         config: &AppConfigState,

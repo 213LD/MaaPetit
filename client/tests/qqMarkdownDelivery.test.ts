@@ -71,7 +71,7 @@ it('reports shopping delivery success only for configured channels even when Wei
 });
 
 it('isolates invalid fields from neighboring channels and test sends', async () => {
-  const plain = { ...qq, format: 'plain' } as const;
+  const plain = { ...qq, id: 'plain-test', format: 'plain' } as const;
   const hook = { id: 'hook', type: 'customWebhook', url: 'https://example.org', headers: '', body: '' } as const;
   const invalidHook = { ...hook, format: 123, qqMarkdown: false };
   const invalidPlain = { ...plain, qqMarkdown: false };
@@ -80,13 +80,13 @@ it('isolates invalid fields from neighboring channels and test sends', async () 
   expect(invoke).toHaveBeenCalledExactlyOnceWith('send_external_notifications_v2', {
     configs: [hook, plain], title: 'title', content: 'body',
   });
-  invoke.mockClear().mockResolvedValueOnce({ id: 'q', type: 'qqBot', success: true });
+  invoke.mockClear().mockResolvedValueOnce({ id: plain.id, type: plain.type, success: true });
   await testExternalNotification(invalidPlain, 'zh-CN');
   expect(invoke).toHaveBeenCalledExactlyOnceWith('test_external_notification_v2', { config: plain, locale: 'zh-CN' });
 });
 
 it('skips disabled channels for automatic sends but still lets them send a test', async () => {
-  const disabled = { ...qq, enabled: false } as const;
+  const disabled = { ...qq, id: 'disabled', enabled: false } as const;
   const hook = { id: 'hook', type: 'customWebhook', url: 'https://example.org', headers: '', body: '' } as const;
   invoke.mockClear().mockResolvedValueOnce([]);
   await dispatchExternalNotification([disabled, hook], 'title', 'content', 'radiant');
@@ -98,7 +98,7 @@ it('skips disabled channels for automatic sends but still lets them send a test'
   await dispatchExternalNotification([disabled], 'title', 'content', 'run');
   expect(invoke).not.toHaveBeenCalled();
 
-  invoke.mockResolvedValueOnce({ id: qq.id, type: qq.type, success: true });
+  invoke.mockResolvedValueOnce({ id: disabled.id, type: disabled.type, success: true });
   await testExternalNotification(disabled, 'zh-CN');
   expect(invoke).toHaveBeenCalledExactlyOnceWith('test_external_notification_v2', {
     config: disabled, locale: 'zh-CN',
@@ -164,5 +164,29 @@ it('deduplicates manual Weixin tests across views and ignores stale handles', as
   } finally {
     setWeixinSession('');
     vi.unstubAllEnvs();
+  }
+});
+
+it.each(['accepted', 'failed'] as const)('ignores a second click after a fast %s receipt', async (status) => {
+  vi.useFakeTimers({ toFake: ['performance'] });
+  try {
+    const first = { id: `fast-${status}`, type: 'customWebhook', url: 'https://example.org/a', headers: '', body: '{}' } as const;
+    const other = { ...first, id: `other-${status}`, url: 'https://example.org/b' };
+    invoke.mockReset().mockResolvedValue({ id: first.id, type: first.type, status, success: status === 'accepted' });
+
+    await testExternalNotification(first);
+    vi.advanceTimersByTime(175);
+    await testExternalNotification(first);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    await testExternalNotification(other);
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    vi.advanceTimersByTime(575);
+    await testExternalNotification(first);
+    expect(invoke).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.advanceTimersByTime(750);
+    vi.useRealTimers();
   }
 });

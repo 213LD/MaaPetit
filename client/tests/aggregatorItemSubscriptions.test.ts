@@ -11,6 +11,8 @@ import {
   MAX_ITEMS_PER_REMINDER,
   MAX_STAR_CODES_PER_ITEM,
   normalizeSubscriptionItemName,
+  persistShoppingDispatch,
+  retryShoppingSettlement,
   removeAggregatorItemSubscription,
   sanitizeAggregatorItemSubscriptions,
   saveAggregatorItemSubscriptions,
@@ -31,7 +33,10 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  retryShoppingSettlement();
+  vi.unstubAllGlobals();
+});
 
 describe('aggregator item subscriptions', () => {
   it('defaults to tomorrow at 09:00 local time and formats datetime-local values', () => {
@@ -224,4 +229,36 @@ describe('aggregator item subscriptions', () => {
     expect(loadSavedAggregatorFavoriteNames()).toEqual([]);
     expect(saveAggregatorItemSubscriptions([])).toBe(false);
   });
+});
+
+it('keeps the shopping request pending if the final write fails', async () => {
+  const write = vi.fn((key: string, value: string) => { values.set(key, value); });
+  vi.stubGlobal('localStorage', { ...localStorage, setItem: write });
+  const item = { id: 'due', itemName: '小麦', remindAt: 10 };
+  saveAggregatorItemSubscriptions([item]);
+  const send = vi.fn(async () => {
+    expect(loadAggregatorItemSubscriptions()).toEqual([
+      { ...item, sentAt: 20, unconfirmed: true, pendingRequestId: 'original' },
+    ]);
+    write.mockImplementationOnce(() => { throw new Error('quota'); });
+    return true;
+  });
+  await persistShoppingDispatch([item], 'original', 20, send);
+  expect(loadAggregatorItemSubscriptions()[0]).toMatchObject({ sentAt: 20, unconfirmed: true });
+  expect(await persistShoppingDispatch([item], 'later', 30, send)).toBe(false);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it('restores eligibility after a definite rejection and temporary storage failure', async () => {
+  const write = vi.fn((key: string, value: string) => { values.set(key, value); });
+  vi.stubGlobal('localStorage', { ...localStorage, setItem: write });
+  const item = { id: 'due', itemName: '小麦', remindAt: 10 };
+  saveAggregatorItemSubscriptions([item]);
+  await persistShoppingDispatch([item], 'rejected', 20, async () => {
+    write.mockImplementationOnce(() => { throw new Error('quota'); });
+    return false;
+  });
+  expect(loadAggregatorItemSubscriptions()[0].pendingRequestId).toBe('rejected');
+  expect(retryShoppingSettlement()).toBe(true);
+  expect(loadAggregatorItemSubscriptions()).toEqual([item]);
 });

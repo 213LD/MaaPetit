@@ -1022,7 +1022,51 @@ pub struct ChannelDeliveryResult {
     safe_error_code: Option<DeliveryCode>,
 }
 
+/// Delivery evidence safe to keep after the transport call completes.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliveryEvidence {
+    status: DeliveryStatus,
+    phase: DeliveryPhase,
+    accepted_segments: usize,
+    total_segments: Option<usize>,
+    current_segment: CurrentSegment,
+    safe_error_code: Option<DeliveryCode>,
+}
+
+impl DeliveryEvidence {
+    pub fn interrupted() -> Self {
+        Self {
+            status: DeliveryStatus::Unknown,
+            safe_error_code: Some(DeliveryCode::Interrupted),
+            ..Self::not_attempted()
+        }
+    }
+
+    pub fn not_attempted() -> Self {
+        Self {
+            status: DeliveryStatus::NotAttempted,
+            phase: DeliveryPhase::Validation,
+            accepted_segments: 0,
+            total_segments: None,
+            current_segment: CurrentSegment::default(),
+            safe_error_code: None,
+        }
+    }
+}
+
 impl ChannelDeliveryResult {
+    pub fn evidence(&self) -> (&str, &str, DeliveryEvidence) {
+        (&self.legacy.id, &self.legacy.kind, DeliveryEvidence {
+            status: self.status,
+            phase: self.phase,
+            accepted_segments: self.accepted_segments,
+            total_segments: self.total_segments,
+            current_segment: self.current_segment,
+            safe_error_code: self.safe_error_code,
+        })
+    }
+
     pub fn accepted(&self) -> bool {
         self.legacy.success
     }

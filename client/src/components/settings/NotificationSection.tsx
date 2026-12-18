@@ -20,7 +20,8 @@ import { SwitchButton } from '@/components/FormControls';
 import { HelpTip } from '@/components/ui/HelpTip';
 import { reportMarkdownPreview, reportPreview } from '@/notifications/reportPreview';
 
-import { DeliveryReceipt, LatestDelivery } from './notification/DeliveryReceipt';
+import { DeliveryReceipt, LatestDelivery, NotificationHistory } from './notification/DeliveryReceipt';
+import { useNotificationHistory } from './notification/useNotificationHistory';
 import { testExternalNotification } from '@/utils/sendExternalNotification';
 
 type BindState = {
@@ -67,6 +68,9 @@ export function NotificationSection() {
       secretStoreError: state.secretStoreError,
       resetLockedConfigSecrets: state.resetLockedConfigSecrets,
     })),
+  );
+  const deliveryHistory = useNotificationHistory(
+    notificationHistory.latest?.source === 'test' ? notificationHistory.latest : null,
   );
   const { delivery, configs } = externalNotification;
   const hasLocked = hasLockedSecrets(lockedSecrets);
@@ -748,7 +752,11 @@ export function NotificationSection() {
         );
       })}
 
-      <LatestDelivery latest={notificationHistory.latest} />
+      {deliveryHistory.status === 'ready' && <NotificationHistory snapshot={deliveryHistory.snapshot} />}
+      {deliveryHistory.status === 'legacy' && <LatestDelivery latest={notificationHistory.latest} />}
+      {deliveryHistory.status === 'unavailable' && (
+        <p className="text-xs text-text-muted" role="status">{t('notification.historyUnavailable')}</p>
+      )}
 
       {/* 报告详略与预览 */}
       <div className="mp-card">
