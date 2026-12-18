@@ -1,7 +1,9 @@
 """Short-lived geometry from the agent to the local task video worker.
 
-Coordinates are in MaaPetit's normalized 1280x720 space. No frames, recognition
-text, instance IDs or task arguments are shared by the annotation channel.
+Coordinates are in MaaPetit's normalized 1280x720 space. The ``keys`` layer holds
+``(kind, code)`` rows for the keys (kind 0) and mouse buttons (kind 1) held at the
+last capture. No frames, recognition text, instance IDs or task arguments are shared
+by the annotation channel.
 """
 from __future__ import annotations
 
@@ -17,7 +19,7 @@ import zlib
 
 # Each layer has an independent timestamp. A stale click must not get a new
 # lifetime just because a later recognition refreshed the boxes.
-_LAYERS = {"boxes": (8, 4), "path": (520, 2), "click": (1032, 2)}
+_LAYERS = {"boxes": (8, 4), "path": (520, 2), "click": (1032, 2), "keys": (1544, 2)}
 _HEADER = struct.Struct("<dII")
 _PULSE = struct.Struct("<d")
 _LIMIT = 24

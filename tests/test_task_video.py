@@ -328,3 +328,33 @@ def test_marker_layer_is_visible_on_normalized_frame_and_does_not_mutate_source(
     assert image[200, 120, 2] > image[200, 120, 0]
     assert np.all(image[-4:, -40:] == (31, 22, 10))
     assert np.array_equal(source, frame)
+
+
+def test_held_keys_are_published_named_and_cleared(monkeypatch):
+    from types import SimpleNamespace
+
+    from maapetit.agent.daily.runtime import Runtime
+    from maapetit.agent.game_keys import DEFAULTS, key_label, parse_key
+
+    for value, _ in DEFAULTS.values():
+        binding = parse_key(value)
+        assert parse_key(key_label(binding.kind, binding.code)) == binding
+    runtime = Runtime.__new__(Runtime)
+    adapter = SimpleNamespace(held={160, 87}, buttons={1})
+    monkeypatch.setattr(runtime, "_input", adapter, raising=False)
+    assert list(runtime._held_inputs()) == [(0, 87), (0, 160), (1, 1)]
+    monkeypatch.setattr(annotations.time, "monotonic", lambda: 100.0)
+    with mmap.mmap(-1, 2048) as shared:
+        monkeypatch.setattr(annotations, "_channel", lambda: shared)
+        annotations.snapshot()  # a viewer is listening
+        annotations.publish("keys", runtime._held_inputs())
+        marks = annotations.snapshot()
+        assert marks == {"keys": [(0, 87), (0, 160), (1, 1)]}
+        adapter.held.clear()
+        adapter.buttons.clear()
+        annotations.publish("keys", runtime._held_inputs())
+        assert annotations.snapshot() == {}
+    frame = np.full((720, 1280, 3), 200, np.uint8)
+    bar = (slice(684, 718), slice(900, 1262))
+    assert np.all(video.render(frame, 1, 3, {})[bar] == (31, 22, 10))
+    assert np.any(video.render(frame, 1, 3, marks)[bar] != (31, 22, 10))

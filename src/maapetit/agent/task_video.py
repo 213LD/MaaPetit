@@ -24,6 +24,7 @@ import numpy as np
 
 from maapetit.agent import video_annotations
 from maapetit.agent.diagnostics import diagnostic_image
+from maapetit.agent.game_keys import key_label
 from maapetit.agent.game_view import parse_game_frame
 from maapetit.agent.img_types import Frame
 from maapetit.agent.navigation.models import NavigationError
@@ -65,6 +66,10 @@ def render(frame, step, elapsed, marks):
     cv2.rectangle(image, (0, 682), (1279, 719), (31, 22, 10), -1)
     label = f"PREVIEW     Task {step}     {int(elapsed // 60):02}:{int(elapsed % 60):02}"
     cv2.putText(image, label, (18, 709), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2, cv2.LINE_AA)
+    if keys := marks.get("keys"):
+        held = "Held  " + " + ".join(key_label("mouse" if kind else "key", code) for kind, code in keys)
+        (width, _), _ = cv2.getTextSize(held, cv2.FONT_HERSHEY_SIMPLEX, 0.8, 2)
+        cv2.putText(image, held, (1262 - width, 709), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (80, 240, 255), 2, cv2.LINE_AA)
     return image
 
 

@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 import re
 import time as _wall_time
-from typing import TYPE_CHECKING, Callable, Generator, Iterable, Sequence
+from typing import TYPE_CHECKING, Callable, Generator, Iterable, Iterator, Sequence
 
 import cv2
 
@@ -278,10 +278,18 @@ class Runtime:
         generation = session.generation if session is not None else None
         if session is not None:
             session.evidence.remember_frame(normalized, generation)
+        video_annotations.publish("keys", self._held_inputs())
         self.frame_viewport = viewport
         self._viewport_generation = generation
         record_perf_sample("capture", elapsed_ms, frame_wh=viewport.frame_size)
         return normalized
+
+    def _held_inputs(self) -> Iterator[tuple[int, int]]:
+        """Keys (kind 0) and mouse buttons (kind 1) held right now, for the task video."""
+        adapter = getattr(self, "_input", None)
+        if adapter is not None:
+            yield from ((0, code) for code in sorted(getattr(adapter, "held", ())))
+            yield from ((1, button) for button in sorted(getattr(adapter, "buttons", ())))
 
     @property
     def viewport(self) -> GameViewport:
