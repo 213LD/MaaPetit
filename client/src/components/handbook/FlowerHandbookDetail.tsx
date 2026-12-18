@@ -3,9 +3,10 @@ import { handbookName } from '@/utils/handbook';
 import { flowerGuide, flowerIsletName, getFlowerDetails, localizeFlowerText, readsFlowerDataText } from '@/utils/handbookFlowers';
 import { neighborById } from '@/utils/handbookNeighbors';
 import {
-  getFamilyName, getFamilyRecipes, getFlowerDisplayName, getFlowerIconName, WATER_BONUS_INFO,
+  getFamilyRecipes, getFlowerIconName, WATER_BONUS_INFO,
   type FlowerFamilyId, type FlowerColorId, type FlowerRecipe,
 } from '@/utils/flowerHybrid';
+import { getFamilyName, getFlowerDisplayName } from '@/utils/flowerLabels';
 import { HandbookHero, HandbookLink, HandbookSection, handbookControl } from './HandbookUI';
 
 export function FlowerFormula({ recipe, onFlower }: { recipe: FlowerRecipe; onFlower: (color: FlowerColorId) => void }) {

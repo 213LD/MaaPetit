@@ -15,6 +15,7 @@ import {
 import {
   FLOWER_PLAN_KEY,
   canEditFlowerLayout,
+  customFlowerPlan,
   defaultFlowerPlan,
   defaultFlowerTrial,
   flowerPlanSettings,
@@ -46,6 +47,27 @@ function run(params: SolveMultiRecipeParams, mode: TargetPriority, order: Flower
     cell?.color === color ? [result.perCell[i].targetJudgments] : []);
   return { priority, layout, result, checks, positions };
 }
+
+describe('editing calculated layouts', () => {
+  it.each([[13, 13, 15, 15], [15, 14, 15, 15], [32, 31, 32, 32]])(
+    'keeps every plant from a %i by %i layout, including the far corner', (rows, cols, height, width) => {
+      const cells = Array.from({ length: rows * cols }, (_, i) =>
+        i === 0 || i === rows * cols - 1 ? { family: winter.family, color: 'orange' as const } : null);
+      const result = customFlowerPlan(rows, cols, cells)!;
+      expect(result).toMatchObject({
+        customRows: height, customCols: width, customTool: 'plant', boundaryMode: 'open_grass',
+      });
+      const start = Math.floor((height - rows) / 2) * width + Math.floor((width - cols) / 2);
+      expect(result.manualCells.filter(Boolean)).toHaveLength(2);
+      expect(result.manualCells[start]).toEqual(cells[0]);
+      expect(result.manualCells[start + (rows - 1) * width + cols - 1]).toEqual(cells.at(-1));
+    },
+  );
+
+  it('never truncates a larger result to the custom limit', () => {
+    expect(customFlowerPlan(33, 14, Array(33 * 14).fill(null))).toBeNull();
+  });
+});
 
 describe('flower layout target priority', () => {
   it('assigns all four best spots to the parents of gold Frostwhite without losing total checks', () => {

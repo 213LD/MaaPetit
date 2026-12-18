@@ -1,11 +1,10 @@
 import clsx from 'clsx';
 import {
   COLOR_SWATCHES,
-  getColorName,
-  getFlowerDisplayName,
   type FlowerColorId,
   type FlowerFamilyId,
 } from '@/utils/flowerHybrid';
+import { getColorName, getFlowerDisplayName } from '@/utils/flowerLabels';
 
 /** 单个花朵展示：小圆色点 + 颜色名（原 FlowerWorkbenchModal 内的 ColorChip，抽出来复用） */
 export function ColorChip({

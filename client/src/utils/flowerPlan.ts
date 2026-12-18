@@ -1,5 +1,7 @@
 import {
   FLOWER_FAMILIES,
+  CUSTOM_GARDEN_MAX_SIZE,
+  MAX_PLACEMENT_SIDE,
   getFamilyRecipes,
   getFlowerIconName,
   getMultiRecipeTopology,
@@ -17,12 +19,30 @@ import { getFlowerDetails } from './handbookFlowers';
 
 export const FLOWER_PLAN_KEY = 'maapetit-flower-plan-v1';
 export const CUSTOM_GARDEN_MIN_SIZE = 3;
-export const CUSTOM_GARDEN_MAX_SIZE = 16;
-export const MAX_MAX_FLOWER_COUNT = 300;
-export const MAX_PLACEMENT_SIDE = 15;
+export { CUSTOM_GARDEN_MAX_SIZE, MAX_PLACEMENT_SIDE };
+export const MAX_MAX_FLOWER_COUNT = 999;
 
 export function exceedsPlacementLimit(rows: number, cols: number) {
   return rows > MAX_PLACEMENT_SIDE || cols > MAX_PLACEMENT_SIDE;
+}
+
+/** 转入手动微调时原样复制花位。尽量保留外围草地，不把可摆放的阵型扩成超限画布。 */
+export function customFlowerPlan(rows: number, cols: number, cells: readonly (FlowerPlantCell | null)[]) {
+  if (cells.length !== rows * cols || Math.max(rows, cols) > CUSTOM_GARDEN_MAX_SIZE) return null;
+  const limit = exceedsPlacementLimit(rows, cols) ? CUSTOM_GARDEN_MAX_SIZE : MAX_PLACEMENT_SIDE;
+  const customRows = Math.min(limit, Math.max(5, rows + 2));
+  const customCols = Math.min(limit, Math.max(5, cols + 2));
+  const top = Math.floor((customRows - rows) / 2);
+  const left = Math.floor((customCols - cols) / 2);
+  const manualCells = new Array<FlowerPlantCell | null>(customRows * customCols).fill(null);
+  cells.forEach((cell, i) => {
+    manualCells[(Math.floor(i / cols) + top) * customCols + i % cols + left] = cell;
+  });
+  return {
+    customRows, customCols, manualCells,
+    customObstacles: new Array<boolean>(manualCells.length).fill(false),
+    boundaryMode: 'open_grass', customTool: 'plant', spaceMode: 'custom',
+  } satisfies Partial<FlowerPlan>;
 }
 
 export function placementCells(cells: readonly (FlowerPlantCell | null)[], obstacles: readonly boolean[]) {

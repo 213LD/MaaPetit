@@ -9,15 +9,6 @@
  *   友邻(NPC)帮浇水 1~4 次：+15% / +25% / +35% / +50%
  */
 
-import i18n from '@/i18n';
-import {
-  localizedFlowerFamilyName,
-  localizedPackName,
-  resolveHandbookPackLocale,
-  VI_FLOWER_FAMILY_NAMES,
-  vietnameseName,
-} from './handbook';
-
 export type FlowerCategoryId = 'permanent' | 'starsea' | 'seasonal';
 
 export type FlowerFamilyId =
@@ -101,6 +92,9 @@ export type BoundaryMode = 'open_grass' | 'walled';
 export type SpaceMode = 'unbounded' | 'custom';
 export type QuantityMode = 'fixed_pair' | 'auto_split' | 'unlimited';
 export type SolveObjective = 'max_judgments' | 'max_expected';
+
+export const CUSTOM_GARDEN_MAX_SIZE = 32;
+export const MAX_PLACEMENT_SIDE = 15;
 
 export interface CellEvalResult {
   judgments: number;
@@ -463,362 +457,22 @@ export function flowerKey(family: FlowerFamilyId, color: FlowerColorId): string 
   return `${family}:${color}`;
 }
 
-const EN_FLOWER_CATEGORIES: Record<FlowerCategoryId | 'all', string> = {
-  all: 'All Families',
-  permanent: 'Permanent',
-  starsea: 'Starsea',
-  seasonal: 'Seasonal',
-};
-
-const VI_FLOWER_CATEGORIES: Record<FlowerCategoryId | 'all', string> = {
-  all: 'Tất cả họ hoa',
-  permanent: 'Thường trú',
-  starsea: 'Biển Sao',
-  seasonal: 'Theo mùa',
-};
-
-const EXTRA_FLOWER_CATEGORIES: Record<'zh-TW' | 'ja' | 'ko', Record<FlowerCategoryId | 'all', string>> = {
-  'zh-TW': {
-    all: '全部花系',
-    permanent: '常駐',
-    starsea: '星海',
-    seasonal: '季節限定',
-  },
-  ja: {
-    all: 'すべての花',
-    permanent: '常設',
-    starsea: '星の海',
-    seasonal: '季節限定',
-  },
-  ko: {
-    all: '모든 꽃 계열',
-    permanent: '상시',
-    starsea: '별바다',
-    seasonal: '시즌 한정',
-  },
-};
-
-const EXTRA_COLOR_NAMES: Record<'zh-TW' | 'ja' | 'ko', Record<FlowerColorId, string>> = {
-  'zh-TW': {
-    white: '白',
-    yellow: '黃',
-    teal: '青',
-    champagne: '香檳',
-    lime: '青檸',
-    deep_violet: '深紫',
-    pink: '粉',
-    blue: '藍',
-    mauve: '紫霞',
-    cream: '奶黃',
-    black_velvet: '黑絨',
-    golden_yellow: '金黃',
-    red: '紅',
-    tangerine: '橘',
-    green: '綠',
-    pastel_pink: '淺粉',
-    purple: '紫',
-    blush: '粉橘',
-    russet: '紅褐',
-    sunset: '晚霞',
-    orange: '橙',
-    canary: '鵝黃',
-    amethyst: '紫晶',
-    coral: '珊瑚',
-    sky_blue: '天藍',
-    rose_pink: '玫瑰粉',
-    starlace: '星紗',
-    fuchsia: '桃紅',
-    primrose: '櫻草',
-    twilight: '暮紫',
-    night_star: '夜星',
-    saffron: '番紅',
-    blue_and_white: '青花',
-    baby_blue: '淺藍',
-    frostwhite: '霜白',
-    jade_gold: '翠金',
-    pink_sunset: '粉霞',
-    light_purple: '淡紫',
-    morning_glory: '朝顏',
-    light_blue: '淡藍',
-  },
-  ja: {
-    white: '白',
-    yellow: '黄',
-    teal: '青緑',
-    champagne: 'シャンパン',
-    lime: 'ライム',
-    deep_violet: '濃紫',
-    pink: 'ピンク',
-    blue: '青',
-    mauve: 'モーブ',
-    cream: 'クリーム',
-    black_velvet: '黒ベルベット',
-    golden_yellow: '黄金',
-    red: '赤',
-    tangerine: 'ミカン',
-    green: '緑',
-    pastel_pink: '淡ピンク',
-    purple: '紫',
-    blush: 'ピーチ',
-    russet: '赤茶',
-    sunset: '夕焼け',
-    orange: 'オレンジ',
-    canary: 'カナリア',
-    amethyst: 'アメジスト',
-    coral: 'コーラル',
-    sky_blue: '空色',
-    rose_pink: 'ローズピンク',
-    starlace: 'スターレース',
-    fuchsia: 'フューシャ',
-    primrose: 'プリムローズ',
-    twilight: 'トワイライト',
-    night_star: '夜星',
-    saffron: 'サフラン',
-    blue_and_white: '青白',
-    baby_blue: 'サファイア',
-    frostwhite: '霜白',
-    jade_gold: '翡翠金',
-    pink_sunset: 'ピンク夕焼け',
-    light_purple: '薄紫',
-    morning_glory: '朝顔',
-    light_blue: '水色',
-  },
-  ko: {
-    white: '하양',
-    yellow: '노랑',
-    teal: '청록',
-    champagne: '샴페인',
-    lime: '라임',
-    deep_violet: '진보라',
-    pink: '분홍',
-    blue: '파랑',
-    mauve: '모브',
-    cream: '크림',
-    black_velvet: '블랙 벨벳',
-    golden_yellow: '황금',
-    red: '빨강',
-    tangerine: '귤빛',
-    green: '초록',
-    pastel_pink: '연분홍',
-    purple: '보라',
-    blush: '피치',
-    russet: '적갈',
-    sunset: '노을',
-    orange: '주황',
-    canary: '카나리아',
-    amethyst: '자수정',
-    coral: '코랄',
-    sky_blue: '하늘',
-    rose_pink: '로즈핑크',
-    starlace: '스타레이스',
-    fuchsia: '푸시아',
-    primrose: '프림로즈',
-    twilight: '황혼',
-    night_star: '밤별',
-    saffron: '사프란',
-    blue_and_white: '청백',
-    baby_blue: '사파이어',
-    frostwhite: '서리백',
-    jade_gold: '비취금',
-    pink_sunset: '분홍 노을',
-    light_purple: '연보라',
-    morning_glory: '나팔꽃',
-    light_blue: '연파랑',
-  },
-};
-
-const EN_FLOWER_FAMILY_NAMES: Record<FlowerFamilyId, string> = {
-  daisy: 'Daisy',
-  moon_rose: 'Moon Rose',
-  lily: 'Lily',
-  sunflower: 'Sunflower',
-  king_protea: 'King Protea',
-  amaryllis: 'Amaryllis',
-  dahlia: 'Dahlia',
-  bellflower: 'Bellflower',
-  violet: 'Violet',
-  canna: 'Canna',
-  portulaca: 'Portulaca',
-  agapanthus: 'Agapanthus',
-  winter_adonis: 'Winter Adonis',
-  petunia: 'Petunia',
-};
-
-const EN_FAMILY_COLOR_NAMES: Partial<Record<FlowerFamilyId, Partial<Record<FlowerColorId, string>>>> = {
-  bellflower: { coral: 'Soft Pink', sky_blue: 'Pale Blue', rose_pink: 'Rose Pink', starlace: 'Starlace' },
-  amaryllis: { orange: 'Tangerine' },
-  winter_adonis: { sky_blue: 'Ice Blue' },
-  agapanthus: { baby_blue: 'Cradle Blue' },
-  portulaca: { sunset: 'Rosy Sunset' },
-  violet: { fuchsia: 'Fuchsia', primrose: 'Primrose', twilight: 'Twilight', black_velvet: 'Mist Velvet' },
-};
-
-const EN_COLOR_NAMES: Record<FlowerColorId, string> = {
-  white: 'White',
-  yellow: 'Yellow',
-  teal: 'Teal',
-  champagne: 'Champagne',
-  lime: 'Lime',
-  deep_violet: 'Deep Violet',
-  pink: 'Pink',
-  blue: 'Blue',
-  mauve: 'Mauve',
-  cream: 'Cream',
-  black_velvet: 'Black Velvet',
-  golden_yellow: 'Golden',
-  red: 'Red',
-  tangerine: 'Tangerine',
-  green: 'Green',
-  pastel_pink: 'Pastel Pink',
-  purple: 'Purple',
-  blush: 'Blush Peach',
-  russet: 'Russet',
-  sunset: 'Sunset',
-  orange: 'Orange',
-  canary: 'Canary',
-  amethyst: 'Amethyst',
-  coral: 'Coral',
-  sky_blue: 'Sky Blue',
-  rose_pink: 'Rose Pink',
-  starlace: 'Starlace',
-  fuchsia: 'Fuchsia',
-  primrose: 'Primrose',
-  twilight: 'Twilight',
-  night_star: 'Night Star',
-  saffron: 'Saffron',
-  blue_and_white: 'Blue & White',
-  baby_blue: 'Sapphire',
-  frostwhite: 'Frostwhite',
-  jade_gold: 'Jade Gold',
-  pink_sunset: 'Pink Sunset',
-  light_purple: 'Light Purple',
-  morning_glory: 'Morning Glory',
-  light_blue: 'Light Blue',
-};
-
-function isZhLocale(): boolean {
-  return (i18n.language || '').toLowerCase().startsWith('zh');
-}
-
-export function getFlowerCategoryLabel(id: FlowerCategoryId | 'all'): string {
-  const packLocale = resolveHandbookPackLocale(i18n.language || 'zh-CN');
-  if (packLocale === 'vi') return VI_FLOWER_CATEGORIES[id];
-  if (packLocale === 'zh-TW' || packLocale === 'ja' || packLocale === 'ko') {
-    return EXTRA_FLOWER_CATEGORIES[packLocale][id];
-  }
-  if (packLocale === 'en') return EN_FLOWER_CATEGORIES[id];
-  return FLOWER_CATEGORIES.find((c) => c.id === id)?.label ?? id;
-}
-
 export function getFamilyDef(family: FlowerFamilyId): FlowerFamilyDef {
   return FLOWER_FAMILIES.find((f) => f.id === family) ?? FLOWER_FAMILIES[0];
 }
 
-export function getFamilyName(family: FlowerFamilyId): string {
-  const lang = i18n.language || 'zh-CN';
-  const packLocale = resolveHandbookPackLocale(lang);
-  if (packLocale === 'vi' && VI_FLOWER_FAMILY_NAMES[family]) return VI_FLOWER_FAMILY_NAMES[family];
-  if (packLocale === 'zh-TW' || packLocale === 'ja' || packLocale === 'ko') {
-    return localizedFlowerFamilyName(family, lang) ?? EN_FLOWER_FAMILY_NAMES[family] ?? getFamilyDef(family).name;
-  }
-  if (packLocale === 'en') return EN_FLOWER_FAMILY_NAMES[family] ?? family;
-  return getFamilyDef(family).name;
-}
-
-const viColorBaseCache = new Map<FlowerFamilyId, readonly string[]>();
-
-/**
- * Word prefixes shared by at least two official Vietnamese variant names of a family, longest first.
- * The wiki names are not uniform (e.g. "Hoa Huệ Tây Đào Sữa" vs "Huệ Tây Cam", "Cây Hoa Chuông Lam Nhạt").
- */
-function viColorBases(family: FlowerFamilyId): readonly string[] {
-  const cached = viColorBaseCache.get(family);
-  if (cached) return cached;
-  const counts = new Map<string, number>();
-  for (const { color } of getFamilyColorTiers(family)) {
-    const words = vietnameseName(getFlowerZhDisplayName(family, color))?.split(' ') ?? [];
-    for (let length = 1; length < words.length; length++) {
-      const prefix = words.slice(0, length).join(' ');
-      counts.set(prefix, (counts.get(prefix) ?? 0) + 1);
-    }
-  }
-  const bases = [...counts].filter(([, count]) => count >= 2).map(([prefix]) => prefix);
-  const familyName = VI_FLOWER_FAMILY_NAMES[family];
-  if (familyName && !bases.includes(familyName)) bases.push(familyName);
-  bases.sort((a, b) => b.split(' ').length - a.split(' ').length);
-  viColorBaseCache.set(family, bases);
-  return bases;
-}
-
-function viColorName(family: FlowerFamilyId, color: FlowerColorId): string | undefined {
-  const variant = vietnameseName(getFlowerZhDisplayName(family, color));
-  if (!variant) return undefined;
-  const padded = ` ${variant} `;
-  for (const base of viColorBases(family)) {
-    const index = padded.indexOf(` ${base} `);
-    if (index < 0) continue;
-    const rest = padded.slice(index + base.length + 2).trim();
-    if (rest) return rest;
-  }
-  // The plain family flower (purple violet) has no colour word in its official name.
-  return family === 'violet' && color === 'purple' ? 'Tím' : undefined;
-}
-
-export function getColorName(family: FlowerFamilyId, color: FlowerColorId): string {
-  const lang = i18n.language || 'zh-CN';
-  const packLocale = resolveHandbookPackLocale(lang);
-  if (packLocale === 'vi') {
-    const vi = viColorName(family, color);
-    if (vi) return vi;
-  }
-  if (packLocale === 'zh-TW' || packLocale === 'ja' || packLocale === 'ko') {
-    const variant = localizedPackName(getFlowerZhDisplayName(family, color), lang);
-    const famName = localizedFlowerFamilyName(family, lang);
-    if (variant && famName && variant.endsWith(famName) && variant.length > famName.length) {
-      const stripped = variant.slice(0, variant.length - famName.length).replace(/[の\s・]+$/, '').trim();
-      if (stripped) return stripped;
-    }
-    return EXTRA_COLOR_NAMES[packLocale][color];
-  }
-  if (!isZhLocale()) {
-    return EN_FAMILY_COLOR_NAMES[family]?.[color] ?? EN_COLOR_NAMES[color];
-  }
+export function getFlowerZhColorName(family: FlowerFamilyId, color: FlowerColorId): string {
   return FAMILY_COLOR_NAMES[family]?.[color] ?? COLOR_NAMES[color];
-}
-
-export function getFlowerDisplayName(family: FlowerFamilyId, color: FlowerColorId): string {
-  const lang = i18n.language || 'zh-CN';
-  const packLocale = resolveHandbookPackLocale(lang);
-  if (packLocale === 'vi') {
-    // Vietnamese puts the colour after the flower name.
-    return vietnameseName(getFlowerZhDisplayName(family, color)) ?? `${getFamilyName(family)} ${getColorName(family, color)}`;
-  }
-  if (packLocale === 'zh-TW' || packLocale === 'ja' || packLocale === 'ko') {
-    const official = localizedPackName(getFlowerZhDisplayName(family, color), lang);
-    if (official) return official;
-    return packLocale === 'ko'
-      ? `${getColorName(family, color)} ${getFamilyName(family)}`
-      : `${getColorName(family, color)}${getFamilyName(family)}`;
-  }
-  if (!isZhLocale()) {
-    return `${getColorName(family, color)} ${getFamilyName(family)}`;
-  }
-  return getFlowerIconName(family, color);
 }
 
 export function getFlowerIconName(family: FlowerFamilyId, color: FlowerColorId): string {
   if (family === 'violet' && color === 'purple') return getFamilyDef(family).name;
-  const label = FAMILY_COLOR_NAMES[family]?.[color] ?? COLOR_NAMES[color];
-  return `${label}${getFamilyDef(family).name}`;
+  return `${getFlowerZhColorName(family, color)}${getFamilyDef(family).name}`;
 }
 
 /** Always returns the Chinese wiki-key flower name for exact ItemIcon lookup regardless of active UI locale. */
 export function getFlowerZhDisplayName(family: FlowerFamilyId, color: FlowerColorId): string {
-  if (family === 'violet' && color === 'purple') {
-    return getFamilyDef(family).name;
-  }
-  const colorZh = FAMILY_COLOR_NAMES[family]?.[color] ?? COLOR_NAMES[color];
-  return `${colorZh}${getFamilyDef(family).name}`;
+  return getFlowerIconName(family, color);
 }
 
 export function getFamilyRecipes(family: FlowerFamilyId): FlowerRecipe[] {
@@ -1360,7 +1014,7 @@ export function estimateYieldDistribution(
   };
 }
 
-interface CandidateScore {
+export interface CandidateScore {
   targetJudgments: number;
   checksByRank?: number[];
   byproductJudgments: number;
@@ -1371,7 +1025,7 @@ interface CandidateScore {
 }
 
 /** 判断两个候选阵型谁更优（支持最高判定 / 最高期望，严格防串色，以及同分避串色/少撞格/少废株/紧凑度排序） */
-function isBetterScore(
+export function isBetterScore(
   a: CandidateScore,
   b: CandidateScore,
   strictNoByproduct: boolean,
@@ -1584,6 +1238,26 @@ function fastEvaluateGrid(grid: Int8Array, ctx: FastEvalContext): CandidateScore
   };
 }
 
+const PAIR_SEARCH_SIDE = 32;
+const MULTI_SEARCH_SIDE = 28;
+const EXPANDED_SEARCH_SIDE = 48;
+const customSide = (side: number) => Math.max(3, Math.min(CUSTOM_GARDEN_MAX_SIZE, side));
+
+// 每次候选评分扫描整张画布。大田按每个起点的候选数估算开销，
+// 在由中心到边缘的序列上分层取样，两轮使用不同偏移，避免只调整中心。
+function sampleLargeGarden(
+  indices: number[],
+  area: number,
+  trialsPerCell: number,
+  pass: number,
+): number[] {
+  const limit = Math.max(1, Math.floor(1_200_000 / (area * trialsPerCell)));
+  if (indices.length <= limit) return indices;
+  const step = indices.length / limit;
+  const offset = pass % 2 === 0 ? 0.25 : 0.75;
+  return Array.from({ length: limit }, (_, i) => indices[Math.floor((i + offset) * step)]);
+}
+
 /** 在指定画布与数量预算 (maxA, maxB) 内求解最优阵型（核心底层求解器） */
 function solveOnCanvas(
   rows: number,
@@ -1599,6 +1273,7 @@ function solveOnCanvas(
   strictNoByproduct: boolean,
   objective: SolveObjective,
   effectiveRate: number,
+  expanded: boolean,
   fastProbe = false,
 ): { grid: Int8Array; score: CandidateScore; usedA: number; usedB: number } {
   const total = rows * cols;
@@ -2057,8 +1732,11 @@ function solveOnCanvas(
   }
 
   // 按实际种植规模而非空白画布面积决定起点数与迭代轮次，避免画布扩大反而降低搜索深度
-  const maxSeeds = fastProbe ? 2 : effBudget <= 48 ? 4 : effBudget <= 120 ? 3 : 2;
-  const maxPasses = fastProbe ? 2 : effBudget <= 48 ? 5 : effBudget <= 120 ? 3 : 2;
+  // 大总量的自动配比先快速比较各个比例，选中的比例仍会完整求解。
+  const largeProbe = fastProbe && budgetTotal > 300;
+  const probeDepth = largeProbe ? 1 : 2;
+  const maxSeeds = fastProbe ? probeDepth : effBudget <= 48 ? 4 : effBudget <= 120 ? 3 : 2;
+  const maxPasses = fastProbe ? probeDepth : effBudget <= 48 ? 5 : effBudget <= 120 ? 3 : 2;
   const scoredSeeds = candidates
     .map((g) => ({ g, sc: fastEvaluateGrid(g, ctx) }))
     .sort((x, y) => (isBetterScore(x.sc, y.sc, strictNoByproduct, objective) ? -1 : 1));
@@ -2082,13 +1760,32 @@ function solveOnCanvas(
   for (const seed of topSeeds) {
     const cur = new Int8Array(seed.g);
     let curScore = seed.sc;
+    // 大画布只抽样编辑部分格子。先一次性释放裁剪晶格后落在外围的孤株，
+    // 避免它们占满配比预算或在每个试探比例上逐株搜索整张画布。
+    if (largeProbe || total > PAIR_SEARCH_SIDE ** 2) {
+      for (const idx of playableSortedCenter) {
+        if (cur[idx] === 0) continue;
+        const row = Math.floor(idx / cols);
+        const col = idx % cols;
+        const connected = NEIGHBOR_DIRS_8.some(([dr, dc]) => {
+          const r = row + dr;
+          const c = col + dc;
+          return r >= 0 && r < rows && c >= 0 && c < cols && cur[r * cols + c] > 0;
+        });
+        if (!connected) cur[idx] = 0;
+      }
+      curScore = fastEvaluateGrid(cur, ctx);
+    }
     let [ua, ub] = countColors(cur);
 
     for (let pass = 0; pass < maxPasses; pass++) {
       let improved = false;
 
       // 移动 1：单格调整（在预算允许范围内删除、添加或变色）
-      for (const idx of playableSortedCenter) {
+      const edits = total > PAIR_SEARCH_SIDE ** 2 || largeProbe
+        ? sampleLargeGarden(playableSortedCenter, total, singleValues.length - 1, pass)
+        : playableSortedCenter;
+      for (const idx of edits) {
         const orig = cur[idx];
         let bestVal = orig;
         let localBest = curScore;
@@ -2170,14 +1867,15 @@ function solveOnCanvas(
               cur[fromIdx] = col;
             }
           }
-        } else if (plantedList.length <= 160) {
-          const allowFringeGlobal = activeEmpties.length <= 160;
+        } else if (plantedList.length <= 160 || (expanded && !fastProbe)) {
+          const allowFringeGlobal = plantedList.length <= 160 && activeEmpties.length <= 160;
           const strictSparseHollow =
             objective === 'max_expected' &&
             strictNoByproduct &&
             (aByproduct || bByproduct) &&
-            activeEmpties.length <= 160;
-          for (const fromIdx of plantedList) {
+            allowFringeGlobal;
+          const origins = plantedList.length <= 160 ? plantedList : sampleLargeGarden(plantedList, total, 24, pass);
+          for (const fromIdx of origins) {
             const col = cur[fromIdx];
             if (col <= 0) continue;
             const fr = Math.floor(fromIdx / cols);
@@ -2251,6 +1949,7 @@ function solveOnCanvas(
           else if (cur[idx] === 2) bList.push(idx);
         }
         const pairCount = aList.length * bList.length;
+        const largeSwap = aList.length > 120 || bList.length > 120;
         if (pairCount > 0 && pairCount <= 500) {
           for (const ai of aList) {
             if (cur[ai] !== 1) continue;
@@ -2275,8 +1974,9 @@ function solveOnCanvas(
               improved = true;
             }
           }
-        } else if (pairCount > 500 && aList.length <= 120 && bList.length <= 120) {
-          for (const ai of aList) {
+        } else if (pairCount > 500 && (!largeSwap || (expanded && !fastProbe))) {
+          const origins = largeSwap ? sampleLargeGarden(aList, total, 48, pass) : aList;
+          for (const ai of origins) {
             if (cur[ai] !== 1) continue;
             const ar = Math.floor(ai / cols);
             const ac = ai % cols;
@@ -2398,7 +2098,7 @@ function solveOnCanvas(
  * 支持：不限空间（无限草地自动紧凑裁剪）、自由圈定地形（含障碍物 + 开放/封闭边界切换）、
  * 指定亲本数量、按总株数自动配比 A:B、避串色/严格防串色，以及最高判定 / 最高期望双目标。
  */
-export function solveOptimalFlowerLayout(params: SolveLayoutParams): SolveLayoutResult {
+export function solveOptimalFlowerLayout(params: SolveLayoutParams, expanded = false): SolveLayoutResult {
   const selfCross = params.parentA === params.parentB;
   const aByproduct =
     !selfCross &&
@@ -2433,15 +2133,14 @@ export function solveOptimalFlowerLayout(params: SolveLayoutParams): SolveLayout
 
   const needsSparse = params.strictNoByproduct && (aByproduct || bByproduct);
   const areaFactor = needsSparse ? 2.6 : params.objective === 'max_expected' ? 2.2 : 1.8;
-  const baseSide = Math.ceil(Math.sqrt(targetTotal * areaFactor)) + 3;
-  const workRows = unbounded
-    ? Math.max(6, Math.min(32, baseSide))
-    : Math.max(3, Math.min(20, params.rows));
+  const maxSide = expanded ? EXPANDED_SEARCH_SIDE : PAIR_SEARCH_SIDE;
+  const baseSide = Math.min(maxSide, Math.ceil(Math.sqrt(targetTotal * areaFactor)) + 3);
+  const workRows = unbounded ? Math.max(6, baseSide) : customSide(params.rows);
   const workCols = unbounded
     ? targetTotal <= 22
       ? Math.max(7, Math.min(14, Math.max(workRows, Math.ceil(targetTotal / 2) + 2)))
-      : Math.max(7, Math.min(32, baseSide))
-    : Math.max(3, Math.min(20, params.cols));
+      : Math.max(7, baseSide)
+    : customSide(params.cols);
   const workObstacles = unbounded
     ? new Array<boolean>(workRows * workCols).fill(false)
     : Array.from({ length: workRows * workCols }, (_, i) => Boolean(params.obstacles?.[i]));
@@ -2480,6 +2179,7 @@ export function solveOptimalFlowerLayout(params: SolveLayoutParams): SolveLayout
         params.strictNoByproduct,
         params.objective,
         params.effectiveRate,
+        expanded,
         fastProbe,
       );
       if (
@@ -2533,6 +2233,7 @@ export function solveOptimalFlowerLayout(params: SolveLayoutParams): SolveLayout
       params.strictNoByproduct,
       params.objective,
       params.effectiveRate,
+      expanded,
     );
     bestSolution = { ...sol, reqA, reqB };
   }
@@ -2753,7 +2454,7 @@ export function getMultiRecipeByproductColors(recipes: ReadonlyArray<FlowerRecip
   return Array.from(byproducts);
 }
 
-interface FastMultiEvalContext {
+export interface FastMultiEvalContext {
   rows: number;
   cols: number;
   openGrass: boolean;
@@ -2773,7 +2474,7 @@ interface FastMultiEvalContext {
   touchedSlots: Int32Array;
 }
 
-function createFastMultiEvalContext(
+export function createFastMultiEvalContext(
   rows: number,
   cols: number,
   openGrass: boolean,
@@ -2845,7 +2546,7 @@ function createFastMultiEvalContext(
 }
 
 /** 通用 K 色高速评估函数（grid: -1=障碍, 0=空位, 1..K=亲本色索引） */
-function fastEvaluateMultiGrid(
+export function fastEvaluateMultiGrid(
   grid: Int8Array,
   ctx: FastMultiEvalContext,
   checksByRank = ctx.rankCount > 1 ? new Array<number>(ctx.rankCount) : undefined,
@@ -2980,6 +2681,7 @@ function solveMultiColorOnCanvas(
   totalBudget: number,
   strictNoByproduct: boolean,
   objective: SolveObjective,
+  expanded: boolean,
   balancedGrid?: Int8Array,
 ): { grid: Int8Array; score: CandidateScore; counts: Int32Array } {
   const { rows, cols, openGrass, numColors: K, pairRel, stride } = ctx;
@@ -3186,8 +2888,8 @@ function solveMultiColorOnCanvas(
           const ca = ia % cols;
           const rb = Math.floor(ib / cols);
           const cb = ib % cols;
-          const ka = axisMode === 'col' ? ca * 32 + ra : axisMode === 'row' ? ra * 32 + ca : (ra + ca) * 32 + ca;
-          const kb = axisMode === 'col' ? cb * 32 + rb : axisMode === 'row' ? rb * 32 + cb : (rb + cb) * 32 + cb;
+          const ka = axisMode === 'col' ? ca * rows + ra : axisMode === 'row' ? ia : (ra + ca) * cols + ca;
+          const kb = axisMode === 'col' ? cb * rows + rb : axisMode === 'row' ? ib : (rb + cb) * cols + cb;
           return ka - kb;
         });
       }
@@ -3420,7 +3122,10 @@ function solveMultiColorOnCanvas(
       let improved = false;
 
       // 移动 1：单格添加 / 删除 / 换色（自动配比与填满模式下同时优化 K 色比例）
-      for (const idx of playableSortedCenter) {
+      const edits = total > MULTI_SEARCH_SIDE ** 2
+        ? sampleLargeGarden(playableSortedCenter, total, K, pass)
+        : playableSortedCenter;
+      for (const idx of edits) {
         const orig = cur[idx];
         let bestVal = orig;
         let localBest = curScore;
@@ -3504,8 +3209,9 @@ function solveMultiColorOnCanvas(
               cur[fromIdx] = col;
             }
           }
-        } else if (plantedList.length <= 160) {
-          for (const fromIdx of plantedList) {
+        } else if (plantedList.length <= 160 || expanded) {
+          const origins = plantedList.length <= 160 ? plantedList : sampleLargeGarden(plantedList, total, 24, pass);
+          for (const fromIdx of origins) {
             const col = cur[fromIdx];
             if (col <= 0) continue;
             const fr = Math.floor(fromIdx / cols);
@@ -3576,8 +3282,9 @@ function solveMultiColorOnCanvas(
             improved = true;
           }
         }
-      } else if (plantedAll.length <= 160) {
-        for (const i1 of plantedAll) {
+      } else if (plantedAll.length <= 160 || expanded) {
+        const origins = plantedAll.length <= 160 ? plantedAll : sampleLargeGarden(plantedAll, total, 48, pass);
+        for (const i1 of origins) {
           const c1 = cur[i1];
           if (c1 <= 0) continue;
           const r1c = Math.floor(i1 / cols);
@@ -3663,16 +3370,72 @@ function solveMultiColorOnCanvas(
   return { grid: globalBestGrid, score: globalBestScore, counts: finalCounts };
 }
 
+/** 同色亲本可跨配方共享，自交颜色需额外保留一株。 */
+export function minimumFlowerParents(recipes: readonly FlowerRecipe[]): number {
+  const parents = new Set<FlowerColorId>();
+  const selfCrosses = new Set<FlowerColorId>();
+  for (const { parentA, parentB } of recipes) {
+    parents.add(parentA);
+    parents.add(parentB);
+    if (parentA === parentB) selfCrosses.add(parentA);
+  }
+  return parents.size + selfCrosses.size;
+}
+
+/** 各求解路径共用同一预算。未传数量时沿用默认值，显式零库存不得补足。 */
+export function flowerBudget(params: SolveMultiRecipeParams) {
+  const quantityMode = params.spaceMode === 'unbounded' && params.quantityMode === 'unlimited'
+    ? 'fixed_pair' : params.quantityMode;
+  const count = (n: number) => Number.isFinite(n) ? Math.max(0, Math.trunc(n)) : 0;
+  const totalCount = count(params.totalCount);
+  const { parentColors } = getMultiRecipeTopology(params.recipes);
+  const colorCounts: SolveMultiRecipeParams['colorCounts'] = {};
+  for (const color of parentColors) colorCounts[color] = count(params.colorCounts[color] ?? 4);
+  const recipes = quantityMode === 'fixed_pair'
+    ? params.recipes.filter(({ parentA, parentB }) =>
+        parentA === parentB ? colorCounts[parentA]! >= 2 : colorCounts[parentA]! > 0 && colorCounts[parentB]! > 0)
+    : params.recipes;
+  const insufficient = quantityMode === 'auto_split' && totalCount < minimumFlowerParents(recipes);
+  return { ...params, quantityMode, totalCount, colorCounts, recipes, insufficient };
+}
+
+/** 按最终阵型统计。自动配比的预算属于整阵，未用株数不预分配给具体花色。 */
+export function summarizeFlowerLayout(params: SolveMultiRecipeParams, cells: SolveMultiRecipeResult['cells']) {
+  const { parentColors } = getMultiRecipeTopology(params.recipes);
+  const usedByColor: SolveMultiRecipeResult['usedByColor'] = {};
+  const unusedByColor: SolveMultiRecipeResult['unusedByColor'] = {};
+  for (const color of parentColors) usedByColor[color] = 0;
+  let totalUsed = 0;
+  for (const cell of cells) {
+    if (!cell) continue;
+    usedByColor[cell.color] = (usedByColor[cell.color] ?? 0) + 1;
+    totalUsed++;
+  }
+  const auto = params.quantityMode === 'auto_split';
+  let totalUnused = auto ? params.totalCount - totalUsed : 0;
+  for (const color of parentColors) {
+    const remaining = params.quantityMode === 'fixed_pair'
+      ? (params.colorCounts[color] ?? 4) - usedByColor[color]! : 0;
+    unusedByColor[color] = remaining;
+    totalUnused += remaining;
+  }
+  return {
+    parentColors, usedByColor, unusedByColor, totalUsed, totalUnused,
+    bestSplitByColor: auto ? { ...usedByColor } : undefined,
+  };
+}
+
 /**
  * 多配方 / 多色杂交阵型统一求解器（自动兼容单配方 2 色、共享亲本星形 3~5 色，以及链式混种）。
  * - 共享亲本无副产物星形：先求二色布局，再按目标优先级分配高判定位置，同级均衡；
  * - 链式混种或含副产物风险的多配方组合：走通用 K 色拓扑分段 + 局部搜索引擎。
  */
-export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams): SolveMultiRecipeResult {
-  const recipes = params.recipes;
-  if (recipes.length === 0) {
-    const r = Math.max(3, Math.min(20, params.rows));
-    const c = Math.max(3, Math.min(20, params.cols));
+export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams, expanded = false): SolveMultiRecipeResult {
+  const budget = flowerBudget(params);
+  const { recipes, quantityMode: effectiveQuantityMode, totalCount, colorCounts } = budget;
+  if (recipes.length === 0 || budget.insufficient) {
+    const r = customSide(params.rows);
+    const c = customSide(params.cols);
     return {
       rows: r,
       cols: c,
@@ -3683,7 +3446,7 @@ export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams): So
       usedByColor: {},
       unusedByColor: {},
       totalUsed: 0,
-      totalUnused: 0,
+      totalUnused: budget.insufficient ? totalCount : 0,
     };
   }
 
@@ -3691,15 +3454,13 @@ export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams): So
   const parentColors = topology.parentColors;
   const targetColorSet = new Set<FlowerColorId>(topology.targetColors);
   const unbounded = params.spaceMode === 'unbounded';
-  const effectiveQuantityMode: QuantityMode =
-    unbounded && params.quantityMode === 'unlimited' ? 'fixed_pair' : params.quantityMode;
 
   // 单配方：直接委托成熟的二色求解器
   if (recipes.length === 1) {
     const r0 = recipes[0];
     const selfCross = r0.parentA === r0.parentB;
-    const reqA = Math.max(selfCross ? 2 : 1, params.colorCounts[r0.parentA] ?? 4);
-    const reqB = selfCross ? 0 : Math.max(1, params.colorCounts[r0.parentB] ?? 4);
+    const reqA = selfCross && effectiveQuantityMode === 'auto_split' ? totalCount : colorCounts[r0.parentA]!;
+    const reqB = selfCross ? 0 : colorCounts[r0.parentB]!;
     const res = solveOptimalFlowerLayout({
       family: params.family,
       parentA: r0.parentA,
@@ -3713,32 +3474,18 @@ export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams): So
       quantityMode: effectiveQuantityMode,
       countA: reqA,
       countB: reqB,
-      totalCount: params.totalCount,
+      totalCount,
       strictNoByproduct: params.strictNoByproduct,
       objective: params.objective,
       effectiveRate: params.effectiveRate,
-    });
-    const usedByColor: Partial<Record<FlowerColorId, number>> = { [r0.parentA]: res.usedA };
-    const unusedByColor: Partial<Record<FlowerColorId, number>> = { [r0.parentA]: res.unusedA };
-    if (!selfCross) {
-      usedByColor[r0.parentB] = res.usedB;
-      unusedByColor[r0.parentB] = res.unusedB;
-    }
-    const bestSplitByColor: Partial<Record<FlowerColorId, number>> | undefined = res.bestSplit
-      ? { [r0.parentA]: res.bestSplit.countA, [r0.parentB]: res.bestSplit.countB }
-      : undefined;
+    }, expanded);
     return {
       rows: res.rows,
       cols: res.cols,
       cells: res.cells,
       obstacles: res.obstacles,
       boundaryMode: res.boundaryMode,
-      parentColors,
-      usedByColor,
-      unusedByColor,
-      totalUsed: res.usedA + res.usedB,
-      totalUnused: res.unusedA + res.unusedB,
-      bestSplitByColor,
+      ...summarizeFlowerLayout(budget, res.cells),
     };
   }
 
@@ -3787,8 +3534,8 @@ export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams): So
     };
     secondaries.sort((a, b) => rankOf(b) - rankOf(a));
     const ranks = secondaries.map(rankOf);
-    const reqHub = Math.max(1, params.colorCounts[hub] ?? 4);
-    const reqSecs = secondaries.map((c) => Math.max(1, params.colorCounts[c] ?? 4));
+    const reqHub = colorCounts[hub]!;
+    const reqSecs = secondaries.map((c) => colorCounts[c]!);
     const sumReqSecs = reqSecs.reduce((s, v) => s + v, 0);
 
     // 复用二色最优求解器求 (hub, 副亲本合集) 骨架
@@ -3798,7 +3545,6 @@ export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams): So
         (r) => (r.parentA === hub && r.parentB === repSec) || (r.parentA === repSec && r.parentB === hub),
       ) ?? recipes[0];
 
-    const effectiveTotal = Math.max(parentColors.length, params.totalCount);
     let baseRes = solveOptimalFlowerLayout({
       family: params.family,
       parentA: hub,
@@ -3812,11 +3558,11 @@ export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams): So
       quantityMode: effectiveQuantityMode,
       countA: reqHub,
       countB: sumReqSecs,
-      totalCount: effectiveTotal,
+      totalCount,
       strictNoByproduct: params.strictNoByproduct && hubHasSelfByproduct,
       objective: params.objective,
       effectiveRate: params.effectiveRate,
-    });
+    }, expanded);
     if (effectiveQuantityMode === 'auto_split' && baseRes.usedB < secondaries.length) {
       baseRes = solveOptimalFlowerLayout({
         family: params.family,
@@ -3829,13 +3575,13 @@ export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams): So
         obstacles: params.obstacles,
         boundaryMode: params.boundaryMode,
         quantityMode: 'fixed_pair',
-        countA: Math.max(1, effectiveTotal - secondaries.length),
+        countA: totalCount - secondaries.length,
         countB: secondaries.length,
-        totalCount: effectiveTotal,
+        totalCount,
         strictNoByproduct: params.strictNoByproduct && hubHasSelfByproduct,
         objective: params.objective,
         effectiveRate: params.effectiveRate,
-      });
+      }, expanded);
     }
 
     // 避免把没有出苗空位的受阻格当成高判定位置。
@@ -3933,39 +3679,13 @@ export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams): So
       assignedDeg[bestK] += sc.hubDeg;
     }
 
-    const usedByColor: Partial<Record<FlowerColorId, number>> = { [hub]: baseRes.usedA };
-    const unusedByColor: Partial<Record<FlowerColorId, number>> = {
-      [hub]: effectiveQuantityMode === 'fixed_pair' ? Math.max(0, reqHub - baseRes.usedA) : 0,
-    };
-    let totalUnused = unusedByColor[hub] ?? 0;
-    for (let k = 0; k < secondaries.length; k++) {
-      const col = secondaries[k];
-      usedByColor[col] = assignedCnt[k];
-      const u = effectiveQuantityMode === 'fixed_pair' ? Math.max(0, reqSecs[k] - assignedCnt[k]) : 0;
-      unusedByColor[col] = u;
-      totalUnused += u;
-    }
-
-    let bestSplitByColor: Partial<Record<FlowerColorId, number>> | undefined;
-    if (effectiveQuantityMode === 'auto_split') {
-      bestSplitByColor = { [hub]: baseRes.usedA };
-      for (let k = 0; k < secondaries.length; k++) {
-        bestSplitByColor[secondaries[k]] = assignedCnt[k];
-      }
-    }
-
     return {
       rows: baseRes.rows,
       cols: baseRes.cols,
       cells: outCells,
       obstacles: baseRes.obstacles,
       boundaryMode: baseRes.boundaryMode,
-      parentColors,
-      usedByColor,
-      unusedByColor,
-      totalUsed: baseRes.usedA + totalSecPlaced,
-      totalUnused,
-      bestSplitByColor,
+      ...summarizeFlowerLayout(budget, outCells),
     };
   }
 
@@ -3973,21 +3693,22 @@ export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams): So
   const perColorBudget = new Int32Array(parentColors.length);
   let targetTotal = 0;
   for (let i = 0; i < parentColors.length; i++) {
-    const v = Math.max(1, params.colorCounts[parentColors[i]] ?? 4);
+    const v = colorCounts[parentColors[i]]!;
     perColorBudget[i] = v;
     targetTotal += v;
   }
   if (effectiveQuantityMode === 'auto_split') {
-    targetTotal = Math.max(parentColors.length, params.totalCount);
+    targetTotal = totalCount;
   }
 
   const openGrass = unbounded ? true : params.boundaryMode === 'open_grass';
   const byproductRisks = getMultiRecipeByproductColors(recipes);
   const needsSparse = params.strictNoByproduct && byproductRisks.length > 0;
   const areaFactor = needsSparse ? 2.6 : params.objective === 'max_expected' ? 2.2 : 1.8;
-  const baseSide = Math.ceil(Math.sqrt(targetTotal * areaFactor)) + 3;
-  const workRows = unbounded ? Math.max(6, Math.min(28, baseSide)) : Math.max(3, Math.min(20, params.rows));
-  const workCols = unbounded ? Math.max(7, Math.min(28, baseSide)) : Math.max(3, Math.min(20, params.cols));
+  const maxSide = expanded ? EXPANDED_SEARCH_SIDE : MULTI_SEARCH_SIDE;
+  const baseSide = Math.min(maxSide, Math.ceil(Math.sqrt(targetTotal * areaFactor)) + 3);
+  const workRows = unbounded ? Math.max(6, baseSide) : customSide(params.rows);
+  const workCols = unbounded ? Math.max(7, baseSide) : customSide(params.cols);
   const workObstacles = unbounded
     ? new Array<boolean>(workRows * workCols).fill(false)
     : Array.from({ length: workRows * workCols }, (_, i) => Boolean(params.obstacles?.[i]));
@@ -4010,6 +3731,7 @@ export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams): So
     targetTotal,
     params.strictNoByproduct,
     params.objective,
+    expanded,
     balancedGrid,
   );
   // 同分时的优先级会改变局部搜索路径。保留均衡解作为候选，避免降低首要目标。
@@ -4065,38 +3787,13 @@ export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams): So
     );
   }
 
-  const usedByColor: Partial<Record<FlowerColorId, number>> = {};
-  const unusedByColor: Partial<Record<FlowerColorId, number>> = {};
-  let totalUsed = 0;
-  let totalUnused = 0;
-  for (let i = 0; i < parentColors.length; i++) {
-    const col = parentColors[i];
-    const used = sol.counts[i + 1] ?? 0;
-    usedByColor[col] = used;
-    totalUsed += used;
-    const unused =
-      effectiveQuantityMode === 'fixed_pair' ? Math.max(0, perColorBudget[i] - used) : 0;
-    unusedByColor[col] = unused;
-    totalUnused += unused;
-  }
-
-  let bestSplitByColor: Partial<Record<FlowerColorId, number>> | undefined;
-  if (effectiveQuantityMode === 'auto_split') {
-    bestSplitByColor = { ...usedByColor };
-  }
-
   return {
     rows: outRows,
     cols: outCols,
     cells: outCells,
     obstacles: outObstacles,
     boundaryMode: openGrass ? 'open_grass' : 'walled',
-    parentColors,
-    usedByColor,
-    unusedByColor,
-    totalUsed,
-    totalUnused,
-    bestSplitByColor,
+    ...summarizeFlowerLayout(budget, outCells),
   };
 }
 

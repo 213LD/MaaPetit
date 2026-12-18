@@ -17,15 +17,13 @@ import {
   COLOR_SWATCHES,
   FLOWER_FAMILIES,
   flowerKey,
-  getColorName,
   getFamilyColorTiers,
-  getFamilyName,
-  getFlowerDisplayName,
   getFlowerZhDisplayName,
   type FlowerColorId,
   type FlowerFamilyId,
   type FlowerRecipe,
 } from '@/utils/flowerHybrid';
+import { getColorName, getFamilyName, getFlowerDisplayName } from '@/utils/flowerLabels';
 import {
   MAX_FLOWER_STOCK, buildBreedRecommendations, updateFlowerStock, type BreedRecommendation, type FlowerInventory,
 } from '@/utils/flowerBoard';

@@ -4,12 +4,12 @@ import {
   FLOWER_RECIPES,
   flowerKey,
   getFamilyColorTiers,
-  getFlowerDisplayName,
   getFlowerIconName,
   type FlowerColorId,
   type FlowerFamilyId,
   type FlowerRecipe,
 } from './flowerHybrid';
+import { getFlowerDisplayName } from './flowerLabels';
 
 export type FlowerInventory = Record<string, number>;
 export const MAX_FLOWER_STOCK = 99;

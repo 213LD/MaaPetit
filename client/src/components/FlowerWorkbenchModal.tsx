@@ -9,6 +9,7 @@ import { HandbookBack, HandbookChoice, HandbookLayoutToggle, HandbookProgressPil
   WorkbenchNavigationBack, handbookSelected, type HandbookLayout, type ProgressFilter } from './handbook/HandbookUI';
 import { HandbookItemIcon } from './handbook/HandbookItemIcon';
 import { flowerIsletName, flowerPinyin, getFlowerDetails, localizeFlowerText } from '@/utils/handbookFlowers';
+import { getColorName, getFamilyName, getFlowerCategoryLabel, getFlowerDisplayName } from '@/utils/flowerLabels';
 import {
   FLOWER_INVENTORY_KEY,
   KNOWN_FLOWER_KEYS,
@@ -25,6 +26,7 @@ import {
   FLOWER_PLAN_KEY,
   MAX_MAX_FLOWER_COUNT,
   canEditFlowerLayout,
+  customFlowerPlan,
   defaultFlowerTrial,
   flowerPlanSettings,
   getTargetPriority,
@@ -34,10 +36,11 @@ import {
   type FlowerPlan,
 } from '@/utils/flowerPlan';
 import { matchesHandbookQuery, matchesProgress } from '@/utils/handbook';
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useSaveWorkbenchProgress } from '@/hooks/useSaveWorkbenchProgress';
+import { useFlowerSolver } from '@/hooks/useFlowerSolver';
 import { AlbumControls } from './handbook/AlbumControls';
 import clsx from 'clsx';
 import { SelectDropdown } from './ui/SelectDropdown';
@@ -77,18 +80,14 @@ import {
   evaluateGarden,
   flowerKey,
   getAllBaseFlowerKeys,
-  getColorName,
   getFamilyColorTiers,
-  getFamilyName,
   getFamilyRecipes,
-  getFlowerCategoryLabel,
-  getFlowerDisplayName,
   getFlowerIconName,
   getMultiRecipeByproductColors,
   getMultiRecipeTopology,
   getNextUnlockableRecipes,
   getWaterBonusPct,
-  solveMultiRecipeFlowerLayout,
+  minimumFlowerParents,
   type BreedingTreeNode,
   type FlowerCategoryId,
   type FlowerColorId,
@@ -866,7 +865,8 @@ export function FlowerWorkbenchModal({
     [inventory, simFamily, inputs.editedCounts],
   );
 
-  const minTotalForAutoSplit = Math.min(maxFlowerCount, Math.max(2, parentColors.length));
+  const requiredParents = minimumFlowerParents(activeRecipes);
+  const minTotalForAutoSplit = Math.min(maxFlowerCount, Math.max(2, requiredParents));
   const effTotalCount = Math.max(minTotalForAutoSplit, Math.min(maxFlowerCount, totalCount));
 
   const setParentColorCount = (color: FlowerColorId, next: number) => {
@@ -892,7 +892,7 @@ export function FlowerWorkbenchModal({
   };
 
   const showingSimulator = open && tab === 'simulator';
-  // 将花系、配方和数量一起延迟，切换花系时不会混入上次的亲本。
+  // 同一份输入快照用于后台计算和结果校验。
   const solveParams = useMemo<SolveMultiRecipeParams>(() => {
     const solveRecipes = effectiveQuantityMode === 'fixed_pair' ? inputs.recipes : activeRecipes;
     return {
@@ -929,16 +929,30 @@ export function FlowerWorkbenchModal({
     effectiveRate,
   ]);
 
-  const deferredParams = useDeferredValue(solveParams);
-  const solvedLayout = useMemo(() => solveMultiRecipeFlowerLayout(deferredParams), [deferredParams]);
+  const insufficient = effectiveQuantityMode === 'auto_split' && effTotalCount < requiredParents;
+  const {
+    layout: solvedLayout, params: displayedParams, computing, optimizing,
+    optimize, cancel, unavailable, outcome,
+  } = useFlowerSolver(solveParams, spaceMode === 'custom' && manualCells !== null);
 
   // 画布尺寸、障碍和花位取自同一次求解，避免调整地形时混用新旧网格。
   const {
     rows: displayRows, cols: displayCols, obstacles: displayObstacles, boundaryMode: displayBoundary,
   } = solvedLayout;
-  const canEdit = canEditFlowerLayout(plan, deferredParams);
+  const canEdit = canEditFlowerLayout(plan, displayedParams) && (!computing || customTool === 'obstacle');
   const isManualOverride = canEdit && manualCells !== null && manualCells.length === solvedLayout.cells.length;
   const displayCells = isManualOverride ? manualCells : solvedLayout.cells;
+  const tooLargeToEdit = Math.max(displayRows, displayCols) > CUSTOM_GARDEN_MAX_SIZE;
+  const solverStatus = () => {
+    if (insufficient) return t('flowerWorkbench.autoBudgetTooSmall', { count: requiredParents });
+    if (optimizing) return t('flowerWorkbench.optimizingLayout');
+    if (computing) return t('flowerWorkbench.computingLayout');
+    if (unavailable) return t('flowerWorkbench.optimizationUnavailable');
+    if (outcome === 'applied') return t('flowerWorkbench.optimizationApplied');
+    if (outcome === 'kept') return t('flowerWorkbench.optimizationKept');
+    if (outcome === 'timeout') return t('flowerWorkbench.optimizationTimeout');
+    return null;
+  };
 
   const evaluation = useMemo(
     () =>
@@ -989,18 +1003,13 @@ export function FlowerWorkbenchModal({
   };
 
   const handleEnterCustomFromSolved = () => {
-    const targetR = Math.max(5, Math.min(CUSTOM_GARDEN_MAX_SIZE, solvedLayout.rows + 2));
-    const targetC = Math.max(5, Math.min(CUSTOM_GARDEN_MAX_SIZE, solvedLayout.cols + 2));
-    reSolve({
-      customRows: targetR, customCols: targetC,
-      customObstacles: new Array<boolean>(targetR * targetC).fill(false),
-      boundaryMode: 'open_grass', customTool: 'obstacle', spaceMode: 'custom',
-    });
+    const custom = customFlowerPlan(displayRows, displayCols, displayCells);
+    if (custom) updatePlan(custom);
   };
 
   const applyCustomCellAction = (index: number, isRightClick = false) => {
     setPlan((prev) => {
-      if (!canEditFlowerLayout(prev, deferredParams)) return prev;
+      if (!canEdit || !canEditFlowerLayout(prev, displayedParams)) return prev;
       if (customTool === 'obstacle' || prev.customObstacles[index]) {
         if (prev.customObstacles[index] === !isRightClick) return prev;
         const obstacles = [...prev.customObstacles];
@@ -1643,7 +1652,9 @@ export function FlowerWorkbenchModal({
                       <button
                         type="button"
                         onClick={handleEnterCustomFromSolved}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-semibold text-text-primary hover:bg-accent/20 transition-colors"
+                        disabled={computing || tooLargeToEdit || insufficient}
+                        title={tooLargeToEdit ? t('flowerWorkbench.customSizeExceeded', { size: CUSTOM_GARDEN_MAX_SIZE }) : undefined}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-semibold text-text-primary hover:bg-accent/20 disabled:opacity-50 transition-colors"
                       >
                         <SlidersHorizontal className="h-3.5 w-3.5" />
                         {t('flowerWorkbench.toCustomEdit')}
@@ -1896,14 +1907,14 @@ export function FlowerWorkbenchModal({
                         </div>
                       )}
                       <FlowerPlacementPanel rows={displayRows} cols={displayCols} cells={displayCells}
-                        obstacles={displayObstacles} computing={deferredParams !== solveParams} />
+                        obstacles={displayObstacles} computing={computing || (insufficient && !isManualOverride)} />
                     </div>
                   );
                 })()}
 
                 {/* 交互式花田网格 */}
                 <div className="rounded-2xl border border-border bg-bg-primary p-5 select-none space-y-3">
-                  <div className="flex items-center justify-between gap-2 text-xs text-text-secondary">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-secondary">
                     <span>
                       {displayBoundary === 'open_grass'
                         ? t('flowerWorkbench.boundaryOpenHint')
@@ -1923,11 +1934,28 @@ export function FlowerWorkbenchModal({
                           })}
                         </span>
                       )}
+                      {!isManualOverride && solveParams.recipes.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={optimizing ? cancel : optimize}
+                          disabled={insufficient || unavailable || (computing && !optimizing)}
+                          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/10 px-3 py-1.5 font-semibold text-text-primary transition-colors enabled:hover:bg-accent/20 disabled:opacity-50"
+                        >
+                          {optimizing ? <X className="size-3.5" /> : <Sparkles className="size-3.5 text-accent" />}
+                          {t(optimizing ? 'flowerWorkbench.cancelOptimization' : 'flowerWorkbench.optimizeLayout')}
+                        </button>
+                      )}
                     </div>
                   </div>
+                  {!isManualOverride && solveParams.recipes.length > 0 && (
+                    <p role="status" className={clsx(
+                      'text-xs empty:hidden',
+                      insufficient || outcome === 'timeout' ? 'text-warning' : 'text-text-secondary',
+                    )}>{solverStatus()}</p>
+                  )}
 
                   {(() => {
-                    const showHalo = deferredParams.spaceMode === 'unbounded';
+                    const showHalo = displayedParams.spaceMode === 'unbounded';
                     const gridRows = showHalo ? displayRows + 2 : displayRows;
                     const gridCols = showHalo ? displayCols + 2 : displayCols;
                     const compactText = gridCols >= 8;
@@ -2123,14 +2151,14 @@ export function FlowerWorkbenchModal({
                   })()}
 
                   <p className="text-center text-xs text-text-secondary">
-                    {deferredParams.spaceMode === 'unbounded'
+                    {displayedParams.spaceMode === 'unbounded'
                       ? t('flowerWorkbench.paintHintUnbounded')
                       : customTool === 'obstacle'
                         ? t('flowerWorkbench.paintHintObstacle')
                         : t('flowerWorkbench.paintHintFlower')}
                   </p>
 
-                  {!isManualOverride && solvedLayout.totalUnused > 0 && (
+                  {!isManualOverride && !insufficient && !computing && solvedLayout.totalUnused > 0 && (
                     <div className="flex items-start gap-2 rounded-xl border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-text-primary leading-relaxed">
                       <Info className="h-4 w-4 mt-0.5 shrink-0" />
                       <span>
@@ -2712,7 +2740,7 @@ export function FlowerWorkbenchModal({
                             className="w-full accent-[var(--color-accent)] cursor-pointer"
                           />
                         </div>
-                        {solvedLayout.bestSplitByColor && (
+                        {!computing && solvedLayout.bestSplitByColor && (
                           <div className="rounded-xl border border-accent/35 bg-accent/10 px-3 py-2 text-xs font-semibold text-text-primary">
                             {parentColors.length === 2
                               ? t('flowerWorkbench.recommendedSplit', {

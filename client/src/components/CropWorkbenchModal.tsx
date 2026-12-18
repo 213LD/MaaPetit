@@ -63,11 +63,8 @@ import {
   type MaterialRank,
   type MutantColorTag,
 } from '@/utils/cropPlanting';
-import {
-  getFlowerDisplayName,
-  type FlowerColorId,
-  type FlowerFamilyId,
-} from '@/utils/flowerHybrid';
+import type { FlowerColorId, FlowerFamilyId } from '@/utils/flowerHybrid';
+import { getFlowerDisplayName } from '@/utils/flowerLabels';
 
 const CROP_OWNED_KEY = 'maapetit-crop-owned-v1';
 const CROP_META_KEY = 'maapetit-crop-meta-v1';

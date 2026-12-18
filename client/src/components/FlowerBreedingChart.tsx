@@ -7,13 +7,12 @@ import { getFlowerDetails } from '@/utils/handbookFlowers';
 import {
   canToggleMultiRecipe,
   getFamilyColorTiers,
-  getFamilyName,
   getFamilyRecipes,
-  getColorName,
   type FlowerColorId,
   type FlowerFamilyId,
   type FlowerRecipe,
 } from '@/utils/flowerHybrid';
+import { getColorName, getFamilyName } from '@/utils/flowerLabels';
 
 const ROW = 46; // 行距：胶囊高约 24px，留出间距避免上下重叠
 const COL_GAP = 56; // 相邻列胶囊边缘之间的空隙，用来放折线括号
