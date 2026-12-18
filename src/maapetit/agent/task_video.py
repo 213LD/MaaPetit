@@ -364,6 +364,7 @@ def _read(stream: BinaryIO, folder: Path, frames: Queue[PreviewEvent], pool: Thr
     saving = None
     clips = 5
     last_preview = None
+    last_was_frame = False
     waiting = Waiting.IDLE
     try:
         while header := stream.readline(1024):
@@ -379,6 +380,7 @@ def _read(stream: BinaryIO, folder: Path, frames: Queue[PreviewEvent], pool: Thr
             if not settings["preview"] and last_preview is not None:
                 frames.put((None, None))
                 last_preview = None
+                last_was_frame = False
             if "channel" in data:
                 video_annotations.select_channel(data["channel"])
                 waiting = Waiting.IDLE if data["channel"] is None else Waiting.FIRST_FRAME
@@ -387,6 +389,7 @@ def _read(stream: BinaryIO, folder: Path, frames: Queue[PreviewEvent], pool: Thr
                 if settings["preview"] and ("channel" in data or generation != last_preview):
                     frames.put((generation, waiting))
                     last_preview = generation
+                    last_was_frame = False
                 continue  # A waiting image is never passed to the recorder.
             width, height = data["width"], data["height"]
             if not (0 < width <= 8192 and 0 < height <= 8192):
@@ -404,9 +407,12 @@ def _read(stream: BinaryIO, folder: Path, frames: Queue[PreviewEvent], pool: Thr
             if settings["preview"]:
                 preview_id = data.get("previewId", 0)
                 item = (preview_id, image)
-                if preview_id != last_preview:
-                    frames.put(item)  # Never displace an earlier close or reopen.
+                # With one producer and one slot, only consecutive images from
+                # the same preview can safely replace each other.
+                if not last_was_frame or preview_id != last_preview:
+                    frames.put(item)
                     last_preview = preview_id
+                    last_was_frame = True
                 else:
                     try:
                         frames.put_nowait(item)

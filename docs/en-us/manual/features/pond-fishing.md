@@ -1,5 +1,13 @@
 # Pond Auto-Fishing
 
+## Inner Bank of Segmented Ponds
+
+When narrow paths separate ponds around a central island, set **Route Strategy** to **Inner Bank of Segmented Ponds**. Stand on the island near the water and face along the bank. Water on the left starts a clockwise lap, water on the right starts a counterclockwise lap. No painted line is needed.
+
+The character passes the entrances to side paths and takes short steps back to the island after a wrong turn. Keep the inner bank clear and both nearby pools visible. Patrol stops if it loses the bank for too long or four attempts to return fail. Selecting **Stop cleanly at the end of the line** switches the patrol to the white line.
+
+## White-Line Route
+
 Patrols automatically along a white-line soil road around home ponds or inland lakes while running a lightweight local AI model to segment pond water and detect fish shadows. Whenever a reachable shadow appears, the character steps to the shoreline air-wall, aims with closed-loop reticle lock, casts and reels in, then returns to the white line to keep patrolling. It runs reliably across day, dusk, and night as long as the white-line track is laid along the bank and kept clear of obstructions.
 
 > [!IMPORTANT]
@@ -148,6 +156,7 @@ The task stops when reaching the target catch count or custom stop limit, when t
 | **Interval notifications** | `Off` | When enabled, lets you configure an interval (default `30` minutes) to send periodic pond fishing progress updates through your configured external notification channels only while Pond Auto-Fishing is running; stops automatically when the task ends, fails, or is stopped manually. |
 | **Stop When No Fish Are Caught** | `5 minutes` | Stops automatically if no fish is caught for the given number of minutes; set `0` to disable. |
 | **Fish Shadow Priority** | `All fish shadows (Default)` | Choose between catching all fish, prioritizing golden-rim shadows, or catching golden-rim shadows only. |
+| **Route Strategy** | `White-line route (default)` | Follow the painted line, or select **Inner Bank of Segmented Ponds** for a ring of ponds around a central island. Wide paths or steep banks that hide the water can make the next stretch of shoreline hard to detect. |
 | **Cast Strategy** | `Center Recheck` | Defaults to Center Recheck for steady smaller steps; can be switched to Flick Cast to move quickly toward a confirmed distant fish and wait for the reticle to settle before correcting, or Independent Calibrated Aim (selected: first use calibrates automatically; do not move the mouse during calibration, and a failure or mouse interference falls back to the built-in default calibration and continues; releases are gated by the shadow's apparent speed range so faster shadows are tracked until they slow down; the advanced Lead for moving fish option derives its lead from that range and is enabled by default). Flick Cast 2.0 (Experimental) learns horizontal and vertical gains from observed motion, stores them per original game resolution and has a separate reset button. Consistent differences between the reticle and the actual float over several casts can slightly adjust subsequent aims during this session. All four strategies verify the landing point before release. **Fish motion prediction (Experimental)** is off by default. It leads an ordinary fish slightly when it starts swimming and further during straight runs. Prediction stops on a detected stop, ambiguous tracking or near a bank. Only tracking corrections change; release still requires a real solid ring. |
 | **White-Line Patrol Model** | `4-Class Multi-Lighting v7 (Default, 480×288)` | Choose the local AI model for white-line and water segmentation: defaults to the 4-class multi-lighting v7 model (enhanced for winter snow, warm sunset, pale sandy soil, night corners, and false-positive rejection), or switch back to 4-class v6 (`480×288`) or lightweight 3-class classic v4 (`320×192` with classic white-line fusion) for lower CPU overhead or patrol comparison. |
 | **Route Dead-End Behavior** | `Turn 180° and patrol back and forth (Recommended)` | Controls what happens at the end of an open line (180° turnaround or stop cleanly). Closed loops naturally follow corners forever and ignore this setting. |

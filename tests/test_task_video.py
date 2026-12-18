@@ -3,6 +3,7 @@ from contextlib import closing
 from io import BytesIO
 import json
 import mmap
+from queue import Queue
 import threading
 from unittest.mock import Mock, call
 
@@ -151,6 +152,28 @@ def test_one_window_returns_to_idle_and_excludes_waiting_images_from_clips(tmp_p
     logs = list(tmp_path.glob("*.jsonl"))
     assert len(logs) == 2 and len(list(tmp_path.glob("*.mp4"))) == 2
     assert all(len(path.read_text().splitlines()) == 1 for path in logs)
+
+
+def test_busy_preview_keeps_waiting_event_but_replaces_stale_frames(tmp_path, monkeypatch):
+    shown = []
+
+    class BusyPreview(Queue):
+        def put(self, item, block=True, timeout=None):
+            # Let the UI consume only when the reader would otherwise block.
+            if block and self.full():
+                shown.append(self.get_nowait())
+            super().put(item, block, timeout)
+
+    monkeypatch.setattr(annotations, "select_channel", lambda _: None)
+    monkeypatch.setattr(video, "render", lambda frame, step, elapsed, marks: step)
+    control = {"channel": "one", "settings": {"preview": True, "record": False, "clips": 5}}
+    source = json.dumps(control).encode() + b"\n"
+    source += packet(0, preview=True, record=False, step=1)
+    source += packet(0.2, preview=True, record=False, step=2)
+    frames = BusyPreview(maxsize=1)
+    video._read(BytesIO(source), tmp_path, frames, Mock())
+    assert shown == [(0, video.Waiting.FIRST_FRAME), (0, 2)]
+    assert frames.get_nowait() is None
 
 
 def test_window_close_notifies_once_keeps_recording_and_allows_reopen(tmp_path, monkeypatch, capsys):
