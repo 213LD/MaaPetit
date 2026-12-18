@@ -297,11 +297,12 @@ function combineAvailability(a: NumericAggregate, b: NumericAggregate): DataAvai
   return 'partial';
 }
 
-export type FishingScope = 'completed' | 'coastal_progress' | 'inland_lake_progress';
+export type FishingScope = 'completed' | 'coastal_progress' | 'inland_lake_progress' | 'bazaar_bridge_progress';
 
 const PROGRESS_SCOPE_MODE: Readonly<Record<Exclude<FishingScope, 'completed'>, string>> = {
   coastal_progress: 'coastal',
   inland_lake_progress: 'inland_lake',
+  bazaar_bridge_progress: 'bazaar_bridge',
 };
 
 /** 结束报告只取已结束场次。巡逻进度只取本次运行中的对应模式钓鱼记录。 */

@@ -102,8 +102,11 @@ impl Runner {
             let (mode, interval) = FishingMode::interval(task)?;
             Some((key, mode, interval))
         })?;
-        *timer = previous;
         let native_id = group.running_task_id(key);
+        if mode == FishingMode::BazaarBridge && native_id.is_none() {
+            return None;
+        }
+        *timer = previous;
         ProgressTimer::tick(timer, key, native_id, mode, interval)
             .map(|(mode, start)| (mode, start, native_id))
     }
@@ -229,6 +232,7 @@ impl Runner {
             let mut force_killed = false;
             while group.running() {
                 if group.stopped() {
+                    sending.abort_all();
                     #[cfg(windows)]
                     group.release_power();
                     let now = tokio::time::Instant::now();
@@ -269,7 +273,10 @@ impl Runner {
                         let summary = Summary::progress(mode, start, &run, task);
                         if let Some(plan) = summary.plan(&self.config) {
                             let config = Arc::clone(&self.config);
-                            sending.spawn(async move { summary.send(&config, plan).await });
+                            let current = group.progress_guard(task, mode.entry());
+                            sending.spawn(async move {
+                                summary.send_if_current(&config, plan, current).await;
+                            });
                         }
                     }
                 }
@@ -541,6 +548,31 @@ mod tests {
             Some(due)
         );
         assert!(ProgressTimer::tick(&mut timer, "b", Some(3), InlandLake, interval).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bazaar_progress_runs_once_before_minute_35_and_restarts_with_the_native_task() {
+        let interval = Duration::from_secs(30 * 60);
+        let mut timer = None;
+        let mut tick = |id| {
+            ProgressTimer::tick(
+                &mut timer,
+                "bazaar",
+                Some(id),
+                FishingMode::BazaarBridge,
+                interval,
+            )
+        };
+        assert!(tick(7).is_none());
+        tokio::time::advance(Duration::from_secs(29 * 60)).await;
+        assert!(tick(7).is_none());
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert_eq!(tick(7).unwrap().0, FishingMode::BazaarBridge);
+        tokio::time::advance(Duration::from_secs(5 * 60)).await;
+        assert!(tick(7).is_none());
+        assert!(tick(8).is_none());
+        tokio::time::advance(interval).await;
+        assert_eq!(tick(8).unwrap().0, FishingMode::BazaarBridge);
     }
 
     #[tokio::test]

@@ -1,6 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
+import { fishingInterval, fishingProgressSpec } from '@/notifications/fishingInterval';
 import { inspectChannel } from '@/notifications/channel';
 import { reportMarkdownPreview, reportPreview, catchPreviewLanguage } from '@/notifications/reportPreview';
 import { NotificationSection } from '@/components/settings/NotificationSection';
@@ -52,6 +53,11 @@ vi.mock('@/stores/appStore', async () => {
         { id: 'current', selectedTasks: [
           patrol('first', '30'), patrol('second', '60'), patrol('invalid', '0'),
           { taskName: 'fishing_inland_lake', id: 'pond', optionValues: {} },
+          { taskName: 'fishing_bazaar_bridge', id: 'bazaar-old', optionValues: {} },
+          { taskName: 'fishing_bazaar_bridge', id: 'bazaar-on', optionValues: {
+            BazaarFishing_IntervalNotify: { type: 'switch', value: true },
+            BazaarFishing_IntervalMinutes: { type: 'input', values: { minutes: '45' } },
+          } },
         ] },
       ] : [],
       lockedSecrets: settings.locked ? [{
@@ -198,7 +204,7 @@ it('lists each interval in the current profile, including disabled and invalid v
   settings.tasks = true;
   try {
     const markup = renderToStaticMarkup(createElement(NotificationSection));
-    expect(markup).toMatch(/coastal #1.*every 30.*coastal #2.*every 60.*coastal #3.*notification.invalid.*inland_lake #1.*notification.off/s);
+    expect(markup).toMatch(/coastal #1.*every 30.*coastal #2.*every 60.*coastal #3.*notification.invalid.*inland_lake #1.*notification.off.*bazaar_bridge #1.*notification.off.*bazaar_bridge #2.*every 45/s);
     expect(markup).not.toContain('every 90');
   } finally {
     settings.tasks = false;
@@ -299,6 +305,19 @@ it('renders the current history, including empty, pending and omitted states', (
   expect(html).toContain('notification.channelQqBot qqsample');
   expect(html).toContain('notification.channelWeixin wxsample');
   expect(html).toContain('notification.historyOtherChannel fallback');
+});
+
+it('uses the Bazaar task default and rejects invalid progress intervals', () => {
+  const spec = fishingProgressSpec('fishing_bazaar_bridge')!;
+  const toggle = { type: 'switch', value: true };
+  expect(fishingInterval({}, spec)).toBe('off');
+  expect(fishingInterval({ BazaarFishing_IntervalNotify: toggle }, spec)).toBe(30);
+  for (const [minutes, expected] of [['1', 1], ['9999', 9999], ['0', 'invalid'], ['10000', 'invalid'], ['', 'invalid'], ['1.5', 'invalid'], [' 30', 'invalid']] as const) {
+    expect(fishingInterval({
+      BazaarFishing_IntervalNotify: toggle,
+      BazaarFishing_IntervalMinutes: { type: 'input', values: { minutes } },
+    }, spec)).toBe(expected);
+  }
 });
 
 it('renders Bot query and remote start/stop switches off by default with control gated on queries', () => {

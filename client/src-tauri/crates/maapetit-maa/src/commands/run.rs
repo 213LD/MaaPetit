@@ -451,6 +451,29 @@ impl TaskGroup {
         running
     }
 
+    /// Recheck progress eligibility after the asynchronous journal read.
+    pub fn progress_guard(
+        &self,
+        task: Option<i64>,
+        entry: &'static str,
+    ) -> impl FnOnce() -> bool + use<> {
+        let stop = self.reservation.stop.clone();
+        let tasker = self.jobs.tasker.clone();
+        move || {
+            if stop.requested() || !tasker.running() {
+                return false;
+            }
+            task.is_none_or(|id| {
+                matches!(TaskStatus::query(&tasker, id), Ok(TaskStatus::Running))
+                    && tasker
+                        .get_task_detail(id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|detail| detail.entry == entry)
+            })
+        }
+    }
+
     /// Resolve native entries while the group still owns its tasker.
     pub fn ids_for_entries(&self, entries: &[&str]) -> Option<Vec<i64>> {
         let mut ids = Vec::new();

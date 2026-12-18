@@ -450,6 +450,7 @@
   "option.CoastalFishing_IntervalNotify.label": "間隔通知",
   "option.CoastalFishing_IntervalNotify.description": "僅於海岸巡邏自動釣魚執行期間按間隔發送進度。請先在設定中啟用外部通知並設定管道。",
   "option.InlandLakeFishing_IntervalNotify.description": "僅於魚塘自動釣魚執行期間按間隔發送進度。請先在設定中啟用外部通知並設定管道。",
+  "option.BazaarFishing_IntervalNotify.description": "僅在星空街市繞橋自動釣魚執行期間按間隔發送進度。請先在設定中啟用外部通知並配置管道。",
   "option.CoastalFishing_IntervalMinutes.label": "通知間隔（分鐘）",
   "option.CoastalFishing_IntervalMinutes.error": "請輸入 1 到 9999 的整數。",
   "option.CoastalFishing_NoCatchStop.label": "長時間未有魚獲停止",

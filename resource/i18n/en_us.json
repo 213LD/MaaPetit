@@ -450,6 +450,7 @@
   "option.CoastalFishing_IntervalNotify.label": "Interval notifications",
   "option.CoastalFishing_IntervalNotify.description": "Send progress updates only while Coastal Patrol fishing is running. Enable external notifications and configure a channel in Settings first.",
   "option.InlandLakeFishing_IntervalNotify.description": "Send progress updates only while Pond Auto-Fishing is running. Enable external notifications and configure a channel in Settings first.",
+  "option.BazaarFishing_IntervalNotify.description": "Sends periodic progress updates while Galactic Bazaar Bridge Auto-Fishing is running. Enable external notifications and configure a channel in Settings first.",
   "option.CoastalFishing_IntervalMinutes.label": "Notification interval (minutes)",
   "option.CoastalFishing_IntervalMinutes.error": "Enter a whole number from 1 to 9999.",
   "option.CoastalFishing_NoCatchStop.label": "Stop When No Fish Are Caught",

@@ -720,6 +720,40 @@
         }
       ]
     },
+    "BazaarFishing_IntervalNotify": {
+      "type": "switch",
+      "advanced": true,
+      "label": "$option.CoastalFishing_IntervalNotify.label",
+      "description": "$option.BazaarFishing_IntervalNotify.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "option": [
+            "BazaarFishing_IntervalMinutes"
+          ]
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off"
+        }
+      ]
+    },
+    "BazaarFishing_IntervalMinutes": {
+      "type": "input",
+      "label": "$option.CoastalFishing_IntervalMinutes.label",
+      "inputs": [
+        {
+          "name": "minutes",
+          "label": "$option.CoastalFishing_IntervalMinutes.label",
+          "default": "30",
+          "pipeline_type": "int",
+          "verify": "^[1-9][0-9]{0,3}$",
+          "pattern_msg": "$option.CoastalFishing_IntervalMinutes.error"
+        }
+      ]
+    },
     "BazaarFishing_RecordHarvest": {
       "type": "switch",
       "label": "$option.Fishing_RecordHarvest.label",
@@ -1662,6 +1696,7 @@
       "option": [
         "BazaarFishing_MaxCatches",
         "BazaarFishing_AvoidCompetition",
+        "BazaarFishing_IntervalNotify",
         "SharedFishing_NoCatchNotify",
         "BazaarFishing_AutoEat",
         "BazaarFishing_RecordHarvest"

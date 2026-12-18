@@ -445,6 +445,7 @@
   "option.CoastalFishing_IntervalNotify.label": "定期進捗通知",
   "option.CoastalFishing_IntervalNotify.description": "海岸巡回自動釣りの実行中のみ一定間隔で進捗を送信します。設定で外部通知とチャネルを事前に有効化してください。",
   "option.InlandLakeFishing_IntervalNotify.description": "池・湖の自動釣りの実行中のみ一定間隔で進捗を送信します。設定で外部通知とチャネルを事前に有効化してください。",
+  "option.BazaarFishing_IntervalNotify.description": "星海マーケット橋巡回自動釣りの実行中に、指定した間隔で進捗を通知します。設定で外部通知を有効にし、通知先を設定してください。",
   "option.CoastalFishing_IntervalMinutes.label": "通知間隔（分）",
   "option.CoastalFishing_IntervalMinutes.error": "1〜9999 の整数を入力してください。",
   "option.CoastalFishing_NoCatchStop.label": "長時間無釣果で停止",
