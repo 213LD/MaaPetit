@@ -16,6 +16,9 @@ SetCompressor /SOLID lzma
 !ifndef RUN_REG_KEY
   !define RUN_REG_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 !endif
+!ifndef UPGRADE_STASH_PREFIX
+  !define UPGRADE_STASH_PREFIX ".maapetit-upgrade-old"
+!endif
 !define MUI_ICON "${APP_ICON}"
 !define MUI_UNICON "${APP_ICON}"
 !define MUI_ABORTWARNING
@@ -49,6 +52,14 @@ LangString KeepData ${LANG_SIMPCHINESE} "是否同时删除本目录中的配置
 LangString KeepData ${LANG_ENGLISH} "Also delete configuration, cache, logs, debug exports, and shared MaaPetit credentials & config master key in this Windows account (choose No if you also use a portable copy)? Choose No to keep your data (recommended)."
 LangString CleanupWarning ${LANG_SIMPCHINESE} "未能自动完成部分自启动计划任务或凭据清理（例如取消了管理员权限确认，或主程序已缺失）。卸载将继续进行；如需彻底清理，请参阅文档中的卸载 FAQ。"
 LangString CleanupWarning ${LANG_ENGLISH} "Some scheduled autostart tasks or credentials could not be cleaned automatically (for example, elevation was cancelled or MaaPetit.exe was missing). Uninstall will continue; see the uninstall FAQ for manual cleanup steps."
+LangString InstallFailed ${LANG_SIMPCHINESE} "无法写入目标目录中的程序文件（磁盘空间不足、文件被占用或缺少写入权限）。请检查后重试。"
+LangString InstallFailed ${LANG_ENGLISH} "Could not write application files to the target folder (disk full, file in use, or write permission denied). Please check and try again."
+LangString UpgradeRestored ${LANG_SIMPCHINESE} "无法替换目标目录中的旧版程序文件（文件可能被占用或缺少写入权限）。原安装已自动恢复，请关闭相关程序后重试。"
+LangString UpgradeRestored ${LANG_ENGLISH} "Could not replace existing application files in the target folder (a file may be in use or write permission was denied). The previous installation was restored; close any program using that folder and try again."
+LangString UpgradeRestorePartial ${LANG_SIMPCHINESE} "升级写入失败，且部分旧版文件未能自动恢复，备份保留在以下文件夹中。请关闭占用程序后重新运行安装程序："
+LangString UpgradeRestorePartial ${LANG_ENGLISH} "Upgrade failed and some previous files could not be restored automatically; backups remain in the folder below. Close any program using that folder and run the installer again:"
+LangString UpgradeCleanupPartial ${LANG_SIMPCHINESE} "升级写入失败，旧版程序文件已恢复，但部分未能清理的新版文件仍留在目标目录中。请关闭占用程序后重新运行安装程序。"
+LangString UpgradeCleanupPartial ${LANG_ENGLISH} "Upgrade failed. Previous application files were restored, but some newly written files could not be removed from the target folder. Close any program using that folder and run the installer again."
 
 ; Unlike NSIS GetFullPathName, the Win32 API accepts directories not yet on disk.
 ; Stack input/output; all registers and the incoming error flag are preserved.
@@ -418,6 +429,180 @@ Function .onVerifyInstDir
     Abort
 FunctionEnd
 
+Var /GLOBAL UpgradeStashDir
+Var /GLOBAL UpgradeStashError
+Var /GLOBAL UpgradeInstallPhase
+Var /GLOBAL UpgradeRestoreError
+
+; Upgrade stash state contract:
+; - $UpgradeStashDir: non-empty path to same-volume stash dir when upgrading an existing install.
+; - $UpgradeStashError: 1 if creating the stash dir or stashing any managed entry failed.
+; - $UpgradeInstallPhase: 0 during stash phase (do not delete un-stashed old entries),
+;                         1 during install phase (clean partial new entries before restoring).
+; - $UpgradeRestoreError: 1 if any entry failed to restore during rollback.
+Function BeginUpgradeStash
+  Push $0
+  StrCpy $UpgradeStashDir ""
+  StrCpy $UpgradeStashError 0
+  StrCpy $UpgradeInstallPhase 0
+  StrCpy $UpgradeRestoreError 0
+  ${IfNot} ${FileExists} "$INSTDIR\MaaPetit.exe"
+  ${AndIfNot} ${FileExists} "$INSTDIR\interface.json"
+  ${AndIfNot} ${FileExists} "$INSTDIR\maapetitd.exe"
+  ${AndIfNot} ${FileExists} "$INSTDIR\${UPGRADE_STASH_PREFIX}*"
+    Goto stash_done
+  ${EndIf}
+  ; Release any inherited CWD inside $INSTDIR before moving managed entries.
+  SetOutPath "$TEMP"
+  ClearErrors
+  StrCpy $0 0
+stash_probe:
+  ${If} $0 == 0
+    StrCpy $UpgradeStashDir "$INSTDIR\${UPGRADE_STASH_PREFIX}"
+  ${Else}
+    StrCpy $UpgradeStashDir "$INSTDIR\${UPGRADE_STASH_PREFIX}-$0"
+  ${EndIf}
+  ${If} ${FileExists} "$UpgradeStashDir\*.*"
+  ${OrIf} ${FileExists} "$UpgradeStashDir"
+    IntOp $0 $0 + 1
+    ${If} $0 < 100
+      Goto stash_probe
+    ${EndIf}
+    StrCpy $UpgradeStashDir ""
+    StrCpy $UpgradeStashError 1
+    Goto stash_done
+  ${EndIf}
+  ClearErrors
+  CreateDirectory "$UpgradeStashDir"
+  ${If} ${Errors}
+  ${OrIfNot} ${FileExists} "$UpgradeStashDir\*.*"
+    StrCpy $UpgradeStashDir ""
+    StrCpy $UpgradeStashError 1
+  ${EndIf}
+stash_done:
+  Pop $0
+FunctionEnd
+
+Function StashManagedEntry
+  Exch $0
+  ${If} $UpgradeStashDir != ""
+  ${AndIf} $UpgradeStashError == 0
+  ${AndIf} $0 != ""
+    ${If} ${FileExists} "$INSTDIR\$0\*.*"
+    ${OrIf} ${FileExists} "$INSTDIR\$0"
+      ClearErrors
+      Rename "$INSTDIR\$0" "$UpgradeStashDir\$0"
+      ${If} ${Errors}
+        StrCpy $UpgradeStashError 1
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  Pop $0
+FunctionEnd
+
+Function RestoreManagedEntry
+  Exch $0
+  Push $1
+  ${If} $UpgradeStashDir != ""
+  ${AndIf} $0 != ""
+    StrCpy $1 0
+    ${If} ${FileExists} "$UpgradeStashDir\$0\*.*"
+    ${OrIf} ${FileExists} "$UpgradeStashDir\$0"
+      StrCpy $1 1
+    ${EndIf}
+    ; During install phase, remove any partially written new entry even if it did not exist in the old install.
+    ${If} $UpgradeInstallPhase == 1
+    ${OrIf} $1 == 1
+      ${If} ${FileExists} "$INSTDIR\$0\*.*"
+        ClearErrors
+        RMDir /r "$INSTDIR\$0"
+        ${If} ${Errors}
+          StrCpy $UpgradeRestoreError 1
+        ${EndIf}
+      ${ElseIf} ${FileExists} "$INSTDIR\$0"
+        ClearErrors
+        Delete "$INSTDIR\$0"
+        ${If} ${Errors}
+          StrCpy $UpgradeRestoreError 1
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    ${If} $1 == 1
+      ClearErrors
+      Rename "$UpgradeStashDir\$0" "$INSTDIR\$0"
+      ${If} ${Errors}
+        StrCpy $UpgradeRestoreError 1
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  Pop $1
+  Pop $0
+FunctionEnd
+
+; Idempotent rollback: invoked from SEC_CORE error path and .onInstFailed (e.g. mid-stream WriteFile/cancel abort).
+Function RollbackUpgradeStash
+  ${If} $UpgradeStashDir != ""
+    Push $0
+    ; Move process CWD out of $INSTDIR\<subdir> (set by INSTALL_FILES SetOutPath) before RMDir /r.
+    SetOutPath "$TEMP"
+    ClearErrors
+    !include "${RESTORE_MANAGED_ENTRIES}"
+    ClearErrors
+    RMDir "$UpgradeStashDir"
+    ${If} ${Errors}
+      StrCpy $UpgradeRestoreError 1
+    ${EndIf}
+    StrCpy $0 "$UpgradeStashDir"
+    ClearErrors
+    StrCpy $UpgradeStashDir ""
+    ${IfNot} ${Silent}
+      ${If} $UpgradeRestoreError == 0
+        MessageBox MB_OK|MB_ICONEXCLAMATION "$(UpgradeRestored)"
+      ${ElseIf} ${FileExists} "$0\*.*"
+        MessageBox MB_OK|MB_ICONSTOP "$(UpgradeRestorePartial)$\r$\n$0"
+      ${Else}
+        MessageBox MB_OK|MB_ICONEXCLAMATION "$(UpgradeCleanupPartial)"
+      ${EndIf}
+    ${EndIf}
+    Pop $0
+  ${EndIf}
+FunctionEnd
+
+Function .onInstFailed
+  Call RollbackUpgradeStash
+FunctionEnd
+
+Function CommitUpgradeStash
+  Push $0
+  Push $1
+  SetOutPath "$TEMP"
+  ${If} $UpgradeStashDir != ""
+    ClearErrors
+    RMDir /r "$UpgradeStashDir"
+    ClearErrors
+    StrCpy $UpgradeStashDir ""
+  ${EndIf}
+  ; Best-effort cleanup of any leftover stash directories from an earlier failed upgrade.
+  ClearErrors
+  FindFirst $0 $1 "$INSTDIR\${UPGRADE_STASH_PREFIX}*"
+  ${DoWhile} $1 != ""
+    ${If} $1 != "."
+    ${AndIf} $1 != ".."
+    ${AndIf} ${FileExists} "$INSTDIR\$1\*.*"
+      ClearErrors
+      RMDir /r "$INSTDIR\$1"
+    ${EndIf}
+    ClearErrors
+    FindNext $0 $1
+  ${Loop}
+  ${If} $0 != ""
+    FindClose $0
+  ${EndIf}
+  ClearErrors
+  Pop $1
+  Pop $0
+FunctionEnd
+
 Section "$(Core)" SEC_CORE
   SectionIn RO
   Call CheckRunning
@@ -428,8 +613,39 @@ Section "$(Core)" SEC_CORE
     SetErrorLevel 1
     Abort
   ${EndIf}
-  ; Generated from a clean stage; never installs config/cache/logs/debug/debug_exports.
+  Call BeginUpgradeStash
+  ${If} $UpgradeStashError != 0
+    Goto upgrade_rollback_abort
+  ${EndIf}
+  ${If} $UpgradeStashDir != ""
+    !include "${STASH_MANAGED_ENTRIES}"
+    ${If} $UpgradeStashError != 0
+      Goto upgrade_rollback_abort
+    ${EndIf}
+  ${EndIf}
+  ; Generated from a clean stage; never installs config/cache/logs/debug/debug_exports/assets/exports.
+  ; SetOverwrite try avoids NSIS's interactive Abort/Retry/Ignore dialog so file-open errors flow into rollback.
+  StrCpy $UpgradeInstallPhase 1
+  ClearErrors
+  SetOverwrite try
   !include "${INSTALL_FILES}"
+  SetOverwrite on
+  ${If} ${Errors}
+    Goto upgrade_rollback_abort
+  ${EndIf}
+  Call CommitUpgradeStash
+  Goto core_files_ready
+upgrade_rollback_abort:
+  ${If} $UpgradeStashDir != ""
+    Call RollbackUpgradeStash
+  ${Else}
+    ${IfNot} ${Silent}
+      MessageBox MB_OK|MB_ICONSTOP "$(InstallFailed)"
+    ${EndIf}
+  ${EndIf}
+  SetErrorLevel 1
+  Abort
+core_files_ready:
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "Software\MaaPetit" "InstallDir" "$INSTDIR"

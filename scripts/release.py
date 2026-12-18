@@ -21,11 +21,17 @@ import tomllib
 import urllib.request
 import uuid
 import zipfile
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from changelog_fragments import validate_fragments
 
 ROOT = Path(__file__).resolve().parents[1]
+_BUILD_DIR = str(ROOT / "build")
+if _BUILD_DIR not in sys.path:
+    sys.path.append(_BUILD_DIR)
+import integrity_manifest as gim
+
+USER_DATA_DIRS = gim.TOP_LEVEL_IGNORED_DIRS_LOWER
 CACHE = ROOT / ".build" / "downloads"
 SOURCE_DIRS = ("src", "ai", "client", "resource", "tasks", "options", "docs", "build", "scripts", "tests", "licenses", "changelog.d", ".github")
 SOURCE_FILES = ("interface.json", ".gitignore", ".gitattributes", ".node-version",
@@ -34,6 +40,8 @@ SOURCE_FILES = ("interface.json", ".gitignore", ".gitattributes", ".node-version
                 "README.md", "README.en.md", "CHANGELOG.md",
                 "THIRD_PARTY_NOTICES.md", "LICENSE", "LICENSE.md")
 RUNTIME_DIRS = ("ai", "resource", "tasks", "options")
+UPGRADE_STASH_PREFIX = ".maapetit-upgrade-old"
+FORBIDDEN_MANAGED_DIRS = USER_DATA_DIRS | {"dist"}
 GENERATED_DIRS = {"node_modules", "target", "dist", "__pycache__", ".git", "schemas", ".cloudflare", ".wrangler"}
 GENERATED_SUFFIXES = {".pyc", ".pyo", ".pdb"}
 LOCAL_HELPER_PATTERNS = (
@@ -587,16 +595,23 @@ def find_makensis() -> Path | None:
 
 def staged_release_files(stage_dir: Path) -> list[Path]:
     stage_root = stage_dir.resolve()
-    return sorted(
-        p for p in stage_root.rglob("*")
-        if p.is_file()
-        and not p.is_symlink()
-        and p.relative_to(stage_root).parts[0].lower() not in {"debug", "debug_exports", "cache", "config", "logs"}
-        and "__pycache__" not in p.relative_to(stage_root).parts
-        and p.resolve().is_relative_to(stage_root)
-        and p.suffix.lower() != ".pdb"
-        and not is_local_helper(p, root=stage_root)
-    )
+    files: list[Path] = []
+    for p in stage_root.rglob("*"):
+        if not p.is_file() or p.is_symlink():
+            continue
+        rel = p.relative_to(stage_root)
+        top_lower = rel.parts[0].lower()
+        if (
+            top_lower in USER_DATA_DIRS
+            or top_lower.startswith(UPGRADE_STASH_PREFIX)
+            or "__pycache__" in rel.parts
+            or not p.resolve().is_relative_to(stage_root)
+            or p.suffix.lower() == ".pdb"
+            or is_local_helper(p, root=stage_root)
+        ):
+            continue
+        files.append(p)
+    return sorted(files)
 
 
 def nsis_string(value: str) -> str:
@@ -620,6 +635,70 @@ def resolve_installer_project(stage_dir: Path, project: str | None = None) -> st
     return candidate.strip() if isinstance(candidate, str) and candidate.strip() else "MaaPetit"
 
 
+class InstallerIncludes(NamedTuple):
+    install: Path
+    uninstall: Path
+    stash: Path
+    restore: Path
+    size_kib: int
+
+
+def write_installer_includes(stage_dir: Path, include_dir: Path) -> InstallerIncludes:
+    stage_dir = stage_dir.resolve()
+    include_dir = include_dir.resolve()
+    include_dir.mkdir(parents=True, exist_ok=True)
+    files = staged_release_files(stage_dir)
+    ordered = sorted(
+        ((source, source.relative_to(stage_dir)) for source in files),
+        key=lambda item: (
+            len(item[1].parts) > 1,
+            item[1].parent.as_posix().lower(),
+            item[1].parent.as_posix(),
+            item[1].name.lower(),
+            item[1].as_posix(),
+        ),
+    )
+    install_lines, uninstall_lines, directories = [], [], set()
+    seen_top_by_lower: dict[str, tuple[str, bool]] = {}
+    managed_dirs, managed_files = set(), set()
+    previous_parent = None
+    for source, rel in ordered:
+        top = rel.parts[0]
+        top_lower = top.lower()
+        is_dir = len(rel.parts) > 1
+        if top_lower in FORBIDDEN_MANAGED_DIRS or top_lower.startswith(UPGRADE_STASH_PREFIX):
+            raise ValueError(f"Refusing to manage protected entry in installer: {top}")
+        prior = seen_top_by_lower.setdefault(top_lower, (top, is_dir))
+        if prior != (top, is_dir):
+            raise ValueError(f"Case-insensitive collision in installer top-level entry: {top}")
+        (managed_dirs if is_dir else managed_files).add(top)
+        parent = "" if rel.parent == Path(".") else str(rel.parent).replace("/", "\\")
+        if parent != previous_parent:
+            output_path = "$INSTDIR" + ("\\" + nsis_string(parent) if parent else "")
+            install_lines.append(f'SetOutPath "{output_path}"')
+            install_lines.append("IfErrors upgrade_rollback_abort")
+            previous_parent = parent
+        install_lines.append(f'File "/oname={nsis_string(rel.name)}" "{nsis_string(str(source))}"')
+        uninstall_lines.append(f'Delete "$INSTDIR\\{nsis_string(str(rel).replace(chr(47), chr(92)))}"')
+        directories.update(p for p in rel.parents if p != Path("."))
+    uninstall_lines.extend(f'RMDir "$INSTDIR\\{nsis_string(str(p).replace(chr(47), chr(92)))}"'
+                           for p in sorted(directories, key=lambda p: (-len(p.parts), str(p))))
+    # Stash only entries managed by the new release; unrecognized entries in $INSTDIR may belong to the user.
+    managed_entries = sorted(managed_dirs) + sorted(managed_files)
+    stash_lines = [f'Push "{nsis_string(name)}"\nCall StashManagedEntry' for name in managed_entries]
+    restore_lines = [f'Push "{nsis_string(name)}"\nCall RestoreManagedEntry' for name in managed_entries]
+    install_include = include_dir / "install-files.nsh"
+    uninstall_include = include_dir / "uninstall-files.nsh"
+    stash_include = include_dir / "stash-managed-entries.nsh"
+    restore_include = include_dir / "restore-managed-entries.nsh"
+    install_include.write_text("\n".join(install_lines) + "\n", encoding="utf-8-sig")
+    uninstall_include.write_text("\n".join(uninstall_lines) + "\n", encoding="utf-8-sig")
+    stash_include.write_text("\n".join(stash_lines) + ("\n" if stash_lines else ""), encoding="utf-8-sig")
+    restore_include.write_text("\n".join(restore_lines) + ("\n" if restore_lines else ""), encoding="utf-8-sig")
+    size_kib = (sum(p.stat().st_size for p in files) + 1023) // 1024
+    return InstallerIncludes(install_include, uninstall_include, stash_include, restore_include, size_kib)
+
+
 def build_installer(stage_dir: Path, version: str, output_exe: Path, *,
                     makensis_path: Path | None = None, project: str | None = None) -> Path:
     compiler = makensis_path or find_makensis()
@@ -634,30 +713,16 @@ def build_installer(stage_dir: Path, version: str, output_exe: Path, *,
     output_exe = output_exe.resolve()
     output_exe.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="maapetit-installer-") as temp:
-        files = staged_release_files(stage_dir)
-        install_lines, uninstall_lines, directories = [], [], set()
-        previous_parent = None
-        for source in files:
-            rel = source.relative_to(stage_dir)
-            parent = "" if rel.parent == Path(".") else str(rel.parent).replace("/", "\\")
-            if parent != previous_parent:
-                output_path = "$INSTDIR" + ("\\" + nsis_string(parent) if parent else "")
-                install_lines.append(f'SetOutPath "{output_path}"')
-                previous_parent = parent
-            install_lines.append(f'File "/oname={nsis_string(rel.name)}" "{nsis_string(str(source))}"')
-            uninstall_lines.append(f'Delete "$INSTDIR\\{nsis_string(str(rel).replace(chr(47), chr(92)))}"')
-            directories.update(p for p in rel.parents if p != Path("."))
-        uninstall_lines.extend(f'RMDir "$INSTDIR\\{nsis_string(str(p).replace(chr(47), chr(92)))}"'
-                               for p in sorted(directories, key=lambda p: (-len(p.parts), str(p))))
-        install_include, uninstall_include = Path(temp) / "install-files.nsh", Path(temp) / "uninstall-files.nsh"
-        install_include.write_text("\n".join(install_lines) + "\n", encoding="utf-8-sig")
-        uninstall_include.write_text("\n".join(uninstall_lines) + "\n", encoding="utf-8-sig")
+        includes = write_installer_includes(stage_dir, Path(temp))
         command = [str(compiler), "/INPUTCHARSET", "UTF8", f"/DAPP_VERSION={version}",
                    f"/DAPP_PROJECT={nsis_string(app_project)}",
-                   f"/DOUTPUT_FILE={output_exe}", f"/DINSTALL_FILES={install_include}",
-                   f"/DUNINSTALL_FILES={uninstall_include}",
+                   f"/DUPGRADE_STASH_PREFIX={UPGRADE_STASH_PREFIX}",
+                   f"/DOUTPUT_FILE={output_exe}", f"/DINSTALL_FILES={includes.install}",
+                   f"/DUNINSTALL_FILES={includes.uninstall}",
+                   f"/DSTASH_MANAGED_ENTRIES={includes.stash}",
+                   f"/DRESTORE_MANAGED_ENTRIES={includes.restore}",
                    f"/DAPP_ICON={ROOT / 'client/src-tauri/icons/icon.ico'}",
-                   f"/DAPP_SIZE_KIB={(sum(p.stat().st_size for p in files) + 1023) // 1024}",
+                   f"/DAPP_SIZE_KIB={includes.size_kib}",
                    str(ROOT / "build/installer/maapetit.nsi")]
         subprocess.run(command, cwd=ROOT, check=True)
     if not output_exe.is_file() or not output_exe.stat().st_size:
@@ -722,10 +787,6 @@ def package(executable: Path, *, client_cache: Path | None = None, save_cache: P
             if save_cache is not None:
                 save_client_cache(save_cache, executable, stage / "licenses/dependencies")
                 print(f"Saved prebuilt desktop client cache: {save_cache}", flush=True)
-        _build_dir = str(ROOT / "build")
-        if _build_dir not in sys.path:
-            sys.path.insert(0, _build_dir)
-        import integrity_manifest as gim
         manifest_path, _ = gim.generate_and_sign(
             stage,
             platform="windows-x86_64",

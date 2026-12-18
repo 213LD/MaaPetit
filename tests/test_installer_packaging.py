@@ -24,7 +24,8 @@ class InstallerPackagingTests(unittest.TestCase):
         for name, content in {"MaaPetit.exe": b"MZ-runtime", "interface.json": b'{"version":"0.2.2"}',
                               "python/python.exe": b"runtime", "python/module.py": b"pass", "python/__pycache__/bad.pyc": b"bad",
                               "debug/old.log": b"bad", "cache/image.png": b"bad", "config/user.json": b"bad",
-                              "logs/old.log": b"bad", "debug_exports/bundle.zip": b"bad", "client.pdb": b"bad"}.items():
+                              "logs/old.log": b"bad", "debug_exports/bundle.zip": b"bad",
+                              "assets/user.png": b"bad", "exports/report.zip": b"bad", "client.pdb": b"bad"}.items():
             path = stage / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
@@ -96,6 +97,10 @@ class InstallerPackagingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             stage = self.stage(root)
+            (stage / "ai").mkdir()
+            (stage / "ai" / "mcp.py").write_bytes(b"pass")
+            (stage / ".maapetit-upgrade-old").mkdir()
+            (stage / ".maapetit-upgrade-old" / "stale.py").write_bytes(b"bad")
             output = root / "artifacts/setup.exe"
 
             def compile_fixture(command, **kwargs):
@@ -105,19 +110,38 @@ class InstallerPackagingTests(unittest.TestCase):
                 uninstall = Path(definitions["UNINSTALL_FILES"]).read_text(encoding="utf-8-sig")
                 self.assertIn('File "/oname=MaaPetit.exe"', install)
                 self.assertNotIn('$INSTDIR\\.', install)
-                self.assertTrue(install.startswith('SetOutPath "$INSTDIR"\nFile '))
-                root_block = install.split('SetOutPath "$INSTDIR\\python"')[0]
+                self.assertTrue(install.startswith('SetOutPath "$INSTDIR"\nIfErrors upgrade_rollback_abort\nFile '))
+                root_block = install.split('SetOutPath "$INSTDIR\\ai"')[0]
                 self.assertIn('File "/oname=MaaPetit.exe"', root_block)
                 self.assertIn('File "/oname=interface.json"', root_block)
                 self.assertEqual(install.count('SetOutPath "$INSTDIR"'), 1)
+                self.assertEqual(install.count('SetOutPath "$INSTDIR\\ai"'), 1)
                 self.assertEqual(install.count('SetOutPath "$INSTDIR\\python"'), 1)
-                self.assertEqual(install.count('SetOutPath '), 2)
+                self.assertEqual(install.count('SetOutPath '), 3)
+                self.assertEqual(install.count('IfErrors upgrade_rollback_abort'), 3)
                 self.assertIn('Delete "$INSTDIR\\python\\python.exe"', uninstall)
                 self.assertIn('RMDir "$INSTDIR\\python"', uninstall)
                 self.assertNotIn('RMDir /r', uninstall)
-                for forbidden in ('__pycache__', 'debug\\', 'debug_exports\\', 'config\\', 'cache\\', 'logs\\', '.pdb'):
+                stash = Path(definitions["STASH_MANAGED_ENTRIES"]).read_text(encoding="utf-8-sig")
+                restore = Path(definitions["RESTORE_MANAGED_ENTRIES"]).read_text(encoding="utf-8-sig")
+                expected_entries = ("ai", "python", "MaaPetit.exe", "interface.json")
+                self.assertEqual(
+                    stash.strip(),
+                    "\n".join(f'Push "{name}"\nCall StashManagedEntry' for name in expected_entries),
+                )
+                self.assertEqual(
+                    restore.strip(),
+                    "\n".join(f'Push "{name}"\nCall RestoreManagedEntry' for name in expected_entries),
+                )
+                forbidden_tokens = ('__pycache__', '.pdb', '.maapetit-upgrade-old\\') + tuple(
+                    f'{d}\\' for d in sorted(release.USER_DATA_DIRS)
+                )
+                for forbidden in forbidden_tokens:
                     self.assertNotIn(forbidden, install)
                     self.assertNotIn(forbidden, uninstall)
+                for protected in sorted(release.FORBIDDEN_MANAGED_DIRS):
+                    self.assertNotIn(f'Push "{protected}"', stash)
+                    self.assertNotIn(f'Push "{protected}"', restore)
                 self.assertEqual(definitions["APP_VERSION"], '0.2.2')
                 self.assertEqual(definitions["APP_PROJECT"], 'MaaPetit')
                 Path(definitions["OUTPUT_FILE"]).write_bytes(b"MZ-fixture-installer-not-a-real-build")
@@ -126,6 +150,79 @@ class InstallerPackagingTests(unittest.TestCase):
                     release.build_installer(stage, "0.2.2", output, makensis_path=Path("fake-makensis.exe")),
                     output.resolve(),
                 )
+
+    def test_build_installer_rejects_protected_managed_entries_and_collisions(self):
+        for name in ("dist", "DIST"):
+            with self.subTest(kind="dir", name=name), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                stage = self.stage(root)
+                (stage / name).mkdir()
+                (stage / name / "index.html").write_bytes(b"<html></html>")
+                output = root / "artifacts/setup.exe"
+                with self.assertRaisesRegex(ValueError, "protected entry"):
+                    release.build_installer(stage, "0.2.2", output, makensis_path=Path("fake-makensis.exe"))
+            with self.subTest(kind="file", name=name), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                stage = self.stage(root)
+                (stage / name).write_bytes(b"bad")
+                output = root / "artifacts/setup.exe"
+                with self.assertRaisesRegex(ValueError, "protected entry"):
+                    release.build_installer(stage, "0.2.2", output, makensis_path=Path("fake-makensis.exe"))
+        for label, extra_rels in (
+            ("dir-dir", ("python/a.py", "Python/b.py")),
+            ("file-file", ("readme.txt", "README.TXT")),
+            ("dir-file", ("python/a.py", "Python")),
+        ):
+            with self.subTest(collision=label), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                stage = self.stage(root)
+                fake_files = [stage / "MaaPetit.exe", stage / "interface.json"] + [stage / rel for rel in extra_rels]
+                output = root / "artifacts/setup.exe"
+                with mock.patch.object(release, "staged_release_files", return_value=fake_files):
+                    with self.assertRaisesRegex(ValueError, "Case-insensitive collision"):
+                        release.build_installer(stage, "0.2.2", output, makensis_path=Path("fake-makensis.exe"))
+
+    def test_nsis_stashes_and_rolls_back_managed_entries_on_upgrade(self):
+        text = (ROOT / "build/installer/maapetit.nsi").read_text(encoding="utf-8-sig")
+        for expected in (
+            '!define UPGRADE_STASH_PREFIX ".maapetit-upgrade-old"',
+            'Var /GLOBAL UpgradeStashDir',
+            'Var /GLOBAL UpgradeStashError',
+            'Var /GLOBAL UpgradeInstallPhase',
+            'Var /GLOBAL UpgradeRestoreError',
+            'Function BeginUpgradeStash',
+            'Function StashManagedEntry',
+            'Function RestoreManagedEntry',
+            'Function RollbackUpgradeStash',
+            'Function .onInstFailed',
+            'Function CommitUpgradeStash',
+            '!include "${STASH_MANAGED_ENTRIES}"',
+            '!include "${RESTORE_MANAGED_ENTRIES}"',
+            'SetOverwrite try',
+            'SetOverwrite on',
+            'Call CommitUpgradeStash',
+            'Call RollbackUpgradeStash',
+            'LangString InstallFailed ${LANG_SIMPCHINESE}',
+            'LangString InstallFailed ${LANG_ENGLISH}',
+            'LangString UpgradeRestored ${LANG_SIMPCHINESE}',
+            'LangString UpgradeRestored ${LANG_ENGLISH}',
+            'LangString UpgradeRestorePartial ${LANG_SIMPCHINESE}',
+            'LangString UpgradeRestorePartial ${LANG_ENGLISH}',
+            'LangString UpgradeCleanupPartial ${LANG_SIMPCHINESE}',
+            'LangString UpgradeCleanupPartial ${LANG_ENGLISH}',
+        ):
+            self.assertIn(expected, text)
+        sec_core = text.split('Section "$(Core)" SEC_CORE', 1)[1].split('SectionEnd', 1)[0]
+        self.assertLess(sec_core.index('Call BeginUpgradeStash'), sec_core.index('!include "${STASH_MANAGED_ENTRIES}"'))
+        self.assertLess(sec_core.index('!include "${STASH_MANAGED_ENTRIES}"'), sec_core.index('SetOverwrite try'))
+        self.assertLess(sec_core.index('SetOverwrite try'), sec_core.index('!include "${INSTALL_FILES}"'))
+        self.assertLess(sec_core.index('!include "${INSTALL_FILES}"'), sec_core.index('SetOverwrite on'))
+        self.assertLess(sec_core.index('SetOverwrite on'), sec_core.index('Call CommitUpgradeStash'))
+        self.assertEqual(text.count('!include "${RESTORE_MANAGED_ENTRIES}"'), 1)
+        rollback_fn = text.split('Function RollbackUpgradeStash', 1)[1].split('FunctionEnd', 1)[0]
+        self.assertIn('SetOutPath "$TEMP"', rollback_fn)
+        self.assertIn('${ElseIf} ${FileExists} "$0\\*.*"', rollback_fn)
+        self.assertLess(rollback_fn.index('SetOutPath "$TEMP"'), rollback_fn.index('!include "${RESTORE_MANAGED_ENTRIES}"'))
 
     def test_modes_require_compiler_or_skip_and_checksum_optional_installer(self):
         for mode, compiler in (("auto", None), ("skip", None), ("auto", Path("fake.exe")), ("required", Path("fake.exe"))):
@@ -640,6 +737,140 @@ class InstallerPackagingTests(unittest.TestCase):
             self.assertEqual(actual["case2_quoted"], "KEPT")
             self.assertEqual(actual["case2_unquoted"], "KEPT")
             self.assertEqual(actual["case3_empty_quotes"], "KEPT")
+
+    @unittest.skipUnless(os.name == "nt" and release.find_makensis() is not None, "Windows NSIS makensis not installed")
+    def test_real_makensis_upgrade_cleans_stale_files_preserves_data_and_rolls_back(self):
+        text = (ROOT / "build/installer/maapetit.nsi").read_text(encoding="utf-8-sig")
+        upgrade_block = text.split('Var /GLOBAL UpgradeStashDir', 1)[1].split('Section "$(Core)" SEC_CORE', 1)[0]
+        upgrade_block = 'Var /GLOBAL UpgradeStashDir' + upgrade_block
+        sec_core_body = text.split('Section "$(Core)" SEC_CORE', 1)[1].split('core_files_ready:', 1)[0]
+        sec_core_body = sec_core_body.split('Call BeginUpgradeStash', 1)[1]
+        sec_core_body = '  Call BeginUpgradeStash' + sec_core_body
+
+        def compile_harness(root: Path, name: str, stage: Path, *, inject_install_error: bool = False) -> Path:
+            includes = release.write_installer_includes(stage, root / f"{name}-includes")
+            if inject_install_error:
+                # Simulate a write error AFTER the final SetOutPath (leaving CWD inside the last managed dir).
+                includes.install.write_text(
+                    includes.install.read_text(encoding="utf-8-sig") + "SetErrors\n",
+                    encoding="utf-8-sig",
+                )
+            exe = root / f"{name}.exe"
+            nsi = root / f"{name}.nsi"
+            nsi.write_text("\n".join([
+                "Unicode true", "SetCompress off", "CRCCheck off",
+                '!include "MUI2.nsh"', '!include "LogicLib.nsh"',
+                f'Name "{name}"',
+                f'OutFile "{release.nsis_string(str(exe))}"',
+                f'!define UPGRADE_STASH_PREFIX "{release.UPGRADE_STASH_PREFIX}"',
+                f'!define INSTALL_FILES "{release.nsis_string(str(includes.install))}"',
+                f'!define STASH_MANAGED_ENTRIES "{release.nsis_string(str(includes.stash))}"',
+                f'!define RESTORE_MANAGED_ENTRIES "{release.nsis_string(str(includes.restore))}"',
+                "RequestExecutionLevel user", "SilentInstall silent",
+                '!insertmacro MUI_LANGUAGE "English"',
+                'LangString InstallFailed ${LANG_ENGLISH} "Install failed"',
+                'LangString UpgradeRestored ${LANG_ENGLISH} "Upgrade restored"',
+                'LangString UpgradeRestorePartial ${LANG_ENGLISH} "Upgrade partial"',
+                'LangString UpgradeCleanupPartial ${LANG_ENGLISH} "Upgrade cleanup partial"',
+                upgrade_block,
+                "Section",
+                sec_core_body,
+                "core_files_ready:",
+                "SectionEnd",
+            ]) + "\n", encoding="utf-8-sig")
+            subprocess.run([str(release.find_makensis()), "/INPUTCHARSET", "UTF8", str(nsi)],
+                           cwd=root, check=True, capture_output=True, text=True, timeout=30)
+            return exe
+
+        def write_tree(base: Path, items: dict[str, bytes]) -> None:
+            for rel, data in items.items():
+                p = base / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data)
+
+        with tempfile.TemporaryDirectory(prefix="maapetit-nsis-upgrade-") as temp:
+            root = Path(temp).resolve()
+            stage_v2 = root / "stage-v2"
+            write_tree(stage_v2, {
+                "MaaPetit.exe": b"MZ-v2",
+                "interface.json": b'{"version":"0.2.6-beta.9"}',
+                "python/keep.py": b"v2",
+                "resource/new.png": b"png-v2",
+                "tasks/main.json": b'{"v":2}',
+            })
+            v2_ok = compile_harness(root, "upgrade-v2-ok", stage_v2)
+            v2_fail = compile_harness(root, "upgrade-v2-fail", stage_v2, inject_install_error=True)
+
+            # 0. Fresh install into a new non-empty directory skips stashing and preserves unrelated files.
+            target_fresh = root / "install-fresh"
+            write_tree(target_fresh, {"unrelated_note.txt": b"keep-fresh"})
+            res = subprocess.run(f'"{v2_ok}" /S /D={target_fresh}', cwd=root, timeout=30)
+            self.assertEqual(res.returncode, 0)
+            self.assertEqual((target_fresh / "MaaPetit.exe").read_bytes(), b"MZ-v2")
+            self.assertEqual((target_fresh / "tasks/main.json").read_bytes(), b'{"v":2}')
+            self.assertEqual((target_fresh / "unrelated_note.txt").read_bytes(), b"keep-fresh")
+            self.assertEqual(list(target_fresh.glob(".maapetit-upgrade-old*")), [])
+
+            # 1. Successful v1 -> v2 upgrade cleans stale files & leftover stash while preserving all user data.
+            target_ok = root / "install-ok"
+            v1_files = {
+                "MaaPetit.exe": b"MZ-v1",
+                "interface.json": b'{"version":"0.2.6-beta.8"}',
+                "python/keep.py": b"v1",
+                "python/stale_deleted.py": b"must-be-removed",
+                "resource/old.png": b"must-be-removed",
+                "tasks/main.json": b'{"v":1}',
+                "unrelated_note.txt": b"keep-me",
+                ".maapetit-upgrade-old/leftover.txt": b"prior-failed-backup",
+            }
+            for user_dir in sorted(release.USER_DATA_DIRS):
+                v1_files[f"{user_dir}/keep.txt"] = f"user-{user_dir}".encode()
+            write_tree(target_ok, v1_files)
+            res = subprocess.run(f'"{v2_ok}" /S /D={target_ok}', cwd=root, timeout=30)
+            self.assertEqual(res.returncode, 0)
+            self.assertFalse((target_ok / "python/stale_deleted.py").exists())
+            self.assertFalse((target_ok / "resource/old.png").exists())
+            self.assertEqual((target_ok / "MaaPetit.exe").read_bytes(), b"MZ-v2")
+            self.assertEqual((target_ok / "python/keep.py").read_bytes(), b"v2")
+            self.assertEqual((target_ok / "resource/new.png").read_bytes(), b"png-v2")
+            self.assertEqual((target_ok / "unrelated_note.txt").read_bytes(), b"keep-me")
+            for user_dir in sorted(release.USER_DATA_DIRS):
+                self.assertEqual((target_ok / user_dir / "keep.txt").read_bytes(), f"user-{user_dir}".encode())
+            self.assertEqual(list(target_ok.glob(".maapetit-upgrade-old*")), [])
+
+            # 2. Install-phase error rolls back cleanly even after SetOutPath enters the last managed dir (tasks).
+            target_fail = root / "install-fail"
+            write_tree(target_fail, {
+                "MaaPetit.exe": b"MZ-v1",
+                "interface.json": b'{"version":"0.2.6-beta.8"}',
+                "python/keep.py": b"v1",
+                "tasks/main.json": b'{"v":1}',
+                "config/user.json": b"keep-config",
+            })
+            res = subprocess.run(f'"{v2_fail}" /S /D={target_fail}', cwd=root, timeout=30)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertEqual((target_fail / "MaaPetit.exe").read_bytes(), b"MZ-v1")
+            self.assertEqual((target_fail / "python/keep.py").read_bytes(), b"v1")
+            self.assertEqual((target_fail / "tasks/main.json").read_bytes(), b'{"v":1}')
+            self.assertFalse((target_fail / "resource").exists(), "Partial new managed dir must be removed on rollback")
+            self.assertEqual((target_fail / "config/user.json").read_bytes(), b"keep-config")
+            self.assertEqual(list(target_fail.glob(".maapetit-upgrade-old*")), [], "Stash dir must be removed after clean rollback")
+
+            # 3. Stash-phase lock on one managed directory rolls back previously stashed entries cleanly.
+            target_locked = root / "install-locked"
+            write_tree(target_locked, {
+                "MaaPetit.exe": b"MZ-v1",
+                "interface.json": b'{"version":"0.2.6-beta.8"}',
+                "python/keep.py": b"v1",
+                "tasks/main.json": b'{"v":1}',
+            })
+            with (target_locked / "tasks/main.json").open("rb"):
+                res = subprocess.run(f'"{v2_ok}" /S /D={target_locked}', cwd=root, timeout=30)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertEqual((target_locked / "MaaPetit.exe").read_bytes(), b"MZ-v1")
+            self.assertEqual((target_locked / "python/keep.py").read_bytes(), b"v1")
+            self.assertEqual((target_locked / "tasks/main.json").read_bytes(), b'{"v":1}')
+            self.assertEqual(list(target_locked.glob(".maapetit-upgrade-old*")), [])
 
     def test_zip_input_rejects_traversal_and_supports_a_wrapped_runtime(self):
         with tempfile.TemporaryDirectory() as temp:
