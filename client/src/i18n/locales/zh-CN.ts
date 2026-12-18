@@ -1223,7 +1223,7 @@ export default {
     remove: '删除',
     seconds: '秒',
     direction: '方向',
-    empty: '暂无步骤，回家后会停在落地点。',
+    empty: '暂无步骤，点击「添加步骤」新增一行。',
     clear: '清空无效路线',
   },
   optionEditor: {

@@ -1230,7 +1230,7 @@ export default {
     remove: '삭제',
     seconds: '초',
     direction: '방향',
-    empty: '단계가 없어 귀가 후 제자리에 머뭅니다.',
+    empty: '단계가 없습니다. "단계 추가"로 새 단계를 추가하세요.',
     clear: '잘못된 경로 지우기',
   },
   optionEditor: {

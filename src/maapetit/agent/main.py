@@ -33,6 +33,7 @@ import maapetit.agent.action.close_game
 import maapetit.agent.action.coastal_fishing
 import maapetit.agent.action.coastal_route_test
 import maapetit.agent.action.cooking
+import maapetit.agent.action.custom_movement
 import maapetit.agent.action.daily_config
 import maapetit.agent.action.daily_tasks
 import maapetit.agent.action.exploration

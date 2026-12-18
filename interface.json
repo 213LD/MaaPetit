@@ -179,7 +179,8 @@
     "tasks/Gathering.json",
     "tasks/Navigation.json",
     "tasks/Presets.json",
-    "tasks/AutoRecovery.json"
+    "tasks/AutoRecovery.json",
+    "tasks/CustomMovement.json"
   ],
   "task": []
 }

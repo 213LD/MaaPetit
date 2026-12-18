@@ -1232,7 +1232,7 @@ export default {
     remove: '削除',
     seconds: '秒',
     direction: '方向',
-    empty: '手順がないため、帰宅後はその場に留まります。',
+    empty: '手順がありません。「手順を追加」から追加してください。',
     clear: '無効なルートを消去',
   },
   optionEditor: {

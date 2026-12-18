@@ -24,6 +24,16 @@ export function validStep([direction, seconds]: MovementStep): boolean {
     Number(seconds) >= 0.01 && Number(seconds) <= 30;
 }
 
+export function movementStepsSummary(value: string): { count: number; time: number } | null {
+  const steps = parseSteps(value);
+  if (!steps || !steps.every(validStep)) return null;
+  const total = steps.reduce(
+    (sum, [direction, seconds]) => direction === 'off' ? sum : sum + Number(seconds),
+    0,
+  );
+  return { count: steps.length, time: Number(total.toFixed(2)) };
+}
+
 // Upgrade saved per-step options before the store drops obsolete keys.
 export function migrateRecoverySteps(values: Record<string, OptionValue>, defaults: string) {
   if (values.AutoRecovery_Movements || !Object.keys(values).some(key =>

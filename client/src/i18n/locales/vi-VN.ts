@@ -1235,7 +1235,7 @@ export default {
     remove: 'Xóa',
     seconds: 'Giây',
     direction: 'Hướng',
-    empty: 'Không có bước nào. Đứng yên tại điểm hạ cánh.',
+    empty: 'Không có bước nào. Nhấn Thêm bước để thêm một bước.',
     clear: 'Xóa tuyến đường không hợp lệ',
   },
   optionEditor: {

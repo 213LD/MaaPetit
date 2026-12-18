@@ -59,6 +59,7 @@ import { maaService } from '@/services/maaService';
 import { useResolvedContent } from '@/services/contentResolver';
 import { generateTaskPipelineOverride } from '@/utils';
 import { validateInstanceInputOptions } from '@/utils/inputOptionValidation';
+import { movementStepsSummary } from '@/utils/movementSteps';
 import { OptionEditor, SwitchGrid, switchHasNestedOptions } from './OptionEditor';
 import {
   isOptionModifiedFromDefault,
@@ -1010,13 +1011,20 @@ export function TaskItem({
         if (firstInput) {
           const inputValue = inputValues[firstInput.name] || firstInput.default || '';
           if (inputValue) {
+            let previewValue = inputValue;
+            if (firstInput.input_type === 'movement_steps') {
+              const summary = movementStepsSummary(inputValue);
+              previewValue = summary
+                ? t('movementSteps.summary', summary)
+                : t('optionEditor.inputFormatError');
+            }
             previews.push({
               key: optionKey,
               label: optionLabel,
               value:
                 isPasswordInput(firstInput) || isSealedSecretValue(inputValue)
                   ? '••••'
-                  : inputValue,
+                  : previewValue,
               type: 'input',
             });
           }

@@ -1224,7 +1224,7 @@ export default {
     remove: '刪除',
     seconds: '秒',
     direction: '方向',
-    empty: '尚無步驟，回家後會停在落地點。',
+    empty: '尚無步驟，點擊「新增步驟」新增一行。',
     clear: '清除無效路線',
   },
   optionEditor: {

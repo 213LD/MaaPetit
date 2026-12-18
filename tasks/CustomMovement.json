@@ -1,0 +1,33 @@
+{
+  "task": [
+    {
+      "name": "custom_movement",
+      "label": "$task.custom_movement.label",
+      "description": "$task.custom_movement.description",
+      "group": ["experimental"],
+      "default_check": false,
+      "entry": "MaaPetit_CustomMovement",
+      "controller": ["petit_windows", "petit_linux_gamescope", "petit_linux_portal", "petit_macos"],
+      "option": ["CustomMovement_Movements"]
+    }
+  ],
+  "option": {
+    "CustomMovement_Movements": {
+      "type": "input",
+      "label": "$option.CustomMovement_Movements.label",
+      "description": "$option.CustomMovement_Movements.description",
+      "inputs": [
+        {
+          "name": "steps",
+          "input_type": "movement_steps",
+          "label": "$option.CustomMovement_Movements.label",
+          "default": "[[\"backward\",\"0.7\"],[\"right\",\"1\"]]",
+          "pattern_msg": "$option.CustomMovement_Movements.error"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_CustomMovement": {"custom_action_param": {"movements": "{steps}"}}
+      }
+    }
+  }
+}

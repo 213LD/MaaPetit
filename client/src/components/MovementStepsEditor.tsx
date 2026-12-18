@@ -10,7 +10,7 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import { moveItem } from '@/stores/helpers';
 import { ArrowDown, ArrowUp, Copy, GripVertical, Plus, Trash2 } from 'lucide-react';
-import { directions, parseSteps, validStep, type Direction, type MovementStep } from '@/utils/movementSteps';
+import { directions, movementStepsSummary, parseSteps, validStep, type Direction, type MovementStep } from '@/utils/movementSteps';
 
 interface Props {
   label: ReactNode;
@@ -100,7 +100,8 @@ export function MovementStepsEditor({ label, value, disabled, error, onChange }:
   };
   const ids = steps.map((_, index) => `step-${index}`);
   const invalid = steps.some(step => !validStep(step));
-  const total = steps.reduce((sum, [direction, seconds]) => direction === 'off' ? sum : sum + Number(seconds), 0);
+  const summary = movementStepsSummary(value);
+  const total = summary?.time ?? 0;
   return (
     <div className="@container min-w-0 space-y-3">
       <div className="flex min-w-0 items-center justify-between gap-2">
