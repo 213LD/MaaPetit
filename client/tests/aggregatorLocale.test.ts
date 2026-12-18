@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { TFunction } from 'i18next';
 import enUS from '@/i18n/locales/en-US';
 import viVN from '@/i18n/locales/vi-VN';
-import { catalogAttributeLabel, catalogTagLabel, marketItemName } from '@/components/aggregator/aggregatorLocale';
-import { DEFAULT_VEGETABLE_CROPS, FEATURED_FLOWER_TYPES } from '@/components/aggregator/aggregatorUtils';
+import { catalogAttributeLabel, catalogTagLabel, expandLocalizedMarketSearch, marketItemName } from '@/components/aggregator/aggregatorLocale';
+import { DEFAULT_VEGETABLE_CROPS, FEATURED_FLOWER_TYPES, getChannelSiteUrl, isGametaSource } from '@/components/aggregator/aggregatorUtils';
 
 const translator = (dict: Record<string, unknown>) => ((key: string) =>
   key.split('.').reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], dict) ?? key) as unknown as TFunction;
@@ -40,6 +40,27 @@ describe('community market localisation', () => {
     expect(catalogTagLabel('蓝色', vi)).toBe('Xanh lam');
     expect(catalogTagLabel('服饰', en)).toBe('Clothing');
     expect(catalogTagLabel('未知分类', en)).toBe('未知分类');
+  });
+
+  it('expands Vietnamese market queries into canonical Chinese names bounded to 64 chars', () => {
+    const expanded = expandLocalizedMarketSearch('ca chua', 'vi-VN');
+    expect(expanded.split('|')).toContain('番茄');
+    expect(Array.from(expanded).length).toBeLessThanOrEqual(64);
+    expect(expandLocalizedMarketSearch('ca chua', 'en-US')).toBe('ca chua');
+    // Aliases such as 雏菊 (daisy family) must also expand via the cached index.
+    expect(expandLocalizedMarketSearch('Cúc', 'vi-VN').split('|')).toContain('雏菊');
+  });
+
+  it('routes publish/site links to xbgd for CN and gameta.gg for external regions', () => {
+    expect(isGametaSource('cn')).toBe(false);
+    expect(isGametaSource('gameta_asia')).toBe(true);
+    expect(getChannelSiteUrl('vegetable_price', 'cn', 'vi-VN')).toBe('https://xbgd.sanha2333.cn/trade/vegetable-price');
+    expect(getChannelSiteUrl('vegetable_price', 'gameta_asia', 'vi-VN')).toBe('https://gameta.gg/petit-planet/vi/greenmarket/');
+    expect(getChannelSiteUrl('shop', 'gameta_us', 'en-US')).toBe('https://gameta.gg/petit-planet/greenmarket/');
+    expect(getChannelSiteUrl('shop', 'gameta_cht', 'zh-CN')).toBe('https://gameta.gg/petit-planet/zh-hans/greenmarket/');
+    expect(getChannelSiteUrl('shop', 'gameta_cht', 'zh-TW')).toBe('https://gameta.gg/petit-planet/zh-hant/greenmarket/');
+    expect(getChannelSiteUrl('shop', 'gameta_asia', 'ja-JP')).toBe('https://gameta.gg/petit-planet/ja/greenmarket/');
+    expect(getChannelSiteUrl('shop', 'gameta_asia', 'ko-KR')).toBe('https://gameta.gg/petit-planet/ko/greenmarket/');
   });
 
   it('translates shop filter subcategories, colors, materials, and styles while passing unknown values through', () => {

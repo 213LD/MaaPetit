@@ -10,3 +10,4 @@ export { FeedbackSection } from './FeedbackSection';
 export { AboutSection } from './AboutSection';
 export { CustomAccentModal } from './CustomAccentModal';
 export { WebServerSection } from './WebServerSection';
+export { AggregatorSection } from './AggregatorSection';

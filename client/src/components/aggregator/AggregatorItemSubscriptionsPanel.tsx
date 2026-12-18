@@ -13,6 +13,7 @@ import {
 } from '@/aggregator/aggregatorItemSubscriptions';
 import { buttonClass, Field, inputClass, primaryClass } from './AggregatorDialog';
 import { CatalogItemNameInput } from './CatalogItemNameInput';
+import { useAppStore } from '@/stores/appStore';
 
 export function AggregatorItemSubscriptionsPanel({
   subscriptions,
@@ -28,6 +29,7 @@ export function AggregatorItemSubscriptionsPanel({
   onOpenNotificationSettings: () => void;
 }) {
   const { t, i18n } = useTranslation();
+  const aggregatorSource = useAppStore((state) => state.aggregatorSource ?? 'cn');
   const [itemName, setItemName] = useState(initialItemName);
   const [remindAt, setRemindAt] = useState(() => toDateTimeLocalValue(defaultAggregatorReminderTime()));
   const [favorites, setFavorites] = useState(loadSavedAggregatorFavoriteNames);
@@ -115,7 +117,7 @@ export function AggregatorItemSubscriptionsPanel({
         <div className="flex flex-col gap-1.5 min-w-0 text-xs font-medium text-text-secondary">
           <span>{t('aggregator.subscriptions.itemName')}</span>
           <div id="aggregator-subscription-item-name">
-            <CatalogItemNameInput value={itemName} onChange={setItemName} maxLength={64} ariaLabel={t('aggregator.subscriptions.itemName')} placeholder={t('aggregator.subscriptions.itemPlaceholder')} inputRef={itemNameInputRef} />
+            <CatalogItemNameInput value={itemName} onChange={setItemName} maxLength={64} ariaLabel={t('aggregator.subscriptions.itemName')} placeholder={t('aggregator.subscriptions.itemPlaceholder')} inputRef={itemNameInputRef} source={aggregatorSource} />
           </div>
         </div>
         <Field label={t('aggregator.subscriptions.remindAt')}>

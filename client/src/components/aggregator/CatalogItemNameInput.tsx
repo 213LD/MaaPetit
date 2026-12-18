@@ -2,9 +2,12 @@ import { useEffect, useRef, useState, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { searchShopItemCatalog } from '@/services/aggregatorService';
 import type { ShopItemCatalogEntry } from '@/market/contract';
+import type { AggregatorSource } from '@/types/config';
 import { inputClass } from './AggregatorDialog';
+import { expandLocalizedMarketSearch } from './aggregatorLocale';
+import { isGametaSource } from './aggregatorUtils';
 
-/** Single-line item name input with debounced upstream catalog autocomplete. */
+/** Single-line item name input with debounced catalog autocomplete scoped to the active source. */
 export function CatalogItemNameInput({
   value,
   onChange,
@@ -13,6 +16,7 @@ export function CatalogItemNameInput({
   placeholder,
   ariaLabel,
   inputRef,
+  source,
 }: {
   value: string;
   onChange: (next: string) => void;
@@ -21,8 +25,9 @@ export function CatalogItemNameInput({
   placeholder?: string;
   ariaLabel?: string;
   inputRef?: Ref<HTMLInputElement>;
+  source?: AggregatorSource;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [suggestions, setSuggestions] = useState<ShopItemCatalogEntry[]>([]);
   const [open, setOpen] = useState(false);
   const [highlighted, setHighlighted] = useState(-1);
@@ -45,7 +50,8 @@ export function CatalogItemNameInput({
     let cancelled = false;
     const timer = setTimeout(async () => {
       try {
-        const entries = await searchShopItemCatalog(trimmed, 5);
+        const query = isGametaSource(source) ? expandLocalizedMarketSearch(trimmed, i18n.language) : trimmed;
+        const entries = await searchShopItemCatalog(query, 5, source);
         if (cancelled) return;
         const filtered = entries.filter(entry => entry.itemName.trim() !== trimmed);
         setSuggestions(filtered);
@@ -63,7 +69,7 @@ export function CatalogItemNameInput({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [value, disabled]);
+  }, [value, disabled, source, i18n.language]);
 
   useEffect(() => {
     if (!open) return;

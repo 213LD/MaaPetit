@@ -4,6 +4,7 @@ import type { AggregatorListData } from '@/market/contract';
 import i18n from '@/i18n';
 import { aggregatorFetch } from '@/services/aggregatorService';
 import { isTauri } from '@/utils/paths';
+import { useAppStore } from '@/stores/appStore';
 
 import { loggers } from '@/utils/logger';
 import {
@@ -22,12 +23,19 @@ export function useAggregatorVegetablePriceSubscriptionNotifier(): void {
   const running = useRef(false);
   const retryAt = useRef(0);
   const lastCheckAt = useRef(0);
+  const lastSource = useRef(useAppStore.getState().aggregatorSource);
 
   useEffect(() => {
     if (!isTauri()) return;
     let active = true;
 
     const checkSubscriptions = async () => {
+      const source = useAppStore.getState().aggregatorSource;
+      if (lastSource.current !== source) {
+        lastSource.current = source;
+        retryAt.current = 0;
+        lastCheckAt.current = 0;
+      }
       const checkedAt = Date.now();
       if (!active || running.current || checkedAt < retryAt.current || checkedAt - lastCheckAt.current < MIN_WAKE_INTERVAL_MS) return;
 
@@ -54,6 +62,7 @@ export function useAggregatorVegetablePriceSubscriptionNotifier(): void {
               order: 'desc',
               page: 1,
               limit: 50,
+              ...(source && source !== 'cn' ? { source } : {}),
             });
             return {
               items: response.data.items ?? [],

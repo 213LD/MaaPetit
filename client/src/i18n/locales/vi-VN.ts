@@ -331,6 +331,11 @@ export default {
   },
   aggregator: {
     retrySync: "Thử đồng bộ lại",
+    viewSellers: "Xem mã sao",
+    publishExternalHint: "Mở trang gameta.gg trên trình duyệt để đăng bài",
+    moreTabs: "Mục khác",
+    catalogPlanets: "Hành tinh bán",
+    catalogSelectHint: "Nhấn \"Xem mã sao\" bên dưới để xem hành tinh đang bán",
     catalogCategory: {
       furniture: "Nội thất",
       clothing: "Trang phục",
@@ -797,6 +802,43 @@ export default {
     aiAssistant: 'Trợ lý AI',
     hotkeys: 'Phím tắt',
     general: 'Chung',
+    aggregatorSource: {
+      navLabel: 'Chợ cộng đồng',
+      title: 'Nguồn dữ liệu Chợ cộng đồng',
+      subtitle: 'Chọn máy chủ khu vực cho tab Chợ cộng đồng. Sau khi đổi nguồn, danh sách sẽ tự động cập nhật dữ liệu mới nhất từ máy chủ tương ứng.',
+      serverLabel: 'Chọn máy chủ Chợ cộng đồng',
+      switchTooltip: 'Đổi máy chủ nguồn Chợ cộng đồng',
+      publishHint: 'Khi chọn Trung Quốc (CN), bạn có thể đăng bài trực tiếp trong ứng dụng. Khi chọn các máy chủ gameta.gg (Châu Á / Châu Mỹ / Châu Âu / TW-HK-MO), nút Đăng sẽ mở thẳng trang gameta.gg trên trình duyệt.',
+      short: {
+        cn: 'Trung Quốc',
+        gameta_asia: 'Châu Á',
+        gameta_us: 'Châu Mỹ',
+        gameta_eu: 'Châu Âu',
+        gameta_cht: 'Đài / Hồng / Áo',
+      },
+      options: {
+        cn: {
+          name: 'Trung Quốc (Mặc định gốc)',
+          desc: 'Trạm tổng hợp xbgd.sanha2333.cn, hỗ trợ đăng bài, thả tim và tương tác trực tiếp trong ứng dụng.',
+        },
+        gameta_asia: {
+          name: 'Châu Á (Asia)',
+          desc: 'Dữ liệu giá nông sản, tiệm Glenn, ký gửi và tìm mua trực tiếp máy chủ Châu Á từ gameta.gg.',
+        },
+        gameta_us: {
+          name: 'Châu Mỹ (America)',
+          desc: 'Dữ liệu giá nông sản, tiệm Glenn, ký gửi và tìm mua trực tiếp máy chủ Châu Mỹ từ gameta.gg.',
+        },
+        gameta_eu: {
+          name: 'Châu Âu (Europe)',
+          desc: 'Dữ liệu giá nông sản, tiệm Glenn, ký gửi và tìm mua trực tiếp máy chủ Châu Âu từ gameta.gg.',
+        },
+        gameta_cht: {
+          name: 'Đài Loan / Hồng Kông / Ma Cao',
+          desc: 'Dữ liệu giá nông sản, tiệm Glenn, ký gửi và tìm mua trực tiếp máy chủ TW/HK/MO từ gameta.gg.',
+        },
+      },
+    },
     groups: {
       gameEnv: 'Môi trường game',
       behavior: 'Hành vi tác vụ',

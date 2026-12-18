@@ -329,6 +329,11 @@ export default {
   },
   aggregator: {
     retrySync: "Retry sync",
+    viewSellers: "View Star Codes",
+    publishExternalHint: "Opens gameta.gg in your browser to post",
+    moreTabs: "More tabs",
+    catalogPlanets: "Planets",
+    catalogSelectHint: "Click \"View Star Codes\" below to view seller planets",
     catalogCategory: {
       furniture: "Furniture",
       clothing: "Clothing",
@@ -795,6 +800,43 @@ export default {
     aiAssistant: 'AI Assistant',
     hotkeys: 'Hotkeys',
     general: 'General',
+    aggregatorSource: {
+      navLabel: 'Community Market',
+      title: 'Community Market Data Source',
+      subtitle: 'Choose the region server and data source used by the Community Market tab. Listings refresh automatically after switching.',
+      serverLabel: 'Select market server',
+      switchTooltip: 'Switch Community Market server source',
+      publishHint: 'China (CN) supports direct in-app publishing. For gameta.gg servers (Asia / America / Europe / TW-HK-MO), clicking Publish opens the corresponding gameta.gg page in your browser.',
+      short: {
+        cn: 'China',
+        gameta_asia: 'Asia',
+        gameta_us: 'America',
+        gameta_eu: 'Europe',
+        gameta_cht: 'TW/HK/MO',
+      },
+      options: {
+        cn: {
+          name: 'China (Default)',
+          desc: 'xbgd.sanha2333.cn aggregator with direct in-app posting, likes, and helper offers.',
+        },
+        gameta_asia: {
+          name: 'Asia Server',
+          desc: 'Live crop prices, Glenn shop items, listings, and requests for Asia from gameta.gg.',
+        },
+        gameta_us: {
+          name: 'America Server',
+          desc: 'Live crop prices, Glenn shop items, listings, and requests for America from gameta.gg.',
+        },
+        gameta_eu: {
+          name: 'Europe Server',
+          desc: 'Live crop prices, Glenn shop items, listings, and requests for Europe from gameta.gg.',
+        },
+        gameta_cht: {
+          name: 'TW / HK / MO Server',
+          desc: 'Live crop prices, Glenn shop items, listings, and requests for TW/HK/MO from gameta.gg.',
+        },
+      },
+    },
     groups: {
       gameEnv: 'Game Environment',
       behavior: 'Task Behavior',

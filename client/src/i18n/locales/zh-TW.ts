@@ -329,6 +329,11 @@ export default {
   },
   aggregator: {
     retrySync: "重試同步",
+    viewSellers: "查看星空碼",
+    publishExternalHint: "將在瀏覽器中開啟 gameta.gg 發佈頁面",
+    moreTabs: "更多頻道",
+    catalogPlanets: "在售星球",
+    catalogSelectHint: "點擊下方「查看星空碼」查看賣家星球",
     catalogCategory: {
       furniture: "家具",
       clothing: "服飾",
@@ -795,6 +800,43 @@ export default {
     aiAssistant: 'AI 助手',
     hotkeys: '快捷鍵',
     general: '一般',
+    aggregatorSource: {
+      navLabel: '社群市場來源',
+      title: '社群市場資料來源',
+      subtitle: '選擇社群市場（聚合站）的資料來源與對應伺服器，切換後會自動拉取該伺服器的即時資料。',
+      serverLabel: '選擇市場伺服器',
+      switchTooltip: '切換社群市場伺服器資料來源',
+      publishHint: '選擇「中國服」時可直接在應用程式內發佈；選擇 gameta.gg（亞洲 / 美洲 / 歐洲 / 港澳台）時，點擊「發佈」會自動開啟 gameta.gg 對應頁面。',
+      short: {
+        cn: '中國服',
+        gameta_asia: '亞洲服',
+        gameta_us: '美洲服',
+        gameta_eu: '歐洲服',
+        gameta_cht: '港澳台服',
+      },
+      options: {
+        cn: {
+          name: '中國服（預設）',
+          desc: '星布谷地聚合站（xbgd.sanha2333.cn），支援在應用程式內直接發佈與互動。',
+        },
+        gameta_asia: {
+          name: '亞洲服（Asia）',
+          desc: 'gameta.gg 亞洲伺服器即時今日菜價、格連商店、寄售與求購資料。',
+        },
+        gameta_us: {
+          name: '美洲服（America）',
+          desc: 'gameta.gg 美洲伺服器即時今日菜價、格連商店、寄售與求購資料。',
+        },
+        gameta_eu: {
+          name: '歐洲服（Europe）',
+          desc: 'gameta.gg 歐洲伺服器即時今日菜價、格連商店、寄售與求購資料。',
+        },
+        gameta_cht: {
+          name: '港澳台服（TW / HK / MO）',
+          desc: 'gameta.gg 港澳台伺服器即時今日菜價、格連商店、寄售與求購資料。',
+        },
+      },
+    },
     groups: {
       gameEnv: '遊戲環境',
       behavior: '任務行為',

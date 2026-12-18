@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { aggregatorFetch, aggregatorCacheStatus, aggregatorClearCache, aggregatorWindowKey, aggregatorWindowJitter, clearAggregatorOwnerTokens } from '@/services/aggregatorService';
 import type { AggregatorFetchRequest, AggregatorFetchResponse, AggregatorListData, AggregatorItem, AggregatorCacheStatus, VegetablePresetData } from '@/market/contract';
+import { isGametaSource } from './aggregatorUtils';
 import { scheduleResetReload } from './resetScheduler';
 
 export const LOCAL_SEARCH_PAGE_LIMIT = 50;
@@ -161,8 +162,9 @@ export function useAggregatorFeed(request: AggregatorFetchRequest, options: UseA
   const latestPreserveSearch = useRef(preserveSearch); latestPreserveSearch.current = preserveSearch;
   useEffect(() => { alive.current = true; return () => { alive.current = false; sequence.current++; }; }, []);
   useEffect(() => {
-    if (lastMetadataEndpoint.current !== request.endpoint) {
-      lastMetadataEndpoint.current = request.endpoint;
+    const metaKey = `${request.source ?? 'cn'}:${request.endpoint}`;
+    if (lastMetadataEndpoint.current !== metaKey) {
+      lastMetadataEndpoint.current = metaKey;
       setCrops([]);
     }
     if (!visible) return;
@@ -170,13 +172,16 @@ export function useAggregatorFeed(request: AggregatorFetchRequest, options: UseA
     void (async () => {
       try {
         if (request.endpoint === 'vegetable_prices') {
-          const r = await aggregatorFetch<VegetablePresetData>({ endpoint: 'vegetable_preset' });
+          const r = await aggregatorFetch<VegetablePresetData>({
+            endpoint: 'vegetable_preset',
+            ...(request.source && request.source !== 'cn' ? { source: request.source } : {}),
+          });
           if (!cancelled && responseBelongsToWindow(r, Date.now())) setCrops(r.data.crops ?? []);
         }
       } catch { /* optional metadata must not interrupt the feed */ }
     })();
     return () => { cancelled = true; };
-  }, [request.endpoint, visible, metadataReset]);
+  }, [request.endpoint, request.source, visible, metadataReset]);
   const load = useCallback(async (forceRefresh = false) => {
     if (
       !alive.current
@@ -238,7 +243,9 @@ export function useAggregatorFeed(request: AggregatorFetchRequest, options: UseA
       const e = request.endpoint;
       resetEndpoint.current = e;
       const targetAt = detectedAt + aggregatorWindowJitter();
-      clearAggregatorOwnerTokens(e as 'shop_items' | 'vegetable_prices', detectedAt);
+      if (!isGametaSource(request.source)) {
+        clearAggregatorOwnerTokens(e as 'shop_items' | 'vegetable_prices', detectedAt);
+      }
       const endpoints = e === 'vegetable_prices' ? ['vegetable_prices', 'vegetable_preset', 'vegetable_export'] as const : ['shop_items'] as const;
       pendingReset.current = { endpoint: e, targetAt, cleared: Promise.allSettled(endpoints.map(endpoint => aggregatorClearCache(endpoint))) };
       armResetReload();

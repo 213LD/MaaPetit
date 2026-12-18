@@ -13,6 +13,7 @@ import {
   splitShopItemNames,
   type CropPrice,
 } from '@/services/aggregatorService';
+import type { AggregatorSource } from '@/types/config';
 import type {
   AggregatorChannel,
   AggregatorEndpoint,
@@ -73,6 +74,31 @@ export const CHANNEL_SITE_URLS: Readonly<Record<AggregatorChannel, string>> = {
   consignment: 'https://xbgd.sanha2333.cn/trade/consignment',
   wanted: 'https://xbgd.sanha2333.cn/trade/wanted',
 };
+
+export function isGametaSource(source: AggregatorSource | undefined): boolean {
+  return Boolean(source && source !== 'cn');
+}
+
+export function getChannelSiteUrl(
+  channel: AggregatorChannel,
+  source: AggregatorSource | undefined,
+  language = 'en-US',
+): string {
+  if (!isGametaSource(source)) return CHANNEL_SITE_URLS[channel];
+  const lang = language.toLowerCase();
+  const prefix = lang.startsWith('vi')
+    ? 'vi/'
+    : lang.startsWith('ja')
+      ? 'ja/'
+      : lang.startsWith('ko')
+        ? 'ko/'
+        : lang === 'zh-tw' || lang === 'zh-hk' || lang === 'zh-hant'
+          ? 'zh-hant/'
+          : lang.startsWith('zh')
+            ? 'zh-hans/'
+            : '';
+  return `https://gameta.gg/petit-planet/${prefix}greenmarket/`;
+}
 
 export const FEATURED_FLOWER_TYPES = [
   '雏菊',

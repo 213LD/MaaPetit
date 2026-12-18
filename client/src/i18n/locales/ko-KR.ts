@@ -329,6 +329,11 @@ export default {
   },
   aggregator: {
     retrySync: "동기화 재시도",
+    viewSellers: "스타 코드 보기",
+    publishExternalHint: "브라우저에서 gameta.gg 게시 페이지를 엽니다",
+    moreTabs: "더 보기",
+    catalogPlanets: "판매 플래닛",
+    catalogSelectHint: "아래 \"스타 코드 보기\"를 눌러 판매 플래닛을 확인하세요",
     catalogCategory: {
       furniture: "가구",
       clothing: "의류",
@@ -795,6 +800,43 @@ export default {
     aiAssistant: 'AI 도우미',
     hotkeys: '단축키',
     general: '일반',
+    aggregatorSource: {
+      navLabel: '커뮤니티 마켓 소스',
+      title: '커뮤니티 마켓 데이터 소스',
+      subtitle: '커뮤니티 마켓 탭에서 불러올 서버와 데이터 소스를 선택합니다. 변경 시 해당 서버의 실시간 데이터를 자동으로 불러옵니다.',
+      serverLabel: '마켓 서버 선택',
+      switchTooltip: '커뮤니티 마켓 서버 소스 전환',
+      publishHint: '중국 서버(CN)에서는 앱 내에서 바로 게시할 수 있습니다. gameta.gg(아시아 / 아메리카 / 유럽 / 대만·홍콩·마카오) 선택 시 게시 버튼을 누르면 브라우저에서 해당 gameta.gg 페이지가 열립니다.',
+      short: {
+        cn: '중국',
+        gameta_asia: '아시아',
+        gameta_us: '아메리카',
+        gameta_eu: '유럽',
+        gameta_cht: '대만/홍콩',
+      },
+      options: {
+        cn: {
+          name: '중국 서버 (기본값)',
+          desc: 'xbgd.sanha2333.cn 기반 데이터. 앱 내 직접 게시 및 좋아요·도움 신청을 지원합니다.',
+        },
+        gameta_asia: {
+          name: '아시아 서버 (Asia)',
+          desc: 'gameta.gg 아시아 서버의 실시간 작물 시세, 글렌 상점, 위탁 및 구함 데이터.',
+        },
+        gameta_us: {
+          name: '아메리카 서버 (America)',
+          desc: 'gameta.gg 아메리카 서버의 실시간 작물 시세, 글렌 상점, 위탁 및 구함 데이터.',
+        },
+        gameta_eu: {
+          name: '유럽 서버 (Europe)',
+          desc: 'gameta.gg 유럽 서버의 실시간 작물 시세, 글렌 상점, 위탁 및 구함 데이터.',
+        },
+        gameta_cht: {
+          name: '대만/홍콩/마카오 (TW / HK / MO)',
+          desc: 'gameta.gg 대만·홍콩·마카오 서버의 실시간 작물 시세, 글렌 상점, 위탁 및 구함 데이터.',
+        },
+      },
+    },
     groups: {
       gameEnv: '게임 환경',
       behavior: '작업 동작',

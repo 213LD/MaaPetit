@@ -873,8 +873,8 @@ fn reset_purges_disk_memory_and_denies_old_stale_under_backoff() {
             s.fetch(request(endpoint)).await.unwrap();
             {
                 let mut inner = s.inner.lock().await;
-                inner.backoff_until = time + 60_000;
-                inner.backoff_status = 429;
+                inner.cn_backoff.until = time + 60_000;
+                inner.cn_backoff.status = 429;
             }
             s.clock.store(time, Ordering::Relaxed);
             assert_eq!(s.status().await.memory_entries, 0);
@@ -882,7 +882,7 @@ fn reset_purges_disk_memory_and_denies_old_stale_under_backoff() {
             assert!(s.fetch(request(endpoint)).await.is_err());
             assert_eq!(m.calls.load(Ordering::Relaxed), 1);
             {
-                s.inner.lock().await.backoff_until = 0;
+                s.inner.lock().await.cn_backoff.until = 0;
             }
             m.status.store(503, Ordering::Relaxed);
             assert!(s.fetch(request(endpoint)).await.is_err());
@@ -1323,4 +1323,545 @@ fn shop_item_catalog_requires_keyword_and_stays_memory_only() {
         disk: false,
     };
     assert!(!persistable(&entry));
+}
+
+#[test]
+fn gameta_source_enum_validation_and_normalization() {
+    for valid in ["cn", "gameta_asia", "gameta_us", "gameta_eu", "gameta_cht"] {
+        let parsed: AggregatorFetchRequest =
+            serde_json::from_value(json!({"endpoint": "shop_items", "source": valid}))
+                .expect("valid source must deserialize");
+        assert_eq!(parsed.source.unwrap().as_str(), valid);
+    }
+    let omitted: AggregatorFetchRequest =
+        serde_json::from_value(json!({"endpoint": "shop_items"})).unwrap();
+    assert_eq!(omitted.source, None);
+    let null_source: AggregatorFetchRequest =
+        serde_json::from_value(json!({"endpoint": "shop_items", "source": null})).unwrap();
+    assert_eq!(null_source.source, None);
+
+    for invalid in ["", " ", " gameta_asia ", "gameta_asia ", "invalid", "CN"] {
+        assert!(
+            serde_json::from_value::<AggregatorFetchRequest>(
+                json!({"endpoint": "shop_items", "source": invalid})
+            )
+            .is_err(),
+            "invalid source {invalid:?} must be rejected"
+        );
+    }
+
+    let req = AggregatorFetchRequest {
+        endpoint: AggregatorEndpoint::VegetablePrices,
+        source: Some(AggregatorSource::GametaAsia),
+        search: Some("瓜".repeat(80)),
+        ..Default::default()
+    };
+    let normalized = normalize(&req).unwrap();
+    assert!(normalized.key.starts_with("gameta_asia:vegetable_prices:"));
+    assert_eq!(normalized.query["search"].chars().count(), 64);
+
+    let entry = CacheEntry {
+        response: AggregatorFetchResponse {
+            endpoint: AggregatorEndpoint::ShopItems,
+            cache_key: "gameta_asia:shop_items:{\"limit\":\"24\",\"page\":\"1\"}".into(),
+            source: "network_fresh".into(),
+            stale: false,
+            degraded_reason: None,
+            fetched_at: 1,
+            expires_at: 120_001,
+            cooldown_until: 8_001,
+            etag: None,
+            upstream_status: Some(200),
+            window_key: String::new(),
+            data: json!({"items": []}),
+        },
+        disk: false,
+    };
+    assert!(!persistable(&entry), "gameta entries must never persist to CN disk cache");
+}
+
+#[test]
+fn gameta_extract_market_rows_filters_sorts_and_searches() {
+    let market = json!({
+        "planets": [
+            {
+                "id": "p1", "code": "AAAA1111", "planet": "Sun", "current": true,
+                "greenmarket": { "open": true, "crops": [
+                    { "item_id": 30220, "coin": 45, "pct": 180 },
+                    { "item_id": 30215, "coin": 0, "pct": 0 }
+                ]}
+            },
+            {
+                "id": "p2", "code": "BBBB2222", "planet": "Moon", "current": true,
+                "greenmarket": { "open": true, "crops": [
+                    { "item_id": 30220, "coin": 32, "pct": 130 },
+                    { "item_id": 120082, "coin": 22, "pct": -10 }
+                ]}
+            },
+            {
+                "id": "p3", "code": "CCCC3333", "planet": "Closed", "current": true,
+                "greenmarket": { "open": false, "crops": [{ "item_id": 30220, "coin": 48, "pct": 200 }] }
+            },
+            {
+                "id": "p4", "code": "DDDD4444", "planet": "Stale", "current": false,
+                "greenmarket": { "open": true, "crops": [{ "item_id": 30220, "coin": 48, "pct": 200 }] }
+            }
+        ]
+    });
+
+    let (crops, desc_rows) = gameta::extract_market_rows(&market, "", "", false);
+    assert_eq!(crops, vec!["番茄".to_string(), "辣椒".to_string()]);
+    assert_eq!(desc_rows.len(), 2);
+    assert_eq!(desc_rows[0]["star_code"], "AAAA1111");
+    assert_eq!(desc_rows[0]["price"], 45);
+    assert_eq!(desc_rows[0]["notes"], "+180%");
+    assert_eq!(desc_rows[1]["star_code"], "BBBB2222");
+
+    let (_, asc_rows) = gameta::extract_market_rows(&market, "番茄", "", true);
+    assert_eq!(asc_rows.len(), 2);
+    assert_eq!(asc_rows[0]["star_code"], "BBBB2222");
+    assert_eq!(asc_rows[1]["star_code"], "AAAA1111");
+
+    let (_, multi_search) = gameta::extract_market_rows(&market, "", "不存在|辣椒", false);
+    assert_eq!(multi_search.len(), 1);
+    assert_eq!(multi_search[0]["star_code"], "BBBB2222");
+    assert_eq!(multi_search[0]["notes"], "+130%");
+
+    let (_, pepper_only) = gameta::extract_market_rows(&market, "辣椒", "", false);
+    assert_eq!(pepper_only.len(), 1);
+    assert_eq!(pepper_only[0]["notes"], "-10%");
+}
+
+#[test]
+fn gameta_glenn_search_prioritizes_exact_match_and_id_over_substrings() {
+    // 30161 = "苹果"; 30225/50193/50260/50261/61366 all contain "苹果" as a substring
+    // and intentionally have smaller planet counts (`n`) than 30161.
+    let items = vec![
+        json!({"id": 30225, "price": 100, "n": 1}),
+        json!({"id": 50193, "price": 100, "n": 2}),
+        json!({"id": 50260, "price": 100, "n": 3}),
+        json!({"id": 50261, "price": 100, "n": 4}),
+        json!({"id": 61366, "price": 100, "n": 5}),
+        json!({"id": 30161, "price": 120, "n": 99}),
+    ];
+    let ranked = gameta::match_glenn_catalog_items(&items, "苹果");
+    assert_eq!(ranked.len(), 6);
+    assert_eq!(
+        ranked[0].0, 30161,
+        "exact name match must sort first ahead of rarer substring matches"
+    );
+
+    let by_id = gameta::match_glenn_catalog_items(&items, "#30161");
+    assert_eq!(by_id.len(), 1);
+    assert_eq!(by_id[0].0, 30161);
+}
+
+#[test]
+fn gameta_consignment_handles_sold_false_and_wanted_maps_dough_and_extras() {
+    let raw_listings = json!({
+        "listings": [
+            {"id": "1", "item": 30220, "code": "AA11BB22", "name": "Alice", "n": 3, "price": 500, "sold": null, "added": "2026-12-16T01:00:00Z"},
+            {"id": "2", "item": 30215, "code": "CC33DD44", "planet": "WheatStar", "n": 5, "price": 200, "sold": false, "checked": "2026-12-16T02:00:00Z"},
+            {"id": "3", "item": 30220, "code": "EE55FF66", "name": "SoldBool", "sold": true},
+            {"id": "4", "item": 30220, "code": "GG77HH88", "name": "SoldTs", "sold": "2026-12-16T03:00:00Z"}
+        ]
+    });
+    let listings = gameta::extract_consignment_rows(&raw_listings, "");
+    assert_eq!(listings.len(), 2);
+    assert_eq!(listings[0]["id"], "rack-1");
+    assert_eq!(listings[1]["id"], "rack-2");
+    assert_eq!(listings[1]["author_name"], "WheatStar");
+
+    let raw_requests = json!({
+        "requests": [
+            {
+                "id": "w1", "uid": "123456789", "name": "Bob", "at": "2026-12-16T04:00:00Z",
+                "want": [[30220, 4], [30215, 2]],
+                "give": {"kind": "dough", "n": 800}
+            },
+            {
+                "id": "w2", "uid": "987654321", "name": "", "at": "2026-12-16T05:00:00Z",
+                "want": [[120082, 1]],
+                "give": {"kind": "item", "n": 1}
+            }
+        ]
+    });
+    let wanted = gameta::extract_wanted_rows(&raw_requests, "");
+    assert_eq!(wanted.len(), 2);
+    assert_eq!(wanted[0]["item_name"], "番茄");
+    assert_eq!(wanted[0]["item_count"], 4);
+    assert_eq!(wanted[0]["price"], 800);
+    assert_eq!(wanted[0]["notes"], "小麦 ×2");
+    assert_eq!(wanted[1]["author_name"], "987654321");
+    assert!(wanted[1]["price"].is_null());
+}
+
+#[derive(Default)]
+struct GametaMock {
+    calls: StdMutex<Vec<String>>,
+    glenn_item_status: AtomicU16,
+    market_status: AtomicU16,
+}
+
+async fn gameta_mock_fixture() -> (Arc<AggregatorState>, Arc<GametaMock>) {
+    let mock = Arc::new(GametaMock {
+        glenn_item_status: AtomicU16::new(200),
+        market_status: AtomicU16::new(200),
+        ..GametaMock::default()
+    });
+    let state_mock = mock.clone();
+    let app = Router::new().fallback(any(
+        move |uri: axum::http::Uri| {
+            let m = state_mock.clone();
+            async move {
+                let full = uri.to_string();
+                m.calls.lock().unwrap().push(full.clone());
+                let path = uri.path();
+                let query = uri.query().unwrap_or("");
+                if path == "/petit-planet/api/planets/glenn" {
+                    return Json(json!({
+                        "items": [
+                            {"id": 30225, "price": 100, "n": 1},
+                            {"id": 50193, "price": 100, "n": 2},
+                            {"id": 50260, "price": 100, "n": 3},
+                            {"id": 50261, "price": 100, "n": 4},
+                            {"id": 61366, "price": 100, "n": 5},
+                            {"id": 30161, "price": 120, "n": 99}
+                        ]
+                    }))
+                    .into_response();
+                }
+                if path == "/petit-planet/api/planets/glenn/item" {
+                    let st = m.glenn_item_status.load(Ordering::Relaxed);
+                    if st != 200 {
+                        return StatusCode::from_u16(st).unwrap().into_response();
+                    }
+                    let id = query
+                        .split('&')
+                        .find_map(|kv| kv.strip_prefix("id="))
+                        .unwrap_or("0");
+                    return Json(json!({
+                        "sellers": [{"id": format!("s-{id}"), "code": format!("CD{id}AA"), "price": 125}]
+                    }))
+                    .into_response();
+                }
+                if path == "/petit-planet/api/planets/market" {
+                    let st = m.market_status.load(Ordering::Relaxed);
+                    if st != 200 {
+                        return StatusCode::from_u16(st).unwrap().into_response();
+                    }
+                    return Json(json!({
+                        "planets": [{
+                            "id": "m1", "code": "MK12AB34", "planet": "Harvest", "current": true,
+                            "greenmarket": {"open": true, "crops": [{"item_id": 30220, "coin": 44, "pct": 183}]}
+                        }]
+                    }))
+                    .into_response();
+                }
+                StatusCode::NOT_FOUND.into_response()
+            }
+        },
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let mut s = AggregatorState::new(None).unwrap();
+    s.gameta_origin = origin;
+    s.client = reqwest::Client::builder()
+        .no_proxy()
+        .no_gzip()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    s.clock.store(
+        window_start_ms(AggregatorEndpoint::ShopItems, now_ms()) + 3_600_000,
+        Ordering::Relaxed,
+    );
+    (Arc::new(s), mock)
+}
+
+#[test]
+fn gameta_state_cache_cooldown_dedup_clear_and_stats() {
+    runtime(async {
+        let (s, mock) = gameta_mock_fixture().await;
+        let t0 = s.now();
+
+        // Page 1 fetches from upstream once and sets cooldown = t0 + COOLDOWN.
+        let p1 = s
+            .fetch(AggregatorFetchRequest {
+                endpoint: AggregatorEndpoint::ShopItems,
+                source: Some(AggregatorSource::GametaAsia),
+                page: Some(1),
+                limit: Some(2),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(p1.source, "network_fresh");
+        assert_eq!(p1.fetched_at, t0);
+        assert_eq!(p1.cooldown_until, t0 + COOLDOWN);
+        assert_eq!(p1.data["items"].as_array().unwrap().len(), 2);
+        assert_eq!(p1.data["pagination"]["total"], 6);
+
+        // Advance past cooldown (10s) and switch to page 2: must hit raw cache,
+        // keep original fetched_at/cooldown_until (not re-lock refresh for 8s!),
+        // and update status counters.
+        advance(&s, 10_000);
+        let p2 = s
+            .fetch(AggregatorFetchRequest {
+                endpoint: AggregatorEndpoint::ShopItems,
+                source: Some(AggregatorSource::GametaAsia),
+                page: Some(2),
+                limit: Some(2),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(p2.source, "memory_cache");
+        assert_eq!(p2.fetched_at, t0);
+        assert_eq!(p2.cooldown_until, t0 + COOLDOWN);
+        let status = s.status().await;
+        assert_eq!(status.total_upstream_requests, 1);
+        assert_eq!(status.total_cache_hits, 1);
+
+        // Concurrent VegetablePreset + VegetablePrices share a single raw /market request.
+        let (preset, prices) = tokio::join!(
+            s.fetch(AggregatorFetchRequest {
+                endpoint: AggregatorEndpoint::VegetablePreset,
+                source: Some(AggregatorSource::GametaAsia),
+                ..Default::default()
+            }),
+            s.fetch(AggregatorFetchRequest {
+                endpoint: AggregatorEndpoint::VegetablePrices,
+                source: Some(AggregatorSource::GametaAsia),
+                ..Default::default()
+            })
+        );
+        assert_eq!(preset.unwrap().data["crops"], json!(["番茄"]));
+        assert_eq!(prices.unwrap().data["items"].as_array().unwrap().len(), 1);
+        let market_calls = mock
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|u| u.starts_with("/petit-planet/api/planets/market"))
+            .count();
+        assert_eq!(market_calls, 1, "concurrent preset+prices must deduplicate raw market fetch");
+
+        // Endpoint-scoped clear(Some("shop_items")) must clear Glenn cache without clearing Market.
+        s.clear(Some("shop_items".into())).await.unwrap();
+        let after_clear_shop = s
+            .fetch(AggregatorFetchRequest {
+                endpoint: AggregatorEndpoint::ShopItems,
+                source: Some(AggregatorSource::GametaAsia),
+                page: Some(1),
+                limit: Some(2),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(after_clear_shop.source, "network_fresh");
+        let after_clear_market = s
+            .fetch(AggregatorFetchRequest {
+                endpoint: AggregatorEndpoint::VegetablePrices,
+                source: Some(AggregatorSource::GametaAsia),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(after_clear_market.source, "memory_cache");
+    });
+}
+
+#[test]
+fn gameta_glenn_search_exact_match_error_propagation_and_stale_fallback() {
+    runtime(async {
+        let (s, mock) = gameta_mock_fixture().await;
+
+        // Exact match 30161 ("苹果") must be fetched even with 5 rarer substring matches.
+        let ok = s
+            .fetch(AggregatorFetchRequest {
+                endpoint: AggregatorEndpoint::ShopItems,
+                source: Some(AggregatorSource::GametaAsia),
+                search: Some("苹果".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let items = ok.data["items"].as_array().unwrap();
+        assert!(
+            items.iter().any(|item| item["id"] == "glenn-30161-s-30161"),
+            "exact-matched item 30161 must not be truncated out of top 4 seller lookups"
+        );
+
+        // If all /planets/glenn/item calls fail on a fresh search, propagate the error instead of 200 empty.
+        s.clear(None).await.unwrap();
+        mock.glenn_item_status.store(503, Ordering::Relaxed);
+        let err = s
+            .fetch(AggregatorFetchRequest {
+                endpoint: AggregatorEndpoint::ShopItems,
+                source: Some(AggregatorSource::GametaAsia),
+                search: Some("苹果".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "UPSTREAM_UNAVAILABLE");
+
+        // Stale fallback + backoff on /planets/market after TTL expires and upstream returns 503.
+        s.clear(None).await.unwrap();
+        // Reset backoff by advancing past backoff window.
+        advance(&s, 60_000);
+        let fresh = s
+            .fetch(AggregatorFetchRequest {
+                endpoint: AggregatorEndpoint::VegetablePrices,
+                source: Some(AggregatorSource::GametaAsia),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(fresh.source, "network_fresh");
+        advance(&s, 100_000);
+        mock.market_status.store(503, Ordering::Relaxed);
+        let stale = s
+            .fetch(AggregatorFetchRequest {
+                endpoint: AggregatorEndpoint::VegetablePrices,
+                source: Some(AggregatorSource::GametaAsia),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(stale.source, "stale_fallback");
+        assert!(stale.stale);
+        assert!(s.status().await.backoff_until.is_some());
+    });
+}
+
+#[test]
+fn cn_and_gameta_backoff_are_isolated() {
+    runtime(async {
+        let (cn_state, cn_mock) = fixture(None).await;
+        let (gameta_state, gameta_mock) = gameta_mock_fixture().await;
+        // Share a single AggregatorState pointing at both mock CN and mock gameta origins.
+        let mut combined = AggregatorState::new(None).unwrap();
+        combined.origin = cn_state.origin.clone();
+        combined.gameta_origin = gameta_state.gameta_origin.clone();
+        combined.client = reqwest::Client::builder()
+            .no_proxy()
+            .no_gzip()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        combined.clock.store(
+            window_start_ms(AggregatorEndpoint::VegetablePrices, now_ms()) + 3_600_000,
+            Ordering::Relaxed,
+        );
+        let state = Arc::new(combined);
+
+        // 1. Gameta 503 enters gameta backoff, but CN must remain immediately usable
+        //    and CN success must NOT clear gameta's active backoff.
+        gameta_mock.market_status.store(503, Ordering::Relaxed);
+        let gm_err = state
+            .fetch(AggregatorFetchRequest {
+                endpoint: AggregatorEndpoint::VegetablePrices,
+                source: Some(AggregatorSource::GametaAsia),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(gm_err.code, "UPSTREAM_UNAVAILABLE");
+
+        let cn_ok = state
+            .fetch(AggregatorFetchRequest {
+                endpoint: AggregatorEndpoint::VegetablePrices,
+                source: Some(AggregatorSource::Cn),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(cn_ok.source, "network_fresh");
+        assert_eq!(cn_mock.calls.load(Ordering::Relaxed), 1);
+        let gm_calls_before = gameta_mock.calls.lock().unwrap().len();
+        assert!(state
+            .fetch(AggregatorFetchRequest {
+                endpoint: AggregatorEndpoint::VegetablePrices,
+                source: Some(AggregatorSource::GametaAsia),
+                ..Default::default()
+            })
+            .await
+            .is_err());
+        assert_eq!(
+            gameta_mock.calls.lock().unwrap().len(),
+            gm_calls_before,
+            "CN success must not wipe gameta's backoff window"
+        );
+
+        // 2. Advance past gameta backoff, break CN with 503, and verify gameta still succeeds
+        //    without clearing CN's active backoff.
+        advance(&state, 60_000);
+        gameta_mock.market_status.store(200, Ordering::Relaxed);
+        cn_mock.status.store(503, Ordering::Relaxed);
+        let cn_err = state
+            .fetch(AggregatorFetchRequest {
+                endpoint: AggregatorEndpoint::ConsignmentItems,
+                source: Some(AggregatorSource::Cn),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(cn_err.code, "UPSTREAM_UNAVAILABLE");
+
+        let gm_ok = state
+            .fetch(AggregatorFetchRequest {
+                endpoint: AggregatorEndpoint::VegetablePrices,
+                source: Some(AggregatorSource::GametaAsia),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(gm_ok.source, "network_fresh");
+
+        let cn_calls_before = cn_mock.calls.load(Ordering::Relaxed);
+        assert!(state
+            .fetch(AggregatorFetchRequest {
+                endpoint: AggregatorEndpoint::WantedItems,
+                source: Some(AggregatorSource::Cn),
+                ..Default::default()
+            })
+            .await
+            .is_err());
+        assert_eq!(
+            cn_mock.calls.load(Ordering::Relaxed),
+            cn_calls_before,
+            "gameta success must not wipe CN's backoff window"
+        );
+    });
+}
+
+#[test]
+fn gameta_shop_item_catalog_searches_embedded_names_without_network() {
+    runtime(async {
+        let (s, mock) = gameta_mock_fixture().await;
+        let res = s
+            .fetch(AggregatorFetchRequest {
+                endpoint: AggregatorEndpoint::ShopItemCatalog,
+                source: Some(AggregatorSource::GametaAsia),
+                search: Some("苹果".into()),
+                limit: Some(5),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let items = res.data["items"].as_array().unwrap();
+        assert!(!items.is_empty());
+        assert!(items.len() <= 5);
+        assert_eq!(items[0]["itemName"], "苹果");
+        assert_eq!(items[0]["id"], "30161");
+        assert!(
+            mock.calls.lock().unwrap().is_empty(),
+            "gameta catalog autocomplete must use embedded names with zero network calls"
+        );
+    });
 }

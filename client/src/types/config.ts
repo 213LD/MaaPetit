@@ -106,6 +106,25 @@ export interface RecentlyClosedInstance {
 // MirrorChyan 更新频道
 export type UpdateChannel = 'stable' | 'beta';
 
+// 社区市场（聚合站）数据源
+export type AggregatorSource = 'cn' | 'gameta_asia' | 'gameta_us' | 'gameta_eu' | 'gameta_cht';
+
+export const AGGREGATOR_SOURCES: readonly AggregatorSource[] = [
+  'cn',
+  'gameta_asia',
+  'gameta_us',
+  'gameta_eu',
+  'gameta_cht',
+];
+
+export const defaultAggregatorSource: AggregatorSource = 'cn';
+
+export function normalizeAggregatorSource(value: unknown): AggregatorSource {
+  return typeof value === 'string' && AGGREGATOR_SOURCES.includes(value as AggregatorSource)
+    ? (value as AggregatorSource)
+    : defaultAggregatorSource;
+}
+
 // 截图帧率类型
 export type ScreenshotFrameRate = 'unlimited' | '5' | '1' | '0.2' | '0.033';
 
@@ -486,6 +505,8 @@ export interface AppSettings {
   helpImproveCoastalSamples?: boolean;
   /** 独立调试信息悬浮窗配置（默认关闭） */
   debugOverlay?: DebugOverlaySettings;
+  /** 社区市场（聚合站）数据源，默认 cn（中国服） */
+  aggregatorSource?: AggregatorSource;
 }
 
 // MXU 配置文件完整结构
@@ -575,6 +596,7 @@ export const defaultConfig: MxuConfig = {
     lastCacheCleanupAt: 0,
     windowSize: defaultWindowSize,
     mirrorChyan: defaultMirrorChyanSettings,
+    aggregatorSource: defaultAggregatorSource,
     helpImproveSoftware: true,
     helpImproveUsageTelemetry: true,
     helpImproveCoastalSamples: true,
