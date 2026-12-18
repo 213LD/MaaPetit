@@ -382,7 +382,7 @@ def test_unrecognized_screen_never_toggles_construction():
 
 
 @pytest.mark.parametrize("sy", [1., .9])
-@pytest.mark.parametrize(("icon", "x"), [("brush", 155), ("moon", 62)])
+@pytest.mark.parametrize(("icon", "x"), [("brush", 155), ("moon", 62), ("items", 69)])
 def test_camera_icon_matches_only_in_the_toolbar(icon, x, sy):
     vision = FlowerVision(sy)
     frame = np.zeros((720, 1280, 3), np.uint8)
@@ -393,6 +393,55 @@ def test_camera_icon_matches_only_in_the_toolbar(icon, x, sy):
     frame[20:20+h, x:x+w] = tile
     assert vision.button(frame, icon) == (x+w//2, 20+h//2)
     assert vision.button(frame, "moon" if icon == "brush" else "brush") is None
+
+
+def test_items_category_needs_no_return_click():
+    rt = Mock(stopped=False)
+    run = FlowerPlacement(rt)
+    run.vision = Mock()
+    run.vision.button.side_effect = lambda _, name: {"items": (87, 37), "brush": (175, 37)}.get(name)
+    assert run.return_to_items("items") == "items"
+    rt.click.assert_not_called()
+    rt.capture.assert_not_called()
+
+
+def test_road_category_clicks_moon_to_return_to_items():
+    rt = Mock(stopped=False)
+    run = FlowerPlacement(rt)
+    frames = {
+        "road": {"selector": (1230, 131), "moon": (87, 35)},
+        "loading": {"selector": (1230, 131), "moon": (87, 35)},
+        "items": {"selector": (1230, 131), "items": (87, 37), "brush": (175, 37), "plant": (797, 516)},
+    }
+    run.vision = Mock()
+    run.vision.button.side_effect = lambda frame, name: frames[frame].get(name)
+    rt.capture.side_effect = ["loading", "items"]
+    assert run.return_to_items("road") == "items"
+    assert rt.click.call_args.args == (87, 35)
+    assert rt.click.call_count == 1
+
+
+def test_open_flowers_from_road_category_returns_to_items_then_resets():
+    rt = Mock(stopped=False)
+    run = FlowerPlacement(rt)
+    frames = {
+        "road": {"selector": (1230, 131), "moon": (87, 35)},
+        "items": {"selector": (1230, 131), "items": (87, 37), "brush": (175, 37), "plant": (797, 516)},
+        "paint": {"selector": (1230, 131), "brush": (175, 37), "plant": (797, 516)},
+        "moon": {"selector": (1230, 131), "brush": (175, 37), "plant": (797, 516), "moon": (80, 39)},
+        "menu_items": {"selector": (1230, 131), "plant": (797, 516), "flower": (265, 578)},
+        "menu_plants": {"selector": (1230, 131), "flower": (265, 578)},
+        "menu_flowers": {"selector": (1230, 131), "flower": (265, 578), "plant": (797, 516)},
+    }
+    stages = {"menu_items": "items", "menu_plants": "plants", "menu_flowers": "flowers"}
+    run.vision = Mock()
+    run.vision.button.side_effect = lambda frame, name: frames[frame].get(name)
+    run.vision.menu_stage.side_effect = stages.get
+    rt.capture.side_effect = ["items", "paint", "moon", "menu_items", "menu_plants", "menu_flowers"]
+    assert run.open_flowers("road", reset_heading=True) == "menu_flowers"
+    assert [call.args for call in rt.click.call_args_list] == [
+        (87, 35), (175, 37), (80, 39), (797, 516), (265, 578)]
+    rt.press_key.assert_not_called()
 
 
 @pytest.mark.parametrize("start", ["hud", "items", "plants", "flowers"])

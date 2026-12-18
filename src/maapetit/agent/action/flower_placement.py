@@ -361,6 +361,31 @@ class FlowerPlacement:
             raise PlacementError("无法确认当前步骤，请展开星球建设的「物品」底栏。")
         return stage, frame
 
+    def return_to_items(self, frame):
+        """Leave another construction category (e.g. Road) for the Items category."""
+        def in_items(current):
+            return bool(self.vision.button(current, "items")
+                        or self.vision.button(current, "brush")
+                        or self.vision.button(current, "plant"))
+
+        if in_items(frame):
+            return frame
+        # Categories such as Road replace the brush and Plants tab but keep the
+        # Moon back button that returns to Items. Click it before resetting heading.
+        if not self.vision.button(frame, "selector"):
+            return frame
+        moon = self.vision.button(frame, "moon")
+        if not moon:
+            return frame
+        self.log("当前不是「物品」分类，正在切回「物品」。")
+        self.click(moon)
+        for _ in range(6):
+            self.rt.sleep(.2)
+            frame = self.capture()
+            if in_items(frame):
+                return frame
+        return frame
+
     def open_flowers(self, frame, *, reset_heading=False):
         if not self.vision.button(frame, "plant") and not self.vision.button(frame, "selector"):
             if not self.rt.ui.is_main_hud(frame):
@@ -368,6 +393,8 @@ class FlowerPlacement:
             self.log("已在主界面，正在进入星球建设。")
             if not self.rt.press_key("construction", post_delay=1.4):
                 raise PlacementError("无法打开星球建设。")
+            frame = self.capture()
+        frame = self.return_to_items(frame)
         # Returning from the brush can reset the bottom tabs. Select them only
         # after returning to Items. Inventory-only scans leave the camera alone.
         if reset_heading:

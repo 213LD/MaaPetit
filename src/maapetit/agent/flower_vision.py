@@ -263,8 +263,8 @@ class FlowerVision:
 
     def button(self, frame, name: str) -> Point | None:
         # The construction HUD follows the screen edges, independently of map scale.
-        if name in ("brush", "moon"):
-            # The two unselected toolbar icons are full color and change slots on selection.
+        if name in ("brush", "moon", "items"):
+            # Toolbar icons are full color and change slots when the category or tool changes.
             return self._match(frame[:110, :275], name)
         x1, y1, x2, y2 = {
             "plant": (410, 472, 1100, 590), "flower": (25, 536, 495, 610),
