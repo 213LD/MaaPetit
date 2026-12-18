@@ -66,13 +66,6 @@ describe('desktop navigation collapse', () => {
     // The seam handle swaps its two direction glyphs by opacity over one grid cell.
     expect(css).toMatch(/\.mp-nav-swap\s*\{[^}]*grid-area:\s*1 \/ 1;/s);
     expect(css).toMatch(/\.mp-nav-swap-collapsed\s*\{[^}]*grid-area:\s*1 \/ 1;[^}]*opacity:\s*0;/s);
-    // Status bar seam block and connection pill interpolate with the rail.
-    expect(css).toMatch(
-      /\.mp-nav-seam\s*\{[^}]*transition:\s*width var\(--mp-rail-duration\) var\(--mp-ease\),/s,
-    );
-    expect(css).toMatch(
-      /\.mp-nav-shell\[data-nav-collapsed='true'\] \.mp-nav-conn\s*\{[^}]*min-width:\s*24px;/s,
-    );
   });
 
   it('drops the collapse motion when the app switch or the system preference turns it off', () => {
@@ -89,8 +82,10 @@ describe('desktop navigation collapse', () => {
 
   it('scopes the shared collapse rhythm to one shell wrapper', () => {
     expect(appShell).toContain('sidebarCollapsed,');
-    expect(appShell).toContain('mp-nav-shell h-full min-w-0 flex flex-col min-h-0');
+    expect(appShell).toContain('mp-nav-shell h-full min-w-0 flex min-h-0');
     expect(appShell).toContain("data-nav-collapsed={sidebarCollapsed ? 'true' : 'false'}");
+    expect(appShell).toContain('flex-1 min-w-0 flex flex-col min-h-0');
+    expect(appShell).toMatch(/<\/main>\s*<StatusBar \/>/s);
     expect(sidebar).toContain('mp-nav-rail relative shrink-0');
   });
 
@@ -226,21 +221,73 @@ describe('desktop navigation collapse', () => {
     expect(css).not.toMatch(/\.mp-sidebar-toggle\s*\{[^}]*background:\s*var\(--mp-btn-bg\);/s);
   });
 
-  it('keeps the flat desktop connection control usable when collapsed', () => {
-    expect(statusBar).toMatch(/'w-\[var\(--mp-sidebar-collapsed-width\)\]'\s*:\s*'w-\[var\(--mp-sidebar-width\)\]'/);
-    expect(statusBar).toContain('id="connection-panel"');
-    expect(statusBar).toContain('data-connect-trigger="true"');
-    expect(statusBar).toContain('onClick={(e) => toggleConnectPopover(e.currentTarget)}');
-    expect(statusBar).toContain('connectionPill.className');
-    expect(statusBar).toContain('connectionPill.dotClassName');
-    // The label and chevron stay mounted and fold in with the seam instead of unmounting.
-    expect(statusBar).toContain('mp-nav-rail mp-nav-seam');
-    expect(statusBar).toContain('className="mp-nav-conn ');
-    expect(statusBar).not.toContain('mp-conn-pill mp-nav-conn');
-    expect(statusBar).toContain('mp-nav-fade mp-nav-fade-conn');
-    expect(statusBar).toContain('<span className="min-w-0 truncate">{connectionPill.label}</span>');
-    expect(statusBar).not.toContain('!sidebarCollapsed &&');
-    expect(statusBar).toContain('aria-label={deviceLabel ?');
+  it('keeps the desktop connection control usable and state-colored in the sidebar footer', () => {
+    expect(sidebar).toContain('id="connection-panel"');
+    expect(sidebar).toContain('data-connect-trigger="true"');
+    expect(sidebar).toContain('onClick={(event) => toggleConnectPopover(event.currentTarget)}');
+    expect(sidebar).toContain('connectionPill.className');
+    expect(sidebar).toContain('connectionPill.dotClassName');
+    expect(sidebar).toContain("'mp-nav-conn'");
+    expect(sidebar).toContain("<span className={clsx(RAIL_LABEL, 'relative z-[1]')}>{connectionPill.label}</span>");
+    expect(sidebar).toContain('aria-label={connectionPill.label}');
+    expect(sidebar).toContain('shrink-0 px-3 py-1 flex flex-col gap-1');
+    expect(statusBar).not.toContain('id="connection-panel"');
+    expect(statusBar).not.toContain('mp-nav-seam');
+    expect(statusBar).not.toContain('mp-conn-pill');
+  });
+
+  it('removes the docs shortcut and footer divider while keeping standard nav spacing', () => {
+    expect(sidebar).not.toContain('data-testid="sidebar-docs-entry"');
+    expect(sidebar).not.toContain('openDocsPage');
+    expect(sidebar).not.toContain('border-t border-border-chrome');
+    expect(sidebar).toContain('px-3 py-1 flex flex-col gap-1');
+  });
+
+  it('uses the current connection state as the connection tooltip text', () => {
+    expect(sidebar).toContain('content={connectionPill.label}');
+    expect(sidebar).toContain('aria-label={connectionPill.label}');
+    expect(sidebar).not.toContain('deviceLabel');
+    expect(sidebar).not.toContain('connectionTitle');
+    expect(sidebar).not.toContain("t('controller.idleStandbyHint')");
+  });
+
+  it('lets the selection highlight sweep over the connection row without hiding its contents', () => {
+    expect(sidebar).toContain('<div className="shrink-0 px-3 py-1 flex flex-col gap-1">');
+    expect(sidebar).not.toContain('relative z-[1] shrink-0 px-3 py-1 flex flex-col gap-1');
+    expect(sidebar).toContain("clsx(RAIL_ICON, 'relative z-[1] flex items-center justify-center')");
+    expect(sidebar).toContain("clsx(RAIL_LABEL, 'relative z-[1]')");
+    expect(sidebar).toContain('mp-nav-fade relative z-[1] inline-flex shrink-0 items-center');
+    // The selectable settings row stays above the indicator, just like the nav items.
+    const settingsButton = sidebar.slice(sidebar.indexOf('data-selection-key="settings"'));
+    expect(settingsButton).toContain("'relative z-[1]'");
+    // Filter would create a stacking context and bring the status surface back over the indicator.
+    expect(css).not.toMatch(/\.mp-nav-conn\s*\{[^}]*filter/s);
+    expect(css).not.toMatch(/\.mp-nav-conn:hover\s*\{[^}]*filter:/s);
+  });
+
+  it('uses a nav-shaped rounded rectangle and brighter connected state for the connection row', () => {
+    expect(sidebar).toContain('rounded-[8px] flex items-center text-[13px]');
+    expect(sidebar).toContain('mp-nav-row');
+    expect(css).toMatch(/\.mp-conn-pill-ok\s*\{[^}]*--mp-conn-surface:\s*color-mix\(in srgb, #34d399 18%/s);
+    expect(css).toMatch(/\.mp-conn-pill-ok\s*\{[^}]*--mp-conn-ink:\s*#059669;/s);
+    expect(css).toMatch(/\.mp-conn-dot-ok\s*\{[^}]*background-color:\s*#10b981;/s);
+    expect(css).not.toContain('.mp-nav-seam');
+    expect(css).not.toContain('.mp-conn-pill {');
+  });
+
+  it('colors only the status dot until the connection row is focused or open', () => {
+    expect(css).toMatch(/\.mp-nav-conn\s*\{[^}]*color:\s*var\(--color-text-secondary\);/s);
+    expect(css).toMatch(
+      /\.mp-nav-conn:is\(:focus-visible, \[aria-expanded='true'\]\)\s*\{[^}]*background:\s*var\(--mp-conn-surface/s,
+    );
+    expect(css).toMatch(
+      /\.mp-nav-conn:is\(:focus-visible, \[aria-expanded='true'\]\)\s*\{[^}]*color:\s*var\(--mp-conn-ink/s,
+    );
+    expect(css).toMatch(/\.mp-nav-conn:hover\s*\{[^}]*background:\s*var\(--color-bg-hover\)/s);
+    expect(css).not.toMatch(/\.mp-conn-pill-ok\s*\{[^}]*background:/s);
+    expect(css).not.toContain('.mp-conn-pill-ok.open');
+    expect(sidebar).not.toContain("connectPopoverOpen && 'open'");
+    expect(sidebar).toContain('aria-expanded={connectPopoverOpen}');
   });
 
   it('keeps the daily-reset readout on the narrow status bar now that the drawer is gone', () => {
@@ -250,9 +297,9 @@ describe('desktop navigation collapse', () => {
       statusBar.indexOf('return (\n    <footer className="h-8'),
     );
     expect(mobileBranch).toContain("t('redesign.status.dailyReset', { time: resetCountdown })");
-    expect(mobileBranch).toContain("'mp-conn-pill min-w-0 mr-auto !h-7'");
-    expect(mobileBranch).not.toContain("'mp-conn-pill min-w-0 flex-1 !h-7'");
     expect(mobileBranch).toContain('<IntegrityBadge compact />');
+    expect(mobileBranch).not.toContain('connection-panel');
+    expect(mobileBranch).not.toContain('mp-conn-pill');
   });
 
   it('repositions the open connection popover when the sidebar width changes', () => {

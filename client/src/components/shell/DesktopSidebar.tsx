@@ -2,8 +2,8 @@ import { useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 import {
-  BookOpen,
-  ExternalLink,
+  ChevronDown,
+  ChevronUp,
   Images,
   PanelLeftClose,
   PanelLeftOpen,
@@ -15,8 +15,10 @@ import { GAME_ICONS } from '@/assets/gameIcons';
 import { useAppStore } from '@/stores/appStore';
 import type { PageView } from '@/stores/types';
 import { isTauri } from '@/utils/paths';
-import { openDocsPage } from '@/utils/docsLinks';
+import { isWin32Instance } from '@/utils/idleRelease';
+import { useExplorationStore } from '@/services/explorationService';
 import { SelectionIndicator } from '@/components/ui/SelectionIndicator';
+import { Tooltip } from '@/components/ui/Tooltip';
 import { useShell } from './ShellContext';
 
 interface SidebarNavItem {
@@ -96,19 +98,35 @@ export function DesktopSidebar() {
     navigateRootPage,
     sidebarCollapsed,
     toggleSidebarCollapsed,
+    connectAnchorRef,
+    connectPopoverOpen,
+    toggleConnectPopover,
   } = useShell();
   const asideRef = useRef<HTMLElement>(null);
   const tauriRuntime = isTauri();
 
-  const { currentPage, instances, language } = useAppStore(
+  const {
+    currentPage,
+    instances,
+    activeInstanceId,
+    instanceConnectionStatus,
+    releaseWindowWhenIdle,
+    projectInterface,
+    selectedController,
+  } = useAppStore(
     useShallow((state) => ({
       currentPage: state.currentPage,
       instances: state.instances,
-      language: state.language,
+      activeInstanceId: state.activeInstanceId,
+      instanceConnectionStatus: state.instanceConnectionStatus,
+      releaseWindowWhenIdle: state.releaseWindowWhenIdle,
+      projectInterface: state.projectInterface,
+      selectedController: state.selectedController,
     })),
   );
 
   const collapsed = sidebarCollapsed;
+  const assistStatus = useExplorationStore((state) => state.status);
 
   const runningCount = useMemo(
     () => instances.filter((inst) => inst.isRunning).length,
@@ -119,6 +137,45 @@ export function DesktopSidebar() {
     () => COMMUNITY_TOOL_ITEMS.filter((item) => !item.desktopOnly || tauriRuntime),
     [tauriRuntime],
   );
+
+  const connectionStatus = activeInstanceId ? instanceConnectionStatus[activeInstanceId] : undefined;
+  // 优先级：已连接 > 连接中 > 空闲 > 未连接。
+  // 常驻辅助用自己的连接，它在运行时游戏窗口其实是连着的，启动时也算连接中；
+  // 开着「空闲时断开游戏窗口」时没连接是正常的，开始任务时会自动连接，显示为空闲。
+  const connectionState: 'connected' | 'connecting' | 'idle' | 'disconnected' =
+    connectionStatus === 'Connected' || assistStatus === 'running'
+      ? 'connected'
+      : connectionStatus === 'Connecting' || assistStatus === 'starting'
+        ? 'connecting'
+        : releaseWindowWhenIdle &&
+            isWin32Instance(
+              projectInterface,
+              activeInstanceId ? selectedController[activeInstanceId] : undefined,
+            )
+          ? 'idle'
+          : 'disconnected';
+  const connectionPill = {
+    connected: {
+      className: 'mp-conn-pill-ok',
+      dotClassName: 'mp-conn-dot-ok',
+      label: t('controller.connected'),
+    },
+    connecting: {
+      className: 'mp-conn-pill-connecting',
+      dotClassName: 'bg-accent animate-pulse',
+      label: t('controller.connecting'),
+    },
+    idle: {
+      className: 'mp-conn-pill-idle',
+      dotClassName: 'bg-text-muted',
+      label: t('controller.idleStandby'),
+    },
+    disconnected: {
+      className: 'mp-conn-pill-warn',
+      dotClassName: 'bg-warning',
+      label: t('controller.disconnected'),
+    },
+  }[connectionState];
 
   const renderNavItem = (item: SidebarNavItem) => {
     const active = currentPage === item.page;
@@ -230,40 +287,43 @@ export function DesktopSidebar() {
           <div className="space-y-1">{visibleTools.map(renderNavItem)}</div>
         </div>
 
-        {/* External shortcut: 文档中心 */}
-        <div className="mt-auto pt-2">
-          <button
-            type="button"
-            data-testid="sidebar-docs-entry"
-            onClick={() => void openDocsPage('', language)}
-            title={
-              collapsed
-                ? t('redesign.nav.docs', '文档中心')
-                : t('docs.openCenterHint', '在浏览器中打开在线文档中心')
-            }
-            aria-label={collapsed ? t('redesign.nav.docs', '文档中心') : undefined}
-            className={clsx(
-              'w-full rounded-[8px] flex items-center text-[13px] select-none text-left focus-visible:outline-2 focus-visible:outline-accent text-text-secondary hover:bg-bg-hover hover:text-text-primary font-medium',
-              RAIL_ROW,
-            )}
-          >
-            <BookOpen
-              className={clsx(RAIL_GLYPH, 'text-text-muted')}
-              strokeWidth={1.8}
-              aria-hidden="true"
-            />
-            <span className={RAIL_LABEL}>{t('redesign.nav.docs', '文档中心')}</span>
-            <ExternalLink
-              className="mp-nav-fade w-3 h-3 shrink-0 text-text-muted/75"
-              strokeWidth={1.8}
-              aria-hidden="true"
-            />
-          </button>
-        </div>
       </nav>
 
-      {/* Match the collapsed log drawer: h-10 header plus the 1px top border. */}
-      <div className="relative z-[1] h-[calc(var(--spacing)*10+1px)] shrink-0 border-t border-border-chrome px-3 flex items-center">
+      {/* Keep the footer out of its own stacking context so the selection highlight can sweep
+          over the connection surface; its contents lift themselves above the indicator. */}
+      <div className="shrink-0 px-3 py-1 flex flex-col gap-1">
+        <Tooltip
+          content={connectionPill.label}
+          className={connectPopoverOpen ? 'hidden' : undefined}
+        >
+          <button
+            id="connection-panel"
+            ref={connectAnchorRef}
+            type="button"
+            data-connect-trigger="true"
+            onClick={(event) => toggleConnectPopover(event.currentTarget)}
+            aria-expanded={connectPopoverOpen}
+            aria-label={connectionPill.label}
+            className={clsx(
+              'w-full rounded-[8px] flex items-center text-[13px] select-none text-left focus-visible:outline-2 focus-visible:outline-accent font-medium',
+              RAIL_ROW,
+              'mp-nav-conn',
+              connectionPill.className,
+            )}
+          >
+            <span className={clsx(RAIL_ICON, 'relative z-[1] flex items-center justify-center')}>
+              <span className={clsx('w-[7px] h-[7px] rounded-full shrink-0', connectionPill.dotClassName)} />
+            </span>
+            <span className={clsx(RAIL_LABEL, 'relative z-[1]')}>{connectionPill.label}</span>
+            <span className="mp-nav-fade relative z-[1] inline-flex shrink-0 items-center" aria-hidden="true">
+              {connectPopoverOpen ? (
+                <ChevronDown className="w-3.5 h-3.5 opacity-75" />
+              ) : (
+                <ChevronUp className="w-3.5 h-3.5 opacity-75" />
+              )}
+            </span>
+          </button>
+        </Tooltip>
         <button
           type="button"
           onClick={() => navigateRootPage('settings')}
@@ -273,6 +333,7 @@ export function DesktopSidebar() {
           className={clsx(
             'w-full rounded-[8px] flex items-center text-[13px] select-none text-left focus-visible:outline-2 focus-visible:outline-accent',
             RAIL_ROW,
+            'relative z-[1]',
             currentPage === 'settings'
               ? 'text-accent font-semibold'
               : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary font-medium',

@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState, Suspense, lazy } from 'react';
+import { useEffect, useRef, useState, Suspense, lazy } from 'react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
-import { AlertTriangle, ArrowDownToLine, ChevronDown, ChevronUp, Loader2, Monitor, Moon, Sun } from 'lucide-react';
+import { AlertTriangle, ArrowDownToLine, ChevronUp, Loader2, Monitor, Moon, Sun } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { resolveThemeMode } from '@/themes';
 import { useAppStore } from '@/stores/appStore';
@@ -13,12 +13,10 @@ import {
   handleUpdateIndicatorAction,
   updateIndicatorState,
 } from '@/components/TopBarUpdateIndicator';
-import { isWin32Instance } from '@/utils/idleRelease';
 import { isTauri } from '@/utils/paths';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { useShell } from './ShellContext';
 import { SelectDropdown } from '../ui/SelectDropdown';
-import { Tooltip } from '../ui/Tooltip';
 import { WindowPinControl } from './WindowPinControl';
 import { MinimapToolbarButtons } from '../MinimapToolbarButtons';
 import { IntegrityBadge } from './IntegrityNotice';
@@ -31,24 +29,12 @@ const LazyUpdatePanel = lazy(async () => {
 export function StatusBar() {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
-  const {
-    connectAnchorRef,
-    connectPopoverOpen,
-    toggleConnectPopover,
-    navigateRootPage,
-    sidebarCollapsed,
-  } = useShell();
+  const { navigateRootPage } = useShell();
   const updateLinkRef = useRef<HTMLButtonElement>(null);
   const [showStatusUpdatePanel, setShowStatusUpdatePanel] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
   const {
-    activeInstanceId,
-    instances,
-    instanceConnectionStatus,
-    releaseWindowWhenIdle,
-    projectInterface,
-    selectedController,
     hotkeys,
     updateInfo,
     downloadStatus,
@@ -60,12 +46,6 @@ export function StatusBar() {
     setGameServer,
   } = useAppStore(
     useShallow((state) => ({
-      activeInstanceId: state.activeInstanceId,
-      instances: state.instances,
-      instanceConnectionStatus: state.instanceConnectionStatus,
-      releaseWindowWhenIdle: state.releaseWindowWhenIdle,
-      projectInterface: state.projectInterface,
-      selectedController: state.selectedController,
       hotkeys: state.hotkeys,
       updateInfo: state.updateInfo,
       downloadStatus: state.downloadStatus,
@@ -78,43 +58,12 @@ export function StatusBar() {
     })),
   );
 
-  const { enabled: assistEnabled, status: assistStatus } = useExplorationStore();
+  const { enabled: assistEnabled } = useExplorationStore();
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
     return () => window.clearInterval(timer);
   }, []);
-
-  const activeInstance = useMemo(
-    () => instances.find((i) => i.id === activeInstanceId),
-    [instances, activeInstanceId],
-  );
-  const connectionStatus = activeInstanceId ? instanceConnectionStatus[activeInstanceId] : undefined;
-  // 优先级：已连接 > 连接中 > 空闲 > 未连接。
-  // 常驻辅助用自己的连接，它在运行时游戏窗口其实是连着的，启动时也算连接中；
-  // 开着「空闲时断开游戏窗口」时没连接是正常的，开始任务时会自动连接，显示为空闲。
-  const connectionState: 'connected' | 'connecting' | 'idle' | 'disconnected' =
-    connectionStatus === 'Connected' || assistStatus === 'running'
-      ? 'connected'
-      : connectionStatus === 'Connecting' || assistStatus === 'starting'
-        ? 'connecting'
-        : releaseWindowWhenIdle &&
-            isWin32Instance(
-              projectInterface,
-              activeInstanceId ? selectedController[activeInstanceId] : undefined,
-            )
-          ? 'idle'
-          : 'disconnected';
-
-  const deviceLabel = useMemo(() => {
-    const saved = activeInstance?.savedDevice;
-    return (
-      saved?.windowName ||
-      saved?.adbDeviceName ||
-      saved?.playcoverAddress ||
-      (saved?.gamescopeDisplayNo !== undefined ? `gamescope-${saved.gamescopeDisplayNo}` : '')
-    );
-  }, [activeInstance]);
 
   const rawDialogueHotkey = hotkeys?.toggleDialogue || 'F9';
   const dialogueHotkey =
@@ -166,31 +115,6 @@ export function StatusBar() {
         })
       : '';
 
-  const withDevice = (label: string) => (isMobile && deviceLabel ? `${label} · ${deviceLabel}` : label);
-  const connectionPill = {
-    connected: {
-      className: clsx('mp-conn-pill-ok', connectPopoverOpen && 'open'),
-      dotClassName: 'bg-success',
-      label: withDevice(t('controller.connected')),
-    },
-    connecting: {
-      className: 'mp-conn-pill-connecting',
-      dotClassName: 'bg-accent animate-pulse',
-      label: t('controller.connecting'),
-    },
-    idle: {
-      className: 'mp-conn-pill-idle',
-      dotClassName: 'bg-text-muted',
-      label: withDevice(t('controller.idleStandby')),
-    },
-    disconnected: {
-      className: 'mp-conn-pill-warn',
-      dotClassName: 'bg-warning',
-      label: t('controller.disconnected'),
-    },
-  }[connectionState];
-  const connectionTitle = connectionState === 'idle' ? t('controller.idleStandbyHint') : undefined;
-
   const handleUpdateClick = () => {
     if (updateState === 'hidden') return;
     handleUpdateIndicatorAction(
@@ -206,33 +130,7 @@ export function StatusBar() {
   if (isMobile) {
     return (
       <footer className="min-h-10 shrink-0 bg-bg-chrome border-t border-border-chrome px-3 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] flex items-center gap-2 text-xs text-text-secondary select-none">
-        <button
-          id="connection-panel"
-          ref={connectAnchorRef}
-          type="button"
-          data-connect-trigger="true"
-          onClick={(e) => toggleConnectPopover(e.currentTarget)}
-          aria-expanded={connectPopoverOpen}
-          className={clsx(
-            'mp-conn-pill min-w-0 mr-auto !h-7',
-            connectionPill.className,
-          )}
-          title={connectionTitle}
-        >
-          <span
-            className={clsx('w-[7px] h-[7px] rounded-full shrink-0', connectionPill.dotClassName)}
-          />
-          <span className="truncate">{connectionPill.label}</span>
-          {connectPopoverOpen ? (
-            <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-75" aria-hidden="true" />
-          ) : (
-            <ChevronUp className="w-3.5 h-3.5 shrink-0 opacity-75" aria-hidden="true" />
-          )}
-        </button>
-
-        {/* The removed mobile drawer used to be the only daily-reset readout below 768px, so the
-            narrow status bar carries it now. It keeps its full width and the pill truncates first. */}
-        <span className="tabular-nums whitespace-nowrap text-text-muted shrink-0">
+        <span className="tabular-nums whitespace-nowrap text-text-muted shrink-0 mr-auto">
           {t('redesign.status.dailyReset', { time: resetCountdown })}
         </span>
 
@@ -254,44 +152,6 @@ export function StatusBar() {
 
   return (
     <footer className="h-8 shrink-0 bg-bg-chrome border-t border-border-chrome flex items-stretch text-xs text-text-secondary select-none">
-      {/* Left block flush-aligned with DesktopSidebar seam; follows the rail width when collapsed */}
-      <div
-        className={clsx(
-          'mp-nav-rail mp-nav-seam shrink-0 border-r border-border-chrome flex items-center min-w-0 overflow-hidden',
-          sidebarCollapsed
-            ? 'w-[var(--mp-sidebar-collapsed-width)]'
-            : 'w-[var(--mp-sidebar-width)]',
-        )}
-      >
-        <Tooltip
-          content={deviceLabel || (sidebarCollapsed ? connectionPill.label : undefined)}
-          className={connectPopoverOpen ? 'hidden' : undefined}
-        >
-          <button
-            id="connection-panel"
-            ref={connectAnchorRef}
-            type="button"
-            data-connect-trigger="true"
-            onClick={(e) => toggleConnectPopover(e.currentTarget)}
-            aria-expanded={connectPopoverOpen}
-            aria-label={deviceLabel ? `${connectionPill.label}, ${deviceLabel}` : connectionPill.label}
-            className="mp-nav-conn flex w-full h-full items-center text-text-secondary hover:text-text-primary hover:bg-bg-hover"
-          >
-            <span
-              className={clsx('w-[7px] h-[7px] rounded-full shrink-0', connectionPill.dotClassName)}
-            />
-            <span className="mp-nav-fade mp-nav-fade-conn inline-flex flex-1 items-center justify-between gap-1 min-w-0">
-              <span className="min-w-0 truncate">{connectionPill.label}</span>
-              {connectPopoverOpen ? (
-                <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-75" aria-hidden="true" />
-              ) : (
-                <ChevronUp className="w-3.5 h-3.5 shrink-0 opacity-75" aria-hidden="true" />
-              )}
-            </span>
-          </button>
-        </Tooltip>
-      </div>
-
       {/* Right main status bar zone */}
       <div className="flex-1 min-w-0 px-4 flex items-center justify-between gap-4">
         <div className="flex items-center gap-2 min-w-0">

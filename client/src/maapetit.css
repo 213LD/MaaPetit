@@ -985,52 +985,36 @@ html.dark .mp-dex-crumb {
   color: var(--color-accent);
 }
 
-/* Chapter 8 Scheme 1 StatusBar semantic connection pill */
-.mp-conn-pill {
-  height: 24px;
-  max-width: 100%;
-  padding: 0 8px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-  transition: background-color 120ms var(--mp-ease), border-color 120ms var(--mp-ease);
-}
+/* At rest only the status dot carries the state color. The tinted surface and
+   state-colored label appear when the row is keyboard-focused or its panel is open. */
 .mp-conn-pill-ok {
-  background: color-mix(in srgb, var(--color-success) 11%, var(--color-bg-elevated));
-  border-color: color-mix(in srgb, var(--color-success) 30%, transparent);
-  color: #047857;
-}
-.mp-conn-pill-ok.open {
-  background: color-mix(in srgb, var(--color-success) 18%, var(--color-bg-elevated));
-  border-color: color-mix(in srgb, var(--color-success) 48%, transparent);
+  --mp-conn-surface: color-mix(in srgb, #34d399 18%, var(--color-bg-elevated));
+  --mp-conn-ink: #059669;
 }
 html.dark .mp-conn-pill-ok {
-  color: #6ee7b7;
+  --mp-conn-ink: #86efac;
+}
+.mp-conn-dot-ok {
+  background-color: #10b981;
+}
+html.dark .mp-conn-dot-ok {
+  background-color: #6ee7b7;
 }
 .mp-conn-pill-connecting {
-  background: var(--mp-accent-soft);
-  border-color: var(--mp-selected-border);
-  color: var(--color-accent-hover);
+  --mp-conn-surface: var(--mp-accent-soft);
+  --mp-conn-ink: var(--color-accent-hover);
 }
 html.dark .mp-conn-pill-connecting {
-  color: var(--color-accent);
+  --mp-conn-ink: var(--color-accent);
 }
 .mp-conn-pill-warn {
-  background: var(--mp-warn-btn-bg);
-  border-color: var(--mp-warn-btn-border);
-  color: var(--mp-warn-btn-text);
+  --mp-conn-surface: var(--mp-warn-btn-bg);
+  --mp-conn-ink: var(--mp-warn-btn-text);
 }
 /* 空闲时断开：已选好游戏窗口，开始任务时才连接，不算异常 */
 .mp-conn-pill-idle {
-  background: var(--color-bg-elevated);
-  border-color: var(--color-border);
-  color: var(--color-text-secondary);
+  --mp-conn-surface: var(--color-bg-elevated);
+  --mp-conn-ink: var(--color-text-secondary);
 }
 
 /* Chapter 8 8px hit-area resize handles with 2px accent guide line on hover */
@@ -1157,10 +1141,6 @@ html.dark .mp-conn-pill-connecting {
 .mp-nav-fade-badge {
   --mp-nav-fade-open: 96px;
 }
-.mp-nav-fade-conn {
-  --mp-nav-fade-open: 156px;
-}
-
 /* 接缝按钮的两个方向图标叠放在同一位置，只做透明度交叉，按钮尺寸不随状态变化。 */
 .mp-nav-swap {
   grid-area: 1 / 1;
@@ -1181,43 +1161,34 @@ html.dark .mp-conn-pill-connecting {
   transition: opacity 120ms var(--mp-ease) 110ms;
 }
 
-/* 状态栏接缝块：宽度沿用 .mp-nav-rail 的插值；左右内边距同时从 12px 收到 16px，
-   于是 56px 收起宽度里剩下的 24px 正好容纳 24px 圆点胶囊并居中。 */
-.mp-nav-seam {
-  padding-inline: 12px;
-  transition:
-    width var(--mp-rail-duration) var(--mp-ease),
-    padding-inline var(--mp-rail-duration) var(--mp-ease);
-}
-.mp-nav-shell[data-nav-collapsed='true'] .mp-nav-seam {
-  padding-inline: 16px;
-}
+/* Do not turn the connection row into a stacking context: the selection highlight is painted
+   beneath the footer and must still pass over this row without hiding its contents. */
 .mp-nav-conn {
-  min-width: 0;
-  padding-inline: 8px;
-  gap: 6px;
-  justify-content: center;
+  color: var(--color-text-secondary);
   transition:
-    min-width var(--mp-rail-duration) var(--mp-ease),
-    padding-inline 160ms var(--mp-ease),
-    gap 160ms var(--mp-ease),
-    background-color 120ms var(--mp-ease),
-    border-color 120ms var(--mp-ease);
+    height var(--mp-rail-duration) var(--mp-ease),
+    padding-inline var(--mp-rail-duration) var(--mp-ease),
+    gap var(--mp-rail-duration) var(--mp-ease),
+    color 120ms var(--mp-ease),
+    background-color 120ms var(--mp-ease);
 }
-.mp-nav-shell[data-nav-collapsed='true'] .mp-nav-conn {
-  min-width: 24px;
-  padding-inline: 0;
-  gap: 0;
+.mp-nav-conn:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+.mp-nav-conn:is(:focus-visible, [aria-expanded='true']) {
+  background: var(--mp-conn-surface, var(--color-bg-hover));
+  color: var(--mp-conn-ink, var(--color-text-primary));
 }
 
 /* 关闭「界面轻动效」或系统要求减少动态效果时，收起/展开恢复为瞬间切换（含延迟）。 */
 @media (prefers-reduced-motion: reduce) {
-  :is(.mp-nav-rail, .mp-nav-row, .mp-nav-row-primary, .mp-nav-fade, .mp-nav-fade-collapsed, .mp-nav-seam, .mp-nav-conn, .mp-nav-swap, .mp-nav-swap-collapsed) {
+  :is(.mp-nav-rail, .mp-nav-row, .mp-nav-row-primary, .mp-nav-fade, .mp-nav-fade-collapsed, .mp-nav-conn, .mp-nav-swap, .mp-nav-swap-collapsed) {
     transition: none !important;
   }
 }
 html[data-mp-motion='off']
-  :is(.mp-nav-rail, .mp-nav-row, .mp-nav-row-primary, .mp-nav-fade, .mp-nav-fade-collapsed, .mp-nav-seam, .mp-nav-conn, .mp-nav-swap, .mp-nav-swap-collapsed) {
+  :is(.mp-nav-rail, .mp-nav-row, .mp-nav-row-primary, .mp-nav-fade, .mp-nav-fade-collapsed, .mp-nav-conn, .mp-nav-swap, .mp-nav-swap-collapsed) {
   transition: none !important;
 }
 

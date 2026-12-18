@@ -90,10 +90,10 @@ describe('docsLinks URL builder and contextual mapping', () => {
 describe('in-app docs center entry points wiring', () => {
   const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
-  it('wires global docs center entries in sidebar and About section', () => {
+  it('wires the docs center entry in the About section', () => {
     const sidebar = read('../src/components/shell/DesktopSidebar.tsx');
-    expect(sidebar).toContain('data-testid="sidebar-docs-entry"');
-    expect(sidebar).toContain("openDocsPage('', language)");
+    expect(sidebar).not.toContain('data-testid="sidebar-docs-entry"');
+    expect(sidebar).not.toContain('openDocsPage');
 
     const about = read('../src/components/settings/AboutSection.tsx');
     expect(about).toContain('data-testid="open-docs-from-about"');
