@@ -331,6 +331,7 @@ SHORE_APPROACH_MAX_PULSES: int = 5
 SHORE_APPROACH_FIRST_PULSE_S: float = 0.34
 SHORE_APPROACH_PULSE_S: float = 0.22
 SHORE_APPROACH_MIN_PULSE_S: float = 0.12
+SHORE_FACE_TURN_PULSE_S: float = 0.10
 SHORE_APPROACH_TURN_OVERHEAD_S: float = 0.10
 SHORE_APPROACH_STEP_OVERHEAD_S: float = 0.04
 SHORE_APPROACH_WALK_PX_PER_S: float = 280.0
@@ -672,11 +673,51 @@ def _approach_shore_airwall(
     """Walk toward the fish/water until reaching the shoreline edge, avoiding unnecessary air-wall grinding."""
     keys = _choose_shore_approach_keys(target, water_mask=water_mask)
     init_shore_dist = _effective_shore_distance_px((target.cx, target.cy), keys, water_mask)
-    if init_shore_dist is not None:
-        if init_shore_dist <= SHORE_ALREADY_AT_EDGE_PX:
-            return _ShoreApproachResult(target, frame, (), 0, 0.0, 0.0, True, water_mask=water_mask)
-    elif target.dist_to_player <= SHORE_APPROACH_CLOSE_FISH_PX:
-        return _ShoreApproachResult(target, frame, (), 0, 0.0, 0.0, False, water_mask=water_mask)
+    already_at_edge = init_shore_dist is not None and init_shore_dist <= SHORE_ALREADY_AT_EDGE_PX
+    already_close_no_mask = init_shore_dist is None and target.dist_to_player <= SHORE_APPROACH_CLOSE_FISH_PX
+    if already_at_edge or already_close_no_mask:
+        if any(k in ("left", "right", "backward") for k in keys):
+            _hold_keys_pulse(adapter, keys, SHORE_FACE_TURN_PULSE_S)
+            runtime.sleep(SHORE_APPROACH_SETTLE_S)
+            turned_frame = runtime.capture()
+            if turned_frame is not None:
+                dx, dy = _measure_ground_shift_px(frame, turned_frame)
+                if dx != 0.0 or dy != 0.0:
+                    skip_zones[:] = shift_skip_zones(
+                        skip_zones, shift_dx=dx, shift_dy=dy, now=task_time.monotonic()
+                    )
+                frame = turned_frame
+                if segment_frame is not None:
+                    seg_turned = segment_frame(frame)
+                    water_mask = (
+                        seg_turned.water_mask
+                        if (seg_turned is not None and seg_turned.water_px >= 2000)
+                        else None
+                    )
+                runtime.log("已贴近水边，轻点朝水面转身后再抛竿。", detail=True)
+                detected = (
+                    detect_fish_with_water(frame, water_mask)
+                    if (detect_fish_with_water is not None and water_mask is not None)
+                    else detect_fish(frame)
+                )
+                fishes = filter_castable_inland_fishes(
+                    detected,
+                    target_quality=target_quality,
+                    skip_zones=skip_zones,
+                    now=task_time.monotonic(),
+                )
+                matched = match_fish_shadow(
+                    fishes,
+                    (float(target.cx) + dx, float(target.cy) + dy),
+                    max_distance=185.0,
+                    is_gold=target.is_gold,
+                )
+                if matched is not None:
+                    target = matched
+                return _ShoreApproachResult(
+                    target, frame, keys, 0, dx, dy, already_at_edge, water_mask=water_mask
+                )
+        return _ShoreApproachResult(target, frame, (), 0, 0.0, 0.0, already_at_edge, water_mask=water_mask)
 
     dir_vx, dir_vy = _shore_move_dir_unit(keys)
     # Screen ground shift is opposite to the character's walking direction.
