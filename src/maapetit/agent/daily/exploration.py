@@ -95,6 +95,8 @@ PICKUP_LABEL_PICK = "拾取"
 PICKUP_LABEL_HARVEST = "采摘"
 PICKUP_LABEL_SNOWBALL = "拾取雪球"
 PICKUP_LABEL_OPEN = "打开"
+
+AUTO_JUMP_PROMPT_MISSING_STREAK_REQUIRED = 2
 DEFAULT_PICKUP_EXACT_LABELS: tuple[str, ...] = (PICKUP_LABEL_PICK,)
 _KEYWORD_SPLIT_RE = re.compile(r"[,，、;；\s]+")
 _PICKUP_SEP_RE = re.compile(r"[\s·•:：]+")
@@ -1930,6 +1932,8 @@ class Exploration(Runtime):
         harvest_last_passive_sig: _BubbleTextSig | None = None
         eats = 0
         jumps = 0
+        jump_prompt_consumed = False
+        jump_prompt_missing_streak = 0
         sprints = 0
         catches = 0
         bugs = 0
@@ -1969,6 +1973,7 @@ class Exploration(Runtime):
 
         def _loop() -> bool:
             nonlocal advances, choice_blocks, pickups, reels, eats, jumps, sprints, catches, bugs, rhythm_runs, cooking_clicks, crafting_clicks
+            nonlocal jump_prompt_consumed, jump_prompt_missing_streak
             nonlocal rhythm_rounds, rhythm_notes, rhythm_failures, rhythm_bar_sum, rhythm_bar_n
             nonlocal harvest_last_passive_sig
             nonlocal footprints_claims, encyclopedia_claims
@@ -1978,6 +1983,17 @@ class Exploration(Runtime):
             nonlocal last_choice_sig, last_choice_at
             nonlocal bg_key_stall_count, bg_key_last_sig, bg_use_click_fallback
             nonlocal fp_reject_sig, fp_stalled_sig, enc_reject_sig, enc_stalled_sig
+
+            def _reset_jump_prompt_missing_streak() -> None:
+                # Any tick that can't (or didn't) evaluate the jump prompt — unfocused,
+                # minimized, stopped, dialogue-guarded, a skipped/failed capture, or a
+                # blocking feature (rhythm/footprints) that just `continue`d past it — must
+                # zero the missing-prompt streak so two misses separated by an interruption
+                # can't be miscounted as consecutive. The latch itself (jump_prompt_consumed)
+                # is left untouched.
+                nonlocal jump_prompt_missing_streak
+                jump_prompt_missing_streak = 0
+
             while not self.stopped:
                 if not adapter.window_alive():
                     raise GameWindowClosed("连接的游戏窗口已经关闭。")
@@ -1985,6 +2001,7 @@ class Exploration(Runtime):
                     dialogue_burst_active = False
                     dialogue_miss_since = None
                     dialogue_exit_latched = False
+                    _reset_jump_prompt_missing_streak()
                     if cook_ctrl is not None:
                         cook_ctrl.reset()
                     if craft_ctrl is not None:
@@ -1994,6 +2011,11 @@ class Exploration(Runtime):
                     continue
 
                 foreground = adapter.foreground()
+                if not foreground:
+                    # Covers the idle-no-due tick below too: losing focus while nothing is
+                    # due yet would otherwise leave a pre-defocus miss sitting around until
+                    # auto_jump next comes due.
+                    _reset_jump_prompt_missing_streak()
                 can_bg_capture = not adapter.capture_requires_foreground
                 now = wall_time.monotonic()
                 if dialogue_on:
@@ -2070,10 +2092,18 @@ class Exploration(Runtime):
                     now_skip = wall_time.monotonic()
                     for name in due:
                         schedule.checked(name, now_skip, acted=False)
+                    # No frame was captured this tick: clear the missing-prompt streak (not
+                    # the latch) so misses can't be combined across the skipped tick.
+                    _reset_jump_prompt_missing_streak()
                     continue
 
                 frame = self._capture_assist()
                 frame_ts = wall_time.monotonic()
+                if frame is None:
+                    # A failed capture skips auto_jump's prompt evaluation for this tick (if
+                    # it is due at all), so clear the missing-prompt streak here regardless of
+                    # which features happen to be due.
+                    _reset_jump_prompt_missing_streak()
                 dialogue_active_now = False
                 frame_cache = _AssistFrameCache()
 
@@ -2150,6 +2180,9 @@ class Exploration(Runtime):
                             dialogue_burst_active = False
                             dialogue_miss_since = None
                             dialogue_exit_latched = False
+                            # The rhythm session blocked for a while; auto_jump (if due) was
+                            # never evaluated this tick, so misses can't be combined across it.
+                            _reset_jump_prompt_missing_streak()
                             for name in due:
                                 schedule.checked(name, now_r, acted=(name == "rhythm"))
                             continue
@@ -2587,23 +2620,50 @@ class Exploration(Runtime):
                     jump_acted = False
                     now_j = wall_time.monotonic()
                     in_dialogue_guard = dialogue_active_now or (now_j - last_dialogue_seen_at) < 0.55
-                    if not in_dialogue_guard and frame is not None and adapter.foreground() and not self.stopped:
-                        if has_jump_prompt(
+                    if frame is None or not adapter.foreground() or self.stopped or in_dialogue_guard:
+                        # No evaluation this tick (unfocused/stopped/dialogue-guarded): clear
+                        # the missing-prompt streak but keep the latch, so resuming can't
+                        # combine misses from before and after the interruption.
+                        _reset_jump_prompt_missing_streak()
+                    else:
+                        prompt_now = has_jump_prompt(
                             frame,
                             vertical_scale=self.capture_vertical_scale,
                             horizontal_scale=self.capture_horizontal_scale,
-                        ):
-                            if jump_binding.kind == "mouse":
-                                jump_acted = adapter.click_mouse(jump_binding.code, seconds=0.04)
+                        )
+                        if not prompt_now:
+                            if jump_prompt_consumed:
+                                # Require 2 consecutive misses (not 1) so a single detector
+                                # flicker near the threshold can't silently re-arm the latch
+                                # mid-obstacle. Only counted while a latch is actually armed,
+                                # so this can't grow unbounded while no prompt is on screen.
+                                jump_prompt_missing_streak += 1
+                                if jump_prompt_missing_streak >= AUTO_JUMP_PROMPT_MISSING_STREAK_REQUIRED:
+                                    jump_prompt_consumed = False
+                                    jump_prompt_missing_streak = 0
                             else:
-                                jump_acted = bool(self.controller.post_click_key(jump_binding.code).wait().succeeded)
-                            if jump_acted:
-                                jumps += 1
-                                if jumps == 1 or jumps % 20 == 0:
-                                    self.log(
-                                        f"自动跳跃已触发 {jumps} 次（检测到右侧黄色跳跃提示）。",
-                                        detail=True,
+                                jump_prompt_missing_streak = 0
+                        else:
+                            jump_prompt_missing_streak = 0
+                            if not jump_prompt_consumed:
+                                if jump_binding.kind == "mouse":
+                                    jump_acted = adapter.click_mouse(jump_binding.code, seconds=0.04)
+                                else:
+                                    jump_acted = bool(
+                                        self.controller.post_click_key(jump_binding.code).wait().succeeded
                                     )
+                                if jump_acted:
+                                    # By design: one press per persistently visible prompt episode.
+                                    # We deliberately don't retry on a timeout (that reintroduces
+                                    # the chat-mashes-space regression) — only 2 consecutive prompt
+                                    # misses re-arm the latch.
+                                    jump_prompt_consumed = True
+                                    jumps += 1
+                                    if jumps == 1 or jumps % 20 == 0:
+                                        self.log(
+                                            f"自动跳跃已触发 {jumps} 次（检测到右侧黄色跳跃提示）。",
+                                            detail=True,
+                                        )
                     schedule.checked("auto_jump", wall_time.monotonic(), acted=jump_acted)
 
                 # Share one half-res yellow candidate scan across both auto_catch and auto_bug.
@@ -2861,6 +2921,9 @@ class Exploration(Runtime):
                         for name in due:
                             if name != "footprints":
                                 schedule.checked(name, now_fp, acted=False)
+                        # The footprints claim run (scrolling/swiping) blocked for a while;
+                        # clear the auto_jump missing-prompt streak like the rhythm path.
+                        _reset_jump_prompt_missing_streak()
                         continue
 
                 if "encyclopedia" in due and self._collection_vision is not None and claim_helpers is not None:
