@@ -172,6 +172,15 @@ from maapetit.agent.navigation.line_route import (
     pitch_to_top_down,
     release_binding,
 )
+from maapetit.agent.navigation.water_edge import (
+    WATER_EDGE_BAND_HALF_PX,
+    WATER_EDGE_LOOKAHEAD_PX,
+    WATER_EDGE_MIN_WATER_PX,
+    WATER_EDGE_PREVIEW_PX,
+    WATER_EDGE_STANDOFF_PX,
+    detect_water_side,
+    plan_water_edge_contour_2d,
+)
 from maapetit.agent.navigation.models import NavigationError
 from maapetit.agent.network_recovery import (
     NetworkFatal,
@@ -194,6 +203,7 @@ from maapetit.agent.tree_chopping_line import (
     parse_sun_hours,
     set_line_light,
 )
+from maapetit.agent.tree_chopping_vision import PLAYER_TILE_CENTER_XY
 
 PATROL_TICK_S: float = 0.12
 STEP_UNIT_S: float = 0.24
@@ -351,6 +361,8 @@ SHORE_RETURN_FIRST_PULSE_S: float = 0.34
 SHORE_RETURN_PULSE_S: float = 0.22
 SHORE_RETURN_MAX_FIRST_PULSE_S: float = 0.42
 SHORE_RETURN_DONE_LINE_DIST_PX: float = 55.0
+# Water-edge patrol starts ~50 px inland of the bank; stepping back only needs to recover that offset.
+WATER_BANK_RETURN_DONE_LINE_DIST_PX: float = 24.0
 _SHORE_FORESHORTENING_Y: float = 0.75
 _OPPOSITE_MOVE_KEY: dict[str, str] = {
     "left": "right",
@@ -662,6 +674,112 @@ def _estimate_shore_pulse_s(shore_dist_px: float | None, *, pulse_idx: int) -> f
     return max(SHORE_APPROACH_MIN_PULSE_S, min(cap, overhead + gap_px / SHORE_APPROACH_WALK_PX_PER_S))
 
 
+def _approach_water_bank_side(
+    runtime: Runtime,
+    adapter: ForegroundInput,
+    target: FishShadow,
+    frame: Frame,
+    *,
+    water_side: int,
+    detect_fish: FishDetectorFn,
+    target_quality: str,
+    skip_zones: list[SkipZone],
+    water_mask: Frame | None = None,
+    segment_frame: Callable[[Frame], InlandSegResult | None] | None = None,
+    detect_fish_with_water: Callable[[Frame, Frame | None], list[FishShadow]] | None = None,
+) -> _ShoreApproachResult:
+    """Water-edge patrol: after choosing a fish, strafe D/A toward the pond side until the bank air-wall.
+
+    The water-edge route keeps the character ~50 px inland of the bank. Strafing sideways toward
+    the water (``right`` when water is on the right, ``left`` when on the left) moves the character
+    up to the shoreline air-wall before aiming, so the cast reticle lands in the water instead of
+    appearing over the bank grass.
+    """
+    side = int(water_side)
+    if side == 0:
+        side = 1 if float(target.cx) >= 640.0 else -1
+    keys = ("right",) if side > 0 else ("left",)
+    side_zh = "右" if side > 0 else "左"
+    key_zh = "D" if side > 0 else "A"
+
+    prev_frame = frame
+    exp_x, exp_y = float(target.cx), float(target.cy)
+    cum_dx = 0.0
+    cum_dy = 0.0
+    moved_pulses = 0
+    stall_streak = 0
+    hit_airwall = False
+    cur_water_mask = water_mask
+
+    for pulse_idx in range(SHORE_APPROACH_MAX_PULSES):
+        if runtime.stopped:
+            return _ShoreApproachResult(
+                None, prev_frame, keys, moved_pulses, cum_dx, cum_dy, hit_airwall, water_mask=cur_water_mask
+            )
+        dur = SHORE_APPROACH_FIRST_PULSE_S if pulse_idx == 0 else SHORE_APPROACH_PULSE_S
+        _hold_keys_pulse(adapter, keys, dur)
+        runtime.sleep(SHORE_APPROACH_SETTLE_S)
+        cur_frame = runtime.capture()
+        if cur_frame is None:
+            break
+        sdx, sdy = _measure_ground_shift_px(prev_frame, cur_frame)
+        step_dist = math.hypot(sdx, sdy)
+        prev_frame = cur_frame
+        cum_dx += sdx
+        cum_dy += sdy
+        exp_x += sdx
+        exp_y += sdy
+        if step_dist < SHORE_AIRWALL_STALL_PX:
+            stall_streak += 1
+            if stall_streak >= SHORE_AIRWALL_CONFIRM_STREAK:
+                hit_airwall = True
+                break
+            continue
+        stall_streak = 0
+        moved_pulses += 1
+        if math.hypot(cum_dx, cum_dy) >= SHORE_APPROACH_MAX_DISPLACEMENT_PX:
+            break
+
+    if moved_pulses > 0 or hit_airwall:
+        runtime.sleep(0.08)
+        settled = runtime.capture()
+        if settled is not None:
+            prev_frame = settled
+        if cum_dx != 0.0 or cum_dy != 0.0:
+            skip_zones[:] = shift_skip_zones(
+                skip_zones, shift_dx=cum_dx, shift_dy=cum_dy, now=task_time.monotonic()
+            )
+        if segment_frame is not None:
+            seg_now = segment_frame(prev_frame)
+            if seg_now is not None and seg_now.water_px >= 2000:
+                cur_water_mask = seg_now.water_mask
+        wall_note = "已贴近水边空气墙" if hit_airwall else f"已向河岸靠近 {moved_pulses} 步"
+        runtime.log(
+            f"【水岸靠岸】选鱼后按 {key_zh}（河岸在人物{side_zh}侧）横向靠近河岸：{wall_note}"
+            f"（累计位移 {int(round(math.hypot(cum_dx, cum_dy)))}px），准备瞄准抛竿。",
+            detail=True,
+        )
+
+    detected_fishes = (
+        detect_fish_with_water(prev_frame, cur_water_mask)
+        if (detect_fish_with_water is not None and cur_water_mask is not None)
+        else detect_fish(prev_frame)
+    )
+    fishes = filter_castable_inland_fishes(
+        detected_fishes,
+        target_quality=target_quality,
+        skip_zones=skip_zones,
+        now=task_time.monotonic(),
+    )
+    matched = match_fish_shadow(fishes, (exp_x, exp_y), max_distance=185.0, is_gold=target.is_gold)
+    if matched is None and fishes:
+        ready = [f for f in fishes if is_ready_to_cast_inland(f)]
+        matched = ready[0] if ready else fishes[0]
+    return _ShoreApproachResult(
+        matched, prev_frame, keys, moved_pulses, cum_dx, cum_dy, hit_airwall, water_mask=cur_water_mask
+    )
+
+
 def _approach_shore_airwall(
     runtime: Runtime,
     adapter: ForegroundInput,
@@ -851,6 +969,7 @@ def _return_to_white_line(
     plan_line_fn: PlanLineFn,
     skip_zones: list[SkipZone],
     observation: tuple[Frame, LineContour2DPlan] | None = None,
+    done_line_dist_px: float = SHORE_RETURN_DONE_LINE_DIST_PX,
 ) -> None:
     """Step cleanly back toward the white line after leaving it to fish from the shoreline air-wall."""
     if (
@@ -866,7 +985,7 @@ def _return_to_white_line(
         plan = plan_line_fn(frame)
     else:
         frame, plan = observation
-    if plan.found and plan.dist_to_line_px <= SHORE_RETURN_DONE_LINE_DIST_PX:
+    if plan.found and plan.dist_to_line_px <= float(done_line_dist_px):
         return
 
     back_keys = tuple(_OPPOSITE_MOVE_KEY[k] for k in approach.keys if k in _OPPOSITE_MOVE_KEY)
@@ -913,7 +1032,7 @@ def _return_to_white_line(
         cum_dx += sdx
         cum_dy += sdy
         nxt_plan = plan_line_fn(nxt)
-        if nxt_plan.found and nxt_plan.dist_to_line_px <= SHORE_RETURN_DONE_LINE_DIST_PX:
+        if nxt_plan.found and nxt_plan.dist_to_line_px <= float(done_line_dist_px):
             break
         step_dist = math.hypot(sdx, sdy)
         fwd_shift = sdx * exp_ux + sdy * exp_uy / _SHORE_FORESHORTENING_Y
@@ -991,6 +1110,19 @@ def _normalize_route_end_mode(raw: object) -> RouteEndMode:
     return "stop" if val == "stop" else "turnaround"
 
 
+PatrolStrategy = Literal["white_line", "water_edge", "inner_bank"]
+
+
+def _normalize_patrol_strategy(raw: object) -> PatrolStrategy:
+    # Legacy configs/params may still carry "official"; it maps to the default white_line case.
+    val = str(raw or "white_line").strip().lower().replace("-", "_")
+    if val == "water_edge":
+        return "water_edge"
+    if val == "inner_bank":
+        return "inner_bank"
+    return "white_line"
+
+
 def _timed_stop_label(stop_ctrl: FishingStopController) -> str:
     if stop_ctrl.timed_stop() == "no_catch_reached":
         return stop_ctrl.no_catch_reason_label()
@@ -1063,6 +1195,10 @@ class _ContinuousLinePatrol:
         self._turn_hint_ticks: int = 0
         self._last_seen_straight: bool = False
         self._dead_end_creep_ticks: int = 0
+        # Optional water-edge patrol: the planner follows the bank shoreline instead of the
+        # painted white line (and falls back to the white line when the bank cannot be locked).
+        self.water_edge_mode: bool = False
+        self.using_white_fallback: bool = False
 
     @property
     def grid_steps(self) -> int:
@@ -1541,14 +1677,25 @@ class _ContinuousLinePatrol:
             pitch_to_top_down(runtime, adapter, steps=2, dy_step=160, camera_move_fn=self._cam)
 
         if not plan.found or plan.at_dead_end:
-            runtime.log(
-                "未在角色脚下找到白线。鱼塘自动钓鱼需要在鱼塘岸边铺设「耕种土路」并在路中间印上"
-                "「印花 → 绿茵场」白线（可铺成环湖闭环，也可沿湖岸铺成往返折返线）；"
-                "请站在白线上并确认前方一段不被树冠挡住后重试。"
-            )
+            if self.water_edge_mode and not self.using_white_fallback:
+                runtime.log(
+                    "未在角色前方识别到可跟随的水域岸线（也未能回退到白线）。水岸寻路依靠识别"
+                    "水面后向岸内偏移约 "
+                    f"{WATER_EDGE_STANDOFF_PX:.0f}px 作为行走线；请站在鱼塘岸边的巡逻路上、"
+                    "确认镜头能看到水面与岸线后重试。"
+                )
+            else:
+                runtime.log(
+                    "未在角色脚下找到白线。鱼塘自动钓鱼需要在鱼塘岸边铺设「耕种土路」并在路中间印上"
+                    "「印花 → 绿茵场」白线（可铺成环湖闭环，也可沿湖岸铺成往返折返线）；"
+                    "请站在白线上并确认前方一段不被树冠挡住后重试。"
+                )
             return (False, "no_start_line", frame, light)
         if not align_camera and abs(plan.bearing_deg) > 45.0:
-            runtime.log("白线没有朝屏幕上方延伸，且未开启自动转镜头：请把镜头转到白线朝前的方向再启动。")
+            if self.water_edge_mode:
+                runtime.log("水岸线没有朝屏幕上方延伸，且未开启自动转镜头：请把镜头转到岸线朝前的方向再启动。")
+            else:
+                runtime.log("白线没有朝屏幕上方延伸，且未开启自动转镜头：请把镜头转到白线朝前的方向再启动。")
             return (False, "no_camera", frame, light)
 
         self.last_bearing_deg = plan.bearing_deg
@@ -1641,10 +1788,28 @@ class _ContinuousLinePatrol:
             self._pivot_flip_streak = 0
             self._pivot_last_sign = 0
             self.missing_ticks += 1
-            self._missing_recovery_streak = 0
-            self._non_progress_search_ticks += 1
+            if self.missing_ticks == 1 and self.water_edge_mode:
+                runtime.log("【水岸巡逻】前方水域岸线暂未锁定（水域分割缺口或遮挡），先停步观察再小幅摆头找岸线。", detail=True)
             self.straight_ticks = 0
             self.sync_sprint(runtime, adapter, frame, now, want=False)
+            if self.water_edge_mode:
+                # Never walk blind toward unknown ground (the pond lies right beside the bank):
+                # hold position, wait for the next frame, then peek left/right.
+                self.stop_walk(adapter)
+                if self.missing_ticks <= 6:
+                    runtime.sleep(0.07)
+                    return ("pivoted", 0.0)
+                if align_camera and self.missing_ticks <= 10:
+                    peek_dx = 110 if (self.missing_ticks % 2 == 1) else -140
+                    self._cam(runtime.controller, peek_dx, 0)
+                    runtime.sleep(0.07)
+                    return ("pivoted", 0.0)
+                if self.missing_ticks > MAX_MISSING_LINE_TICKS:
+                    return ("line_lost", 0.0)
+                runtime.sleep(0.06)
+                return ("pivoted", 0.0)
+            self._missing_recovery_streak = 0
+            self._non_progress_search_ticks += 1
             if self.inner_bank is None and self._last_seen_straight and self.missing_ticks <= BLIND_WALK_TICKS:
                 # A brief dropout on a long straight: the line is still under the character.
                 self._pulse_forward(adapter, tick_s)
@@ -3278,6 +3443,7 @@ def _run_confirmed_school_session(
     initial_frame: Frame,
     water_mask: Frame | None,
     approach_shore: bool,
+    water_bank_side: int = 0,
     segment_frame: Callable[[Frame], InlandSegResult | None],
     plan_frame: Callable[[Frame], LineContour2DPlan],
     aim_scan_factory: Callable[[], FishDetectorFn] | None = None,
@@ -3322,6 +3488,8 @@ def _run_confirmed_school_session(
     cur_target, cur_frame = initial_target, initial_frame
     approach_res: _ShoreApproachResult | None = None
     next_skip_until = 0.0
+    bank_side = int(water_bank_side)
+    return_done_dist = WATER_BANK_RETURN_DONE_LINE_DIST_PX if bank_side != 0 else SHORE_RETURN_DONE_LINE_DIST_PX
 
     bank_aware = cast_strategy_key == "adaptive_flick"
     if (approach_shore and bank_aware and initial_target.dist_to_player <= SHORE_APPROACH_CLOSE_FISH_PX
@@ -3330,22 +3498,37 @@ def _run_confirmed_school_session(
         # Stepping right up to this fish can hide it behind the player mask.
         runtime.log("近岸鱼影已在短抛范围，保留当前站位。", detail=True)
         approach_shore = False
-    if approach_shore:
+    if approach_shore or bank_side != 0:
         with timed("approach"):
-            approach_res = _approach_shore_airwall(
-                runtime,
-                adapter,
-                cur_target,
-                cur_frame,
-                detect_fish=detect_fish,
-                plan_line_fn=plan_frame,
-                target_quality=target_quality,
-                skip_zones=skip_zones,
-                water_mask=water_mask,
-                segment_frame=segment_frame,
-                detect_fish_with_water=detect_patrol_fish_with_water,
-                plan_line_with_seg=plan_frame_with_seg,
-            )
+            if bank_side != 0:
+                approach_res = _approach_water_bank_side(
+                    runtime,
+                    adapter,
+                    cur_target,
+                    cur_frame,
+                    water_side=bank_side,
+                    detect_fish=detect_fish,
+                    target_quality=target_quality,
+                    skip_zones=skip_zones,
+                    water_mask=water_mask,
+                    segment_frame=segment_frame,
+                    detect_fish_with_water=detect_patrol_fish_with_water,
+                )
+            else:
+                approach_res = _approach_shore_airwall(
+                    runtime,
+                    adapter,
+                    cur_target,
+                    cur_frame,
+                    detect_fish=detect_fish,
+                    plan_line_fn=plan_frame,
+                    target_quality=target_quality,
+                    skip_zones=skip_zones,
+                    water_mask=water_mask,
+                    segment_frame=segment_frame,
+                    detect_fish_with_water=detect_patrol_fish_with_water,
+                    plan_line_with_seg=plan_frame_with_seg,
+                )
         if runtime.stopped:
             counters.stop_reason = "手动停止"
             return ("stopped", next_skip_until)
@@ -3354,7 +3537,14 @@ def _run_confirmed_school_session(
                 approach_res.target, post_water, bank_aware=bank_aware,
         ):
             with timed("approach"):
-                _return_to_white_line(runtime, adapter, approach_res, plan_line_fn=plan_frame, skip_zones=skip_zones)
+                _return_to_white_line(
+                    runtime,
+                    adapter,
+                    approach_res,
+                    plan_line_fn=plan_frame,
+                    skip_zones=skip_zones,
+                    done_line_dist_px=return_done_dist,
+                )
             return ("continue", task_time.monotonic() + 1.2)
         cur_target, cur_frame = approach_res.target, approach_res.frame
 
@@ -3407,7 +3597,14 @@ def _run_confirmed_school_session(
             patrol.restore_pitch_quick(runtime, adapter)
             # Use the fish's original route coordinates, not its position at the water's edge.
             if approach_res is not None:
-                _return_to_white_line(runtime, adapter, approach_res, plan_line_fn=plan_frame, skip_zones=skip_zones)
+                _return_to_white_line(
+                    runtime,
+                    adapter,
+                    approach_res,
+                    plan_line_fn=plan_frame,
+                    skip_zones=skip_zones,
+                    done_line_dist_px=return_done_dist,
+                )
             if not runtime.stopped and stop_ctrl.timed_stop() is None:
                 origin = initial_target if not chained and not cancel_switches else cur_target
                 counters.range_retry = RouteRecast(origin, patrol.walk_seconds, task_time.monotonic())
@@ -3505,11 +3702,19 @@ def _run_confirmed_school_session(
     if approach_res is not None:
         with timed("approach"):
             if (
-                outcome.status == "network_recovered"
+                bank_side != 0
+                or outcome.status == "network_recovered"
                 or stop_ctrl.check(counters.catches) is not None
                 or stop_ctrl.timed_stop() is not None
             ):
-                _return_to_white_line(runtime, adapter, approach_res, plan_line_fn=plan_frame, skip_zones=skip_zones)
+                _return_to_white_line(
+                    runtime,
+                    adapter,
+                    approach_res,
+                    plan_line_fn=plan_frame,
+                    skip_zones=skip_zones,
+                    done_line_dist_px=return_done_dist,
+                )
             else:
                 patrol.resume_from_shore(runtime, adapter, approach_res, plan_frame, skip_zones)
     return ("continue", next_skip_until)
@@ -3748,16 +3953,29 @@ def run_inland_lake_fishing(
     )
     use_default_plan = plan_line_fn is plan_white_line_contour_2d
     route_end_mode = _normalize_route_end_mode(params.get("route_end_mode", "turnaround"))
+    patrol_strategy = _normalize_patrol_strategy(params.get("patrol_strategy"))
     bank = None
-    if use_default_plan and params.get("patrol_strategy", "white_line") == "inner_bank":
+    if use_default_plan and patrol_strategy == "inner_bank":
         if route_end_mode == "stop":
             runtime.log("已选择到达白线终点停止，本次沿白线巡逻。")
+            patrol_strategy = "white_line"
         elif inland_seg is None:
             runtime.log("内岸巡逻需要鱼塘水面识别模型，请检查模型文件或改用白线路线。")
             return InlandLakeFishingResult(False, 0, 0, 0, 0, "missing_water_model")
         else:
             bank = InnerBankRoute()
     fuse_cv_white_line = active_line_model == "v4"
+    water_edge_patrol = use_default_plan and patrol_strategy == "water_edge"
+    water_dir_state: dict[str, Any] = {
+        "side": 0,
+        "armed": False,
+        "last_uturn_log_at": -999.0,
+    }
+    water_plan_state: dict[str, Any] = {
+        "miss_streak": 0,
+        "in_fallback": False,
+        "fallback_logged_at": -999.0,
+    }
 
     def _segment_frame(img: Frame) -> InlandSegResult | None:
         if bank is not None:
@@ -3775,9 +3993,7 @@ def run_inland_lake_fishing(
 
     patrol_ref: list[_ContinuousLinePatrol] = []
 
-    def _plan_frame(img: Frame, seg_res: InlandSegResult | None = None) -> LineContour2DPlan:
-        if not use_default_plan:
-            return plan_line_fn(img)
+    def _plan_white_line(img: Frame, seg_res: InlandSegResult | None = None) -> LineContour2DPlan:
         sr = _segment_frame(img) if seg_res is None else seg_res
         if bank is not None:
             return bank.plan(sr.water_mask if sr is not None else None)
@@ -3789,6 +4005,92 @@ def run_inland_lake_fishing(
             preferred_side_sign=pref,
             fuse_cv_white_line=fuse_cv_white_line,
         )
+
+    def _plan_water_edge(img: Frame, seg_res: InlandSegResult | None = None) -> LineContour2DPlan | None:
+        sr = _segment_frame(img) if seg_res is None else seg_res
+        if sr is None or sr.water_px < WATER_EDGE_MIN_WATER_PX or sr.water_mask is None:
+            return None
+        pref = patrol_ref[0].preferred_side_sign if patrol_ref else 0
+        locked_side = int(water_dir_state["side"]) if water_dir_state["armed"] else 0
+        wp = plan_water_edge_contour_2d(
+            img,
+            sr.water_mask,
+            standoff_px=WATER_EDGE_STANDOFF_PX,
+            band_half_px=WATER_EDGE_BAND_HALF_PX,
+            lookahead_px=WATER_EDGE_LOOKAHEAD_PX,
+            preview_px=WATER_EDGE_PREVIEW_PX,
+            preferred_side_sign=pref,
+            locked_water_side=locked_side,
+        )
+        if wp is None or not wp.found:
+            return wp
+        if water_dir_state["armed"] and locked_side == 0:
+            # Startup could not tell the water side; lock it from the first stable plan.
+            probe_h = (
+                wp.preview_xy[0] - float(PLAYER_TILE_CENTER_XY[0]),
+                wp.preview_xy[1] - float(PLAYER_TILE_CENTER_XY[1]),
+            )
+            side = detect_water_side(
+                sr.water_mask,
+                (float(PLAYER_TILE_CENTER_XY[0]), float(PLAYER_TILE_CENTER_XY[1])),
+                probe_h,
+                standoff_px=WATER_EDGE_STANDOFF_PX,
+            )
+            if side != 0:
+                water_dir_state["side"] = side
+                runtime.log(
+                    f"【水岸方向】河岸在人物{'左侧 → 顺时针（CW）' if side < 0 else '右侧 → 逆时针（CCW）'}巡岸，"
+                    "方向已锁定（不随意反向；仅在朝向相反时原地掉头）。",
+                    detail=True,
+                )
+        if locked_side != 0 and wp.found and abs(wp.bearing_deg) >= 170.0:
+            now_mono = task_time.monotonic()
+            if now_mono - float(water_dir_state["last_uturn_log_at"]) >= 1.5:
+                water_dir_state["last_uturn_log_at"] = now_mono
+                runtime.log(
+                    "【水岸方向】当前朝向与锁定巡岸方向相反（水域在另一侧），"
+                    f"停步原地掉头{'向右' if wp.bearing_deg > 0 else '向左'}回到锁定方向。",
+                    detail=True,
+                )
+        return wp
+
+    def _plan_frame(img: Frame, seg_res: InlandSegResult | None = None) -> LineContour2DPlan:
+        if not use_default_plan:
+            return plan_line_fn(img)
+        if not water_edge_patrol:
+            return _plan_white_line(img, seg_res)
+        wp = _plan_water_edge(img, seg_res)
+        if wp is not None and wp.found:
+            if water_plan_state["in_fallback"]:
+                runtime.log("【水岸巡逻】水域岸线重新锁定，已从白线回退切回水岸寻路。", detail=True)
+            water_plan_state["in_fallback"] = False
+            water_plan_state["miss_streak"] = 0
+            if patrol_ref:
+                patrol_ref[0].using_white_fallback = False
+            return wp
+        miss_streak = int(water_plan_state["miss_streak"]) + 1
+        water_plan_state["miss_streak"] = miss_streak
+        now_mono = task_time.monotonic()
+        if miss_streak < 3:
+            # Transient segmentation flicker (1-2 ticks): hold position and retry water-edge next
+            # tick instead of trusting a white-line plan that snow may have turned into noise.
+            if patrol_ref:
+                patrol_ref[0].using_white_fallback = False
+            return LineContour2DPlan(found=False, at_dead_end=False)
+        plan = _plan_white_line(img, seg_res)
+        if (not water_plan_state["in_fallback"]) or (
+            now_mono - float(water_plan_state["fallback_logged_at"])
+        ) >= 20.0:
+            water_plan_state["fallback_logged_at"] = now_mono
+            runtime.log(
+                f"【水岸巡逻】水域岸线连续 {miss_streak} 次未锁定（水域不足或岸线带缺失），"
+                f"回退白线寻路（回退结果：{'找到白线' if plan.found else '未找到'}）。",
+                detail=True,
+            )
+        water_plan_state["in_fallback"] = True
+        if patrol_ref:
+            patrol_ref[0].using_white_fallback = True
+        return plan
 
     detect_fish: FishDetectorFn
     if fish_detector_fn is not None:
@@ -3857,6 +4159,7 @@ def run_inland_lake_fishing(
         sunset_h=sunset_h,
         dead_end_confirm_ticks=2 if active_line_model == "v4" else DEAD_END_CONFIRM_TICKS,
     )
+    patrol.water_edge_mode = water_edge_patrol
     patrol.inner_bank = bank
     if fish_detector_fn is None:
         saved_ppd = _load_saved_yaw_px_per_deg()
@@ -3873,6 +4176,7 @@ def run_inland_lake_fishing(
             seg_label=_format_inland_seg_label(active_line_model, inland_seg),
             segment_frame=_segment_frame, segment_water_only=_segment_water_only, plan_frame=_plan_frame,
             use_pond_aim_scan=fish_detector_fn is None and inland_seg is not None,
+            patrol_strategy=patrol_strategy, water_edge_patrol=water_edge_patrol, water_dir_state=water_dir_state,
             detect_fish=detect_fish, detect_patrol_fish=lambda img, wm: _detect_fish_with_water(img, wm),
             detect_escape_fish=lambda img, wm: _detect_fish_with_water(img, wm, for_escape=True),
             detect_weak_fish=detect_weak_fish,
@@ -3958,6 +4262,7 @@ def _format_inland_startup_log(
     footprints_state: HudFootprintsClaimState,
     seg_label: str,
     light_desc: str,
+    patrol_strategy: str = "white_line",
     inner_bank: InnerBankRoute | None = None,
 ) -> str:
     end_mode_zh = "终点自动掉头往返" if route_end_mode == "turnaround" else "到达白线终点停止"
@@ -3977,10 +4282,23 @@ def _format_inland_startup_log(
         )
     else:
         fp_zh = ""
+    if inner_bank is not None:
+        route_zh = "分段环塘内岸巡逻"
+        strategy_zh = "分段环塘内岸"
+    elif patrol_strategy == "water_edge":
+        route_zh = (
+            f"2D 贴岸水岸线寻路（水域岸线向陆侧偏移 {WATER_EDGE_STANDOFF_PX:.0f}px、"
+            f"带宽 ±{WATER_EDGE_BAND_HALF_PX:.0f}px、白线寻路回退保底）"
+        )
+        strategy_zh = "水岸寻路（回退白线保底）"
+    else:
+        route_zh = "2D 连续沿线追踪"
+        strategy_zh = "白线寻路"
     return (
-        f"鱼塘自动钓鱼已启动（{stop_policy.startup_target_note()}，抛竿策略：{cast_strategy_label}，"
+        f"鱼塘自动钓鱼已启动（{stop_policy.startup_target_note()}，寻路策略：{strategy_zh}，"
+        f"抛竿策略：{cast_strategy_label}，"
         f"{quality_zh}，{end_mode_zh}，{sprint_zh}{fp_zh}；"
-        f"2D 连续沿线追踪 + {seg_label}，{light_desc}）。"
+        f"{route_zh} + {seg_label}，{light_desc}）。"
     )
 
 
@@ -4051,6 +4369,9 @@ def _run_inland_session(
     segment_frame: Callable[[Frame], InlandSegResult | None],
     segment_water_only: Callable[[Frame], InlandSegResult | None],
     plan_frame: Callable[[Frame, InlandSegResult | None], LineContour2DPlan],
+    patrol_strategy: str = "white_line",
+    water_edge_patrol: bool = False,
+    water_dir_state: dict[str, Any] | None = None,
     detect_fish: FishDetectorFn,
     detect_patrol_fish: Callable[[Frame, Frame | None], list[FishShadow]],
     detect_escape_fish: Callable[[Frame, Frame | None], list[FishShadow]],
@@ -4058,6 +4379,7 @@ def _run_inland_session(
     use_pond_aim_scan: bool = False,
 ) -> InlandLakeFishingResult:
     """Run the patrol and fishing lifecycle with the selected vision backends."""
+    water_dir = water_dir_state if water_dir_state is not None else {"side": 0, "armed": False, "last_uturn_log_at": -999.0}
     adaptive_tracker = CoastalAdaptiveTracker()
     bite_timeout = max(8.0, min(40.0, float(params.get("bite_timeout", 20.0))))
     reel_timeout = max(15.0, min(60.0, float(params.get("reel_timeout", 45.0))))
@@ -4106,8 +4428,8 @@ def _run_inland_session(
                 "target_quality": target_quality,
                 "cast_strategy": cast_strategy.key,
                 "route_end_mode": route_end_mode,
+                "patrol_strategy": "inner_bank" if bank is not None else ("water_edge" if water_edge_patrol else "white_line"),
                 "line_model": active_line_model,
-                "patrol_strategy": "inner_bank" if bank is not None else "white_line",
                 "patrol_profile": "inner_bank" if bank is not None else "line_contour_2d",
                 "maa_task_id": maa_task_id,
             },
@@ -4193,6 +4515,7 @@ def _run_inland_session(
                 "line_model": active_line_model,
                 "seg_backend": seg_backend,
                 "route_end_mode": route_end_mode,
+                "patrol_strategy": patrol_strategy,
             },
         )
 
@@ -4209,6 +4532,33 @@ def _run_inland_session(
                 auto_calibrate=bool(params.get("cast_aim_auto_calibrate", True)),
             )
 
+        if water_edge_patrol:
+            water_dir["armed"] = True
+            start_seg = segment_frame(start_frame) if start_frame is not None else None
+            start_wm = (
+                start_seg.water_mask
+                if (start_seg is not None and start_seg.water_px >= WATER_EDGE_MIN_WATER_PX)
+                else None
+            )
+            start_side = (
+                detect_water_side(
+                    start_wm,
+                    (float(PLAYER_TILE_CENTER_XY[0]), float(PLAYER_TILE_CENTER_XY[1])),
+                    (0.0, -1.0),
+                    standoff_px=WATER_EDGE_STANDOFF_PX,
+                )
+                if start_wm is not None
+                else 0
+            )
+            water_dir["side"] = start_side
+            if start_side != 0:
+                runtime.log(
+                    f"【水岸方向】启动时河岸在人物{'左侧 → 顺时针（CW）' if start_side < 0 else '右侧 → 逆时针（CCW）'}，"
+                    "巡岸方向已锁定（不随意反向；仅在朝向相反时原地掉头）。"
+                )
+            else:
+                runtime.log("【水岸方向】启动时水域左右侧别暂不明确，将在首次稳定锁定岸线后确定巡岸方向。", detail=True)
+
         stop_ctrl.start(maa_task_id)
         tracker.try_detect_account(runtime, frame=start_frame)
         runtime.log(
@@ -4222,6 +4572,7 @@ def _run_inland_session(
                 footprints_state=footprints_state,
                 seg_label=seg_label,
                 light_desc=patrol.light_description(light),
+                patrol_strategy=patrol_strategy,
                 inner_bank=bank,
             )
         )
@@ -4391,7 +4742,8 @@ def _run_inland_session(
                             initial_target=confirmed[0],
                             initial_frame=confirmed[1],
                             water_mask=confirmed_water,
-                            approach_shore=approach_shore,
+                            approach_shore=(approach_shore and not water_edge_patrol),
+                            water_bank_side=(int(water_dir.get("side", 0)) if water_edge_patrol else 0),
                             segment_frame=segment_water_only,
                             plan_frame=lambda img: plan_frame(img, None),
                             plan_frame_with_seg=plan_frame,

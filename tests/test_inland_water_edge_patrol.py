@@ -1,0 +1,206 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import unittest
+from unittest import mock
+
+import numpy as np
+
+from maapetit.agent.action import inland_lake_fishing as ilf
+from maapetit.agent.navigation.line_contour import LineContour2DPlan
+from maapetit.agent.navigation import water_edge as we
+from maapetit.agent.tree_chopping_vision import PLAYER_TILE_CENTER_XY
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class InlandPatrolStrategyOptionTests(unittest.TestCase):
+    def test_option_is_optional_and_defaults_to_official(self) -> None:
+        fishing = json.loads((ROOT / "tasks/Fishing.json").read_text(encoding="utf-8"))
+        task = next(t for t in fishing["task"] if t["name"] == "fishing_inland_lake")
+        option = fishing["option"]["InlandLakeFishing_PatrolStrategy"]
+        self.assertEqual(option["type"], "select")
+        self.assertEqual(option["default_case"], "white_line")
+        self.assertEqual([c["name"] for c in option["cases"]], ["white_line", "water_edge", "inner_bank"])
+        self.assertEqual(
+            {
+                c["name"]: c["pipeline_override"]["MaaPetit_InlandLakeFishing"]["custom_action_param"]["patrol_strategy"]
+                for c in option["cases"]
+            },
+            {"white_line": "white_line", "water_edge": "water_edge", "inner_bank": "inner_bank"},
+        )
+        # The selector sits directly above the cast-strategy selector in the task panel.
+        self.assertEqual(
+            task["option"][task["option"].index("InlandLakeFishing_PatrolStrategy") + 1],
+            "InlandLakeFishing_CastStrategy",
+        )
+
+    def test_option_labels_are_localized(self) -> None:
+        for lang in ("zh_cn", "en_us"):
+            data = json.loads((ROOT / f"resource/i18n/{lang}.json").read_text(encoding="utf-8"))
+            for suffix in ("label", "description", "case.white_line", "case.water_edge", "case.inner_bank"):
+                key = f"option.InlandLakeFishing_PatrolStrategy.{suffix}"
+                self.assertIn(key, data)
+                self.assertTrue(str(data[key]).strip())
+
+    def test_strategy_normalization(self) -> None:
+        self.assertEqual(ilf._normalize_patrol_strategy(None), "white_line")
+        self.assertEqual(ilf._normalize_patrol_strategy("official"), "white_line")
+        self.assertEqual(ilf._normalize_patrol_strategy("white_line"), "white_line")
+        self.assertEqual(ilf._normalize_patrol_strategy("water_edge"), "water_edge")
+        self.assertEqual(ilf._normalize_patrol_strategy("water-edge"), "water_edge")
+        self.assertEqual(ilf._normalize_patrol_strategy("inner_bank"), "inner_bank")
+        self.assertEqual(ilf._normalize_patrol_strategy("inner-bank"), "inner_bank")
+        self.assertEqual(ilf._normalize_patrol_strategy("unknown"), "white_line")
+
+
+class InlandWaterEdgePlannerTests(unittest.TestCase):
+    @staticmethod
+    def _pond_mask() -> np.ndarray:
+        mask = np.zeros((720, 1280), dtype=np.uint8)
+        mask[120:420, 280:1000] = 255
+        return mask
+
+    def test_builds_ribbon_and_plan_without_white_line(self) -> None:
+        water = self._pond_mask()
+        ribbon = we.build_water_edge_ribbon((720, 1280, 3), water)
+        self.assertIsNotNone(ribbon)
+        assert ribbon is not None
+        self.assertGreater(int(np.count_nonzero(ribbon)), 1000)
+
+        plan = we.plan_water_edge_contour_2d(np.zeros((720, 1280, 3), dtype=np.uint8), water)
+        self.assertTrue(plan.found)
+        self.assertFalse(plan.at_dead_end)
+        self.assertGreater(plan.reach_px, 100.0)
+        self.assertGreater(plan.mask_px, 1000)
+
+    def test_missing_or_tiny_water_is_not_found(self) -> None:
+        empty = np.zeros((720, 1280, 3), dtype=np.uint8)
+        self.assertFalse(we.plan_water_edge_contour_2d(empty, None).found)
+        tiny = np.zeros((720, 1280), dtype=np.uint8)
+        tiny[300:310, 640:650] = 255
+        self.assertFalse(we.plan_water_edge_contour_2d(empty, tiny).found)
+        self.assertIsNone(we.build_water_edge_ribbon((720, 1280, 3), None))
+
+    def test_detects_water_side(self) -> None:
+        right = np.zeros((720, 1280), dtype=np.uint8)
+        right[150:700, 760:1240] = 255
+        left = np.zeros((720, 1280), dtype=np.uint8)
+        left[150:700, 40:520] = 255
+        player = (float(PLAYER_TILE_CENTER_XY[0]), float(PLAYER_TILE_CENTER_XY[1]))
+        self.assertEqual(we.detect_water_side(right, player, (0.0, -1.0)), 1)
+        self.assertEqual(we.detect_water_side(left, player, (0.0, -1.0)), -1)
+        self.assertEqual(we.detect_water_side(None, player), 0)
+
+
+class InlandWaterEdgePatrolTests(unittest.TestCase):
+    def test_patrol_defaults_to_official_mode(self) -> None:
+        patrol = ilf._ContinuousLinePatrol()
+        self.assertFalse(patrol.water_edge_mode)
+        self.assertFalse(patrol.using_white_fallback)
+
+
+class InlandWaterBankApproachTests(unittest.TestCase):
+    @staticmethod
+    def _target(cx: float = 760.0, cy: float = 300.0) -> ilf.FishShadow:
+        return ilf.FishShadow(
+            cx=cx,
+            cy=cy,
+            area_px=2000,
+            peak_contrast=100.0,
+            box=(int(cx) - 10, int(cy) - 5, 20, 10),
+            dist_to_player=200.0,
+        )
+
+    def _run_approach(self, *, water_side: int, cx: float = 760.0):
+        runtime = mock.Mock()
+        runtime.stopped = False
+        runtime.capture.return_value = np.zeros((720, 1280, 3), dtype=np.uint8)
+        logs: list[str] = []
+        runtime.log.side_effect = lambda msg, **kw: logs.append(msg)
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        held: list[tuple[tuple[str, ...], float]] = []
+
+        def fake_hold(adapter, keys, duration_s):
+            held.append((tuple(keys), float(duration_s)))
+
+        with (
+            mock.patch.object(ilf, "_hold_keys_pulse", side_effect=fake_hold),
+            mock.patch.object(ilf, "_measure_ground_shift_px", side_effect=[(40.0, 0.0), (0.0, 0.0), (0.0, 0.0)]),
+        ):
+            res = ilf._approach_water_bank_side(
+                runtime,
+                mock.Mock(),
+                self._target(cx),
+                frame,
+                water_side=water_side,
+                detect_fish=lambda img: [],
+                target_quality="all",
+                skip_zones=[],
+            )
+        return res, held, logs
+
+    def test_right_bank_presses_d_until_air_wall(self) -> None:
+        res, held, logs = self._run_approach(water_side=1)
+        self.assertEqual(res.keys, ("right",))
+        self.assertTrue(held and all(keys == ("right",) for keys, _ in held))
+        self.assertTrue(res.hit_airwall)
+        self.assertEqual(res.moved_pulses, 1)
+        self.assertTrue(any("按 D" in line and "右侧" in line for line in logs))
+
+    def test_left_bank_presses_a_until_air_wall(self) -> None:
+        res, held, logs = self._run_approach(water_side=-1, cx=520.0)
+        self.assertEqual(res.keys, ("left",))
+        self.assertTrue(held and all(keys == ("left",) for keys, _ in held))
+        self.assertTrue(res.hit_airwall)
+        self.assertTrue(any("按 A" in line and "左侧" in line for line in logs))
+
+    def test_unknown_side_falls_back_to_fish_screen_side(self) -> None:
+        res_right, _, _ = self._run_approach(water_side=0, cx=760.0)
+        res_left, _, _ = self._run_approach(water_side=0, cx=520.0)
+        self.assertEqual(res_right.keys, ("right",))
+        self.assertEqual(res_left.keys, ("left",))
+
+    def test_return_uses_water_edge_done_threshold(self) -> None:
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        plan = LineContour2DPlan(
+            found=True,
+            at_dead_end=False,
+            bearing_deg=0.0,
+            preview_bearing_deg=0.0,
+            seed_xy=(640, 450),
+            target_xy=(640, 300),
+            preview_xy=(640, 200),
+            dist_to_line_px=40.0,
+            reach_px=200.0,
+            rear_px=50.0,
+            mask_px=900,
+        )
+        runtime = mock.Mock()
+        runtime.stopped = False
+        runtime.capture.return_value = frame
+        approach = ilf._ShoreApproachResult(self._target(), frame, ("right",), 1, 40.0, 0.0, False)
+        held: list[tuple[str, ...]] = []
+        with (
+            mock.patch.object(ilf, "_hold_keys_pulse", side_effect=lambda adapter, keys, dur: held.append(tuple(keys))),
+            mock.patch.object(ilf, "_measure_ground_shift_px", return_value=(0.0, 0.0)),
+        ):
+            ilf._return_to_white_line(
+                runtime, mock.Mock(), approach, plan_line_fn=lambda img: plan, skip_zones=[]
+            )
+            self.assertEqual(held, [])
+            ilf._return_to_white_line(
+                runtime,
+                mock.Mock(),
+                approach,
+                plan_line_fn=lambda img: plan,
+                skip_zones=[],
+                done_line_dist_px=ilf.WATER_BANK_RETURN_DONE_LINE_DIST_PX,
+            )
+            self.assertTrue(held)
+            self.assertTrue(all(keys == ("left",) for keys in held))
+
+
+if __name__ == "__main__":
+    unittest.main()

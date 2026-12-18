@@ -1108,6 +1108,47 @@
         }
       ]
     },
+    "InlandLakeFishing_PatrolStrategy": {
+      "type": "select",
+      "label": "$option.InlandLakeFishing_PatrolStrategy.label",
+      "description": "$option.InlandLakeFishing_PatrolStrategy.description",
+      "default_case": "white_line",
+      "cases": [
+        {
+          "name": "white_line",
+          "label": "$option.InlandLakeFishing_PatrolStrategy.case.white_line",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "patrol_strategy": "white_line"
+              }
+            }
+          }
+        },
+        {
+          "name": "water_edge",
+          "label": "$option.InlandLakeFishing_PatrolStrategy.case.water_edge",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "patrol_strategy": "water_edge"
+              }
+            }
+          }
+        },
+        {
+          "name": "inner_bank",
+          "label": "$option.InlandLakeFishing_PatrolStrategy.case.inner_bank",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "patrol_strategy": "inner_bank"
+              }
+            }
+          }
+        }
+      ]
+    },
     "InlandLakeFishing_MotionLead": {
       "type": "switch",
       "label": "$option.Fishing_MotionLead.label",
@@ -1132,36 +1173,6 @@
             "MaaPetit_InlandLakeFishing": {
               "custom_action_param": {
                 "motion_lead": false
-              }
-            }
-          }
-        }
-      ]
-    },
-    "InlandLakeFishing_PatrolStrategy": {
-      "type": "select",
-      "label": "$option.InlandLakeFishing_PatrolStrategy.label",
-      "description": "$option.InlandLakeFishing_PatrolStrategy.description",
-      "default_case": "white_line",
-      "cases": [
-        {
-          "name": "white_line",
-          "label": "$option.InlandLakeFishing_PatrolStrategy.case.white_line",
-          "pipeline_override": {
-            "MaaPetit_InlandLakeFishing": {
-              "custom_action_param": {
-                "patrol_strategy": "white_line"
-              }
-            }
-          }
-        },
-        {
-          "name": "inner_bank",
-          "label": "$option.InlandLakeFishing_PatrolStrategy.case.inner_bank",
-          "pipeline_override": {
-            "MaaPetit_InlandLakeFishing": {
-              "custom_action_param": {
-                "patrol_strategy": "inner_bank"
               }
             }
           }

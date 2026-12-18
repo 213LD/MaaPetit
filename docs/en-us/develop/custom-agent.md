@@ -121,13 +121,14 @@ Never send raw Win32 `SetCursorPos`, `SendInput`, or `PostMessage` calls outside
 
 ## Reusing `navigation/`
 
-For 3D character movement and recovery, reuse the five modules in `navigation/` rather than writing ad-hoc key-hold sleeps:
+For 3D character movement and recovery, reuse the six modules in `navigation/` rather than writing ad-hoc key-hold sleeps:
 
 - `navigation/models.py`: structured navigation targets, bearings, and `NavigationError` / `GameWindowClosed` types.
 - `navigation/controller.py`: guarded movement, sprint, camera rotation, and Win32/`custom+hwnd` window checks.
 - `navigation/beacon_nav.py`: closed-loop steering toward on-screen 3D HUD tracking beacons.
 - `navigation/map_return.py`: opens the `M` map for multi-ring 2D localization, computes 360-degree coastal return headings when inland or off course, cleans up temporary map pins, and detects town/freshwater starts.
 - `navigation/smooth_turn.py`: S-curve 180-degree camera turnaround servo with zero `cv2` or `numpy` dependencies.
+- `navigation/water_edge.py`: optional pond shoreline Pure Pursuit planner used by the inland-lake fishing route strategy; the default route still follows the white line.
 
 ## Running ONNX Models (`ort_ctypes.py`)
 

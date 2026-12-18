@@ -31,7 +31,7 @@ MaaPetit runs as a single desktop process (`MaaPetit.exe`, built from the Tauri 
 |  - registration.py (@agent_action / @agent_recognition + FailureEvidence|
 |  - task_control.py (ForegroundSession) & mouse_guard.py (SHM client)    |
 |  - ort_ctypes.py v2 -> maafw/onnxruntime_maa.dll (fish_det, coastal_seg)|
-|  - navigation/ (5 modules), fishing/cooking/daily/resident-assist loops |
+|  - navigation/ (6 modules), fishing/cooking/daily/resident-assist loops |
 +-------------------------------------------------------------------------+
 
 External setup sidecar (src/maapetit/mcp.py):
@@ -104,12 +104,13 @@ Rather than shipping a separate `onnxruntime` Python wheel, `ort_ctypes.py` bind
 
 ### Navigation & Vision Subsystems
 
-- **`navigation/` (5 modules)**:
+- **`navigation/` (6 modules)**:
   - `models.py`: shared coordinates, result structs, and `NavigationError` / `GameWindowClosed` exceptions.
   - `controller.py`: keyboard/camera movement primitives integrated with `ForegroundSession`.
   - `beacon_nav.py`: 3D HUD tracking-beacon visual servoing.
   - `map_return.py`: opens the `M` map for multi-ring 2D position matching, computes 360-degree sea bearings to walk back to the coast when starting inland or drifting off course, clears temporary tracking pins, and emits an immediate in-place message if started inside town or beside freshwater.
   - `smooth_turn.py`: S-curve 180-degree camera turnaround servo written in pure Python (`ctypes` / math only, zero `cv2` or `numpy` dependency) for rock/dead-end reversals during coastal patrol.
+  - `water_edge.py`: pond shoreline Pure Pursuit planner. Builds an on-bank walking ribbon offset 50 px from the segmented water mask and runs a quarter-resolution geodesic BFS to emit a bank-hugging `LineContour2DPlan`; locks clockwise or counter-clockwise patrol direction, with the task layer falling back to white-line planning on shoreline gaps.
 - **Fishing, Radiant Catches & Safe Auto-Eat**:
   - `fish_rarity.py` and `fishing_vision.py`: combine `fish_det.onnx` shadow detection with `recognize_catch_info()`, matching dialogue bubbles against `ALL_KNOWN_FISH_NAMES` (the union of `ACTIVE_FISH_NAMES` and `EXTRA_FISH_NAMES`) to record first-time catches and radiant individuals (`fishing_stats.py` + `FishingReportPanel.tsx`).
   - `food_vision.py`: verifies an unobstructed main HUD before pressing `Z` to consume stamina food so popups or transitions do not swallow keystrokes.

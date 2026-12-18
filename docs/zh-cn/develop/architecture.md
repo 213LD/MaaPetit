@@ -35,7 +35,7 @@ MaaPetit 运行期由四个层次协同工作：前端界面负责配置管理�
 |                Python 3.12.10 Agent (maapetit.agent)                    |
 |  registration.py -> task_control.py (前后台协同) + mouse_guard.py       |
 |  action/* (自定义动作   ) | recognition/ui_template.py                  |
-|  navigation/* (5 模块)    | ort_ctypes.py -> maafw/onnxruntime_maa.dll  |
+|  navigation/* (6 模块)    | ort_ctypes.py -> maafw/onnxruntime_maa.dll  |
 +-------------------------------------------------------------------------+
 ```
 
@@ -170,13 +170,14 @@ Python Agent 运行在独立子进程 `./python/python.exe -u -m maapetit.agent 
 
 ### 5. 3D 寻路与海岸巡逻伺服（`navigation/`）
 
-`navigation/` 目录固定由 5 个模块构成：
+`navigation/` 目录固定由 6 个模块构成：
 
 - `models.py`：定义导航目标、姿态结果及 `NavigationError`、`GameWindowClosed` 等结构化异常。
 - `controller.py`：封装角色前后左右移动、疾跑与相机水平/俯仰视角控制原语。
 - `beacon_nav.py`：识别屏幕上的游戏追踪信标与距离读数，实时修正转向以接近目标 NPC 或街市入口。
 - `map_return.py`：处理海岸巡逻在内陆启动或中途跑偏的场景。自动按地图键打开 `M` 地图执行多环 2D 模板定位，解算 360 度环海方位角引导角色返回海岸线并清除临时追踪信标；若识别到角色位于主城内部或淡水区域，则在原地给出明确提示并停止，避免无效乱跑。
 - `smooth_turn.py`：不依赖 `cv2` 与 `numpy` 的纯 Python S-curve 加减速相机伺服模块，用于在海岸礁石尽头执行平滑 180 度转镜掉头，消除瞬时大步长鼠标位移引起的视角卡顿或过冲。
+- `water_edge.py`：鱼塘水岸寻路规划器。按水域分割掩码向陆侧偏移 50px 生成贴岸行走带，以四分之一分辨率测地 BFS Pure Pursuit 输出与 `LineContour2DPlan` 兼容的贴岸路线；支持锁定顺时针或逆时针巡岸方向，岸线缺口由任务层回退白线规划。
 
 ### 6. 钓鱼视觉与焕彩个体解析（`fishing_vision.py` / `fish_rarity.py` / `food_vision.py`）
 

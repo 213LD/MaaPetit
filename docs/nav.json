@@ -90,8 +90,8 @@
               "file": "manual/features/pond-fishing.md",
               "title": { "zh-cn": "鱼塘自动钓鱼", "en-us": "Pond Auto-Fishing" },
               "description": {
-                "zh-cn": "沿鱼塘岸边白线路线自动巡逻钓鱼：路线铺法、环形闭环最佳实践、参数选项与排障。",
-                "en-us": "Pondside white-line auto-fishing: track layout, closed-loop best practices, options, and troubleshooting."
+                "zh-cn": "沿鱼塘岸边白线或水岸线自动巡逻钓鱼：路线铺法、环形闭环最佳实践、参数选项与排障。",
+                "en-us": "Pondside white-line or water-edge auto-fishing: track layout, closed-loop best practices, options, and troubleshooting."
               }
             },
             {
