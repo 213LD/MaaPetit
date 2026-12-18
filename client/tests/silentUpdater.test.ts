@@ -789,7 +789,7 @@ describe('background scheduler', () => {
     vi.setSystemTime(start + minutes * 60_000 + 60_000);
     target.dispatchEvent(new Event('online'));
     await vi.advanceTimersByTimeAsync(0);
-    expect(check).toHaveBeenCalledTimes(3);
+    expect(check).toHaveBeenCalledTimes(2);
 
     stop();
     vi.setSystemTime(start + minutes * 120_000);
@@ -797,16 +797,16 @@ describe('background scheduler', () => {
     target.dispatchEvent(new Event('online'));
     visibility.dispatchEvent(new Event('visibilitychange'));
     await vi.advanceTimersByTimeAsync(0);
-    expect(check).toHaveBeenCalledTimes(3);
+    expect(check).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps periodic checks active while the app is in the tray', async () => {
+  it('checks at startup and every six hours in the tray despite reconnects', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000_000);
     const target = Object.assign(new EventTarget(), { setInterval, clearInterval }) as unknown as Window;
     const visibility = Object.assign(new EventTarget(), { visibilityState: 'hidden' }) as unknown as Document;
     const check = vi.fn(async () => {});
-    const stop = scheduleAutoUpdateChecks(check, 30, target, visibility);
+    const stop = scheduleAutoUpdateChecks(check, undefined, target, visibility);
 
     await vi.advanceTimersByTimeAsync(0);
     expect(check).toHaveBeenCalledTimes(1);
@@ -814,11 +814,17 @@ describe('background scheduler', () => {
     expect(check).toHaveBeenCalledTimes(1);
 
     await vi.advanceTimersByTimeAsync(30 * 60_000);
+    target.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(330 * 60_000 - 1);
+    expect(check).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
     expect(check).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(6 * 60 * 60_000);
+    expect(check).toHaveBeenCalledTimes(3);
     stop();
   });
 
-  it('uses a reconnect cooldown and removes every listener on cleanup', async () => {
+  it('checks on an overdue reconnect and reschedules the next periodic check', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000_000);
     const target = Object.assign(new EventTarget(), { setInterval, clearInterval }) as unknown as Window;
@@ -832,12 +838,12 @@ describe('background scheduler', () => {
     target.dispatchEvent(new Event('online'));
     expect(check).toHaveBeenCalledTimes(1);
 
-    await vi.advanceTimersByTimeAsync(60_000);
+    vi.setSystemTime(1_000_000 + 16 * 60_000);
     target.dispatchEvent(new Event('online'));
     await vi.advanceTimersByTimeAsync(0);
     expect(check).toHaveBeenCalledTimes(2);
 
-    await vi.advanceTimersByTimeAsync(14 * 60_000);
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
     expect(check).toHaveBeenCalledTimes(3);
     stop();
     target.dispatchEvent(new Event('focus'));

@@ -35,7 +35,7 @@ let lastBackgroundCheck = Number.NEGATIVE_INFINITY;
 let downloadId = 0;
 let autoTaskLaunchPending = false;
 
-export const MANDATORY_AUTO_UPDATE_INTERVAL_MINUTES = 30;
+export const MANDATORY_AUTO_UPDATE_INTERVAL_MINUTES = 6 * 60;
 
 export interface UpdateBlockers {
   /** A queued run is about to start; starting now would race the restart. */
@@ -393,17 +393,20 @@ export async function applyUpdateAndRestart(
   }
 }
 
-/** Focus/visibility respect the configured period; reconnect may retry after one minute. */
+/** All background triggers share the same interval, including network recovery. */
 export function scheduleAutoUpdateChecks(check: () => Promise<void>, minutes: number = MANDATORY_AUTO_UPDATE_INTERVAL_MINUTES,
   target: Window = window, visibility: Document = document, clock = () => Date.now()): () => void {
   let last = Number.NEGATIVE_INFINITY, pending = false, disposed = false;
   const intervalMs = normalizeAutoUpdateInterval(minutes) * 60_000;
+  let timer: number;
   const run = async () => {
-    if (disposed || pending || clock() - last < 60_000) {
+    if (disposed || pending || clock() - last < intervalMs) {
       return;
     }
     pending = true;
     last = clock();
+    target.clearInterval(timer);
+    timer = target.setInterval(run, intervalMs);
     try {
       await check();
     } catch { /* a later wake can retry */ }
@@ -411,26 +414,20 @@ export function scheduleAutoUpdateChecks(check: () => Promise<void>, minutes: nu
       pending = false;
     }
   };
-  const timer = target.setInterval(() => {
-    void run();
-  }, intervalMs);
   const wake = () => {
-    if (visibility.visibilityState !== 'hidden' && clock() - last >= intervalMs) {
+    if (visibility.visibilityState !== 'hidden') {
       void run();
     }
   };
-  const reconnect = () => {
-    void run();
-  };
   target.addEventListener('focus', wake);
-  target.addEventListener('online', reconnect);
+  target.addEventListener('online', run);
   visibility.addEventListener('visibilitychange', wake);
   void run();
   return () => {
     disposed = true;
     target.clearInterval(timer);
     target.removeEventListener('focus', wake);
-    target.removeEventListener('online', reconnect);
+    target.removeEventListener('online', run);
     visibility.removeEventListener('visibilitychange', wake);
   };
 }
