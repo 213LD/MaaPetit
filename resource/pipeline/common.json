@@ -325,7 +325,9 @@
       "sunrise": "07:00",
       "sunset": "16:00",
       "record_harvest": true,
-      "align_camera": true
+      "align_camera": true,
+      "knock_sound_gate": false,
+      "knock_silence_seconds": 6.0
     },
     "timeout": 7200000
   },

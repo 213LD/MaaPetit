@@ -20,6 +20,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 import math
 from pathlib import Path
+import time as wall_time
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal
 
@@ -315,6 +316,8 @@ class AimResult:
     target_box: tuple[int, int, int, int] | None = None
     target_conf: float | None = None
     target_is_gold: bool = False
+    #: perf_counter timestamp at the mouse release that actually cast this line (None for cancels).
+    released_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -4101,6 +4104,7 @@ class _AimEvidence:
         cancel_reason: str | None = None,
         target: _TrackedFish | None = None,
         clear_target_source: bool = False,
+        released_at: float | None = None,
     ) -> AimResult:
         return AimResult(
             status,
@@ -4118,6 +4122,7 @@ class _AimEvidence:
             target_box=target.box if target is not None else None,
             target_conf=target.conf if target is not None else None,
             target_is_gold=target.is_gold if target is not None else False,
+            released_at=released_at,
         )
 
 
@@ -4935,6 +4940,7 @@ def aim_and_cast_reticle(
         )
 
     plan: _ReleasePlan
+    release_at: float | None = None
     set_left_hold(adapter, True, allow_background=False)
     try:
         runtime.sleep(max(0.18, min(0.25, fallback_hold_s)))
@@ -5308,6 +5314,7 @@ def aim_and_cast_reticle(
             )
     finally:
         set_left_hold(adapter, False, allow_background=False)
+        release_at = wall_time.perf_counter()
 
     if isinstance(plan, _ReleaseStamina):
         return AimResult("stamina", plan.frame, None)
@@ -5329,5 +5336,6 @@ def aim_and_cast_reticle(
         cancel_reason=None,
         target=plan.target,
         clear_target_source=plan.clear_target_source,
+        released_at=release_at,
     )
 

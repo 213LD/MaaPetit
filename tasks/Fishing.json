@@ -1347,6 +1347,63 @@
         }
       ]
     },
+    "InlandLakeFishing_KnockSound": {
+      "type": "switch",
+      "advanced": true,
+      "label": "$option.InlandLakeFishing_KnockSound.label",
+      "description": "$option.InlandLakeFishing_KnockSound.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "option": [
+            "InlandLakeFishing_KnockSoundWait"
+          ],
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "knock_sound_gate": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "knock_sound_gate": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "InlandLakeFishing_KnockSoundWait": {
+      "type": "input",
+      "label": "$option.InlandLakeFishing_KnockSoundWait.label",
+      "description": "$option.InlandLakeFishing_KnockSoundWait.description",
+      "inputs": [
+        {
+          "name": "seconds",
+          "label": "$option.InlandLakeFishing_KnockSoundWait.input.seconds.label",
+          "default": "6",
+          "placeholder": "6",
+          "pipeline_type": "int",
+          "verify": "^(?:[4-9]|1[0-9]|20)$",
+          "pattern_msg": "$option.InlandLakeFishing_KnockSoundWait.input.seconds.pattern_msg"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_InlandLakeFishing": {
+          "custom_action_param": {
+            "knock_silence_seconds": "{seconds}"
+          }
+        }
+      }
+    },
     "InlandLakeFishing_AutoClaimFootprints": {
       "type": "switch",
       "advanced": true,
@@ -1732,7 +1789,8 @@
         "InlandLakeFishing_AutoEat",
         "InlandLakeFishing_RecordHarvest",
         "InlandLakeFishing_AutoRadiantScreenshot",
-        "InlandLakeFishing_AutoClaimFootprints"
+        "InlandLakeFishing_AutoClaimFootprints",
+        "InlandLakeFishing_KnockSound"
       ]
     },
     {

@@ -1075,6 +1075,183 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
                 self.assertFalse(aim_calls[0]["predictive_lead"])
                 self.assertTrue(any(f"抛竿策略：{expected_label}" in msg for msg in world.logs))
 
+    def test_knock_sound_option_arms_gate_at_release_and_stops_monitor(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -5, -1)}
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        caught = [False]
+        reel_calls: list[dict[str, object]] = []
+        events: list[str] = []
+
+        class _FakeMonitor:
+            failure_reason = None
+            available = True
+            running = True
+            source = "process"
+
+            def __init__(self, process_id=None) -> None:
+                self.process_id = process_id
+
+            def start(self, *, stopped=None) -> None:
+                events.append("start")
+
+            def stop(self) -> None:
+                events.append("stop")
+
+        class _FakeGate:
+            silence_seconds = 6.0
+
+            def __init__(self, monitor, *, silence_seconds=6.0) -> None:
+                self.monitor = monitor
+                self.silence_seconds = silence_seconds
+                events.append(f"gate:{silence_seconds}")
+
+            def arm(self, released_at=None) -> None:
+                events.append(f"arm:{released_at}")
+
+            @property
+            def available(self) -> bool:
+                return True
+
+            def silent_seconds(self) -> float:
+                return 0.0
+
+        def _detect_fish(_frame) -> list[FishShadow]:
+            if caught[0]:
+                return []
+            if -2.5 <= world.wy <= -0.8:
+                return [
+                    FishShadow(
+                        cx=360.0, cy=360.0, area_px=950, peak_contrast=72.0,
+                        box=(330, 340, 60, 40), dist_to_player=286.0, is_gold=False, source="ai_fish",
+                    )
+                ]
+            return []
+
+        def _fake_aim(_rt, _ad, _cv, _fv, **kwargs) -> AimResult:
+            return AimResult(
+                "hit_cast",
+                world.capture(),
+                drop_xy=(int(kwargs["initial_target"].cx), int(kwargs["initial_target"].cy)),
+                released_at=123.5,
+            )
+
+        def _fake_reel(*_args, **kwargs):
+            reel_calls.append(kwargs)
+            caught[0] = True
+            return CastCaught(name="\u9cab\u9c7c", rarity="blue")
+
+        with (
+            patch.object(ilf, "KnockMonitor", _FakeMonitor),
+            patch.object(ilf, "KnockGate", _FakeGate),
+        ):
+            result = self._run_world(
+                world,
+                params={
+                    "route_end_mode": "stop",
+                    "max_grid_steps": 40,
+                    "no_catch_stop_minutes": 0,
+                    "approach_shore": False,
+                    "knock_sound_gate": True,
+                    "knock_silence_seconds": 9,
+                },
+                fish_detector_fn=_detect_fish,
+                aim_side_effect=_fake_aim,
+                reel_side_effect=_fake_reel,
+            )
+        self.assertTrue(result.succeeded)
+        self.assertIn("start", events)
+        self.assertIn("arm:123.5", events)
+        self.assertIn("stop", events)
+        self.assertIn("gate:9.0", events)
+        self.assertIn("knock_gate", reel_calls[0])
+        self.assertIsInstance(reel_calls[0]["knock_gate"], _FakeGate)
+        self.assertTrue(any("\u78b0\u94a9\u58f0\u68c0\u6d4b\u5df2\u542f\u7528" in msg for msg in world.logs))
+
+    def test_knock_sound_unavailable_falls_back_to_vision_only(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -5, -1)}
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        caught = [False]
+        reel_calls: list[dict[str, object]] = []
+
+        class _FailedMonitor:
+            failure_reason = "no output device"
+            available = False
+            running = False
+            source = None
+
+            def __init__(self, process_id=None) -> None:
+                self.process_id = process_id
+
+            def start(self, *, stopped=None) -> None:
+                pass
+
+            def stop(self) -> None:
+                pass
+
+        class _NoGate:
+            def __init__(self, *_args, **_kwargs) -> None:
+                raise AssertionError("KnockGate must not be created when the monitor is unavailable")
+
+        def _detect_fish(_frame) -> list[FishShadow]:
+            if caught[0]:
+                return []
+            if -2.5 <= world.wy <= -0.8:
+                return [
+                    FishShadow(
+                        cx=360.0, cy=360.0, area_px=950, peak_contrast=72.0,
+                        box=(330, 340, 60, 40), dist_to_player=286.0, is_gold=False, source="ai_fish",
+                    )
+                ]
+            return []
+
+        def _fake_aim(_rt, _ad, _cv, _fv, **kwargs) -> AimResult:
+            return AimResult(
+                "hit_cast",
+                world.capture(),
+                drop_xy=(int(kwargs["initial_target"].cx), int(kwargs["initial_target"].cy)),
+                released_at=123.5,
+            )
+
+        def _fake_reel(*_args, **kwargs):
+            reel_calls.append(kwargs)
+            caught[0] = True
+            return CastCaught(name="\u9cab\u9c7c", rarity="blue")
+
+        with (
+            patch.object(ilf, "KnockMonitor", _FailedMonitor),
+            patch.object(ilf, "KnockGate", _NoGate),
+        ):
+            result = self._run_world(
+                world,
+                params={
+                    "route_end_mode": "stop",
+                    "max_grid_steps": 40,
+                    "no_catch_stop_minutes": 0,
+                    "approach_shore": False,
+                    "knock_sound_gate": True,
+                },
+                fish_detector_fn=_detect_fish,
+                aim_side_effect=_fake_aim,
+                reel_side_effect=_fake_reel,
+            )
+        self.assertTrue(result.succeeded)
+        self.assertIsNone(reel_calls[0]["knock_gate"])
+        self.assertTrue(any("\u56de\u9000\u4e3a\u7eaf\u89c6\u89c9" in msg for msg in world.logs))
+
     def test_auto_radiant_screenshot_option_forwards_directory_uid_mask_and_invalid_dir(self) -> None:
         cells = {(0, y): "path" for y in range(0, -5, -1)}
 
@@ -3976,6 +4153,174 @@ class InlandPatrolOscillationRegressionTests(unittest.TestCase):
             )
             self.assertEqual(st, "ok")
             self.assertEqual(find_calls, 2)
+
+
+class KnockGateSetupTests(unittest.TestCase):
+    """Direct tests for `_setup_knock_gate`: PID lookup, fallback logs, stop guards."""
+
+    def _runtime(self, info):
+        logs: list[str] = []
+        runtime = SimpleNamespace(
+            stopped=False,
+            controller=SimpleNamespace(info=info),
+            log=lambda msg, **kw: logs.append(msg),
+            sleep=lambda _s: None,
+        )
+        return runtime, logs
+
+    def _run(self, runtime, *, monitor_cls):
+        with patch.object(ilf, "KnockMonitor", monitor_cls):
+            return ilf._setup_knock_gate(runtime, 9.0)
+
+    def test_passes_window_process_id_from_win32_controller_info(self) -> None:
+        runtime, logs = self._runtime({"type": "win32", "hwnd": 4321})
+        seen: list[int | None] = []
+
+        class _Monitor:
+            running = True
+            source = "process"
+            failure_reason = None
+
+            def __init__(self, process_id=None) -> None:
+                seen.append(process_id)
+                self.process_id = process_id
+
+            def start(self, *, stopped=None) -> None:
+                self.stopped = stopped
+
+            def stop(self) -> None:
+                pass
+
+        with patch("maapetit.agent.game_audio.window_process_id", return_value=9876) as lookup:
+            gate, monitor = self._run(runtime, monitor_cls=_Monitor)
+        lookup.assert_called_once_with(4321)
+        self.assertEqual(seen, [9876])
+        self.assertIsInstance(gate, ilf.KnockGate)
+        self.assertIsInstance(monitor, _Monitor)
+        self.assertTrue(any("游戏进程音频" in line for line in logs), logs)
+        self.assertFalse(any("系统回环" in line for line in logs), logs)
+
+    def test_no_win32_info_falls_back_to_system_capture_and_logs_it(self) -> None:
+        runtime, logs = self._runtime({})
+
+        class _Monitor:
+            running = True
+            source = "system"
+            failure_reason = None
+
+            def __init__(self, process_id=None) -> None:
+                self.process_id = process_id
+
+            def start(self, *, stopped=None) -> None:
+                pass
+
+            def stop(self) -> None:
+                pass
+
+        gate, _ = self._run(runtime, monitor_cls=_Monitor)
+        self.assertIsNotNone(gate)
+        self.assertTrue(any("系统回环音频" in line for line in logs), logs)
+        self.assertTrue(any("可能干扰碰钩识别" in line for line in logs), logs)
+
+    def test_start_failure_returns_none_and_logs_fallback(self) -> None:
+        runtime, logs = self._runtime({})
+        stopped: list[bool] = []
+
+        class _Monitor:
+            running = False
+            source = None
+            failure_reason = "no output device"
+
+            def __init__(self, process_id=None) -> None:
+                pass
+
+            def start(self, *, stopped=None) -> None:
+                pass
+
+            def stop(self) -> None:
+                stopped.append(True)
+
+        gate, monitor = self._run(runtime, monitor_cls=_Monitor)
+        self.assertIsNone(gate)
+        self.assertIsNone(monitor)
+        self.assertTrue(stopped)
+        self.assertTrue(any("回退为纯视觉" in line and "no output device" in line for line in logs), logs)
+
+    def test_task_stopped_is_re_raised_and_monitor_stopped(self) -> None:
+        runtime, logs = self._runtime({})
+        stopped: list[bool] = []
+
+        class _Monitor:
+            running = False
+            source = None
+            failure_reason = None
+
+            def __init__(self, process_id=None) -> None:
+                pass
+
+            def start(self, *, stopped=None) -> None:
+                raise ilf.TaskStopped("用户停止")
+
+            def stop(self) -> None:
+                stopped.append(True)
+
+        with self.assertRaises(ilf.TaskStopped):
+            self._run(runtime, monitor_cls=_Monitor)
+        self.assertTrue(stopped)
+        self.assertFalse(any("回退为纯视觉" in line for line in logs), logs)
+
+    def test_unexpected_os_error_is_logged_as_fallback(self) -> None:
+        runtime, logs = self._runtime({})
+
+        class _Monitor:
+            running = False
+            source = None
+            failure_reason = None
+
+            def __init__(self, process_id=None) -> None:
+                pass
+
+            def start(self, *, stopped=None) -> None:
+                raise OSError("audio service down")
+
+            def stop(self) -> None:
+                pass
+
+        gate, monitor = self._run(runtime, monitor_cls=_Monitor)
+        self.assertIsNone(gate)
+        self.assertIsNone(monitor)
+        self.assertTrue(any("初始化失败" in line and "audio service down" in line for line in logs), logs)
+
+    def test_broken_controller_info_is_ignored(self) -> None:
+        class _BrokenController:
+            @property
+            def info(self):
+                raise TypeError("unexpected controller")
+
+        logs: list[str] = []
+        runtime = SimpleNamespace(
+            stopped=False,
+            controller=_BrokenController(),
+            log=lambda msg, **kw: logs.append(msg),
+            sleep=lambda _s: None,
+        )
+
+        class _Monitor:
+            running = True
+            source = "process"
+            failure_reason = None
+
+            def __init__(self, process_id=None) -> None:
+                self.process_id = process_id
+
+            def start(self, *, stopped=None) -> None:
+                pass
+
+            def stop(self) -> None:
+                pass
+
+        gate, _ = self._run(runtime, monitor_cls=_Monitor)
+        self.assertIsNotNone(gate)
 
 
 if __name__ == "__main__":

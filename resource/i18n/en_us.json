@@ -600,5 +600,11 @@
   "option.MacGacha.input.app.label": "MacGacha Application Path",
   "option.MacGacha.input.game_id.label": "Game ID (Auto-detect if empty)",
   "option.MacGacha.input.data_dir.label": "MacGacha Data Directory (Optional)",
-  "option.ShopItemScan_PublishIdentity.input.author_name.placeholder": "Up to 15 characters"
+  "option.ShopItemScan_PublishIdentity.input.author_name.placeholder": "Up to 15 characters",
+  "option.InlandLakeFishing_KnockSound.label": "Hook-Knock Sound Detection (Re-cast When No Knock Before Timeout)",
+  "option.InlandLakeFishing_KnockSound.description": "Windows only: listens for the fish's hook-knock sound. Prefers capturing only the game process audio (Windows 10 build 20348+ / Windows 11); when that is unavailable it falls back to system loopback, where music, video or voice chat playing on the default output device may interfere with recognition. After mouse release it waits 0.9s for the bobber to land, then if no knock is heard for 6 seconds (adjustable to 4-20 seconds in \"Knock-sound wait time\" below this switch) the cast is treated as out of bite range and is retracted and re-cast immediately instead of waiting for the 20-second bite timeout; a knock resets the timer, and reeling is still driven by the visual bite-icon detector. Falls back to vision-only detection when the audio capture is unavailable. Disabled by default.",
+  "option.InlandLakeFishing_KnockSoundWait.label": "Knock-Sound Wait Time (Seconds)",
+  "option.InlandLakeFishing_KnockSoundWait.description": "Only used while Hook-Knock Sound Detection is on. After mouse release and the 0.9s landing window, the cast is retracted and re-cast if no knock is heard for this many seconds; a knock resets the timer. Enter 4-20 seconds; default is 6.",
+  "option.InlandLakeFishing_KnockSoundWait.input.seconds.label": "Wait time (seconds)",
+  "option.InlandLakeFishing_KnockSoundWait.input.seconds.pattern_msg": "Enter a whole number from 4 to 20."
 }

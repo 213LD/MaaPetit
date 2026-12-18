@@ -47,6 +47,7 @@ from maapetit.agent.time_budget import timed
 
 if TYPE_CHECKING:
     from maapetit.agent.coastal_vision import CastReticle
+    from maapetit.agent.fishing_audio import KnockGateProtocol
 
 
 @dataclass(frozen=True)
@@ -403,6 +404,14 @@ class BiteEscaped:
 
 
 @dataclass(frozen=True)
+class BiteNoKnock:
+    """No hook-knock sound within the audio gate's silence window: cast missed the bite range."""
+
+    frame: Frame | None
+    silent_seconds: float
+
+
+@dataclass(frozen=True)
 class BiteCancelled:
     frame: Frame
 
@@ -439,6 +448,7 @@ BiteWaitOutcome = (
     | BiteEarlyDialogue
     | BiteTimeout
     | BiteEscaped
+    | BiteNoKnock
     | BiteCancelled
     | BiteStamina
     | BiteDurationReached
@@ -461,8 +471,17 @@ def wait_for_bite(
     network_guard: NetworkReconnectGuard | None = None,
     check_escape: Callable[[Frame, float, float], bool] = _never_escaped,
     reset_escape: Callable[[], None] = _noop,
+    knock_gate: KnockGateProtocol | None = None,
 ) -> BiteWaitOutcome:
-    """Wait for the golden hook bite icon while monitoring popups, network disconnects, and escape."""
+    """Wait for the golden hook bite icon while monitoring popups, network disconnects, and escape.
+
+    `knock_gate` (inland pond only, see `fishing_audio.KnockGate`) adds an early
+    "this cast is dead" outcome: after mouse release, if no hook-knock sound is
+    heard for `knock_gate.silence_seconds`, return `BiteNoKnock` so the caller
+    retracts and re-casts instead of waiting out the full bite timeout.  The
+    gate never triggers a reel and leaves the vision-driven escape check
+    untouched; `check_escape` still wins when both would retract.
+    """
     bite_deadline = task_time.monotonic() + bite_timeout
     bite_start = task_time.monotonic()
     tab_return_streak = occluded_hud_streak = 0
@@ -486,6 +505,8 @@ def wait_for_bite(
             case _ as unreachable:
                 assert_never(unreachable)
 
+    knock_gate_was_available = False
+    knock_gate_warned = False
     while task_time.monotonic() < bite_deadline and not runtime.stopped:
         if duration_expired_fn():
             return BiteStopped() if runtime.stopped else BiteDurationReached(frame=frame)
@@ -602,6 +623,43 @@ def wait_for_bite(
             if duration_expired_fn():
                 return BiteDurationReached(frame=frame)
             return BiteEscaped(frame=frame)
+
+        knock_silent: float | None = None
+        if knock_gate is not None:
+            if knock_gate.available:
+                knock_gate_was_available = True
+                knock_silent = knock_gate.silent_seconds()
+            elif not knock_gate_warned:
+                knock_gate_warned = True
+                runtime.log(
+                    "碰钩声检测在等待中失效（音频采集中断或长时间没有音频信号），"
+                    "本竿回退为纯视觉等待。"
+                    if knock_gate_was_available
+                    else "碰钩声检测当前不可用（音频采集未运行、系统静音或没有音频信号），"
+                    "本竿按纯视觉流程等待。",
+                    detail=True,
+                )
+        if (
+            knock_gate is not None
+            and knock_silent is not None
+            and knock_silent >= knock_gate.silence_seconds
+        ):
+            # Audio gate: this cast landed outside the bite range; retract early.
+            silent = knock_silent
+            if debug_hud.is_active():
+                debug_hud.update_fishing(
+                    phase="knock_timeout",
+                    phase_label="无碰钩声",
+                    detail=f"已 {silent:.1f}s 未听到碰钩声，收竿重抛",
+                    clear_timer=True,
+                    fish_shadow={"state": "retreating", "retreat_reason": "无碰钩声"},
+                    force=True,
+                )
+            if runtime.stopped:
+                return BiteStopped()
+            if duration_expired_fn():
+                return BiteDurationReached(frame=frame)
+            return BiteNoKnock(frame=frame, silent_seconds=silent)
 
         if debug_hud.is_active():
             debug_hud.update_fishing(
@@ -812,6 +870,7 @@ def finish_cast_and_reel(
     network_guard: NetworkReconnectGuard | None = None,
     check_escape: Callable[[Frame, float, float], bool] = _never_escaped,
     reset_escape: Callable[[], None] = _noop,
+    knock_gate: KnockGateProtocol | None = None,
 ) -> CastReelOutcome:
     """Confirm cast, wait for bite, reel in with red-line guard, and settle catch dialogue/OCR."""
     with timed("cast"):
@@ -838,6 +897,7 @@ def finish_cast_and_reel(
             network_guard=network_guard,
             check_escape=check_escape,
             reset_escape=reset_escape,
+            knock_gate=knock_gate,
         )
     if isinstance(bite_res, BiteStopped):
         return CastStopped()
@@ -853,6 +913,18 @@ def finish_cast_and_reel(
         if not bite_res.cast_cancelled:
             _fv.retract_cast_and_wait(runtime, adapter, vision)
         return CastDurationReached()
+    if isinstance(bite_res, BiteNoKnock):
+        runtime.log(
+            f"第 {cast_idx} 竿入水后 {bite_res.silent_seconds:.1f}s 未听到碰钩声，判定未抛到鱼旁，收竿重抛。",
+            detail=True,
+        )
+        idle_frame: Frame | None = None
+        if _fv.retract_cast_and_wait(runtime, adapter, vision) and not runtime.stopped:
+            captured = runtime.capture()
+            if _fv.is_idle_hud(vision, captured):
+                idle_frame = captured
+        return CastMiss(frame=idle_frame, cause="no_knock")
+
     if isinstance(bite_res, (BiteEscaped, BiteTimeout)):
         escaped_retract = isinstance(bite_res, BiteEscaped)
         runtime.log(

@@ -157,6 +157,16 @@ The task stops when reaching the target catch count or custom stop limit, when t
 | **Log Caught Fish Names** | `On (Recommended)` | Recognizes caught species names and rarity and writes them to the dedicated Pond Fishing report. |
 | **Auto-save Radiant Catch Screenshots** | `Off` | Saves one PNG per detected Radiant catch (independent of species-name logging), with a customizable folder and bottom-right UID masking (on by default). |
 | **Auto-Claim Loomi Footprints** | `Off` | Periodically claims ready Loomi Footprints rewards during the run. |
+| **Hook-Knock Sound Detection (Re-cast When No Knock Before Timeout)** | `Off` | Windows only: listens for the fish's hook-knock sound. Prefers capturing only the game process audio (Windows 10 build 20348+ / Windows 11), and falls back to system loopback when that is unavailable; in system-loopback mode, music, video or voice chat on the default playback device may interfere. After mouse release it waits 0.9s for the bobber to land, then if no knock is heard for the configured wait time (6 seconds by default; 4–20 seconds via "Knock-Sound Wait Time" below the switch) the cast is treated as out of bite range and is retracted and re-cast immediately instead of waiting for the bite timeout; reeling is still driven by the visual bite-icon detector. Falls back to vision-only detection when the audio capture is unavailable. |
+| **Knock-Sound Wait Time** | `6 seconds` | Only used while Hook-Knock Sound Detection is on. Enter 4–20 seconds. After mouse release and the 0.9s landing window, the cast is retracted and re-cast if no knock is heard for this many seconds; a knock resets the timer. |
+
+### How Hook-Knock Sound Detection Works
+
+- Before biting, a fish bumps the hook 1–3 times, and every bump makes a short "knock" sound. The sound detector only decides whether this cast landed near a fish; it never drives reeling. Reeling is still controlled by the bite icon and the existing vision logic.
+- The timer starts at **mouse release** with a 0.9s landing window to skip the splash sound: if no knock is heard for the configured wait time (6 seconds by default, 4–20 seconds adjustable), the cast is retracted and re-cast immediately; a knock resets the timer and the normal bite wait continues.
+- This feature is available only for Pond Auto-Fishing and only on Windows; other platforms or runs with the option off are unaffected.
+- The capture prefers only the game process's own audio (Windows 10 build 20348+ / Windows 11), so music, video or voice chat from other programs is not recorded and cannot disturb knock detection. When process loopback is unavailable it falls back to system loopback (everything on the default playback device); music, video or voice chat playing there may then interfere, and the log says which source was used.
+- When audio capture is unavailable (not Windows, no output device, or capture fails), a log message explains the fallback to vision-only detection and normal fishing continues.
 
 ### Setting the Daylight Hours
 

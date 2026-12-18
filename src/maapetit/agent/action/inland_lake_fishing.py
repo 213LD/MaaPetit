@@ -56,6 +56,7 @@ from maapetit.agent.coastal_vision import (
 )
 from maapetit.agent.daily.exploration import DialogueDetector
 from maapetit.agent.daily.runtime import Runtime
+from maapetit.agent.fishing_audio import KNOCK_SILENCE_SECONDS, KnockGate, KnockMonitor
 from maapetit.agent.fishing_shared import (
     CastCaught,
     CastDurationReached,
@@ -137,7 +138,11 @@ from maapetit.agent.inland_fishing_vision import (
     shift_skip_zones,
 )
 from maapetit.agent.navigation.beacon_nav import SPRINT_GLOW_ROI, VK_LSHIFT, _is_sprinting
-from maapetit.agent.navigation.controller import ForegroundInput, relative_camera
+from maapetit.agent.navigation.controller import (
+    ForegroundInput,
+    is_win32_controller_info,
+    relative_camera,
+)
 from maapetit.agent.navigation.line_contour import (
     LineContour2DPlan,
     plan_white_line_contour_2d,
@@ -163,7 +168,7 @@ from maapetit.agent.network_recovery import (
     NetworkStopped,
 )
 from maapetit.agent.registration import agent_action
-from maapetit.agent.task_control import active_clock, task_time
+from maapetit.agent.task_control import TaskStopped, active_clock, task_time
 from maapetit.agent.time_budget import TimeBudget, start_budget, stop_budget, timed
 from maapetit.agent.tree_chopping_line import (
     GAME_DEFAULT_SUNRISE_H,
@@ -1690,6 +1695,7 @@ def _fish_confirmed_target(
     sampler: CoastalSampleCollector | None = None,
     cast_strategy_key: str = "",
     recast_used: bool = False,
+    knock_gate: KnockGate | None = None,
 ) -> _FishAttemptOutcome:
     """Run strict reticle aim -> cast -> bite wait -> reel -> settle for one confirmed inland fish."""
     exhausted_recoveries = 0
@@ -1779,6 +1785,8 @@ def _fish_confirmed_target(
         if aim_res.status == "stamina":
             loop_outcome = CastStamina(frame=aim_res.frame)
         else:
+            if knock_gate is not None:
+                knock_gate.arm(aim_res.released_at)
             check_escape, reset_escape = _make_inland_escape_checker(
                 detect_fish,
                 aim_res.drop_xy,
@@ -1811,6 +1819,7 @@ def _fish_confirmed_target(
                 network_guard=network_guard,
                 check_escape=check_escape,
                 reset_escape=reset_escape,
+                knock_gate=knock_gate,
             )
 
         if isinstance(loop_outcome, CastStopped) or (runtime.stopped and not isinstance(loop_outcome, CastCaught)):
@@ -1945,7 +1954,10 @@ def _fish_confirmed_target(
             )
             if refreshed is not None:
                 recast_used = True
-                runtime.log("鱼影游离落点，收竿后原地快速补抛一次。", detail=True)
+                if isinstance(loop_outcome, CastMiss) and loop_outcome.cause == "no_knock":
+                    runtime.log("未听到碰钩声，收竿后原地快速补抛一次。", detail=True)
+                else:
+                    runtime.log("鱼影游离落点，收竿后原地快速补抛一次。", detail=True)
                 cur_target, cur_frame = refreshed
                 continue
         skip_zones.append((cur_target.cx, cur_target.cy, task_time.monotonic() + SKIP_ZONE_TTL_S))
@@ -2506,6 +2518,7 @@ def _run_confirmed_school_session(
     footprints_state: HudFootprintsClaimState,
     sampler: CoastalSampleCollector | None = None,
     cast_strategy_key: str = "",
+    knock_gate: KnockGate | None = None,
 ) -> tuple[Literal["continue", "stop", "stopped", "network_disconnected", "rod_equip_failed"], float]:
     """Approach shoreline air-wall, chain catches in the same pond, then step back onto the white line."""
     retrying_range = counters.range_retry is not None
@@ -2577,6 +2590,7 @@ def _run_confirmed_school_session(
             sampler=sampler,
             cast_strategy_key=cast_strategy_key,
             recast_used=retrying_range,
+            knock_gate=knock_gate,
         )
         retrying_range = False
         if outcome.status == "retry_route":
@@ -2796,6 +2810,60 @@ def _emit_inland_telemetry(
     )
 
 
+def _setup_knock_gate(
+    runtime: Runtime, knock_silence_seconds: float
+) -> tuple[KnockGate | None, KnockMonitor | None]:
+    """Create and start the hook-knock audio gate for this task run.
+
+    Falls back to vision-only fishing (with a log line) when the shared audio
+    capture cannot be opened.  ``TaskStopped`` is re-raised so a stop request
+    during startup is never swallowed.
+    """
+    monitor: KnockMonitor | None = None
+    try:
+        process_id: int | None = None
+        try:
+            info = runtime.controller.info
+        except Exception:
+            info = None
+        if isinstance(info, dict) and is_win32_controller_info(info):
+            from maapetit.agent.game_audio import window_process_id
+
+            hwnd = info.get("hwnd")
+            if type(hwnd) is int:
+                process_id = window_process_id(hwnd)
+        monitor = KnockMonitor(process_id)
+        monitor.start(stopped=lambda: runtime.stopped)
+        if not monitor.running:
+            reason = monitor.failure_reason or "音频采集未能启动"
+            runtime.log(f"碰钩声检测不可用（{reason}），本局回退为纯视觉钓鱼。", detail=True)
+            monitor.stop()
+            return None, None
+        gate = KnockGate(monitor, silence_seconds=knock_silence_seconds)
+        source = monitor.source
+        where = "游戏进程音频" if source == "process" else "系统回环音频"
+        runtime.log(
+            f"碰钩声检测已启用（{where}，落水后连续 "
+            f"{knock_silence_seconds:.0f} 秒未听到碰钩声则收竿重抛）。",
+            detail=True,
+        )
+        if source == "system":
+            runtime.log(
+                "未能只采集游戏音频，已回退为系统回环；游戏外的音乐/语音可能干扰碰钩识别。",
+                detail=True,
+            )
+        return gate, monitor
+    except TaskStopped:
+        if monitor is not None:
+            monitor.stop()
+        raise
+    except (OSError, ValueError, RuntimeError) as exc:
+        runtime.log(f"碰钩声检测初始化失败，本局回退为纯视觉钓鱼：{exc}")
+        if monitor is not None:
+            monitor.stop()
+        return None, None
+
+
 def run_inland_lake_fishing(
     runtime: Runtime,
     adapter: ForegroundInput,
@@ -2947,6 +3015,13 @@ def run_inland_lake_fishing(
 
     bite_timeout = max(8.0, min(40.0, float(params.get("bite_timeout", 20.0))))
     reel_timeout = max(15.0, min(60.0, float(params.get("reel_timeout", 45.0))))
+    # Hook-knock silence window: users may tune it (4-20 s) for slow fish schools.
+    try:
+        knock_silence_seconds = max(
+            4.0, min(20.0, float(params.get("knock_silence_seconds", KNOCK_SILENCE_SECONDS)))
+        )
+    except (TypeError, ValueError):
+        knock_silence_seconds = KNOCK_SILENCE_SECONDS
     auto_eat = bool(params.get("auto_eat", True))
     record_harvest = bool(params.get("record_harvest", True))
     screenshot_dir: Path | None = None
@@ -3029,9 +3104,13 @@ def run_inland_lake_fishing(
     popup_state = _PatrolPopupState()
     retried_line_loss = False
     budget: TimeBudget | None = None
+    knock_gate: KnockGate | None = None
+    knock_monitor: KnockMonitor | None = None
 
     try:
         budget = start_budget()
+        if bool(params.get("knock_sound_gate", False)):
+            knock_gate, knock_monitor = _setup_knock_gate(runtime, knock_silence_seconds)
         if not ensure_fishing_rod_equipped(runtime, adapter, f_vision):
             if not runtime.stopped and _clear_startup_blocking_popup(
                 runtime, f_vision, allow_blurred_rod_hint=False
@@ -3277,6 +3356,7 @@ def run_inland_lake_fishing(
                             footprints_state=footprints_state,
                             sampler=sampler,
                             cast_strategy_key=cast_strategy.key,
+                            knock_gate=knock_gate,
                         )
                         if new_skip_until > skip_fish_until:
                             skip_fish_until = new_skip_until
@@ -3405,6 +3485,8 @@ def run_inland_lake_fishing(
             False, counters.catches, counters.casts, counters.eats, patrol.grid_steps, "navigation_error"
         )
     finally:
+        if knock_monitor is not None:
+            knock_monitor.stop()
         if budget is not None:
             stop_budget()
         patrol.close(adapter)

@@ -600,5 +600,11 @@
   "option.MacGacha.input.app.label": "MacGacha 应用路径",
   "option.MacGacha.input.game_id.label": "游戏 ID（留空自动识别）",
   "option.MacGacha.input.data_dir.label": "MacGacha 数据目录（可选）",
-  "option.ShopItemScan_PublishIdentity.input.author_name.placeholder": "最多 15 字"
+  "option.ShopItemScan_PublishIdentity.input.author_name.placeholder": "最多 15 字",
+  "option.InlandLakeFishing_KnockSound.label": "碰钩声音检测（超时未碰钩则重抛）",
+  "option.InlandLakeFishing_KnockSound.description": "仅 Windows：监听鱼碰钩的“嘟嘟”声。优先只采集游戏进程音频（Windows 10 build 20348 及以上 / Windows 11），不支持时自动回退到系统回环（此时默认播放设备上同时播放的音乐、视频或语音可能干扰识别）。松手抛竿后先等 0.9 秒让浮漂落水，之后连续 6 秒（可在此开关下方的「碰钩声等待时间」中改为 4–20 秒）没听到碰钩声就判定没抛到鱼旁，提前收竿重抛，不必等满咬钩超时；听到碰钩声会重新计时，仍由咬钩图标画面检测负责收线。音频采集不可用时自动回退为纯视觉检测。默认关闭。",
+  "option.InlandLakeFishing_KnockSoundWait.label": "碰钩声等待时间（秒）",
+  "option.InlandLakeFishing_KnockSoundWait.description": "仅在开启「碰钩声检测」时生效。松手抛竿并经过 0.9 秒落水保护后，连续这么多秒没听到碰钩声就判定没抛到鱼旁，收竿重抛；听到碰钩声会重新计时。可填 4–20 秒，默认 6 秒。",
+  "option.InlandLakeFishing_KnockSoundWait.input.seconds.label": "等待时间（秒）",
+  "option.InlandLakeFishing_KnockSoundWait.input.seconds.pattern_msg": "请输入 4–20 之间的整数。"
 }
