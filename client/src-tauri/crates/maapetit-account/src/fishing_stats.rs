@@ -672,6 +672,63 @@ pub fn build_fishing_stats_response(account_key: Option<String>) -> Result<Value
     build_fishing_stats_response_in_root(&root, account_key)
 }
 
+/// Read one explicitly selected ledger without enumerating other accounts or
+/// running cleanup/migration writes. Used by the Bot query path.
+fn build_fishing_stats_readonly_in_root(root: &Path, account_key: &str) -> Result<Value, String> {
+    let key = account_key.trim();
+    if key.is_empty() || !(key == "default" || valid_account_key(key)) {
+        return Err("无效的钓鱼统计账号标识。".into());
+    }
+    let multi_account_enabled = super::account_state::multi_account_stats_enabled_in(root);
+    let path = stats_file_path(root, key)?;
+    let doc = read_stats_file(&path, key)?;
+    let days_count = doc["days"].as_object().map(|d| d.len()).unwrap_or(0);
+    let label = key
+        .strip_prefix("CN:")
+        .map(|uid| format!("UID {uid}"))
+        .unwrap_or_else(|| "默认记录".to_string());
+    // A removed UID has no file and is no longer the active game account; omit
+    // it so the caller can report a changed scope. The active account may lag
+    // behind its first ledger write and still legitimately return empty stats.
+    let active_key = read_json(&root.join("config/accounts/index.json"))
+        .ok()
+        .flatten()
+        .and_then(|index| {
+            index["active_game_account"]
+                .as_str()
+                .map(str::to_string)
+        });
+    let visible = key == "default" || path.is_file() || active_key.as_deref() == Some(key);
+    let accounts = if visible {
+        vec![json!({
+            "key": key,
+            "uid": key.strip_prefix("CN:"),
+            "label": label,
+            "days_count": days_count,
+            "updated_at": doc["updated_at"],
+        })]
+    } else {
+        Vec::new()
+    };
+    Ok(json!({
+        "selected_key": key,
+        "multi_account_enabled": multi_account_enabled,
+        "accounts": accounts,
+        "stats": doc,
+    }))
+}
+
+pub fn build_fishing_stats_readonly(account_key: &str) -> Result<Value, String> {
+    let root = get_app_data_dir()?;
+    build_fishing_stats_readonly_in_root(&root, account_key)
+}
+
+pub async fn get_fishing_stats_readonly(account_key: String) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || build_fishing_stats_readonly(&account_key))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
 pub fn clear_fishing_stats_file(account_key: Option<String>) -> Result<Value, String> {
     let root = get_app_data_dir()?;
     let multi_account_enabled = super::account_state::multi_account_stats_enabled_in(&root);
@@ -991,6 +1048,67 @@ mod tests {
         assert_eq!(res2["stats"]["totals"]["total_new_catches"], 2);
         assert_eq!(count_backups(&cn_dir, "100000001.new-catches-backup-"), 1);
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn readonly_bot_query_does_not_clean_other_ledgers() {
+        let root = make_temp_root("readonly_bot");
+        let cn_dir = root.join("config/fishing_stats/CN");
+        std::fs::create_dir_all(&cn_dir).unwrap();
+        let default_path = root.join("config/fishing_stats/default.json");
+        let polluted_path = cn_dir.join("100000001.json");
+        std::fs::write(
+            &default_path,
+            r#"{"schema_version":1,"account_key":"default","days":{}}"#,
+        )
+        .unwrap();
+        let polluted = json!({
+            "schema_version": 1,
+            "account_key": "CN:100000001",
+            "updated_at": "2026-12-11T09:00:00+08:00",
+            "totals": {"total_catches": 20, "total_new_catches": 20},
+            "days": {
+                "2026-12-11": {
+                    "summary": {"catches": 20, "new_catches": 20},
+                    "sessions": [{
+                        "mode": "coastal",
+                        "started_at": "2026-12-11T01:00:00+08:00",
+                        "catches": 20,
+                        "new_catches": 20,
+                        "fish": {}
+                    }]
+                }
+            }
+        });
+        std::fs::write(&polluted_path, serde_json::to_vec_pretty(&polluted).unwrap()).unwrap();
+        let default_before = std::fs::read(&default_path).unwrap();
+        let polluted_before = std::fs::read(&polluted_path).unwrap();
+
+        let res = build_fishing_stats_readonly_in_root(&root, "default").unwrap();
+        assert_eq!(res["selected_key"], "default");
+        assert_eq!(res["accounts"].as_array().unwrap().len(), 1);
+        assert_eq!(res["stats"]["days"].as_object().unwrap().len(), 0);
+        assert_eq!(std::fs::read(&default_path).unwrap(), default_before);
+        assert_eq!(std::fs::read(&polluted_path).unwrap(), polluted_before);
+        assert_eq!(count_backups(&cn_dir, "100000001.new-catches-backup-"), 0);
+
+        let polluted_res =
+            build_fishing_stats_readonly_in_root(&root, "CN:100000001").unwrap();
+        assert_eq!(polluted_res["stats"]["totals"]["total_new_catches"], 20);
+        assert_eq!(std::fs::read(&polluted_path).unwrap(), polluted_before);
+        assert_eq!(count_backups(&cn_dir, "100000001.new-catches-backup-"), 0);
+
+        std::fs::create_dir_all(root.join("config/accounts")).unwrap();
+        std::fs::write(
+            root.join("config/accounts/index.json"),
+            r#"{"active_game_account":"CN:100000002"}"#,
+        )
+        .unwrap();
+        let active_missing = build_fishing_stats_readonly_in_root(&root, "CN:100000002").unwrap();
+        assert_eq!(active_missing["accounts"].as_array().unwrap().len(), 1);
+        let removed_uid = build_fishing_stats_readonly_in_root(&root, "CN:100000003").unwrap();
+        assert!(removed_uid["accounts"].as_array().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 

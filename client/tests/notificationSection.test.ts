@@ -300,3 +300,15 @@ it('renders the current history, including empty, pending and omitted states', (
   expect(html).toContain('notification.channelWeixin wxsample');
   expect(html).toContain('notification.historyOtherChannel fallback');
 });
+
+it('renders Bot query and remote start/stop switches off by default with control gated on queries', () => {
+  const html = renderToStaticMarkup(createElement(NotificationSection));
+  const querySwitch = html.match(/<button[^>]*aria-label="notification\.botCommands"[^>]*>/)?.[0];
+  const controlSwitch = html.match(/<button[^>]*aria-label="notification\.botControl"[^>]*>/)?.[0];
+  expect(querySwitch).toBeTruthy();
+  expect(querySwitch).toContain('aria-checked="false"');
+  expect(querySwitch).not.toContain('disabled=""');
+  expect(controlSwitch).toBeTruthy();
+  expect(controlSwitch).toContain('aria-checked="false"');
+  expect(controlSwitch).toContain('disabled=""');
+});

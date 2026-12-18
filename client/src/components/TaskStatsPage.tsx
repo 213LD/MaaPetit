@@ -59,7 +59,9 @@ import {
   buildFishingStatsApiPath,
   buildFishingStatsExportFilename,
   formatFishingAccountOption,
+  getSelectedFishingAccountKey,
   localizeFishingAccountLabel,
+  rememberSelectedFishingAccountKey,
   resolveClearAccountTarget,
   resolvePreferredAccountKey,
   resolveRemovableUidTarget,
@@ -140,6 +142,7 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
   const selectedAccountKeyRef = useRef<string | null>(null);
   const prevMultiAccountStatsRef = useRef(multiAccountStats);
   const requestSeqRef = useRef(0);
+
   const [loading, setLoading] = useState(true);
   const [clearing, setClearing] = useState(false);
   const [removingUid, setRemovingUid] = useState(false);
@@ -251,6 +254,8 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
       setPendingRemoveUidTarget(null);
       selectedAccountKeyRef.current = nextKey;
       setSelectedAccountKey(nextKey);
+      // 只记录用户显式选择，加载时自动解析的账号不作为 Bot 的持久回退。
+      rememberSelectedFishingAccountKey(nextKey);
       void loadStats(false, nextKey);
     },
     [loadStats],
@@ -269,6 +274,9 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
         });
         if (seq === requestSeqRef.current) {
           const merged = mergeStatsAccounts(res.fishing?.accounts, res.harvest?.accounts);
+          if (getSelectedFishingAccountKey() === target.key) {
+            rememberSelectedFishingAccountKey(null);
+          }
           const effectiveMulti = multiAccountStatsRef.current;
           const nextKey = resolvePreferredAccountKey(
             merged,
@@ -364,6 +372,7 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
     if (prevMultiAccountStatsRef.current === multiAccountStats) return;
     prevMultiAccountStatsRef.current = multiAccountStats;
     const targetKey = multiAccountStats ? null : 'default';
+    if (targetKey === null) rememberSelectedFishingAccountKey(null);
     selectedAccountKeyRef.current = targetKey;
     setSelectedAccountKey(targetKey);
     void loadStats(false, targetKey);

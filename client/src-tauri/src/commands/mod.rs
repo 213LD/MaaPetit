@@ -24,6 +24,7 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         core_bridge::get_redeem_codes_state,
         core_bridge::set_redeem_code_status,
         core_bridge::get_fishing_stats,
+        core_bridge::get_fishing_stats_readonly,
         core_bridge::clear_fishing_stats,
         core_bridge::reset_flick_calibration,
         core_bridge::get_harvest_stats,
@@ -47,6 +48,10 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         core_bridge::save_user_route,
         core_bridge::delete_user_route,
         // Maa 核心命令
+        core_bridge::qq_stats_reply,
+        core_bridge::qq_start_result,
+        core_bridge::qq_start_check,
+        core_bridge::qq_start_claim,
         core_bridge::maa_init,
         core_bridge::maa_set_resource_dir,
         core_bridge::maa_get_version,

@@ -79,6 +79,10 @@ impl Snapshot {
     pub fn notification_switch_revision(&self, key: &str) -> u64 {
         self.notification.switch(key)
     }
+
+    pub fn bot_authorization_revision(&self) -> u64 {
+        self.notification.bot_authorization()
+    }
 }
 
 /// 备份目录（位于 `{data_path}/cache/` 下）

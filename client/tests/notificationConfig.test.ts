@@ -43,6 +43,33 @@ describe('external notification config migration and normalization', () => {
     expect(serializeExternalNotificationSettings(migrated).configs[0]).toMatchObject({ url: 'old-key' });
   });
 
+  it('prefers botCommands over legacy qqCommands, separates botControl, and defaults both to disabled', () => {
+    const load = (delivery: Record<string, unknown>) => loadExternalNotificationSettings({
+      externalNotification: { delivery: { enable: true, ...delivery }, configs: [] },
+    } as unknown as AppSettings).delivery;
+    expect(load({}).botCommands).toBe(false);
+    expect(load({}).botControl).toBe(false);
+    expect(load({ qqCommands: true }).botCommands).toBe(true);
+    expect(load({ qqCommands: false }).botCommands).toBe(false);
+    expect(load({ botCommands: true, qqCommands: false }).botCommands).toBe(true);
+    expect(load({ botCommands: false, qqCommands: true }).botCommands).toBe(false);
+    expect(load({ botCommands: true }).botControl).toBe(false);
+    expect(load({ botCommands: true, botControl: true }).botControl).toBe(true);
+
+    const saved = serializeExternalNotificationSettings({
+      delivery: {
+        ...defaultExternalNotificationSettings.delivery,
+        botCommands: false,
+        botControl: true,
+        qqCommands: true,
+      },
+      configs: [],
+    }).delivery;
+    expect(saved.botCommands).toBe(false);
+    expect(saved.botControl).toBe(true);
+    expect('qqCommands' in saved).toBe(false);
+  });
+
   it('defaults to disabled with empty configs when no settings exist', () => {
     const s = loadExternalNotificationSettings({});
     expect(s.configs).toHaveLength(0);

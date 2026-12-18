@@ -355,6 +355,37 @@ export function NotificationSection() {
             />
           </div>
         </div>
+        <div className="mp-set-row">
+          <div className="mp-set-row-left">
+            <div className="mp-set-row-label">
+              <span>{t('notification.botCommands')}</span>
+              <HelpTip alwaysVisible content={t('notification.botCommandsHint')} />
+            </div>
+          </div>
+          <div className="mp-set-row-right">
+            <SwitchButton
+              ariaLabel={t('notification.botCommands')}
+              value={delivery.botCommands === true}
+              onChange={(v) => setExternalNotificationDelivery({ botCommands: v })}
+            />
+          </div>
+        </div>
+        <div className="mp-set-row">
+          <div className="mp-set-row-left">
+            <div className={clsx('mp-set-row-label', delivery.botCommands !== true && '!text-text-muted')}>
+              <span>{t('notification.botControl')}</span>
+              <HelpTip alwaysVisible content={t('notification.botControlHint')} />
+            </div>
+          </div>
+          <div className="mp-set-row-right">
+            <SwitchButton
+              ariaLabel={t('notification.botControl')}
+              value={delivery.botControl === true}
+              onChange={(v) => setExternalNotificationDelivery({ botControl: v })}
+              disabled={delivery.botCommands !== true}
+            />
+          </div>
+        </div>
       </div>
 
       {hasLocked && (

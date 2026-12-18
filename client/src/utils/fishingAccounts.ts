@@ -110,6 +110,52 @@ export interface RemovableUidTarget {
   label: string;
 }
 
+// 统计页当前展示的账号。它在页面切换后仍需保留，供 Bot 查询等页面外功能使用。
+const SELECTED_FISHING_ACCOUNT_STORAGE_KEY = 'maapetit.selectedFishingAccountKey';
+
+function selectedAccountStorage(): Storage | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeSelectedFishingAccount(key: string | null | undefined): string | null {
+  const normalized = key?.trim();
+  return normalized && normalized !== 'default' ? normalized : null;
+}
+
+function readSelectedFishingAccount(): string | null {
+  try {
+    const selected = normalizeSelectedFishingAccount(
+      selectedAccountStorage()?.getItem(SELECTED_FISHING_ACCOUNT_STORAGE_KEY),
+    );
+    if (!selected) selectedAccountStorage()?.removeItem(SELECTED_FISHING_ACCOUNT_STORAGE_KEY);
+    return selected;
+  } catch {
+    return null;
+  }
+}
+
+let selectedFishingAccountKey: string | null = readSelectedFishingAccount();
+
+export function rememberSelectedFishingAccountKey(key: string | null | undefined): void {
+  const normalized = normalizeSelectedFishingAccount(key);
+  selectedFishingAccountKey = normalized;
+  try {
+    const storage = selectedAccountStorage();
+    if (normalized) storage?.setItem(SELECTED_FISHING_ACCOUNT_STORAGE_KEY, normalized);
+    else storage?.removeItem(SELECTED_FISHING_ACCOUNT_STORAGE_KEY);
+  } catch {
+    // Storage may be unavailable in tests or restricted WebViews; the in-memory value still works.
+  }
+}
+
+export function getSelectedFishingAccountKey(): string | null {
+  return selectedFishingAccountKey;
+}
+
 /**
  * 解析当前已展示账号是否属于可移除的 UID 记录（`CN:<digits>`）。
  * 仅当界面选中键与任一已加载响应的 `selected_key` 一致时返回目标，

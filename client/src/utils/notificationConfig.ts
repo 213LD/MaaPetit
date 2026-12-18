@@ -136,6 +136,12 @@ function normalizeSettings(
       sendWhenError: raw.delivery?.sendWhenError ?? true,
       sendWhenStopped: raw.delivery?.sendWhenStopped === true,
       sendOnRadiantCatch: raw.delivery?.sendOnRadiantCatch !== false,
+      botCommands: typeof raw.delivery?.botCommands === 'boolean'
+        ? raw.delivery.botCommands
+        : typeof raw.delivery?.qqCommands === 'boolean'
+          ? raw.delivery.qqCommands
+          : false,
+      botControl: raw.delivery?.botControl === true,
       detailLevel: raw.delivery?.detailLevel === 'compact' ? 'compact' : 'detailed',
       includeFishingStats: raw.delivery?.includeFishingStats !== false,
     },

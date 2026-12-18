@@ -3,7 +3,10 @@ mod vault;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::{
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::oneshot;
@@ -151,6 +154,17 @@ static STATE: Mutex<Sessions> = Mutex::new(Sessions {
     pending: None,
 });
 
+/// Monotonic authorization/binding generation observed by pending Bot requests.
+static BINDING_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+fn bump_binding_epoch() {
+    BINDING_EPOCH.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn binding_epoch() -> u64 {
+    BINDING_EPOCH.load(Ordering::Relaxed)
+}
+
 // Never block the UI or an async worker on a credential service or its session lock.
 async fn transaction<T: Send + 'static>(
     operation: impl FnOnce(&mut Sessions) -> Result<T> + Send + 'static,
@@ -171,10 +185,14 @@ impl Sessions {
         Ok(())
     }
 
-    fn begin_poll(&mut self, id: &str) -> Result<(Session, oneshot::Receiver<()>)> {
+    fn expire_pending(&mut self) {
         if self.pending.as_ref().is_some_and(|p| p.session.expired()) {
             self.pending = None;
         }
+    }
+
+    fn begin_poll(&mut self, id: &str) -> Result<(Session, oneshot::Receiver<()>)> {
+        self.expire_pending();
         let pending = self
             .pending
             .as_mut()
@@ -209,6 +227,7 @@ impl Sessions {
 
     fn activate(&mut self, id: String, binding: &vault::Binding) -> Value {
         self.pending = None;
+        bump_binding_epoch();
         self.active = Some(ActiveBinding {
             automatic: binding.automatic,
             consent_revision: 0,
@@ -267,6 +286,7 @@ impl Session {
 impl Sessions {
     fn restore(&mut self) -> Result<Value> {
         *self = Self::default();
+        bump_binding_epoch();
         let saved = vault::with_local(vault::Vault::load)?;
         let Some(binding) = saved else {
             return Ok(Value::Null);
@@ -295,6 +315,7 @@ impl Sessions {
             Ok(result) => result,
             Err(_) => {
                 *self = Self::default();
+                bump_binding_epoch();
                 Err(CHANGED)
             }
         }
@@ -588,6 +609,7 @@ pub async fn set_automatic(id: String, enabled: bool) -> Result<()> {
 pub async fn unlink() -> Result<()> {
     transaction(|state| {
         *state = Sessions::default();
+        bump_binding_epoch();
         vault::unlink()
     })
     .await
@@ -653,7 +675,15 @@ fn classify(reply: Result<Value>) -> SendOutcome {
     };
     match check_response(&value) {
         Err(REVOKED) => return SendOutcome::Revoked,
-        Ok(()) if value["ret"] == 0 => return SendOutcome::Candidate,
+        // 实测 sendmessage 成功时只返回 {"message_id": ...}（没有 ret/errcode）
+        Ok(()) if value["ret"] == 0
+            || value["errcode"] == 0
+            || value["message_id"]
+                .as_str()
+                .is_some_and(|id| !id.trim().is_empty()) =>
+        {
+            return SendOutcome::Candidate
+        }
         _ => (),
     }
     // Never expose server-supplied error text or arbitrary JSON to the UI.
@@ -664,6 +694,16 @@ fn classify(reply: Result<Value>) -> SendOutcome {
             }
         }
     }
+    let integer = |key: &str| {
+        value
+            .get(key)
+            .and_then(|field| field.as_i64().or_else(|| field.as_str()?.parse().ok()))
+    };
+    log::warn!(
+        "weixin sendmessage unknown response: ret={:?} errcode={:?}",
+        integer("ret"),
+        integer("errcode")
+    );
     SendOutcome::Unknown("微信响应缺少有效的投递状态。".into())
 }
 
@@ -676,28 +716,318 @@ pub(super) async fn send(id: &str, req: reqwest::RequestBuilder) -> SendOutcome 
         Err(_) => SendOutcome::Unknown("微信请求未完成。".into()),
     };
     if outcome == SendOutcome::Revoked {
-        let id = id.to_owned();
-        let suspended = transaction(move |state| {
-            if let Some(active) = state
-                .active
-                .as_ref()
-                .filter(|active| active.id == id || active.automatic_handle() == id)
-            {
-                let identity = active.identity;
-                *state = Sessions::default();
-                vault::with_held(|store| {
-                    store.verified(&identity)?;
-                    store.suspend()
-                })?;
-            }
-            Ok(())
-        })
-        .await;
-        if suspended.is_err() {
-            log::warn!("微信会话已失效，无法保存暂停状态，请解除本地绑定");
-        }
+        suspend_active(id).await;
     }
     outcome
+}
+
+/// 服务端判定会话失效时，与自动通知发送路径一致地暂停本地绑定。
+async fn suspend_active(id: &str) {
+    let id = id.to_owned();
+    let suspended = transaction(move |state| {
+        if let Some(active) = state
+            .active
+            .as_ref()
+            .filter(|active| active.id == id || active.automatic_handle() == id)
+        {
+            let identity = active.identity;
+            *state = Sessions::default();
+            bump_binding_epoch();
+            vault::with_held(|store| {
+                store.verified(&identity)?;
+                store.suspend()
+            })?;
+        }
+        Ok(())
+    })
+    .await;
+    if suspended.is_err() {
+        log::warn!("微信会话已失效，无法保存暂停状态，请解除本地绑定");
+    }
+}
+
+/// 微信 ClawBot 指令通道：当前绑定凭据（正在绑定/验证时暂不轮询）。
+async fn active_bot() -> std::result::Result<Option<(String, String, String, String)>, String> {
+    transaction(|state| {
+        state.expire_pending();
+        if state.pending.is_some() {
+            return Ok(None);
+        }
+        let Some(active) = state.active.as_ref() else {
+            return Ok(None);
+        };
+        let identity = active.identity;
+        let id = active.id.clone();
+        let binding = match vault::with_held(|store| store.verified(&identity)) {
+            Ok(binding) => binding,
+            Err(_) => {
+                // 与 with_binding 一致：凭据已失效时清空活动绑定和挂起验证。
+                *state = Sessions::default();
+                bump_binding_epoch();
+                return Err(CHANGED);
+            }
+        };
+        Ok(Some((id, binding.token, binding.owner, binding.bot)))
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+pub struct CommandMessage {
+    /// Stable message-level identity for duplicate replay suppression. Empty
+    /// when the service omits one; never fall back to the session-level token.
+    pub id: String,
+    pub text: String,
+    pub context_token: String,
+}
+
+pub struct CommandUpdate {
+    pub messages: Vec<CommandMessage>,
+    pub cursor: String,
+    /// 接收这批消息时活动绑定的 ID；回复前用它确认绑定没有换过人。
+    pub binding_id: String,
+}
+
+fn expected_binding_matches(expected: Option<&str>, actual: &str) -> bool {
+    expected.is_none_or(|expected| expected == actual)
+}
+
+/// 长轮询微信 getupdates，返回绑定用户的私聊文本消息。没有绑定/正在重新绑定时返回 None。
+/// `expected_binding` is the binding that owns `cursor`; checking it in the same
+/// credential transaction prevents sending A's cursor with B's token after a
+/// rebind during backoff.
+pub async fn poll_commands(
+    cursor: &str,
+    expected_binding: Option<&str>,
+) -> std::result::Result<Option<CommandUpdate>, String> {
+    let Some((binding_id, token, owner, bot)) = active_bot().await? else {
+        return Ok(None);
+    };
+    if !expected_binding_matches(expected_binding, &binding_id) {
+        return Err(CHANGED.into());
+    }
+    let reply = response(
+        request("getupdates", false)
+            .map_err(|e| e.to_string())?
+            .bearer_auth(&token)
+            .json(&json!({"base_info": metadata(), "get_updates_buf": cursor})),
+    )
+    .await;
+    let batch = match reply {
+        Ok(value) => value,
+        Err(LONG_POLL_TIMEOUT) => {
+            return Ok(Some(CommandUpdate {
+                messages: Vec::new(),
+                cursor: cursor.to_string(),
+                binding_id,
+            }))
+        }
+        Err(REVOKED) => {
+            suspend_active(&binding_id).await;
+            return Err(REVOKED.into());
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    let messages = command_messages(&batch, &owner, &bot);
+    let next_cursor = next_cursor(cursor, &batch);
+    Ok(Some(CommandUpdate { messages, cursor: next_cursor, binding_id }))
+}
+
+/// 空游标可能是服务端未推进，不能覆盖本地已有游标，否则会重放历史消息。
+fn next_cursor(current: &str, batch: &Value) -> String {
+    batch["get_updates_buf"]
+        .as_str()
+        .filter(|cursor| !cursor.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| current.to_string())
+}
+
+fn message_id(message: &Value) -> String {
+    for key in ["message_id", "msg_id", "client_id"] {
+        let Some(value) = message.get(key) else {
+            continue;
+        };
+        if let Some(id) = value.as_str() {
+            if !id.trim().is_empty() {
+                return id.to_string();
+            }
+        } else if let Some(id) = value.as_i64() {
+            return id.to_string();
+        } else if let Some(id) = value.as_u64() {
+            return id.to_string();
+        }
+    }
+    String::new()
+}
+
+fn command_messages(batch: &Value, owner: &str, bot: &str) -> Vec<CommandMessage> {
+    let mut messages = Vec::new();
+    if let Some(items) = batch["msgs"].as_array() {
+        for message in items {
+            if message.get("group_id").is_some_and(|g| g != "") {
+                continue;
+            }
+            if message["message_type"] != 1 {
+                continue;
+            }
+            if message["from_user_id"].as_str() != Some(owner)
+                || message["to_user_id"].as_str() != Some(bot)
+            {
+                continue;
+            }
+            let Some(context_token) = message["context_token"]
+                .as_str()
+                .filter(|token| !token.is_empty())
+            else {
+                continue;
+            };
+            let mut parts = Vec::new();
+            if let Some(list) = message["item_list"].as_array() {
+                for item in list {
+                    if item["type"] == 1 {
+                        if let Some(text) = item["text_item"]["text"].as_str() {
+                            parts.push(text);
+                        }
+                    }
+                }
+            }
+            if parts.is_empty() {
+                continue;
+            }
+            let id = message_id(message);
+            messages.push(CommandMessage {
+                id,
+                text: parts.join("\n"),
+                context_token: context_token.to_string(),
+            });
+        }
+    }
+    messages
+}
+
+/// 当前活动绑定的 opaque ID（仅用于变更检测，不暴露给 UI）。
+pub fn active_binding_id() -> Option<String> {
+    STATE
+        .lock()
+        .ok()
+        .and_then(|state| state.active.as_ref().map(|active| active.id.clone()))
+}
+
+/// 当前活动绑定是否仍是这个 ID（异步指令/统计回复前用于拒绝换绑后的旧请求）。
+pub fn binding_valid(binding_id: &str) -> bool {
+    STATE.lock().ok().is_some_and(|mut state| {
+        state.expire_pending();
+        state.pending.is_none()
+            && state
+                .active
+                .as_ref()
+                .is_some_and(|active| active.id == binding_id)
+    })
+}
+
+/// 回复一条微信私聊消息（使用该消息的 context_token，且仅当绑定的仍是接收时那个）。
+pub async fn reply_command(
+    binding_id: &str,
+    context_token: &str,
+    text: &str,
+) -> std::result::Result<(), String> {
+    let allowed = || true;
+    reply_command_checked(binding_id, context_token, text, &allowed).await
+}
+
+/// Chunked reply with a per-chunk authorization/binding check. The check is
+/// evaluated before each segment so a disabled switch, rebind or config
+/// revision change stops the unsent remainder.
+pub async fn reply_command_checked(
+    binding_id: &str,
+    context_token: &str,
+    text: &str,
+    allowed: &(dyn Fn() -> bool + Send + Sync),
+) -> std::result::Result<(), String> {
+    if context_token.is_empty() {
+        return Err("微信消息缺少会话上下文".into());
+    }
+    let Some((id, token, owner, _bot)) = active_bot().await? else {
+        return Err("微信未绑定".into());
+    };
+    if id != binding_id {
+        return Err("微信绑定已变更".into());
+    }
+    let chunks = reply_chunks(text);
+    let total = chunks.len();
+    for (index, chunk) in chunks.iter().enumerate() {
+        if !binding_valid(binding_id) {
+            return Err(if total > 1 {
+                format!("微信绑定已变更（已接受 {index}/{total} 段）")
+            } else {
+                "微信绑定已变更".into()
+            });
+        }
+        if !allowed() {
+            return Err(if total > 1 {
+                format!("Bot 指令授权已变更（已接受 {index}/{total} 段）")
+            } else {
+                "Bot 指令授权已变更".into()
+            });
+        }
+        let req = request("sendmessage", false)
+            .map_err(|e| e.to_string())?
+            .bearer_auth(&token)
+            .json(&json!({
+                "base_info": metadata(),
+                "msg": {
+                    "from_user_id": "", "to_user_id": owner,
+                    "client_id": random().map_err(|e| e.to_string())?,
+                    "message_type": 2, "message_state": 2,
+                    "context_token": context_token,
+                    "item_list": [{"type": 1, "text_item": {"text": chunk}}]
+                }
+            }));
+        match send(&id, req).await {
+            SendOutcome::Candidate => {}
+            SendOutcome::Revoked => return Err("微信会话已失效".into()),
+            SendOutcome::Rejected(code) => {
+                return Err(if total > 1 {
+                    format!("微信拒绝（{code}），已接受 {index}/{total} 段")
+                } else {
+                    format!("微信拒绝（{code}）")
+                });
+            }
+            SendOutcome::Unknown(message) => {
+                return Err(if total > 1 {
+                    format!("{message}（已接受 {index}/{total} 段）")
+                } else {
+                    message
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+const WEIXIN_REPLY_LIMIT: usize = 1800;
+
+/// 长回复按行边界分段，避免静默截断；每段使用同一 context_token 顺序发送。
+fn reply_chunks(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= WEIXIN_REPLY_LIMIT {
+        return vec![text.to_string()];
+    }
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    while start < chars.len() {
+        let mut end = (start + WEIXIN_REPLY_LIMIT).min(chars.len());
+        if end < chars.len() {
+            if let Some(pos) = chars[start..end].iter().rposition(|&c| c == '\n') {
+                if pos > WEIXIN_REPLY_LIMIT / 2 {
+                    end = start + pos + 1;
+                }
+            }
+        }
+        chunks.push(chars[start..end].iter().collect());
+        start = end;
+    }
+    chunks
 }
 
 #[cfg(test)]
@@ -1002,7 +1332,28 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_poll_releases_wait_and_rejects_late_results() {
+    fn cursor_binding_must_match_the_current_credential_binding() {
+        assert!(expected_binding_matches(None, "a"));
+        assert!(expected_binding_matches(Some("a"), "a"));
+        assert!(!expected_binding_matches(Some("a"), "b"));
+    }
+
+    #[test]
+    fn expired_pending_does_not_block_command_polling() {
+    let mut state = Sessions {
+        pending: Some(Pending::new(Session {
+            id: "old".into(),
+            until: Some(Instant::now() - Duration::from_secs(1)),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    state.expire_pending();
+    assert!(state.pending.is_none());
+}
+
+#[test]
+fn cancelling_poll_releases_wait_and_rejects_late_results() {
         let mut state = Sessions::default();
         let start = |id: &str| {
             Pending::new(Session {
@@ -1028,5 +1379,77 @@ mod tests {
         assert!(state.commit_poll(old).is_err());
         state.commit_poll(new).unwrap();
         assert!(state.begin_poll("new").is_ok());
+    }
+
+    #[test]
+    fn command_polling_keeps_cursor_and_filters_messages() {
+        assert_eq!(next_cursor("old", &json!({"get_updates_buf": "new"})), "new");
+        assert_eq!(next_cursor("old", &json!({"get_updates_buf": ""})), "old");
+        assert_eq!(next_cursor("old", &json!({})), "old");
+
+        let batch = json!({
+            "msgs": [
+                {"message_type": 1, "from_user_id": "owner", "to_user_id": "bot",
+                 "context_token": "ctx", "item_list": [{"type": 1, "text_item": {"text": "/menu"}}]},
+                {"message_type": 1, "group_id": "g", "from_user_id": "owner", "to_user_id": "bot",
+                 "context_token": "group", "item_list": [{"type": 1, "text_item": {"text": "group"}}]},
+                {"message_type": 1, "from_user_id": "other", "to_user_id": "bot",
+                 "context_token": "other", "item_list": [{"type": 1, "text_item": {"text": "other"}}]},
+                {"message_type": 1, "from_user_id": "owner", "to_user_id": "bot",
+                 "context_token": "", "item_list": [{"type": 1, "text_item": {"text": "no ctx"}}]},
+                {"message_type": 2, "from_user_id": "owner", "to_user_id": "bot",
+                 "context_token": "image", "item_list": []}
+            ]
+        });
+        let messages = command_messages(&batch, "owner", "bot");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].text, "/menu");
+        assert_eq!(messages[0].context_token, "ctx");
+        assert_eq!(messages[0].id, "");
+
+        let with_id = json!({
+            "msgs": [{"message_id": "m-1", "message_type": 1, "from_user_id": "owner",
+                "to_user_id": "bot", "context_token": "ctx",
+                "item_list": [{"type": 1, "text_item": {"text": "/menu"}}]}]
+        });
+        assert_eq!(command_messages(&with_id, "owner", "bot")[0].id, "m-1");
+
+        let fallback_fields = json!({
+            "msgs": [
+                {"message_id": "", "msg_id": "m-2", "message_type": 1, "from_user_id": "owner",
+                 "to_user_id": "bot", "context_token": "ctx",
+                 "item_list": [{"type": 1, "text_item": {"text": "/menu"}}]},
+                {"message_id": 12345, "message_type": 1, "from_user_id": "owner",
+                 "to_user_id": "bot", "context_token": "ctx",
+                 "item_list": [{"type": 1, "text_item": {"text": "/menu"}}]}
+            ]
+        });
+        let parsed = command_messages(&fallback_fields, "owner", "bot");
+        assert_eq!(parsed[0].id, "m-2");
+        assert_eq!(parsed[1].id, "12345");
+    }
+
+    #[test]
+    fn reply_text_is_split_without_silent_truncation() {
+        let text = "a".repeat(WEIXIN_REPLY_LIMIT + 5);
+        let chunks = reply_chunks(&text);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks.concat(), text);
+        assert_eq!(reply_chunks("short"), vec!["short".to_string()]);
+
+        let lines = (0..300).map(|i| format!("line-{i:03}")).collect::<Vec<_>>().join("\n");
+        let chunks = reply_chunks(&lines);
+        assert!(chunks.len() > 1);
+        assert_eq!(chunks.concat(), lines);
+        assert!(chunks.iter().all(|chunk| chunk.chars().count() <= WEIXIN_REPLY_LIMIT));
+    }
+
+    #[test]
+    fn successful_send_with_only_message_id_is_accepted() {
+        assert_eq!(classify(Ok(json!({"message_id": "m"}))), SendOutcome::Candidate);
+        assert!(matches!(
+            classify(Ok(json!({"message_id": ""}))),
+            SendOutcome::Unknown(_)
+        ));
     }
 }

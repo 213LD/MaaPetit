@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
+import { invoke } from '@tauri-apps/api/core';
 import {
   CheckSquare,
   Square,
@@ -72,10 +73,12 @@ import {
 
 
 import { stopInstanceTasks } from '@/services/taskStopService';
+import { runRemoteStartFlow } from '@/services/remoteStartFlow';
 import {
   taskStartService,
   type TaskStartOptions,
   type TaskStartOutcome,
+  type TaskStartRequestOutcome,
   type AutoConnectPhase,
 } from '@/services/taskStartService';
 import { reserveDailyWindow } from '@/services/explorationService';
@@ -1562,6 +1565,57 @@ export function Toolbar({
     taskStartService.setHandler((instance, options) => startTasksForInstance(instance, options));
     return () => taskStartService.setHandler(null);
   }, [startTasksForInstance]);
+
+  // 远程启动与手动「开始」按钮共用 preflight 和权限检查，但不弹出对话框。
+  useEffect(() => {
+    taskStartService.setRequestHandler(async (targetInstance, options): Promise<TaskStartRequestOutcome> => {
+      if (startingRef.current) return { status: 'failed', reason: 'busy' };
+      startingRef.current = true;
+      try {
+        return await runRemoteStartFlow({
+          requestId: options?.requestId,
+          preflight: async () => {
+            try {
+              return await preflightIssues(targetInstance);
+            } catch (err) {
+              log.error('命令启动前置检查异常:', err);
+              throw err;
+            }
+          },
+          permissionRequired: async () => {
+            const controllerName =
+              targetInstance.controllerName || projectInterface?.controller[0]?.name;
+            const controller = projectInterface?.controller.find((c) => c.name === controllerName);
+            return (
+              Boolean(controller?.permission_required) &&
+              !(await maaService.isElevated().catch(() => false))
+            );
+          },
+          claim: async (requestId) =>
+            await invoke<boolean>('qq_start_claim', { requestId }).catch(() => false),
+          start: async () => {
+            setIsStarting(true);
+            setAutoConnectError(null);
+            try {
+              return await startTasksForInstance(targetInstance, {
+                onPhaseChange: setAutoConnectPhase,
+              });
+            } catch (err) {
+              log.error('命令启动任务异常:', err);
+              setAutoConnectError(err instanceof Error ? err.message : String(err));
+              setAutoConnectPhase('idle');
+              return 'failed';
+            } finally {
+              setIsStarting(false);
+            }
+          },
+        });
+      } finally {
+        startingRef.current = false;
+      }
+    });
+    return () => taskStartService.setRequestHandler(null);
+  }, [projectInterface, startTasksForInstance]);
 
   const addLogRef = useRef(addLog);
   addLogRef.current = addLog;

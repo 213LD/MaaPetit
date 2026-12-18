@@ -254,5 +254,6 @@ pub mod preflight;
 pub mod prepare;
 pub mod report;
 mod runner;
+pub mod bot;
 pub mod schedule;
 pub use runner::{begin_manual, begin_manual_until, shutdown, start_interactive, unattended};
