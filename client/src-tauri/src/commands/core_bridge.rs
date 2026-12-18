@@ -156,6 +156,15 @@ pub fn reset_flick_calibration(
 }
 
 #[tauri::command]
+pub fn reset_cast_aim_calibration(
+    state: State<'_, Arc<MaaState>>,
+    mode: String,
+    confirmed: bool,
+) -> Result<usize, String> {
+    maapetit_maa::reset_cast_aim_calibration(&state, &mode, confirmed)
+}
+
+#[tauri::command]
 pub async fn clear_fishing_stats(
     events: State<'_, Arc<EventBus>>,
     account_key: Option<String>,

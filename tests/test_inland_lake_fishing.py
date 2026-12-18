@@ -4,6 +4,7 @@ from collections.abc import Callable
 import contextlib
 import json
 import math
+import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from unittest.mock import patch
 
 import numpy as np
 
+from maapetit.agent.action import cast_aim_mapping
 from maapetit.agent.action import inland_lake_fishing as ilf
 from maapetit.agent.action.inland_lake_fishing import (
     InlandLakeFishingAction,
@@ -914,6 +916,141 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
                     stats_tracker=tracker,
                 )
 
+    def test_independent_strategy_missing_cache_falls_back_without_stopping(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -4, -1)}
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        world.frame_viewport = SimpleNamespace(content_size=(1280, 720))
+        with (
+            tempfile.TemporaryDirectory() as cache_dir,
+            patch.dict(os.environ, {"MAAPETIT_DATA_DIR": cache_dir}),
+            patch(
+                "maapetit.agent.cast_aim_entry.aim_and_cast_reticle_v2"
+            ) as independent_aim,
+            patch(
+                "maapetit.agent.action.cast_aim_mapping.run_cast_aim_calibration",
+                return_value=SimpleNamespace(succeeded=False, result=None),
+            ),
+            patch(
+                "maapetit.agent.action.cast_aim_mapping._apply_builtin_cast_aim",
+                wraps=cast_aim_mapping._apply_builtin_cast_aim,
+            ) as fallback_apply_aim,
+        ):
+            res = self._run_world(
+                world,
+                params={
+                    "route_end_mode": "stop",
+                    "max_grid_steps": 10,
+                    "no_catch_stop_minutes": 0,
+                    "cast_strategy": "independent_reticle",
+                },
+                fish_detector_fn=lambda _frame: [],
+                aim_side_effect=lambda *_a, **_kw: self.fail(
+                    "there is no fish to aim at in this route test"
+                ),
+            )
+            # A failed measurement still seeds the built-in fallback for this
+            # run, but that memory default must not masquerade as a measured cache.
+            fallback_apply_aim.assert_called_once()
+            cache_root = os.path.join(cache_dir, "config", "cast_aim_v2")
+            self.assertFalse(os.path.exists(cache_root))
+        self.assertTrue(res.succeeded)
+        independent_aim.assert_not_called()
+
+    def test_independent_strategy_with_cache_dispatches_v2(self) -> None:
+        cells = {(0, y): "path" for y in range(0, -5, -1)}
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        world.frame_viewport = SimpleNamespace(content_size=(1280, 720))
+        calls: list[dict[str, object]] = []
+        caught = [False]
+
+        def detect_fish(_frame) -> list[FishShadow]:
+            if caught[0]:
+                return []
+            if -2.5 <= world.wy <= -0.8:
+                return [
+                    FishShadow(
+                        cx=360.0, cy=360.0, area_px=950, peak_contrast=72.0,
+                        box=(330, 340, 60, 40), dist_to_player=286.0,
+                        is_gold=False, source="ai_fish",
+                    )
+                ]
+            return []
+
+        def fake_v2(*_args, **kwargs) -> AimResult:
+            calls.append(kwargs)
+            return AimResult("hit_cast", world.capture(), drop_xy=(360, 360))
+
+        def fake_reel(*_args, **_kwargs):
+            caught[0] = True
+            return CastCaught(name="鲤鱼", rarity="blue")
+
+        with (
+            tempfile.TemporaryDirectory() as cache_dir,
+            patch.dict(os.environ, {"MAAPETIT_DATA_DIR": cache_dir}),
+            patch(
+                "maapetit.agent.cast_aim_entry.aim_and_cast_reticle_v2",
+                side_effect=fake_v2,
+            ) as independent_aim,
+            patch.object(ilf._PondAimWindow, "timeout", return_value=3.25) as timeout_window,
+            patch.object(ilf._PondAimWindow, "observe") as observe_window,
+        ):
+            root = Path(cache_dir) / "config" / "cast_aim_v2"
+            root.mkdir(parents=True)
+            (root / "pond-1280x720.json").write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "observer": "cast_reticle_v1",
+                        "mode": "pond",
+                        "content_size": [1280, 720],
+                        "x": 4.0,
+                        "y": 4.0,
+                        "observed": [True, True],
+                        "needs_local": False,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            result = self._run_world(
+                world,
+                params={
+                    "route_end_mode": "stop",
+                    "max_grid_steps": 40,
+                    "no_catch_stop_minutes": 0,
+                    "approach_shore": False,
+                    "cast_strategy": "independent_reticle",
+                },
+                fish_detector_fn=detect_fish,
+                aim_side_effect=lambda *_a, **_kw: self.fail(
+                    "legacy aim must not run for the independent strategy"
+                ),
+                reel_side_effect=fake_reel,
+            )
+        self.assertTrue(result.succeeded)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["calibration_mode"], "pond")
+        self.assertTrue(calls[0]["direct_first_move"])
+        self.assertEqual(calls[0]["timeout_s"], 3.25)
+        timeout_window.assert_called_once()
+        observe_window.assert_called_once()
+        independent_aim.assert_called_once()
+        self.assertEqual(observe_window.call_args.args[1].status, "hit_cast")
+        self.assertGreaterEqual(observe_window.call_args.args[2], 0.0)
+
     def test_follows_l_shaped_white_line_fishes_both_legs_and_stops_at_end(self) -> None:
         cells = {
             **{(0, y): "path" for y in range(0, -6, -1)},
@@ -1403,7 +1540,10 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
                                            (200 ** 2 + (y - 420) ** 2) ** 0.5)]
 
                     def aim(*_args, initial_target, **_kw):
-                        self.assertEqual(_kw["direct_first_move"], strategy == "flick_cast")
+                        self.assertEqual(
+                            _kw["direct_first_move"],
+                            strategy in ("flick_cast", "independent_reticle"),
+                        )
                         aimed.append(initial_target)
                         if len(aimed) == 1 or second_result == "cancelled":
                             return AimResult("cancelled", world.capture(), cancel_reason="out_of_range")
@@ -3982,15 +4122,12 @@ class InlandPatrolOscillationRegressionTests(unittest.TestCase):
 
                 patrol_s = ilf._ContinuousLinePatrol(plan_fn=_startup_plan, camera_move_fn=_startup_cam)
                 rt_s = _PopupReplayRuntime(lambda: frame, lambda **_kw: [])
-                try:
-                    with patch.object(ilf, "ensure_walk_mode", return_value=None):
-                        ok, reason, _, _ = patrol_s.startup(
-                            rt_s,  # type: ignore[arg-type]
-                            adapter,  # type: ignore[arg-type]
-                            align_camera=True,
-                        )
-                finally:
-                    patrol_s.close(adapter)  # type: ignore[arg-type]
+                with patch.object(ilf, "ensure_walk_mode", return_value=None):
+                    ok, reason, _, _ = patrol_s.startup(
+                        rt_s,  # type: ignore[arg-type]
+                        adapter,  # type: ignore[arg-type]
+                        align_camera=True,
+                    )
                 self.assertTrue(ok, f"startup failed at ppd={ppd}: reason={reason}")
                 self.assertLessEqual(len(start_cam), 8, f"startup oscillated at ppd={ppd}: cam={start_cam}")
 

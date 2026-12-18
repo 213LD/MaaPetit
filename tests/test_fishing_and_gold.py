@@ -453,7 +453,10 @@ class TestCoastalCastStrategyOption(unittest.TestCase):
         self.assertEqual(DEFAULT_COASTAL_CAST_STRATEGY, "center_recheck")
         self.assertIn("flick_cast", COASTAL_CAST_STRATEGY_SPECS)
         self.assertIn("center_recheck", COASTAL_CAST_STRATEGY_SPECS)
-        self.assertEqual(list(COASTAL_CAST_STRATEGY_SPECS), ["center_recheck", "flick_cast"])
+        self.assertEqual(
+            list(COASTAL_CAST_STRATEGY_SPECS),
+            ["center_recheck", "flick_cast", "independent_reticle"],
+        )
 
         self.assertEqual(normalize_coastal_cast_strategy(None), "center_recheck")
         self.assertEqual(normalize_coastal_cast_strategy(""), "center_recheck")
@@ -472,9 +475,14 @@ class TestCoastalCastStrategyOption(unittest.TestCase):
         self.assertTrue(recheck.verify_fish_before_release)
         self.assertTrue(recheck.predictive_lead)
 
-        # Previously saved Classic / removed experimental selections fall back to the stable default.
+        independent = resolve_coastal_cast_strategy("independent_reticle")
+        self.assertEqual(independent.aim_engine, "independent")
+        self.assertTrue(independent.direct_first_move)
+        self.assertTrue(independent.verify_fish_before_release)
+        self.assertFalse(independent.predictive_lead)
+
+        # Previously saved Classic selections fall back to the stable default.
         self.assertEqual(resolve_coastal_cast_strategy("classic"), recheck)
-        self.assertEqual(resolve_coastal_cast_strategy("independent_reticle"), recheck)
         fallback = resolve_coastal_cast_strategy("future_removed_strategy")
         self.assertEqual(fallback, recheck)
 
@@ -514,6 +522,47 @@ class TestCoastalCastStrategyOption(unittest.TestCase):
 
         default_param = pipeline_cfg["MaaPetit_CoastalFishing"]["custom_action_param"]
         self.assertEqual(default_param["cast_strategy"], DEFAULT_COASTAL_CAST_STRATEGY)
+
+    def test_fishing_select_cases_override_only_their_own_parameter(self) -> None:
+        import json
+        import re
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1]
+        cfg = json.loads((root / "tasks" / "Fishing.json").read_text(encoding="utf-8"))
+        alias = {"CoastalFishing_SprintMode": "always_sprint"}
+        cast_strategy_owners = {"CoastalFishing_CastStrategy", "InlandLakeFishing_CastStrategy"}
+        checked = 0
+        for option_name, option in cfg["option"].items():
+            if option.get("type") != "select" or "Test_" in option_name:
+                continue
+            suffix = option_name.split("Fishing_", 1)[-1]
+            expected = alias.get(option_name) or re.sub(r"(?<!^)(?=[A-Z])", "_", suffix).lower()
+            for case in option["cases"]:
+                for node, override in case.get("pipeline_override", {}).items():
+                    params = override.get("custom_action_param") if isinstance(override, dict) else None
+                    if not isinstance(params, dict):
+                        continue
+                    self.assertEqual(
+                        set(params), {expected},
+                        f"{option_name}/{case['name']} overrides {node} with unrelated params: {params}",
+                    )
+                    checked += 1
+        self.assertGreaterEqual(checked, 20)
+
+        # A select for target quality or footprint scheduling must never take
+        # over the cast strategy when it is selected.
+        for option_name, option in cfg["option"].items():
+            if option_name in cast_strategy_owners:
+                continue
+            for case in option.get("cases", []):
+                for node, override in case.get("pipeline_override", {}).items():
+                    params = override.get("custom_action_param") if isinstance(override, dict) else None
+                    if isinstance(params, dict):
+                        self.assertNotIn(
+                            "cast_strategy", params,
+                            f"{option_name}/{case['name']} unexpectedly overrides {node} cast_strategy",
+                        )
 
 
 class TestGoldFishTargetFiltering(unittest.TestCase):

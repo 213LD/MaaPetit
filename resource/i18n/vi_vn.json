@@ -285,9 +285,10 @@
   "option.CoastalFishing_TargetQuality.description": "Điều khiển việc lọc bóng cá khi tuần tra bờ biển: câu mọi loại cá, ưu tiên bóng cá hiếm viền vàng, hoặc bỏ qua bóng thường để chỉ câu cá viền vàng.",
   "option.CoastalFishing_TargetQuality.case.gold_only": "Chỉ bóng cá viền vàng",
   "option.CoastalFishing_CastStrategy.label": "Chiến lược quăng cần",
-  "option.CoastalFishing_CastStrategy.description": "Kiểm tra lại tâm (mặc định) tiếp cận bóng cá theo từng bước nhỏ ổn định. Quăng vẩy di chuyển nhanh về phía bóng cá ở xa đã xác nhận rồi chờ tâm ngắm ổn định mới hiệu chỉnh (khi dùng lần đầu cần một chút thời gian để hiệu chuẩn hệ số di chuyển). Cả hai chiến lược đều xác minh điểm rơi và tinh chỉnh nếu cần trước khi thả cần.",
+  "option.CoastalFishing_CastStrategy.description": "Kiểm tra lại tâm (mặc định) tiếp cận bóng cá theo các bước nhỏ hơn. Quăng vẩy di chuyển nhanh về phía con cá ở xa đã xác nhận và chờ tâm ngắm ổn định rồi mới chỉnh. Ngắm hiệu chuẩn độc lập được dùng trong tác vụ câu cá; lần đầu chưa có tệp hiệu chuẩn sẽ tự đo vùng phao có thể tới rồi đo quan hệ chuột với phao. Không di chuyển chuột trong lúc hiệu chuẩn. Nếu thất bại hoặc chuột bị di chuyển, dữ liệu mặc định tích hợp được dùng và việc câu cá tiếp tục; tâm ngắm đi theo vùng có thể tới và vòng qua vùng không thể tới. Tất cả đều xác minh điểm rơi và điều chỉnh nếu cần trước khi thả. (Khi dùng lần đầu, cần một chút thời gian để hiệu chỉnh hệ số di chuyển.)",
   "option.CoastalFishing_CastStrategy.case.flick_cast": "Quăng vẩy (Cần thời gian hiệu chỉnh lần đầu)",
   "option.CoastalFishing_CastStrategy.case.center_recheck": "Kiểm tra lại tâm",
+  "option.CoastalFishing_CastStrategy.case.independent_reticle": "Ngắm hiệu chuẩn độc lập",
   "option.CoastalFishing_PierBypassMode.label": "Chế độ đi vòng cầu tàu",
   "option.CoastalFishing_PierBypassMode.description": "Chọn cách tuần tra bờ biển đi vòng qua cầu tàu gỗ: mặc định là Bám đường viền 2D (gộp hình bóng cầu tàu đã nới rộng vào đường viền bờ để rẽ mượt), hoặc quay về Đi vòng vào đất liền 3-DOF cổ điển trong các trường hợp đặc biệt.",
   "option.CoastalFishing_PierBypassMode.case.contour_2d": "Bám đường viền 2D (Khuyến nghị)",
@@ -594,5 +595,13 @@
   "option.MacGacha.input.app.label": "Đường dẫn ứng dụng MacGacha",
   "option.MacGacha.input.game_id.label": "Game ID (Tự nhận diện nếu để trống)",
   "option.MacGacha.input.data_dir.label": "Thư mục dữ liệu MacGacha (Tùy chọn)",
-  "option.ShopItemScan_PublishIdentity.input.author_name.placeholder": "Tối đa 15 ký tự"
+  "option.ShopItemScan_PublishIdentity.input.author_name.placeholder": "Tối đa 15 ký tự",
+  "option.CoastalFishing_CastAimAutoCalibrate.label": "Tự động hiệu chuẩn lần đầu khi câu",
+  "option.CoastalFishing_CastAimAutoCalibrate.description": "Khi chọn Ngắm hiệu chuẩn độc lập mà chưa có tệp hiệu chuẩn, tác vụ câu cá sẽ đo vùng phao có thể tới rồi đo quan hệ giữa di chuyển phao và chuột mô phỏng. Không di chuyển chuột trong lúc hiệu chuẩn. Nếu hiệu chuẩn thất bại hoặc chuột bị di chuyển, dữ liệu mặc định tích hợp sẽ được dùng và việc câu cá tiếp tục.",
+  "option.InlandLakeFishing_CastAimAutoCalibrate.label": "Tự động hiệu chuẩn lần đầu khi câu",
+  "option.InlandLakeFishing_CastAimAutoCalibrate.description": "Khi chọn Ngắm hiệu chuẩn độc lập mà chưa có tệp hiệu chuẩn, tác vụ câu cá sẽ đo vùng phao có thể tới rồi đo quan hệ giữa di chuyển phao và chuột mô phỏng. Không di chuyển chuột trong lúc hiệu chuẩn. Nếu hiệu chuẩn thất bại hoặc chuột bị di chuyển, dữ liệu mặc định tích hợp sẽ được dùng và việc câu cá tiếp tục.",
+  "option.CoastalFishing_CastAimAdaptivePredict.label": "Độ sớm cho bóng cá di động",
+  "option.CoastalFishing_CastAimAdaptivePredict.description": "Khi chọn Ngắm hiệu chuẩn độc lập, tùy chọn thêm độ sớm giới hạn trên màn hình theo phạm vi tốc độ biểu kiến đã học. Độ sớm giảm khi trần tốc độ được chấp nhận được siết lại; bằng 0 với bóng cá vượt phạm vi, khi đó vẫn khóa vòng đặc và chờ bóng cá chậm lại để kiểm tra lại. Tắt chỉ bỏ độ sớm; việc kiểm tra phạm vi tốc độ luôn có hiệu lực. Tốc độ pixel không phải tốc độ bơi hay độ sâu thực tế.",
+  "option.InlandLakeFishing_CastAimAdaptivePredict.label": "Độ sớm cho bóng cá di động",
+  "option.InlandLakeFishing_CastAimAdaptivePredict.description": "Khi chọn Ngắm hiệu chuẩn độc lập, tùy chọn thêm độ sớm giới hạn trên màn hình theo phạm vi tốc độ biểu kiến đã học. Độ sớm giảm khi trần tốc độ được chấp nhận được siết lại; bằng 0 với bóng cá vượt phạm vi, khi đó vẫn khóa vòng đặc và chờ bóng cá chậm lại để kiểm tra lại. Tắt chỉ bỏ độ sớm; việc kiểm tra phạm vi tốc độ luôn có hiệu lực. Tốc độ pixel không phải tốc độ bơi hay độ sâu thực tế."
 }

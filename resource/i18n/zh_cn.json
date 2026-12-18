@@ -285,9 +285,10 @@
   "option.CoastalFishing_TargetQuality.description": "控制海岸巡逻时的鱼影筛选策略：可照常全钓、优先瞄准金边高品质鱼影，或跳过普通鱼影仅钓金边高品质鱼。",
   "option.CoastalFishing_TargetQuality.case.gold_only": "仅钓金边高品质鱼影",
   "option.CoastalFishing_CastStrategy.label": "抛竿策略",
-  "option.CoastalFishing_CastStrategy.description": "默认使用「落点复核微调」：分段接近鱼影，稳定可靠。「甩狙」会在确认鱼影后远距离首段快速接近，等待落点稳定后再纠偏（初次使用需要一定时间校准倍率）。两种策略都会在松手前复核落点，必要时微调。",
+  "option.CoastalFishing_CastStrategy.description": "默认使用「落点复核微调」：分段接近鱼影，稳定可靠。「甩狙」会在确认鱼影后远距离首段快速接近，等待落点稳定后再纠偏。「独立标定瞄准」在钓鱼任务内使用；选择后首次没有标定时，会自动先测量浮漂可达范围，再测量浮漂移动与鼠标输入的倍率，期间请勿移动鼠标。标定失败或检测到鼠标被移动时，会自动使用内置默认标定并继续钓鱼，不会中断本局；准星移动会按可达区域规划路线，绕过中间的不可达区域。三种策略都会在松手前复核落点，必要时微调。（甩狙初次使用需要一定时间校准倍率。）",
   "option.CoastalFishing_CastStrategy.case.flick_cast": "甩狙（初次使用需要一定时间校准倍率）",
   "option.CoastalFishing_CastStrategy.case.center_recheck": "落点复核微调",
+  "option.CoastalFishing_CastStrategy.case.independent_reticle": "独立标定瞄准",
   "option.CoastalFishing_PierBypassMode.label": "绕码头方案",
   "option.CoastalFishing_PierBypassMode.description": "选择巡逻遇到海边木码头时的绕行方式：默认使用 2D 绿线贴边绕行（将整体外扩后的木码头直接并入海岸等高线平滑转视角绕过），极端情况下也可切回经典 3-DOF 内陆绕行方案。",
   "option.CoastalFishing_PierBypassMode.case.contour_2d": "2D 绿线贴边绕行（推荐）",
@@ -606,5 +607,13 @@
   "option.InlandLakeFishing_KnockSoundWait.label": "碰钩声等待时间（秒）",
   "option.InlandLakeFishing_KnockSoundWait.description": "仅在开启「碰钩声检测」时生效。松手抛竿并经过 0.9 秒落水保护后，连续这么多秒没听到碰钩声就判定没抛到鱼旁，收竿重抛；听到碰钩声会重新计时。可填 4–20 秒，默认 6 秒。",
   "option.InlandLakeFishing_KnockSoundWait.input.seconds.label": "等待时间（秒）",
-  "option.InlandLakeFishing_KnockSoundWait.input.seconds.pattern_msg": "请输入 4–20 之间的整数。"
+  "option.InlandLakeFishing_KnockSoundWait.input.seconds.pattern_msg": "请输入 4–20 之间的整数。",
+  "option.CoastalFishing_CastAimAutoCalibrate.label": "首次使用自动标定抛竿",
+  "option.CoastalFishing_CastAimAutoCalibrate.description": "选择独立标定瞄准且没有标定文件时，钓鱼任务会先测量浮漂可达范围，再测量浮漂移动与鼠标模拟移动距离的关系。标定期间请勿移动鼠标；标定失败或检测到移动鼠标时，会自动使用内置默认标定并继续钓鱼，不会中断本局。",
+  "option.InlandLakeFishing_CastAimAutoCalibrate.label": "首次使用自动标定抛竿",
+  "option.InlandLakeFishing_CastAimAutoCalibrate.description": "选择独立标定瞄准且没有标定文件时，钓鱼任务会先测量浮漂可达范围，再测量浮漂移动与鼠标模拟移动距离的关系。标定期间请勿移动鼠标；标定失败或检测到移动鼠标时，会自动使用内置默认标定并继续钓鱼，不会中断本局。",
+  "option.CoastalFishing_CastAimAdaptivePredict.label": "移动鱼影提前量",
+  "option.CoastalFishing_CastAimAdaptivePredict.description": "选择独立标定瞄准时，按已测鱼影表观速度范围决定是否添加有限的屏幕提前量。提前量随可放行速度上限收紧而缩短；速度超出范围时不提前，但仍会保持实线锁定并等鱼影减速后再复核。关闭仅取消提前量，速度范围检查仍生效；屏幕像素速度不代表实际游速或水深。",
+  "option.InlandLakeFishing_CastAimAdaptivePredict.label": "移动鱼影提前量",
+  "option.InlandLakeFishing_CastAimAdaptivePredict.description": "选择独立标定瞄准时，按已测鱼影表观速度范围决定是否添加有限的屏幕提前量。提前量随可放行速度上限收紧而缩短；速度超出范围时不提前，但仍会保持实线锁定并等鱼影减速后再复核。关闭仅取消提前量，速度范围检查仍生效；屏幕像素速度不代表实际游速或水深。"
 }

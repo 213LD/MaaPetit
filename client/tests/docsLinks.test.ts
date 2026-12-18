@@ -36,8 +36,6 @@ describe('docsLinks URL builder and contextual mapping', () => {
       'fishing_coastal',
       'fishing_inland_lake',
       'fishing_bazaar_bridge',
-      'cast_aim_calibration_pond',
-      'clear_cast_aim_cache',
     ]) {
       expect(getTaskDocsPath(fishingTask), fishingTask).toBe('manual/features/fishing/');
     }

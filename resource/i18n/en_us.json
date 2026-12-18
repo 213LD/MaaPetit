@@ -285,9 +285,10 @@
   "option.CoastalFishing_TargetQuality.description": "Controls fish shadow filtering during coastal patrol: catch all fish, prioritize golden-rim rare shadows, or skip normal shadows to catch golden-rim fish only.",
   "option.CoastalFishing_TargetQuality.case.gold_only": "Golden-rim fish shadows only",
   "option.CoastalFishing_CastStrategy.label": "Cast Strategy",
-  "option.CoastalFishing_CastStrategy.description": "Center Recheck (default) approaches the fish shadow in steady smaller steps for higher reliability. Flick Cast moves quickly toward a confirmed distant fish and waits for the reticle to settle before correcting. Both verify the landing point and adjust it if needed before release. (Flick Cast needs some time to calibrate the movement multiplier on first use.)",
+  "option.CoastalFishing_CastStrategy.description": "Center Recheck (default) approaches the fish shadow in steady smaller steps for higher reliability. Flick Cast moves quickly toward a confirmed distant fish and waits for the reticle to settle before correcting. Independent Calibrated Aim is used inside the fishing task; on first use without a calibration file it automatically measures the reticle's reachable range and then the mouse-to-reticle gain. Do not move the mouse during calibration. If calibration fails or the mouse is moved, the built-in default calibration is used and fishing continues; reticle movement follows the reachable area and routes around unreachable regions. All verify the landing point and adjust it if needed before release. (Flick Cast needs some time to calibrate the movement multiplier on first use.)",
   "option.CoastalFishing_CastStrategy.case.flick_cast": "Flick Cast (Allow time for initial calibration)",
   "option.CoastalFishing_CastStrategy.case.center_recheck": "Center Recheck",
+  "option.CoastalFishing_CastStrategy.case.independent_reticle": "Independent Calibrated Aim",
   "option.CoastalFishing_PierBypassMode.label": "Pier Bypass Mode",
   "option.CoastalFishing_PierBypassMode.description": "Selects how coastal patrol navigates around wooden piers: defaults to 2D Contour Hug (merges the padded pier silhouette into the shoreline contour for smooth turning), or falls back to Classic 3-DOF Inland Bypass in edge cases.",
   "option.CoastalFishing_PierBypassMode.case.contour_2d": "2D Contour Hug (Recommended)",
@@ -606,5 +607,13 @@
   "option.InlandLakeFishing_KnockSoundWait.label": "Knock-Sound Wait Time (Seconds)",
   "option.InlandLakeFishing_KnockSoundWait.description": "Only used while Hook-Knock Sound Detection is on. After mouse release and the 0.9s landing window, the cast is retracted and re-cast if no knock is heard for this many seconds; a knock resets the timer. Enter 4-20 seconds; default is 6.",
   "option.InlandLakeFishing_KnockSoundWait.input.seconds.label": "Wait time (seconds)",
-  "option.InlandLakeFishing_KnockSoundWait.input.seconds.pattern_msg": "Enter a whole number from 4 to 20."
+  "option.InlandLakeFishing_KnockSoundWait.input.seconds.pattern_msg": "Enter a whole number from 4 to 20.",
+  "option.CoastalFishing_CastAimAutoCalibrate.label": "Auto-calibrate casting on first use",
+  "option.CoastalFishing_CastAimAutoCalibrate.description": "When Independent Calibrated Aim is selected and no calibration file exists, the fishing task first measures the float's reachable range, then the relation between float movement and simulated mouse movement. Do not move the mouse during calibration. If calibration fails or the mouse is moved, the built-in default calibration is used and fishing continues.",
+  "option.InlandLakeFishing_CastAimAutoCalibrate.label": "Auto-calibrate casting on first use",
+  "option.InlandLakeFishing_CastAimAutoCalibrate.description": "When Independent Calibrated Aim is selected and no calibration file exists, the fishing task first measures the float's reachable range, then the relation between float movement and simulated mouse movement. Do not move the mouse during calibration. If calibration fails or the mouse is moved, the built-in default calibration is used and fishing continues.",
+  "option.CoastalFishing_CastAimAdaptivePredict.label": "Lead for moving fish",
+  "option.CoastalFishing_CastAimAdaptivePredict.description": "With Independent Calibrated Aim, optionally adds a bounded screen-space lead based on the learned apparent-speed range. The lead shrinks as the accepted speed ceiling is tightened; it is zero for out-of-range shadows, which stay solid-locked until they slow down for another recheck. Turning this off removes only the lead; speed-range gating always applies. Screen speed is not real swimming speed or depth.",
+  "option.InlandLakeFishing_CastAimAdaptivePredict.label": "Lead for moving fish",
+  "option.InlandLakeFishing_CastAimAdaptivePredict.description": "With Independent Calibrated Aim, optionally adds a bounded screen-space lead based on the learned apparent-speed range. The lead shrinks as the accepted speed ceiling is tightened; it is zero for out-of-range shadows, which stay solid-locked until they slow down for another recheck. Turning this off removes only the lead; speed-range gating always applies. Screen speed is not real swimming speed or depth."
 }

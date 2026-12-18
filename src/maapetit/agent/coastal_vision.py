@@ -22,12 +22,22 @@ import math
 from pathlib import Path
 import time as wall_time
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Protocol, cast
 
 import cv2
 import numpy as np
 
 from maapetit.agent.img_types import Frame, MaskBool
+from maapetit.agent.cast_aim_calibration import (
+    CAST_AIM_GAIN_MAX,
+    AimGainCache,
+    AimGainCacheKey,
+)
+from maapetit.agent.cast_aim_prediction import (
+    MovingSpeedRange,
+    MovingSpeedStore,
+    SpeedBand,
+)
 from maapetit.agent.flick_calibration import (
     FlickCalibration, FlickModel, FlickObservation, FlickTrial, MotionContext, plan_z,
 )
@@ -47,6 +57,9 @@ if TYPE_CHECKING:
 
 COAST_RED_LINE_ROI = (80, 100, 1120, 480)
 PLAYER_SCREEN_CENTER = (640.0, 420.0)
+# A single cast may refine a stable gain by at most 3% per axis.  This applies
+# symmetrically: both suspicious increases and decreases are rejected.
+CAST_AIM_GUARDED_GAIN_TOLERANCE = 0.03
 
 _BOBBER_SCALES = (0.80, 0.88, 0.96, 1.0, 1.08, 1.16)
 _BOBBER_MATCH_THRESHOLD = 0.56
@@ -154,6 +167,7 @@ class CoastalCastStrategySpec:
     verify_fish_before_release: bool
     predictive_lead: bool
     direct_first_move: bool = False
+    aim_engine: str = "legacy"
 
 
 DEFAULT_COASTAL_CAST_STRATEGY = "center_recheck"
@@ -170,6 +184,17 @@ COASTAL_CAST_STRATEGY_SPECS: dict[str, CoastalCastStrategySpec] = {
         verify_fish_before_release=True,
         predictive_lead=True,
         direct_first_move=True,
+    ),
+    "independent_reticle": CoastalCastStrategySpec(
+        key="independent_reticle",
+        label_zh="独立标定瞄准（预览）",
+        verify_fish_before_release=True,
+        predictive_lead=False,
+        # Use a capped direct first move (80% in the independent entry) so far
+        # targets are reached in far fewer feedback steps without the old
+        # full-distance flick that could cross the fish and time out.
+        direct_first_move=True,
+        aim_engine="independent",
     ),
 }
 
@@ -380,6 +405,47 @@ class _OceanEmaState:
     last_ocean_mode: str = "init"
 
 
+@dataclass
+class _IndependentGainTrial:
+    """Independent cast-aim provisional gains (kept separate from FlickModel)."""
+
+    previous_candidates: dict[int, list[float]]
+    values: list[float | None] = field(default_factory=lambda: [None, None])
+    corrections: int = 0
+    rejected: str = ""
+
+    def motion(self, *, direct: bool, probing: bool, retry: bool) -> None:
+        if not direct:
+            self.corrections += 1
+        if retry:
+            self.rejected = "限幅重试"
+        elif probing:
+            self.rejected = "微扫探测"
+        elif self.corrections > 3 and not self.rejected:
+            self.rejected = "多次纠偏"
+
+
+class _IndependentGainHistory:
+    """Bounded per-axis history used only by the independent cast entry."""
+
+    def __init__(self, seed: tuple[float | None, float | None] = (None, None)) -> None:
+        self.samples: list[list[float]] = [[] if value is None else [value] for value in seed]
+
+    def accept(self, axis: int, value: float, current: float) -> float:
+        window = self.samples[axis]
+        window.append(value)
+        del window[:-5]
+        if len(window) == 1:
+            return value
+        ordered = sorted(window)
+        middle = len(ordered) // 2
+        med = ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2.0
+        weight = 0.25 if len(window) >= 4 else 0.5
+        delta = (med - current) * weight
+        limit = current * 0.08
+        return round(current + max(-limit, min(limit, delta)), 4)
+
+
 class CoastalAdaptiveTracker:
     """Session-scoped online adaptation complementing static coastal optical rules.
 
@@ -422,44 +488,358 @@ class CoastalAdaptiveTracker:
         self._calib_baseline: _CalibBaseline | None = None
         self._reticle_gain: _ReticleGain | None = None
         self._reticle_samples: tuple[int, int] = (0, 0)
-        self._flick_cache: FlickCalibration | None = None
-        self._flick_trial: FlickTrial | None = None
+        self._flick_cache: AimGainCache | FlickCalibration | None = None
+        self._flick_trial: FlickTrial | _IndependentGainTrial | None = None
+        self._aim_log_label = "甩狙"
+        self._independent_gain_history = _IndependentGainHistory()
+        # Independent cast-aim only: online samples are held in memory until a
+        # second equally clean cast agrees.  A single noisy cast never rewrites
+        # the persistent calibration.
+        self._guarded_learning = False
+        self._guarded_pending: tuple[tuple[float | None, float | None], tuple[bool, bool]] | None = None
+        # Retain at most two recent correction candidates per axis across casts.
+        self._correction_gain: dict[int, list[float]] = {}
         self._flick_model = FlickModel()
         self._flick_mode: str | None = None
         self._flick_overshoots = 0
+        # Per-action screen-speed range and optional range-derived lead.
+        self.moving_speed_range = MovingSpeedRange()
+        self._speed_store: MovingSpeedStore | None = None
+        self._last_release_attempt: tuple[float, float, SpeedBand] | None = None
 
     def begin_flick(self, runtime: RuntimeProtocol, mode: Literal["coastal", "pond"]) -> None:
         """Load once per capture geometry, after the first real screenshot."""
         viewport = getattr(runtime, "frame_viewport", None)
         key = (mode, *viewport.content_size) if viewport is not None else None
-        if mode != self._flick_mode or key != (self._flick_cache.key if self._flick_cache else None):
+        self._aim_log_label = "甩狙"
+        self._guarded_learning = False
+        self._guarded_pending = None
+        current_flick = isinstance(self._flick_cache, FlickCalibration)
+        current_key = self._flick_cache.key if current_flick and self._flick_cache is not None else None
+        if (
+            mode != self._flick_mode
+            or key != current_key
+            or (key is not None and not current_flick)
+        ):
             self._flick_mode = mode
             self._flick_cache = FlickCalibration(key) if key is not None else None
             saved = self._flick_cache.load() if self._flick_cache else None
             self._flick_model = saved or FlickModel()
             self._flick_overshoots = 0
+            self._correction_gain.clear()
+            self._independent_gain_history = _IndependentGainHistory((None, None))
         self._flick_trial = self._flick_model.snapshot()
 
-    def finish_flick(self, runtime: RuntimeProtocol, result: AimResult) -> None:
+    def finish_flick(
+        self,
+        runtime: RuntimeProtocol,
+        result: AimResult,
+        *,
+        max_gain: float = 10.0,
+    ) -> None:
         trial, self._flick_trial = self._flick_trial, None
         if trial is None or runtime.stopped:
             return
         cache = self._flick_cache
         viewport = getattr(runtime, "frame_viewport", None)
-        if cache is not None and (viewport is None or viewport.content_size != cache.key[1:]):
+    def finish_flick(
+        self,
+        runtime: RuntimeProtocol,
+        result: AimResult,
+        *,
+        max_gain: float = 10.0,
+    ) -> None:
+        trial, self._flick_trial = self._flick_trial, None
+        if trial is None:
+            return
+        if runtime.stopped:
+            if self._guarded_learning:
+                self._guarded_pending = None
+            return
+        cache = self._flick_cache
+        viewport = getattr(runtime, "frame_viewport", None)
+        if isinstance(trial, _IndependentGainTrial):
+            gain_cache = cast(AimGainCache | None, cache)
+            reason = trial.rejected
+            if gain_cache is not None and (
+                viewport is None or viewport.content_size != gain_cache.key[1:3]
+            ):
+                reason = "分辨率改变"
+            if result.status != "hit_cast" or reason:
+                self._correction_gain = trial.previous_candidates
+                if self._guarded_learning:
+                    self._guarded_pending = None
+                if not runtime.stopped:
+                    runtime.log(
+                        f"{self._aim_log_label}跳过学习（{result.cancel_reason or reason or result.status}），"
+                        f"保留稳定倍率 {self.reticle_gain or (3.2, 3.2)}。", detail=True,
+                    )
+                return
+            x, y = trial.values
+            if x is None and y is None:
+                return
+            before = self.reticle_gain or (3.2, 3.2)
+            observed = (x is not None, y is not None)
+            if self._guarded_learning:
+                self._finish_guarded_learning(
+                    runtime, trial, gain_cache, before, (x, y), observed
+                )
+                return
+            stable = (
+                self._independent_gain_history.accept(0, x, before[0]) if x is not None else before[0],
+                self._independent_gain_history.accept(1, y, before[1]) if y is not None else before[1],
+            )
+            self.record_reticle_gain(*stable, observed=observed, max_gain=max_gain)
+            runtime.log(f"{self._aim_log_label}稳定倍率：{before} → {stable}，本竿纠偏 {trial.corrections} 次。", detail=True)
+            if gain_cache is not None and not gain_cache.save(stable, observed):
+                runtime.log(
+                    f"{self._aim_log_label}倍率缓存写入失败，本次任务继续使用内存校准。",
+                    detail=True,
+                )
+            return
+        if not isinstance(trial, FlickTrial):
+            return
+        flick_cache = cast(FlickCalibration | None, cache)
+        if flick_cache is not None and (
+            viewport is None or viewport.content_size != flick_cache.key[1:]
+        ):
             runtime.log("甩狙跳过学习：分辨率改变。", detail=True)
             return
         success = result.status == "hit_cast"
         reports = self._flick_model.commit(trial, success)
         if reports:
             runtime.log(f"甩狙结算 {result.status}：{' '.join(reports)}", detail=True)
-            if success and cache is not None and not cache.save(self._flick_model):
+            if success and flick_cache is not None and not flick_cache.save(self._flick_model):
                 runtime.log("甩狙倍率缓存写入失败，本次任务继续使用内存校准。", detail=True)
+
+    def _finish_guarded_learning(
+        self,
+        runtime: RuntimeProtocol,
+        trial: _IndependentGainTrial,
+        cache: AimGainCache | None,
+        before: tuple[float, float],
+        samples: tuple[float | None, float | None],
+        observed: tuple[bool, bool],
+    ) -> None:
+        """Stage clean online updates and commit only an agreeing second cast.
+
+        ``trial.values`` can contain provisional gains learned from a clipped
+        move, a camera settle frame, or several corrections.  The legacy path
+        accepts those on every successful cast.  The independent path keeps
+        that in-cast feedback for aiming, but only lets clean, agreeing
+        evidence reach disk.  Pending evidence is memory-only, so closing the
+        task or losing the process cannot leave a poisoned cache behind.
+        """
+        label = self._aim_log_label
+        pending = self._guarded_pending
+        if trial.corrections > 1:
+            self._guarded_pending = None
+            runtime.log(
+                f"{label}自学习未写入：本竿纠偏 {trial.corrections} 次，"
+                f"仅保留稳定倍率 {before}。",
+                detail=True,
+            )
+            return
+
+        proposals: list[float | None] = [None, None]
+        for axis in (0, 1):
+            sample = samples[axis]
+            if not observed[axis] or sample is None:
+                continue
+            # Reject a large one-cast outlier instead of slowly damping it into
+            # the trusted baseline.  Real sensitivity changes of this size
+            # should be an explicit reset/recalibration, not silent online drift.
+            tolerance = before[axis] * CAST_AIM_GUARDED_GAIN_TOLERANCE + 1e-9
+            if abs(sample - before[axis]) > tolerance:
+                self._guarded_pending = None
+                runtime.log(
+                    f"{label}自学习未写入：本次样本偏离稳定倍率超过 ±3%，"
+                    f"保留 {before}。",
+                    detail=True,
+                )
+                return
+            delta = max(
+                -before[axis] * 0.08,
+                min(before[axis] * 0.08, (sample - before[axis]) * 0.35),
+            )
+            if abs(delta) < 0.001:
+                proposals[axis] = None
+                continue
+            proposals[axis] = round(before[axis] + delta, 4)
+        if proposals[0] is None and proposals[1] is None:
+            self._guarded_pending = None
+            return
+
+        current_observed = (proposals[0] is not None, proposals[1] is not None)
+        if pending is not None:
+            prior, prior_observed = pending
+            agrees = prior_observed == current_observed
+            if agrees:
+                for axis in (0, 1):
+                    if not current_observed[axis]:
+                        continue
+                    prior_axis = prior[axis]
+                    current_axis = proposals[axis]
+                    if prior_axis is None or current_axis is None:
+                        agrees = False
+                        break
+                    tolerance = max(
+                        before[axis] * 0.01,
+                        abs(prior_axis - before[axis]) * 0.5,
+                    )
+                    if abs(current_axis - prior_axis) > tolerance:
+                        agrees = False
+                        break
+            if agrees:
+                stable = (
+                    round((prior[0] + proposals[0]) / 2.0, 4)
+                    if proposals[0] is not None and prior[0] is not None
+                    else before[0],
+                    round((prior[1] + proposals[1]) / 2.0, 4)
+                    if proposals[1] is not None and prior[1] is not None
+                    else before[1],
+                )
+                self._guarded_pending = None
+                self._independent_gain_history = _IndependentGainHistory(stable)
+                self.record_reticle_gain(
+                    *stable, observed=current_observed, max_gain=CAST_AIM_GAIN_MAX
+                )
+                runtime.log(
+                    f"{label}自学习确认（连续两竿一致）：{before} → {stable}。",
+                    detail=True,
+                )
+                if cache is not None and not cache.save(stable, current_observed):
+                    runtime.log(
+                        f"{label}倍率缓存写入失败，本次任务继续使用内存校准。",
+                        detail=True,
+                    )
+                return
+
+        self._guarded_pending = ((proposals[0], proposals[1]), current_observed)
+        runtime.log(
+            f"{label}自学习待确认（1/2）：{before} → "
+            f"{tuple(value if value is not None else before[i] for i, value in enumerate(proposals))}；"
+            "下一竿仍稳定才写入缓存。",
+            detail=True,
+        )
+
+    def start_aim_session(
+        self,
+        cache: AimGainCache | None = None,
+        *,
+        guarded_learning: bool = False,
+    ) -> None:
+        """Start a per-cast session with an optional independent cache adapter.
+
+        This is the public extension point for the independent cast entry.  It
+        keeps the trial/history/correction state on the tracker instead of
+        letting callers assemble private fields.
+        """
+        if isinstance(self._flick_trial, _IndependentGainTrial):
+            self._correction_gain = self._flick_trial.previous_candidates
+        self._aim_log_label = "独立标定"
+        self._guarded_learning = bool(guarded_learning)
+        old_key = self._flick_cache.key if self._flick_cache is not None else None
+        self._flick_cache = cache
+        if cache is None or cache.key != old_key:
+            self._independent_gain_history = _IndependentGainHistory(self.reticle_gain or (None, None))
+            self._guarded_pending = None
+        self._flick_trial = _IndependentGainTrial({k: v.copy() for k, v in self._correction_gain.items()})
+
+    def abort_aim_session(self) -> None:
+        """Discard an unfinished cast trial without publishing its gains."""
+        self._flick_trial = None
+        if self._guarded_learning:
+            self._guarded_pending = None
+
+    @property
+    def has_active_trial(self) -> bool:
+        return self._flick_trial is not None
+
+    @property
+    def aim_cache_key(self) -> AimGainCacheKey | None:
+        return self._flick_cache.key if self._flick_cache is not None else None
+
+    def reset_reticle_gain(self) -> None:
+        """Drop gains learned for a previous calibration geometry/mode."""
+        self._reticle_gain = None
+        self._reticle_samples = (0, 0)
+        self._independent_gain_history = _IndependentGainHistory((None, None))
+        self._guarded_pending = None
+        self._correction_gain.clear()
+        self._flick_overshoots = 0
+        self.moving_speed_range = MovingSpeedRange()
+        self._speed_store = None
+        self._last_release_attempt = None
+
+    def attach_moving_speed_store(self, store: MovingSpeedStore) -> bool:
+        """Bind a per-view speed store once and load its two learned tiers."""
+        if self._speed_store is not None and self._speed_store.path == store.path:
+            return False
+        self._speed_store = store
+        self.moving_speed_range = store.load_or_default()
+        return True
+
+    def save_moving_speed(self) -> bool:
+        return (
+            self._speed_store.save(self.moving_speed_range)
+            if self._speed_store is not None
+            else False
+        )
+
+    def note_release_attempt(self, vx: float, vy: float, band: SpeedBand) -> None:
+        if band in ("direct", "predict"):
+            self._last_release_attempt = (vx, vy, band)
+
+    def clear_release_attempt(self) -> None:
+        self._last_release_attempt = None
+
+    def confirm_cast_caught(self) -> float | None:
+        """After a real catch, allow a small upward adjustment of the used tier."""
+        attempt = self._last_release_attempt
+        self._last_release_attempt = None
+        if attempt is None:
+            return None
+        vx, vy, _band = attempt
+        promoted = self.moving_speed_range.record_caught(
+            vx, vy, lead_enabled=True
+        )
+        self.save_moving_speed()
+        return promoted
+
+    def confirm_cast_miss(self) -> tuple[float, float, bool] | None:
+        """After a positively confirmed escape, tighten the band that was used."""
+        attempt = self._last_release_attempt
+        self._last_release_attempt = None
+        if attempt is None:
+            return None
+        vx, vy, band = attempt
+        before = (
+            self.moving_speed_range.direct_max_speed_px_s,
+            self.moving_speed_range.predict_max_speed_px_s,
+        )
+        changed = self.moving_speed_range.tighten(
+            vx, vy, band=band, lead_enabled=True
+        )
+        self.save_moving_speed()
+        return before[0], before[1], changed
+
+    def aim_trial_motion(self, *, direct: bool, probing: bool, retry: bool) -> None:
+        if isinstance(self._flick_trial, _IndependentGainTrial):
+            self._flick_trial.motion(direct=direct, probing=probing, retry=retry)
+
+    def aim_trial_reject(self, reason: str) -> None:
+        if isinstance(self._flick_trial, _IndependentGainTrial):
+            self._flick_trial.rejected = reason
 
     def direct_confidence(self, ex: float, ey: float) -> int:
         """An unobserved minor axis must not throttle an otherwise calibrated cast."""
         trial = self._flick_trial
-        sx, sy = (trial.confidence(0), trial.confidence(1)) if trial else self._reticle_samples
+        sx, sy = (
+            (trial.confidence(0), trial.confidence(1))
+            if isinstance(trial, FlickTrial)
+            else self._reticle_samples
+        )
         significant = max(6.0, 0.2 * max(abs(ex), abs(ey)))
         return min(sx if abs(ex) >= significant else 2, sy if abs(ey) >= significant else 2)
 
@@ -468,6 +848,23 @@ class CoastalAdaptiveTracker:
         if confidence == 0:
             return 0.78
         return 0.84 if confidence == 1 else 1.0
+
+    def confirm_correction_gain(self, axis: int, observed: float) -> float | None:
+        """Pair similar corrections on the same axis, even across casts."""
+        samples = self._correction_gain.setdefault(axis, [])
+        for previous in reversed(samples):
+            if abs(observed - previous) <= 0.18 * min(observed, previous):
+                samples.clear()
+                return min(previous, observed)
+        samples.append(observed)
+        del samples[:-2]
+        return None
+
+    def axis_calibrated(self, axis: int) -> bool:
+        return self._reticle_samples[axis] > 0
+
+    def clear_correction_gain(self, axis: int) -> None:
+        self._correction_gain.pop(axis, None)
 
     def record_flick_result(self, *, overshot: bool) -> None:
         self._flick_overshoots = self._flick_overshoots + 1 if overshot else 0
@@ -525,14 +922,26 @@ class CoastalAdaptiveTracker:
         return (gain.x, gain.y) if gain is not None else None
 
     def record_reticle_gain(
-        self, gain_x: float, gain_y: float, *, observed: tuple[bool, bool] = (True, True),
+        self,
+        gain_x: float,
+        gain_y: float,
+        *,
+        observed: tuple[bool, bool] = (True, True),
+        max_gain: float = 10.0,
     ) -> None:
         """Persist bounded horizontal/vertical reticle gain across casts."""
+        ceiling = max(0.5, float(max_gain))
         gain = _ReticleGain(
-            x=round(max(0.5, min(10.0, float(gain_x))), 4),
-            y=round(max(0.5, min(10.0, float(gain_y))), 4),
+            x=round(max(0.5, min(ceiling, float(gain_x))), 4),
+            y=round(max(0.5, min(ceiling, float(gain_y))), 4),
         )
-        if self._flick_trial is not None:
+        if isinstance(self._flick_trial, _IndependentGainTrial):
+            if observed[0]:
+                self._flick_trial.values[0] = gain.x
+            if observed[1]:
+                self._flick_trial.values[1] = gain.y
+            return
+        if isinstance(self._flick_trial, FlickTrial):
             return
         x, y = self._reticle_samples
         self._reticle_samples = (min(2, x + int(observed[0])), min(2, y + int(observed[1])))
@@ -3895,12 +4304,16 @@ class _ReticleServo:
         self._vertical_scale = float(vertical_scale)
         self._history = _ReticleHistory()
         # Unknown axes use a control fallback only. It never enters the fitted response.
-        self.trial = tracker._flick_trial if flick else None
+        self.trial = (
+            tracker._flick_trial
+            if flick and isinstance(tracker._flick_trial, FlickTrial)
+            else None
+        )
         self._base_y = self.trial.gain(1) if self.trial else 3.2
         self.aim_x = self.aim_y = 0.0
         self.move_seq = 0
         self.near_move = False
-        self.chunk_budget = _CAST_MAX_CHUNKS
+        self.chunk_budget: float = float(_CAST_MAX_CHUNKS)
         saved_gain = tracker.reticle_gain
         if self.trial:
             saved_gain = (self.trial.gain(0), self._base_y) if any(a.weight for a in self.trial.frozen) else None
@@ -4134,14 +4547,14 @@ class _ReticleServo:
 
     def limit_time(self, remaining: float) -> None:
         gaps = int((remaining - _CAST_DIRECT_SETTLE_S) / _CAST_CHUNK_GAP_S)
-        self.chunk_budget = max(1, min(_CAST_MAX_CHUNKS, 1 + gaps))
+        self.chunk_budget = float(max(1, min(_CAST_MAX_CHUNKS, 1 + gaps)))
 
     def limits(self, x: int, y: int) -> tuple[int, int]:
         def limit(axis: int, base: int, gain: float, chunk: int) -> int:
             confidence = self.trial.confidence(axis) if self.trial else self._tracker._reticle_samples[axis]
             if confidence and self.flick:
                 base = round(base * max(1.0, gain / 3.2))
-            return min(base, chunk * self.chunk_budget)
+            return int(min(base, chunk * self.chunk_budget))
         return limit(0, x, self.gain_x, 460), limit(1, y, self.gain_y, 260)
 
     def passive_x(self, ret: CastReticle, dy: int) -> float:
@@ -4578,10 +4991,79 @@ def _refresh_phase_from_scan(
     return next_phase
 
 
+class _ReticleServoLike(Protocol):
+    """Behavior shared by the legacy and independent reticle servos.
+
+    The independent servo does not inherit the legacy implementation, but the
+    shared steering/cancel helpers only depend on this structural contract.
+    """
+
+    flick: bool
+    gain_x: float
+    gain_y: float
+    calibrated: bool
+    trial: FlickTrial | None
+    move_seq: int
+    chunk_budget: float
+
+    def predict_hint(self) -> tuple[int, int] | None: ...
+    def clear_history(self) -> None: ...
+    def calibrate(self, ret: CastReticle, *, direct: bool = False) -> None: ...
+    def awaiting_response(self, ret: CastReticle, *, near: bool = False) -> bool: ...
+    def response_detail(self, ret: CastReticle, count: int) -> str: ...
+    def crossed_target(self, ret: CastReticle, target: _TrackedFish) -> bool: ...
+    def is_clamped(self, ret: CastReticle, *, bg_shift: tuple[float, float] = (0.0, 0.0)) -> bool: ...
+    def has_motion_sample(self, ret: CastReticle) -> bool: ...
+    def limit_time(self, remaining: float) -> None: ...
+    def send_single(
+        self,
+        controller: object,
+        ret: CastReticle,
+        dx: int,
+        dy: int,
+        *,
+        move_fn: Callable[..., object],
+    ) -> object: ...
+    def send_split(
+        self,
+        controller: object,
+        ret: CastReticle,
+        dx: int,
+        dy: int,
+        *,
+        move_fn: Callable[..., object],
+        near: bool = False,
+        between_chunks: Callable[[], None] | None = None,
+    ) -> object: ...
+    def approach_move(
+        self,
+        ret: CastReticle,
+        aim_x: float,
+        aim_y: float,
+        dist: float,
+        *,
+        direct: bool = False,
+        center: bool = False,
+    ) -> tuple[int, int]: ...
+    def probe_move(self, ret: CastReticle, phase: _MicroProbing) -> tuple[int, int]: ...
+    def try_nudge_with_rollback(
+        self,
+        runtime: RuntimeProtocol,
+        ret: CastReticle,
+        dx: int,
+        dy: int,
+        *,
+        detect_reticle: Callable[[Frame, tuple[int, int] | None], CastReticle | None],
+        move_fn: Callable[..., object],
+        accept_post: Callable[[CastReticle], bool],
+        accept_back: Callable[[CastReticle], bool],
+    ) -> _NudgeOutcome: ...
+
+
 def _update_clamp_state(
     phase: _AimPhase,
     ret: CastReticle,
-    servo: _ReticleServo,
+    servo: _ReticleServoLike,
     *,
     runtime: RuntimeProtocol,
     bg_shift: tuple[float, float] = (0.0, 0.0),
@@ -4620,12 +5102,14 @@ class _SteeringMove:
 def _compute_steering_step(
     phase: _AimPhase,
     ret: CastReticle,
-    servo: _ReticleServo,
+    servo: _ReticleServoLike,
     *,
     predictive_lead: bool,
     evidence: _AimEvidence,
     runtime: RuntimeProtocol,
     direct_first_move: bool = False,
+    adaptive_lead: tuple[float, float] = (0.0, 0.0),
+    suppress_micro_probe: bool = False,
 ) -> _SteeringMove | _LoopExit:
     """Advance `_AimPhase` by one tick and compute the reticle delta (or loop exit)."""
     if isinstance(phase, _AwaitingTarget):
@@ -4642,8 +5126,18 @@ def _compute_steering_step(
     ):
         active = _ApproachTarget(target=target, clamped_streak=0)
 
+    adaptive_x, adaptive_y = adaptive_lead
+    if suppress_micro_probe and isinstance(active, _MicroProbing):
+        active = _ApproachTarget(target=target, clamped_streak=0)
+    dist = math.hypot(target.x + adaptive_x - ret.cx, target.y + adaptive_y - ret.cy)
     in_micro_probe = isinstance(active, _MicroProbing) and ret.state in ("miss", "red")
-    start_micro_probe = not following and dist <= 34.0 and ret.state in ("miss", "red")
+    start_micro_probe = (
+        not following
+        and isinstance(active, _ApproachTarget)
+        and dist <= 34.0
+        and ret.state in ("miss", "red")
+        and not suppress_micro_probe
+    )
 
     if in_micro_probe or start_micro_probe:
         # Reticle reached the candidate centroid yet stayed dashed (or red on a bank edge).
@@ -4682,12 +5176,18 @@ def _compute_steering_step(
     )
     # Keep the first flick and its crossing test on the same physical target.
     lead_x, lead_y = target.lead_offset(enabled=following and not direct and ret.state == "miss")
+    lead_x += adaptive_x
+    lead_y += adaptive_y
     if lead_x or lead_y:
         runtime.log(
             f"移动鱼纠偏：速度 ({target.vx:.1f},{target.vy:.1f})px/s，提前量 ({lead_x:.1f},{lead_y:.1f})px。",
             detail=True,
         )
     move = servo.approach_move(ret, target.x + lead_x, target.y + lead_y, dist, direct=direct)
+    if getattr(servo, "_last_route_detoured", False):
+        # Independent aim took a safe waypoint around the unreachable centre;
+        # this must not be treated as a direct first-hit attempt.
+        direct = False
     if move == (0, 0) and (lead_x or lead_y):
         # Already at the intercept. Reobserve instead of sending an empty command.
         return _SteeringMove(phase=active, move=None)
@@ -4698,7 +5198,7 @@ def _execute_cancel_pull(
     exit_state: _ExitNeedCancelPull,
     *,
     runtime: RuntimeProtocol,
-    servo: _ReticleServo,
+    servo: _ReticleServoLike,
     evidence: _AimEvidence,
     detect_reticle: Callable[[Frame, tuple[int, int] | None], CastReticle | None],
     move_fn: Callable[..., object],
@@ -4750,10 +5250,11 @@ def _execute_cancel_pull(
             clear_source = True
         return (True, clear_source)
 
-    if evidence.last_ret and evidence.last_ret.state == "red" and evidence.ret_seq != servo.move_seq:
+    move_seq = getattr(servo, "move_seq", evidence.ret_seq)
+    if evidence.last_ret and evidence.last_ret.state == "red" and evidence.ret_seq != move_seq:
         evidence.last_frame = runtime.capture()
         evidence.last_ret = detect_reticle(evidence.last_frame, (evidence.last_ret.cx, evidence.last_ret.cy))
-        evidence.ret_seq = servo.move_seq
+        evidence.ret_seq = move_seq
     # Already safely on dry land (`red`): release immediately instead of dragging blind
     # (which on narrow ponds can pull a red reticle back into water and accidentally cast).
     if evidence.last_ret is not None and evidence.last_ret.state == "red":
@@ -4961,13 +5462,14 @@ def _confirm_verified_hit(
     center_nudges_done: int,
     quality_policy: str,
     runtime: RuntimeProtocol,
-    servo: _ReticleServo,
+    servo: _ReticleServoLike,
     evidence: _AimEvidence,
     detect_reticle: Callable[[Frame, tuple[int, int] | None], CastReticle | None],
     scan_fish: Callable[[Frame, tuple[float, float] | None, bool], list[FishShadow]],
     abort_check: Callable[[Frame, CastReticle | None], str | None] | None,
     move_fn: Callable[..., object],
     monotonic_fn: Callable[[], float],
+    skip_center_nudge: bool = False,
     camera: _AimCameraMotionTracker | None = None,
     move_bg: tuple[float, float] = (0.0, 0.0),
     predictive_lead: bool = True,
@@ -4981,7 +5483,7 @@ def _confirm_verified_hit(
     captured_at = monotonic_fn()
     recheck_ret = detect_reticle(frame, preview_xy)
     evidence.last_ret = recheck_ret
-    evidence.ret_seq = servo.move_seq
+    evidence.ret_seq = getattr(servo, "move_seq", evidence.ret_seq)
     if abort_check is not None:
         abort_reason = abort_check(frame, recheck_ret)
         if abort_reason:
@@ -5027,8 +5529,10 @@ def _confirm_verified_hit(
         if len(matches) == 1 and matches[0] is relocated and previous.is_gold == relocated.is_gold:
             tracked = previous.updated_from_match(relocated, captured_at)
     first_hit = False
-    if servo.trial:
-        trial = servo.trial
+    trial = getattr(servo, "trial", None)
+    if not isinstance(trial, FlickTrial):
+        trial = None
+    if trial:
         first_hit = bool(locked and trial.pending and trial.pending.direct)
         _observe_flick(
             trial, recheck_ret, nearby if locked else relocated, recheck_fish, captured_at,
@@ -5058,18 +5562,27 @@ def _confirm_verified_hit(
                 runtime.log(f"复核仍锁定移动鱼（偏离 {edge_dist:.0f}px），跳过收心。", detail=True)
             if (
                 nudge_vec is not None
+                and not skip_center_nudge
                 and monotonic_fn() + _COASTAL_CAST_CENTER_RECHECK_HEADROOM_S < aim_deadline
             ):
                 dx = round(nudge_vec[0] * servo.gain_x)
                 dy = round(nudge_vec[1] * servo.gain_y)
                 next_phase = _ApproachTarget(target=tracked or _TrackedFish.from_live(nearby, captured_at))
-                servo.limit_time(aim_deadline - monotonic_fn())
-                dx = max(-460 * servo.chunk_budget, min(460 * servo.chunk_budget, dx))
-                dy = max(-260 * servo.chunk_budget, min(260 * servo.chunk_budget, dy))
-                sent = servo.send_split(
-                    runtime.controller, recheck_ret, dx, dy, move_fn=move_fn, near=True,
-                    between_chunks=lambda: runtime.sleep(_CAST_CHUNK_GAP_S),
-                )
+                limit_time = getattr(servo, "limit_time", None)
+                if callable(limit_time):
+                    limit_time(aim_deadline - monotonic_fn())
+                chunk_budget = getattr(servo, "chunk_budget", 1.0)
+                dx = max(-460 * chunk_budget, min(460 * chunk_budget, dx))
+                dy = max(-260 * chunk_budget, min(260 * chunk_budget, dy))
+                send_split = getattr(servo, "send_split", None)
+                if callable(send_split):
+                    sent = send_split(
+                        runtime.controller, recheck_ret, dx, dy, move_fn=move_fn, near=True,
+                        between_chunks=lambda: runtime.sleep(_CAST_CHUNK_GAP_S),
+                    )
+                else:
+                    servo.send_single(runtime.controller, recheck_ret, int(dx), int(dy), move_fn=move_fn)
+                    sent = (dx, dy)
                 if sent == (0, 0):
                     evidence.record_hit(frame, recheck_ret)
                     return _ExitHitLocked(ret=recheck_ret, aim_frame=frame, target=next_phase.target)
@@ -5131,7 +5644,7 @@ def _confirm_direct_hit(
     track_coastal_target: bool,
     center_nudges_done: int,
     runtime: RuntimeProtocol,
-    servo: _ReticleServo,
+    servo: _ReticleServoLike,
     evidence: _AimEvidence,
     detect_reticle: Callable[[Frame, tuple[int, int] | None], CastReticle | None],
     move_fn: Callable[..., object],
@@ -5466,7 +5979,7 @@ class _ReticleReveal:
         self.steps += 1
         self.previous = frame.copy()
         return servo.send_split(
-            runtime.controller, None, 0, -dy, move_fn=move_fn,
+            runtime.controller, None, 0, int(-dy), move_fn=move_fn,
             between_chunks=lambda: runtime.sleep(_CAST_CHUNK_GAP_S),
         ) != (0, 0)
 
@@ -5590,7 +6103,11 @@ def aim_and_cast_reticle(
 
     init_now = task_time.monotonic()
     active_tracker = tracker if tracker is not None else CoastalAdaptiveTracker()
-    trial = active_tracker._flick_trial if trace_approach else None
+    trial = (
+        active_tracker._flick_trial
+        if trace_approach and isinstance(active_tracker._flick_trial, FlickTrial)
+        else None
+    )
     evidence = _AimEvidence(last_frame=runtime.capture())
     cam_motion = _AimCameraMotionTracker()
     servo = _ReticleServo(active_tracker, runtime.capture_vertical_scale, flick=trace_approach)
@@ -6024,4 +6541,3 @@ def aim_and_cast_reticle(
         clear_target_source=plan.clear_target_source,
         released_at=release_at,
     )
-
