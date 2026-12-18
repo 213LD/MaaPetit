@@ -318,11 +318,7 @@ class FlowerPlacement:
                 grid = self.hover_grid()
 
     def prepare_camera(self, rows: int, cols: int):
-        self.log("正在检查俯视角度和镜头远近，请暂时松开鼠标。")
-        if self.hover_grid() is None:
-            self.log("正在调整到俯视。")
-            if not self.rt.swipe(640, 160, 640, 596, duration_ms=550, contact=1):
-                raise PlacementError("未能调到俯视，请保持游戏在前台并松开鼠标后重试。")
+        self.log("正在检查镜头层数，请暂时松开鼠标。")
         frame = self.park()
         selector = self.vision.button(frame, "selector")
         if not selector or not self.vision.button(frame, "plant"):
@@ -343,8 +339,14 @@ class FlowerPlacement:
         if not self.rt.scroll_in_place(*SCREEN_CENTER, dy=-120, steps=12):
             raise PlacementError("未能拉远镜头，请保持游戏在前台并松开鼠标后重试。")
         self.rt.sleep(.6)
+        # A single drag can stop short of overhead even when the grid is visible.
+        tilts = 2
+        for i in range(tilts):
+            self.log(f"正在将镜头调到俯视，右键下拖 {i+1}/{tilts}。")
+            if not self.rt.swipe(640, 160, 640, 596, duration_ms=550, contact=1):
+                raise PlacementError("未能调到俯视，请保持游戏在前台并松开鼠标后重试。")
         if rows >= 13:
-            # Zoom changes the lattice. Only the held view decides placement.
+            # Use the final view for row alignment. Only the held view decides placement.
             self.align_rows(self.hover_grid(), rows, cols)
 
     def current_menu(self):

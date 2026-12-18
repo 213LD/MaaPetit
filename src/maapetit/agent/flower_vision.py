@@ -38,22 +38,25 @@ class Grid:
         return float(np.hypot(*self.right))
 
 
-def _intersections(red):
+def _intersections(area):
+    # White lines brighten all channels. The weakest channel preserves their
+    # contrast on warm soil as well as grass and suppresses colored overlays.
+    b, g, r = cv2.split(area)[:3]
+    white = cv2.min(cv2.min(b, g), r)
     # Only coarse lines meet in a filled diamond. Thin half-grid lines lack this junction.
     y, x = np.abs(np.indices((15, 15)) - 7)
     cross = (((x+y <= 5) | (x <= 1) | (y <= 1)) * 255).astype(np.uint8)
-    score = cv2.matchTemplate(red, cross, cv2.TM_CCOEFF_NORMED)
+    score = cv2.matchTemplate(white, cross, cv2.TM_CCOEFF_NORMED)
     peaks = (score > .62) & (score == cv2.dilate(score, np.ones((13, 13), np.uint8)))
-    peaks &= red[7:-7, 7:-7] > 68
+    peaks &= white[7:-7, 7:-7] > 68
     row, col = np.nonzero(peaks)
-    windows = np.lib.stride_tricks.sliding_window_view(red, (9, 9))[row+3, col+3].astype(np.int16)
+    windows = np.lib.stride_tricks.sliding_window_view(white, (9, 9))[row+3, col+3].astype(np.int16)
     bright = windows > windows.min(axis=(1, 2), keepdims=True)+38
     filled = bright.sum(axis=(1, 2))
-    keep = filled >= 49
-    if keep.sum() < MIN_GRID_JUNCTIONS:
-        # At full zoom-out a 40 px tile has a smaller diamond. Its 5x5 core
-        # stays bright, unlike the hollow corners of a thin half-grid crossing.
-        keep |= (filled >= 32) & (bright[:, 2:7, 2:7].sum(axis=(1, 2)) >= 22)
+    # A boundary can brighten a whole row without defining a grid. Always
+    # include the smaller solid diamonds visible at full zoom-out.
+    core = bright[:, 2:7, 2:7].sum(axis=(1, 2))
+    keep = (filled >= 49) | ((filled >= 32) & (core >= 22))
     return np.column_stack((col, row))[keep] + 7
 
 
@@ -76,7 +79,7 @@ def grid_near(frame, cursor: Point, vertical_scale=1.0, horizontal_scale=1.0) ->
     area = frame[top:min(y+211, frame.shape[0]), left:x+211]
     if min(area.shape[:2]) < 50:
         return None
-    points = _intersections(area[:, :, 2]) + [left, top]
+    points = _intersections(area) + [left, top]
     if not MIN_GRID_JUNCTIONS <= len(points) <= 150:
         return None
     deltas = points[None, :, :] - points[:, None, :]
