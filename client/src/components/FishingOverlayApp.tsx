@@ -8,6 +8,7 @@ import { ChevronDown, ChevronUp, Fish, GripHorizontal, Lock, Sparkles, Unlock } 
 import type { FishingStatsResponse } from '@/components/FishingReportPanel';
 import {
   FishingDynamicIsland,
+  type IslandDrawerTab,
   type IslandVisualState,
 } from '@/components/fishing/FishingDynamicIsland';
 import { resolveLanguagePreference, type LanguagePreference } from '@/i18n';
@@ -25,6 +26,8 @@ import {
 } from '@/utils/fishingOverlayProtocol';
 import {
   buildFishingOverlayViewModel,
+  buildFishingOverlayViewModelForScope,
+  type FishingOverlayDataScope,
   type OverlaySpeciesItem,
 } from '@/utils/fishingOverlayStats';
 import { isTauri } from '@/utils/paths';
@@ -133,6 +136,8 @@ export function FishingOverlayApp() {
   const [stats, setStats] = useState<FishingStatsResponse | null>(null);
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
   const [islandVisualState, setIslandVisualState] = useState<IslandVisualState>('pill');
+  const [islandScope, setIslandScope] = useState<FishingOverlayDataScope>('session');
+  const [islandDrawerTab, setIslandDrawerTab] = useState<IslandDrawerTab>('realtime');
   const rootRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
@@ -243,6 +248,10 @@ export function FishingOverlayApp() {
     () => buildFishingOverlayViewModel(stats, new Date(nowTick)),
     [stats, nowTick],
   );
+  const islandVm = useMemo(
+    () => buildFishingOverlayViewModelForScope(stats, islandScope, new Date(nowTick)),
+    [stats, islandScope, nowTick],
+  );
 
   const isDynamicIsland = config.uiMode === 'dynamic-island';
 
@@ -252,14 +261,18 @@ export function FishingOverlayApp() {
     headerRef,
     sizeCommand: 'fishing_overlay_set_size',
     layoutEvent: 'fishing-overlay-layout',
-    fallbackHeaderHeight: isDynamicIsland ? 86 : 36,
+    fallbackHeaderHeight: isDynamicIsland ? 106 : 36,
     layoutKey: isDynamicIsland
-      ? `island:${islandVisualState}:${vm.speciesCount}:${vm.hourlySlots.length}`
+      ? `island:${islandVisualState}:${islandScope}:${islandDrawerTab}:${islandVm.speciesCount}:${islandVm.hourlySlots.length}`
       : `classic:${config.collapsed ? 'c' : 'e'}:${vm.speciesCount}:${vm.hourlySlots.length}`,
   });
 
   const handleIslandVisualStateChange = useCallback((next: IslandVisualState) => {
     setIslandVisualState(next);
+  }, []);
+
+  const handleIslandDrawerTabChange = useCallback((next: IslandDrawerTab) => {
+    setIslandDrawerTab(next);
   }, []);
 
   const startOverlayDrag = useCallback(async () => {
@@ -371,7 +384,10 @@ export function FishingOverlayApp() {
         rootRef={rootRef}
         headerRef={headerRef}
         fitTransformStyle={fitTransformStyle}
-        vm={vm}
+        vm={islandVm}
+        stats={stats}
+        dataScope={islandScope}
+        onDataScopeChange={setIslandScope}
         visible={config.visible}
         hasStats={stats !== null}
         position={config.position}
@@ -389,6 +405,7 @@ export function FishingOverlayApp() {
         onStartDrag={startOverlayDrag}
         onFocusGame={handleIslandFocusGame}
         onVisualStateChange={handleIslandVisualStateChange}
+        onDrawerTabChange={handleIslandDrawerTabChange}
       />
     );
   }

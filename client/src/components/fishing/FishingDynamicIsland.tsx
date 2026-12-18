@@ -10,9 +10,23 @@ import {
 } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { ChevronDown, ChevronUp, CircleDot, Fish, Lock, Unlock } from 'lucide-react';
+import {
+  ArrowDownRight,
+  ArrowUpRight,
+  ChevronDown,
+  ChevronUp,
+  CircleDot,
+  Fish,
+  GitCompareArrows,
+  Layers,
+  Lock,
+  TrendingUp,
+  Unlock,
+} from 'lucide-react';
 import clsx from 'clsx';
 
+import type { FishingStatsResponse } from '@/components/FishingReportPanel';
+import { IslandComparisonDrawer } from '@/components/fishing/IslandComparisonDrawer';
 import {
   IslandDotOrb,
   IslandLiveActivityBar,
@@ -24,22 +38,30 @@ import { IslandSpeciesDrawer } from '@/components/fishing/IslandSpeciesDrawer';
 import { IslandTrendChart } from '@/components/fishing/IslandTrendChart';
 import { NumberRoller } from '@/components/fishing/NumberRoller';
 import type { DebugTelemetryState } from '@/utils/debugOverlayModel';
+import { formatAppVersionTag } from '@/utils/fishingComparison';
 import {
   buildIslandLiveActivity,
   isSameIslandLiveActivity,
   type IslandLiveActivityView,
 } from '@/utils/fishingIslandTelemetry';
-import type { FishingOverlayViewModel } from '@/utils/fishingOverlayStats';
+import type {
+  FishingOverlayDataScope,
+  FishingOverlayViewModel,
+} from '@/utils/fishingOverlayStats';
 import type { FishingIslandCollapseMode, FishingIslandTheme } from '@/types/config';
 import { isTauri } from '@/utils/paths';
 
 export type IslandVisualState = 'dot' | 'pill' | 'expanded' | 'toast';
+export type IslandDrawerTab = 'realtime' | 'sessions' | 'versions';
 
 export interface FishingDynamicIslandProps {
   rootRef: RefObject<HTMLDivElement | null>;
   headerRef: RefObject<HTMLDivElement | null>;
   fitTransformStyle?: CSSProperties;
   vm: FishingOverlayViewModel;
+  stats: FishingStatsResponse | null;
+  dataScope: FishingOverlayDataScope;
+  onDataScopeChange: (next: FishingOverlayDataScope) => void;
   visible?: boolean;
   hasStats?: boolean;
   position: string;
@@ -57,6 +79,7 @@ export interface FishingDynamicIslandProps {
   onStartDrag: () => Promise<void> | void;
   onFocusGame: () => void;
   onVisualStateChange?: (next: IslandVisualState) => void;
+  onDrawerTabChange?: (next: IslandDrawerTab) => void;
 }
 
 function resolveGlassTheme(
@@ -87,6 +110,9 @@ export function FishingDynamicIsland({
   headerRef,
   fitTransformStyle,
   vm,
+  stats,
+  dataScope,
+  onDataScopeChange,
   visible = true,
   hasStats = true,
   position,
@@ -104,6 +130,7 @@ export function FishingDynamicIsland({
   onStartDrag,
   onFocusGame,
   onVisualStateChange,
+  onDrawerTabChange,
 }: FishingDynamicIslandProps) {
   const telemetryRef = useRef<DebugTelemetryState | null>(null);
   const [live, setLive] = useState<IslandLiveActivityView>(() =>
@@ -113,6 +140,7 @@ export function FishingDynamicIsland({
   const [visualState, setVisualState] = useState<IslandVisualState>(() =>
     collapseMode === 'hover-only' ? 'dot' : 'pill',
   );
+  const [drawerTab, setDrawerTab] = useState<IslandDrawerTab>('realtime');
   const [toastInfo, setToastInfo] = useState<IslandRareToastInfo | null>(null);
 
   const vmRef = useRef(vm);
@@ -153,10 +181,14 @@ export function FishingDynamicIsland({
     setLive((prev) => (isSameIslandLiveActivity(prev, computed) ? prev : computed));
   }, [vm, fishingActive, preview]);
 
-  // 在 effect 中同步视觉形态到父组件，避免在 setState updater 内同步调用父级 setState
+  // 在 effect 中同步视觉形态与抽屉页签到父组件，避免在 setState updater 内同步调用父级 setState
   useEffect(() => {
     onVisualStateChange?.(visualState);
   }, [visualState, onVisualStateChange]);
+
+  useEffect(() => {
+    onDrawerTabChange?.(drawerTab);
+  }, [drawerTab, onDrawerTabChange]);
 
   // 订阅与调试浮窗同源的实时遥测事件（高频帧经浅比较去重，且折线图/鱼种抽屉已 memo 隔离）
   useEffect(() => {
@@ -395,8 +427,16 @@ export function FishingDynamicIsland({
     [visualState, markActivity, onStartDrag, onFocusGame],
   );
 
-  const actualEfficiency = vm.prevHour?.cph ?? vm.primaryModeCph;
+  const actualEfficiency =
+    dataScope === 'session'
+      ? vm.primaryModeCph
+      : (vm.prevHour?.cph ?? vm.primaryModeCph);
   const estEfficiency = vm.curHour?.cph ?? vm.primaryModeCph;
+  const activeSession = vm.activeSession ?? null;
+  const versionBadgeText = dataScope === 'session' && activeSession?.appVersion
+    ? formatAppVersionTag(activeSession.appVersion)
+    : '';
+  const deltaVsAvg = dataScope === 'session' ? (activeSession?.deltaVsAvgPct ?? null) : null;
 
   // 缩点态（dot）使用 160×44px 透明包装以避开 Windows 最小窗口宽度（SM_CXMINTRACK）强行拉伸，
   // 并根据停靠方位精准左/中/右对齐 44×44px 正圆灵动点。
@@ -495,9 +535,119 @@ export function FishingDynamicIsland({
           <div
             ref={headerRef}
             onPointerDown={handlePointerDown}
-            title="轻点展开/收起折线图与鱼种明细 · 按住拖动位置"
-            className="cursor-grab active:cursor-grabbing px-3.5 pt-2.5 pb-2.5 space-y-2"
+            title="轻点展开/收起折线图与对比面板 · 按住拖动位置"
+            className="cursor-grab active:cursor-grabbing px-3.5 pt-2 pb-2.5 space-y-1.5"
           >
+            {/* 顶部微条：本次 / 今日 维度切换 + 场次耗时 + App 版本 + 较均效对比徽章 */}
+            <div className="flex items-center justify-between gap-2">
+              <div
+                className={clsx(
+                  'inline-flex items-center rounded-full border p-[1.5px]',
+                  isLight
+                    ? 'border-slate-300/80 bg-slate-900/[0.05]'
+                    : 'border-white/14 bg-white/[0.06]',
+                )}
+                data-no-drag="true"
+              >
+                {(
+                  [
+                    { key: 'session', label: '本次' },
+                    { key: 'today', label: '今日' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    data-no-drag="true"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      markActivity();
+                      onDataScopeChange(item.key);
+                      onFocusGame();
+                    }}
+                    className={clsx(
+                      'rounded-full px-2 py-[1px] text-[9.5px] font-bold leading-tight transition-colors',
+                      dataScope === item.key
+                        ? isLight
+                          ? 'bg-sky-500 text-white'
+                          : 'bg-sky-400/90 text-slate-950'
+                        : isLight
+                          ? 'text-slate-600 hover:text-slate-900'
+                          : 'text-slate-300 hover:text-white',
+                    )}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1.5 min-w-0 text-[9.5px] tabular-nums">
+                {dataScope === 'session' ? (
+                  activeSession ? (
+                    <span
+                      className={clsx(
+                        'truncate font-medium',
+                        isLight ? 'text-slate-600' : 'text-slate-300/85',
+                      )}
+                    >
+                      {activeSession.modeLabel} · {activeSession.startedAtLabel} ·{' '}
+                      {activeSession.durationLabel}
+                    </span>
+                  ) : (
+                    <span className={isLight ? 'text-slate-500' : 'text-slate-400'}>
+                      本次自动化待开始
+                    </span>
+                  )
+                ) : (
+                  <span
+                    className={clsx(
+                      'truncate font-medium',
+                      isLight ? 'text-slate-600' : 'text-slate-300/85',
+                    )}
+                  >
+                    今日累计 · {vm.sessionsCount}场
+                  </span>
+                )}
+
+                {versionBadgeText && (
+                  <span
+                    className={clsx(
+                      'shrink-0 rounded-full border px-1.5 py-[0.5px] text-[8.5px] font-bold',
+                      isLight
+                        ? 'border-indigo-400/40 bg-indigo-500/12 text-indigo-700'
+                        : 'border-indigo-300/35 bg-indigo-400/18 text-indigo-200',
+                    )}
+                  >
+                    {versionBadgeText}
+                  </span>
+                )}
+
+                {deltaVsAvg !== null && (
+                  <span
+                    title="本次效率较历史均值涨跌幅"
+                    className={clsx(
+                      'inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-[0.5px] text-[8.5px] font-bold',
+                      deltaVsAvg >= 0
+                        ? isLight
+                          ? 'bg-emerald-500/16 text-emerald-700'
+                          : 'bg-emerald-400/20 text-emerald-300'
+                        : isLight
+                          ? 'bg-rose-500/16 text-rose-700'
+                          : 'bg-rose-400/20 text-rose-300',
+                    )}
+                  >
+                    {deltaVsAvg >= 0 ? (
+                      <ArrowUpRight className="h-2.5 w-2.5" />
+                    ) : (
+                      <ArrowDownRight className="h-2.5 w-2.5" />
+                    )}
+                    较均{deltaVsAvg > 0 ? '+' : ''}
+                    {formatOneDecimal(deltaVsAvg)}%
+                  </span>
+                )}
+              </div>
+            </div>
+
             {/* 上层：图标 + 4 核心滚动数字 KPI + 快捷控制 */}
             <div className="grid grid-cols-[auto_repeat(4,minmax(0,1fr))_auto] items-center gap-2">
               <div
@@ -687,21 +837,81 @@ export function FishingDynamicIsland({
           {isExpanded && (
             <div
               className={clsx(
-                'border-t px-3.5 pt-2.5 pb-3 space-y-2.5',
+                'border-t px-3.5 pt-2 pb-3 space-y-2',
                 isLight ? 'border-slate-900/10' : 'border-white/10',
               )}
             >
-              <IslandTrendChart
-                slots={vm.hourlySlots}
-                isLight={isLight}
-                onInteract={markActivity}
-              />
-              <IslandSpeciesDrawer
-                vm={vm}
-                isLight={isLight}
-                clickThroughLocked={clickThroughLocked}
-                onInteract={markActivity}
-              />
+              {/* 抽屉视图切换：实时趋势 | 场次对比 | 版本对比 */}
+              <div
+                className={clsx(
+                  'grid grid-cols-3 gap-1 rounded-[12px] border p-0.5',
+                  isLight
+                    ? 'border-slate-300/75 bg-slate-900/[0.04]'
+                    : 'border-white/12 bg-white/[0.04]',
+                )}
+                data-no-drag="true"
+              >
+                {(
+                  [
+                    { key: 'realtime', label: '实时趋势', icon: TrendingUp },
+                    { key: 'sessions', label: '场次对比', icon: GitCompareArrows },
+                    { key: 'versions', label: '版本对比', icon: Layers },
+                  ] as const
+                ).map((tab) => {
+                  const Icon = tab.icon;
+                  const active = drawerTab === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      data-no-drag="true"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        markActivity();
+                        setDrawerTab(tab.key);
+                        onFocusGame();
+                      }}
+                      className={clsx(
+                        'inline-flex items-center justify-center gap-1 rounded-[9px] py-1 text-[10px] font-bold transition-colors',
+                        active
+                          ? isLight
+                            ? 'bg-white text-sky-700 shadow-xs'
+                            : 'bg-white/14 text-white'
+                          : isLight
+                            ? 'text-slate-600 hover:bg-white/50 hover:text-slate-900'
+                            : 'text-slate-400 hover:bg-white/[0.07] hover:text-slate-200',
+                      )}
+                    >
+                      <Icon className="h-3 w-3" />
+                      <span>{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {drawerTab === 'realtime' ? (
+                <>
+                  <IslandTrendChart
+                    slots={vm.hourlySlots}
+                    isLight={isLight}
+                    onInteract={markActivity}
+                  />
+                  <IslandSpeciesDrawer
+                    vm={vm}
+                    isLight={isLight}
+                    clickThroughLocked={clickThroughLocked}
+                    scopeLabel={dataScope === 'session' ? '本次' : '今日'}
+                    onInteract={markActivity}
+                  />
+                </>
+              ) : (
+                <IslandComparisonDrawer
+                  stats={stats}
+                  mode={drawerTab}
+                  isLight={isLight}
+                  onInteract={markActivity}
+                />
+              )}
             </div>
           )}
         </>

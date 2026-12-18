@@ -15,6 +15,7 @@ export interface IslandSpeciesDrawerProps {
   vm: FishingOverlayViewModel;
   isLight: boolean;
   clickThroughLocked: boolean;
+  scopeLabel?: string;
   onInteract: () => void;
 }
 
@@ -124,6 +125,7 @@ export const IslandSpeciesDrawer = memo(function IslandSpeciesDrawer({
   vm,
   isLight,
   clickThroughLocked,
+  scopeLabel = '今日',
   onInteract,
 }: IslandSpeciesDrawerProps) {
   const [rarityFilter, setRarityFilter] = useState<RarityFilter>('all');
@@ -182,7 +184,7 @@ export const IslandSpeciesDrawer = memo(function IslandSpeciesDrawer({
               isLight ? 'text-slate-700' : 'text-slate-200/90',
             )}
           >
-            今日渔获鱼种{' '}
+            {scopeLabel}渔获鱼种{' '}
             <span className="opacity-70">
               ({vm.speciesCount}种 · {separatedCounts.total}条)
             </span>
@@ -285,7 +287,7 @@ export const IslandSpeciesDrawer = memo(function IslandSpeciesDrawer({
             )}
           >
             {displaySpecies.length === 0
-              ? '今日暂无上鱼记录，挂机后将自动实时展示'
+              ? `${scopeLabel}暂无上鱼记录，挂机后将自动实时展示`
               : '当前筛选分类下暂无渔获'}
           </div>
         )}

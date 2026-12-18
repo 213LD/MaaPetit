@@ -62,6 +62,7 @@ export interface FishingSessionEntry {
   hourly?: Record<string, FishingHourlyBucket>;
   last_catch?: FishingLastCatch | null;
   meta?: Record<string, unknown>;
+  app_version?: string | null;
 }
 
 export interface FishingDaySummary {

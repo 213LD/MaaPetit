@@ -83,9 +83,11 @@ import {
 import { FishAvatar } from './fishing/FishAvatar';
 import { FishingEmptyIllustration, FishingHeaderBackdrop, RarityStarPill } from './fishing/FishingCuteDecor';
 import { RadiantBadge } from './fishing/RadiantBadge';
+import { FishingComparisonCard } from './fishing/FishingComparisonCard';
 import { FishingQualityDonutCard } from './fishing/FishingQualityDonutCard';
 import { FishingSpeciesRankingCard } from './fishing/FishingSpeciesRankingCard';
 import { FishingTrendChart } from './fishing/FishingTrendChartCard';
+import { formatAppVersionTag } from '@/utils/fishingComparison';
 import { ConfirmDialog } from './ConfirmDialog';
 import { FishingProfitCard } from './FishingProfitCard';
 import { Segmented } from './ui/FeaturePage';
@@ -1373,6 +1375,9 @@ export function FishingReportPanel({
             }
           />
 
+          {/* 多次钓鱼场次与 App 版本可视化对比卡片 */}
+          <FishingComparisonCard data={data} />
+
           {/* 底部详细渔获记录区：选中日鱼种图文标签墙 + 单次钓鱼记录流水 */}
           <section className="mp-card mp-fish-card flex flex-col min-h-0 shrink-0">
             <div className="mp-card-head flex-wrap">
@@ -1632,6 +1637,16 @@ export function FishingReportPanel({
                                   : ''}
                             </span>
                             <span className="mp-pill mp-pill-accent">{modeInfo.shortLabel}</span>
+                            {session.app_version && (
+                              <span
+                                className="mp-pill mp-pill-neutral font-mono"
+                                title={t('stats.fishing.compare.sessionVersionTitle', {
+                                  ver: formatAppVersionTag(session.app_version),
+                                })}
+                              >
+                                {formatAppVersionTag(session.app_version)}
+                              </span>
+                            )}
                             <span className="font-semibold text-text-primary">
                               {T('sessions.catches', { n: session.catches })}
                               {session.casts > 0 && session.mode !== 'assist'
